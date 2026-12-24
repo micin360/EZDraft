@@ -55,10 +55,17 @@ export class Refused extends Error {
   }
 }
 
+/**
+ * What waiting changes wait for (#672; the status bar's words are in statuswords.ts): `project` = opened with the right
+ * to edit, `update` = this app updated, `account` = its account, `window` = the window editing the project, `device` = the
+ * device's storage readable, `opening` = the project opened, `merge` = another device's changes merged first, `soon` = its turn.
+ */
+export type WaitWhy = 'project' | 'update' | 'account' | 'window' | 'device' | 'opening' | 'merge' | 'soon';
+
 /** Thrown by a handler when the target can't be reached right now (not counted as a failure). */
 export class NotReady extends Error {
   /** `again`: what is left may go at once. */
-  constructor(msg = 'Cíl zatím není připojený.', readonly again = false) {
+  constructor(msg = 'Cíl zatím není připojený.', readonly why: WaitWhy = 'project', readonly again = false) {
     super(msg);
   }
 }
@@ -78,6 +85,8 @@ export interface HandlerOptions {
 }
 
 type Result = 'ok' | 'notReady' | 'failed' | 'refused' | 'busy';
+/** What a delivery tells besides its result. */
+type Out = { refusal?: Refused; confirmations?: number; again?: boolean; why?: WaitWhy };
 
 export interface QueueStatus {
   /** Items of the signed-in account (another account's wait for it and are not counted, #63) – changes, not versions. */
@@ -85,12 +94,12 @@ export interface QueueStatus {
   /** Versions of the signed-in account waiting for its Drive (#184) – counted apart from changes. */
   versions: number;
   /**
-   * Of `pending`: items the last attempt could not hand to their target (NotReady – the project is
+   * Of `pending`: items the last attempt could not hand to their target (NotReady – e.g. the project is
    * not open in this window, or only for reading, #59). They wait; nothing is being sent for them.
    */
   waiting: number;
-  /** The targets of the `waiting` items; `title` = the shared project's name as this account knows it (#645), null = not known. */
-  waitingFor: { kind: QueueKind; key: string; title: string | null }[];
+  /** The targets of the `waiting` items (`n` of them); `title` = the shared project's name as this account knows it (#645), null = not known. */
+  waitingFor: { kind: QueueKind; key: string; title: string | null; why: WaitWhy; n: number }[];
   online: boolean;
   flushing: boolean;
   lastError: string | null;
@@ -111,9 +120,9 @@ export class SyncQueue {
   private retryAt = new Map<string, number>();
   private backoffs = new Map<string, number>();
   /** Items per target that could not be handed over (NotReady), for `status.waiting`. */
-  private waitingBy = new Map<string, number>();
+  private waitingBy = new Map<string, { n: number; why: WaitWhy }>();
   /** Their names for `status.waitingFor`, and the account they are of (never told to another one). */
-  private waitingNames: { uid: string | null; list: QueueStatus['waitingFor'] } = { uid: null, list: [] };
+  private waitingNames: { uid: string | null; list: { kind: QueueKind; key: string; title: string | null }[] } = { uid: null, list: [] };
   private namesTurn = 0;
   /** Targets whose last delivery was refused by the handler (Refused), for `status.refused`. */
   private refusedBy = new Map<string, NonNullable<QueueStatus['refused']>>();
@@ -429,7 +438,7 @@ export class SyncQueue {
     for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
     for (const t of [...this.refusedBy.keys()]) if (!lanes.has(t)) this.refusedBy.delete(t);
     this.status.refused = this.firstRefused();
-    this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
+    this.status.waiting = this.countWaiting();
     const now = Date.now();
     for (const [t, groups] of lanes) {
       if (skip.has(t)) continue;
@@ -487,17 +496,21 @@ export class SyncQueue {
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    const out: { refusal?: Refused; confirmations?: number; again?: boolean } = {};
+    let why: WaitWhy | null = null;
+    const out: Out = {};
     let next = 0;
     try {
       for (const group of groups) {
         const { kind, key } = group[0];
         const h = this.handlers.get(kind);
         out.again = false;
+        out.why = undefined;
         const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
-          if (!out.again) waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
+          const n = out.again ? 0 : group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
+          waiting += n;
+          if (n) why ??= out.why ?? 'project';
         }
         else if (r === 'busy') busy = true;
         else if (r === 'failed') failed = true;
@@ -514,7 +527,7 @@ export class SyncQueue {
       // Its retry decided BEFORE the target stops counting as being delivered: a pass in between (a timer,
       // a new item) never finds it free with no retry time – a refused target would be tried again at once
       // (not after its 30 min) and a failed one without its backoff.
-      if (waiting) this.waitingBy.set(t, waiting);
+      if (waiting) this.waitingBy.set(t, { n: waiting, why: why ?? 'project' });
       else this.waitingBy.delete(t);
       if (out.refusal) {
         const [kind, key] = t.split('\u0000') as [QueueKind, string];
@@ -522,7 +535,7 @@ export class SyncQueue {
       } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
       else if (waiting && this.refusedBy.get(t)?.kind === 'yjs') this.refusedBy.delete(t); // its project was closed: that is what it waits for now
       this.status.refused = this.firstRefused();
-      this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
+      this.status.waiting = this.countWaiting();
       if (failed) {
         const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
         this.backoffs.set(t, b);
@@ -557,7 +570,7 @@ export class SyncQueue {
    * Delivers a target's items of one account under the target's lock, with the items queued NOW
    * (another window may have sent some).
    */
-  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number; again?: boolean }): Promise<Result> {
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: Out): Promise<Result> {
     const go = async (): Promise<Result> => {
       const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items, out) : 'ok';
@@ -575,7 +588,7 @@ export class SyncQueue {
     return r ?? go();
   }
 
-  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number; again?: boolean } = {}): Promise<Result> {
+  private async deliver(fn: QueueHandler, items: QueueItem[], out: Out = {}): Promise<Result> {
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
@@ -584,6 +597,7 @@ export class SyncQueue {
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) {
+        out.why = e.why;
         out.again = e.again; // (goes at once: not said to wait for its project)
         if (e.again) {
           this.wakes++;
@@ -652,6 +666,10 @@ export class SyncQueue {
     this.emit();
   }
 
+  private countWaiting(): number {
+    return [...this.waitingBy.values()].reduce((a, b) => a + b.n, 0);
+  }
+
   /** The names are read from the signed-in account's own rows only. */
   private async nameWaiting() {
     const turn = ++this.namesTurn;
@@ -668,7 +686,10 @@ export class SyncQueue {
   }
 
   private emit() {
-    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list.filter((w) => this.waitingBy.has(`${w.kind}\u0000${w.key}`)) : [];
+    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list.flatMap((w) => {
+      const by = this.waitingBy.get(`${w.kind}\u0000${w.key}`);
+      return by ? [{ ...w, ...by }] : [];
+    }) : [];
     for (const fn of this.listeners) fn({ ...this.status });
   }
 }

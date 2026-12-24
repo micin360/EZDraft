@@ -1,26 +1,62 @@
 /** Sentences of the status bar and the banner of a project open in more windows (#645). Pure: tested in Node. */
 import { clipGraphemes, stripInvisible } from './shorttext';
-import type { QueueStatus } from './local/syncqueue';
+import type { QueueStatus, WaitWhy } from './local/syncqueue';
 import { pluralForm } from './plural';
 
 const NAME_MAX = 40;
 
+/** `connect`: the shared project is open with the right to edit, its connection isn't there yet. */
+type Why = WaitWhy | 'connect';
+/** Said about the first of these only (the user may do something about the first ones; the last ones are over by themselves). */
+const ORDER: readonly Why[] = ['project', 'update', 'account', 'window', 'device', 'connect', 'opening', 'merge', 'soon'];
+
 /**
- * Changes kept for a project that is not open here with the right to edit (closed, or read-only – #59): which
- * project it is, when it isn't the open one. `open` = the targets of the open project (its share, its Drive file).
+ * Changes waiting for their target: what for (#672) and which project it is, when it isn't the open one. `open` = the
+ * targets of the open project (its share, its Drive file), `editable` = it is open with the right to edit.
  */
-export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, open: readonly (string | null | undefined)[]): string {
-  const n = s.waiting;
+export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, open: readonly (string | null | undefined)[], editable: boolean): string {
+  const whyOf = (w: QueueStatus['waitingFor'][number]): Why => (w.why === 'project' && editable && open.includes(w.key) ? 'connect' : w.why);
+  const why = ORDER.find((x) => s.waitingFor.some((w) => whyOf(w) === x));
+  const said = s.waitingFor.filter((w) => whyOf(w) === why);
+  const n = said.length === s.waitingFor.length ? s.waiting : Math.min(s.waiting, said.reduce((a, w) => a + w.n, 0));
   const count = `${n} ${pluralForm(n, 'změna', 'změny', 'změn')}`;
   const wait = pluralForm(n, 'čeká', 'čekají', 'čeká');
-  const go = pluralForm(n, 'odešle se', 'odešlou se', 'odešle se');
-  const others = s.waitingFor.filter((w) => !open.includes(w.key));
-  if (!others.length) return `⏸ ${count} ${wait} – ${go}, až bude projekt otevřený s právem úprav`;
-  if (others.length < s.waitingFor.length) return `⏸ ${count} ${wait} v tomto a v jiném projektu – ${go}, až je otevřete s právem úprav`;
-  if (others.length > 1) return `⏸ ${count} v jiných projektech ${wait} – ${go}, až je otevřete s právem úprav`;
+  if (!why) return `⏸ ${count} ${wait} na odeslání`; // not known (yet) which and why
+  const others = said.filter((w) => !open.includes(w.key));
+  const more = others.length > 1 || (others.length > 0 && others.length < said.length);
+  const when = `${pluralForm(n, 'odešle se', 'odešlou se', 'odešle se')}${tail(why, n, !others.length, more)}`;
+  const what = why === 'window' ? tail(why, n, !others.length, more) : why === 'merge' ? `slučují se změny z jiného zařízení, ${when}` : when;
+  if (!others.length) return `⏸ ${count} ${wait} – ${what}`;
+  if (others.length < said.length) return `⏸ ${count} ${wait} v tomto a v jiném projektu – ${what}`;
+  if (more) return `⏸ ${count} v jiných projektech ${wait} – ${what}`;
   const title = stripInvisible(others[0].title ?? '').replace(/\s+/g, ' ').trim();
   const name = clipGraphemes(title, NAME_MAX);
-  return `⏸ ${count} v jiném projektu${name ? ` „${name}${name === title ? '' : '…'}“` : ''} ${wait} – ${go}, až ho otevřete s právem úprav`;
+  return `⏸ ${count} v jiném projektu${name ? ` „${name}${name === title ? '' : '…'}“` : ''} ${wait} – ${what}`;
+}
+
+/** When the changes go: `here` = the open project's only, `more` = of more projects. */
+function tail(why: Why, n: number, here: boolean, more: boolean): string {
+  switch (why) {
+    case 'project':
+      return here ? ', až bude projekt otevřený s právem úprav' : more ? ', až je otevřete s právem úprav' : ', až ho otevřete s právem úprav';
+    case 'connect':
+      return ', až se sdílený projekt připojí';
+    case 'update':
+      return ', až aktualizujete EZDraft';
+    case 'account':
+      return ', až se přihlásí účet, kterému patří';
+    case 'window': {
+      const it = pluralForm(n, 'ji', 'je', 'je');
+      return more ? `odešlou ${it} okna, ve kterých se projekty upravují` : `odešle ${it} okno, ve kterém se projekt upravuje`;
+    }
+    case 'device':
+      return ', až půjde číst úložiště v zařízení';
+    case 'opening':
+      return more ? ', až se projekty otevřou' : ', až se projekt otevře';
+    case 'merge':
+    case 'soon':
+      return ' za chvíli';
+  }
 }
 
 const STALE = 'Tady projekt můžete jen číst; text nemusí být aktuální.';

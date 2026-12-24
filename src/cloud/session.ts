@@ -70,8 +70,8 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     if (!l || !t?.sendBatch) throw new NotReady();
     // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
     if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
-    if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.');
-    if (docWriteLevel(l.doc) > APP_LEVEL) throw new NotReady('Sdílený projekt upravuje novější verze EZDraftu – změny se odešlou po aktualizaci EZDraftu.');
+    if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.', 'account');
+    if (docWriteLevel(l.doc) > APP_LEVEL) throw new NotReady('Sdílený projekt upravuje novější verze EZDraftu – změny se odešlou po aktualizaci EZDraftu.', 'update');
     const attempt = randomHex(4);
     const idOf = (seq: number) => `${deviceId}-${win}-${seq}-${attempt}`;
     const payloads = items.map((i) => i.payload as Uint8Array);
@@ -136,8 +136,8 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
       );
     } catch (e) {
       // Not a failure: an earlier write arrived and removed some of these items – read the rest again.
-      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.', true);
-      if (e instanceof AccountChangedError) throw new NotReady('Přihlásil se jiný účet – změny počkají na svůj.');
+      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.', 'soon', true);
+      if (e instanceof AccountChangedError) throw new NotReady('Přihlásil se jiný účet – změny počkají na svůj.', 'account');
       throw e;
     }
     into(out.map((o) => o.id));

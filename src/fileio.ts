@@ -188,6 +188,11 @@ export function downloadAnchor(name: string, content: string | Blob, label: stri
   return a;
 }
 
+/** `held` = the element in the button's place while the file is prepared or ready to be saved (to be kept when its place is drawn again, #672); null = nothing going on. */
+export interface ArmedDownload {
+  held(): HTMLElement | null;
+}
+
 export type Prepared = { name: string; content: string | Blob; filter?: { name: string; extensions: string[] } };
 
 /** "1,2 MB" for a label. */
@@ -203,10 +208,12 @@ export function sizeLabel(bytes: number): string {
  * downloads. In the desktop app: the save dialog right after preparing. `prepare` returns the file or an
  * error message (said, nothing downloaded).
  */
-export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void): void {
+export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void): ArmedDownload {
+  let busy = false;
+  let link: HTMLAnchorElement | null = null;
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
-    btn.disabled = true;
+    btn.disabled = busy = true;
     try {
       const r = await prepare();
       if (typeof r === 'string') {
@@ -222,10 +229,12 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
       // Looks like the button it replaces (one main action per card).
       a.className = btn.className || 'btn';
       btn.replaceWith(a);
+      link = a;
       a.focus();
       say('Soubor je připravený. Klikněte na Uložit soubor.');
       // The link stops working when its file is released: the button comes back, said once.
       window.setTimeout(() => {
+        link = null;
         if (!a.isConnected) return;
         const had = document.activeElement === a;
         a.replaceWith(btn);
@@ -237,10 +246,11 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
     } finally {
       // A disabled button loses the focus (a dialog was shown meanwhile): given back when it is still here.
       const lost = !document.activeElement || document.activeElement === document.body;
-      btn.disabled = false;
+      btn.disabled = busy = false;
       if (btn.isConnected && lost) btn.focus();
     }
   });
+  return { held: () => link ?? (busy ? btn : null) };
 }
 
 /** Saves an arbitrary text file (e.g. the team report). Returns false when cancelled. */

@@ -500,5 +500,76 @@ button('Poslat odkaz znovu').click();
 await wait();
 eq('… another account while it is being sent: done, it stays, said', [said('acc-error').startsWith(SENT), said('acc-who'), ...who()], [true, REPLACES, 'u-b', 'u-b', ['link novy@example.com']]);
 
+// ---- #672: a window started with nobody signed in takes over a sign-in from another window by itself
+{
+  dlg.close();
+  const KEY = 'aidraft.cloud.signedIn';
+  const listen = authApi.onAuthStateChanged as (a: unknown, cb: (u: User | null) => void) => () => void;
+  let asked = 0;
+  let mine: (u: User | null) => void = () => undefined;
+  authApi.onAuthStateChanged = (a: unknown, cb: (u: User | null) => void) => {
+    asked++;
+    const off = listen(a, cb);
+    mine = cb;
+    return off;
+  };
+  const noted = async (key = KEY) => {
+    window.dispatchEvent(Object.assign(new Event('storage'), { key }));
+    await wait();
+  };
+  current = null;
+  localStorage.removeItem(KEY);
+  alerts.length = 0;
+  const started = async () => {
+    const w = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+    await w.init();
+    await wait();
+    return w;
+  };
+  const status = (w: unknown) => (w as { status: string }).status;
+  const label = () => document.querySelector('#account')!.textContent;
+  const w = await started();
+  await noted('aidraft.settings');
+  await noted(); // (a sign-out: the note is gone)
+  eq('#672 nobody signed in anywhere: Firebase isn’t asked', [asked, w.user, label()], [0, null, 'Přihlásit se']);
+  // Firebase can't be loaded: quietly as before, the next note tries again.
+  localStorage.setItem(KEY, '1');
+  current = B;
+  offline = true;
+  const was = status(w);
+  await noted();
+  eq('#672 it can’t be found out who signed in: nothing said, still signed out', [asked, w.user, status(w) === was, alerts], [1, null, true, []]);
+  offline = false;
+  await noted();
+  eq('#672 signed in in another window: taken over here', [asked, w.user?.uid, label()?.startsWith('b@example.com')], [2, 'u-b', true]);
+  await noted();
+  eq('#672 … asked once', asked, 2);
+  mine((current = user('c')));
+  eq('#672 … another account then: followed', w.user?.uid, 'u-c');
+  mine((current = null));
+  eq('#672 … signed out: followed', [w.user, label()], [null, 'Přihlásit se']);
+  mine((current = B));
+  eq('#672 … and signed in again', w.user?.uid, 'u-b');
+  mine((current = null));
+  // Signed out again before this window looked: nothing changes.
+  const w2 = await started();
+  const shown = document.querySelector('#account')!.firstElementChild;
+  asked = 0;
+  localStorage.setItem(KEY, '1');
+  await noted();
+  eq('#672 nobody any more: the page stays as it was', [asked, w2.user, document.querySelector('#account')!.firstElementChild === shown], [1, null, true]);
+  // The dialog „Přihlásit se“ opened and closed before: the sign-in is taken over all the same, nobody is replaced.
+  const w3 = await started();
+  await w3.signInInteractive();
+  await wait();
+  const d3 = [...document.querySelectorAll<HTMLDialogElement>('dialog.cloud-dialog')].at(-1)!;
+  d3.close();
+  log = [];
+  localStorage.setItem(KEY, '1');
+  mine((current = B));
+  await noted();
+  eq('#672 the dialog closed before: taken over, it stays closed, nobody signed in or out by this window', [w3.user?.uid, d3.open, log], ['u-b', false, []]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

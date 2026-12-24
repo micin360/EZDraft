@@ -1032,6 +1032,34 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   s3.retire();
 }
 {
+  // #672: while the overwritten texts are being brought back, the open project's changes never „wait until it is opened“.
+  const { waitingText } = await import('../src/statuswords');
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const s = await storeFor('u15', drive);
+  await s.open(id);
+  await s.save('b2', 'MOJE');
+  await s.flush(id);
+  await writeOver(drive, start, 'b3', 'CIZI');
+  const said: string[] = [];
+  const off = s.queue.subscribe((q) => q.waiting && said.push(waitingText(q, [id], true)));
+  // Something is typed and saved whenever Drive's version is being read, and another device writes once more.
+  const read = s.io.read;
+  let typed = 0;
+  s.io.read = async (...a) => {
+    const c = await read(...a);
+    if (typed < 2) await s.save('b2', `MOJE A${++typed}`);
+    return c;
+  };
+  await s.save('b2', 'MOJE A');
+  await s.flush(id);
+  off();
+  eq('#672 a save overwritten at the same moment: what is said while it is repaired', [said.length > 0, said.filter((t) => !/^⏸ \d změn[ay]? ček(á|ají) – slučují se změny z jiného zařízení, odešl(e|ou) se za chvíli$/.test(t))], [true, []]);
+  eq('#672 … and it is repaired', [missing(['MOJE A2', 'CIZI'], drive.content), missing(['MOJE A2', 'CIZI'], JSON.stringify(s.shown)), await db.sync_queue.where('key').equals(id).count()], [[], [], 0]);
+  s.retire();
+}
+{
   // The first start after an update: the base has no line, others saved without and then with marks.
   for (const unsent of [false, true]) {
     const id = file(++fileN);

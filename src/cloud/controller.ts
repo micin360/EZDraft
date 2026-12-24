@@ -17,7 +17,7 @@ import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
-import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
@@ -444,6 +444,8 @@ export class CloudController {
       await this.startLocal(room, params.has('host'));
       return;
     }
+    // Nobody signed in at the start: Firebase isn't loaded until another window signs in (#672).
+    if (cloudConfig) onSignedInElsewhere(() => void this.watch(false, true));
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
     else claimLegacy(null);

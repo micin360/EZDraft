@@ -78,6 +78,13 @@ export const wasSignedIn = (): boolean => {
   }
 };
 
+/** Calls `cb` when a sign-in is noted by another window of the same browser or app (#672) – told by the storage, nothing is asked. */
+export function onSignedInElsewhere(cb: () => void) {
+  window.addEventListener('storage', (e) => {
+    if (e.key === SIGNED_IN_KEY && wasSignedIn()) cb();
+  });
+}
+
 function remember(on: boolean) {
   try {
     if (on) localStorage.setItem(SIGNED_IN_KEY, '1');
