@@ -164,7 +164,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       // Put back = invited again: only the person accepts (D-191).
       else if (statusOf(p) !== 'pending') say.textContent = `${p.email} dostal(a) novou pozvánku – projekt uvidí, až ji přijme.`;
     });
-    announce(undo.textContent ?? '');
+    // Never into the page once the dialog is closed (another account may be signed in, D-215).
+    if (box.isConnected && box.closest('dialog')?.open !== false) announce(undo.textContent ?? '');
     undo.append(back);
     undo.hidden = false;
     back.focus();
