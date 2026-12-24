@@ -191,6 +191,18 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       {
         // Moved, split and joined by a colleague meanwhile.
         const down = (p: Project) => p.blocks.push(...p.blocks.splice(2, 1));
+        // (Past two others: it is this paragraph that moves, not its neighbour.)
+        const up = (p: Project) => p.blocks.unshift(...p.blocks.splice(2, 1));
+        const x2 = two([alt('v0', V[0], 0)], [next], [up]).p;
+        eq(n('moved up by a colleague'), [x2.blocks[0].text, x2.blocks.length, alts(x2), recs(x2)], [V[0], 4, [O], []]);
+        const y2 = two([alt('v0', V[0], 0)], [next], [up, type('Jde pomalu k oknu.')]).p;
+        eq(n('moved up and written into there'), [y2.blocks[0].text, alts(y2), recs(y2)], [V[0], ['Jde pomalu k oknu.'], []]);
+        const s2 = two([alt('s', O, 0), alt('v0', V[0], 1)], [take('v0')], [up, type('Jde pomalu k oknu.')]).p;
+        eq(n('… saved before: both there'), [s2.blocks[0].text, alts(s2).sort(), recs(s2)], [V[0], [O, 'Jde pomalu k oknu.'].sort(), []]);
+        const z2 = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0')], [up, take('v1')]).p;
+        eq(n('moved up and switched otherwise by a colleague'), [[blk(z2).text, ...alts(z2)].sort(), z2.blocks.length, recs(z2)], [[O, V[0], V[1]].sort(), 4, []]);
+        const t2 = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0'), takeText(O), takeText(V[0])], [type('Jde pomalu k oknu.')]).p;
+        eq(n('there, back and there again, written into the first by the other one'), [blk(t2).text, alts(t2).sort(), recs(t2)], [V[0], ['Jde pomalu k oknu.', V[1]].sort(), []]);
         const x = two([alt('v0', V[0], 0)], [next], [down]).p;
         eq(n('moved by a colleague'), [x.blocks.map((b) => b.text), alts(x), recs(x)], [['INT. BYT - DEN', 'Petr vstane z postele.', 'Venku prší.', V[0]], [O], []]);
         const y = two([alt('v0', V[0], 0)], [next], [type('Jde pomalu k oknu.'), down]).p;
@@ -208,7 +220,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         }]).p;
         eq(n('a paragraph joined to it by a colleague'), [blk(j).text, count(j, 'Venku prší.')], [V[0], 1]);
         const d = two([alt('v0', V[0], 0)], [next], [(p) => void p.blocks.splice(2, 1)]).p;
-        eq(n('deleted by a colleague'), [d.blocks.some((b) => b.id === 'a2'), count(d, 'VERZE-A')], [false, 1]);
+        eq(n('deleted by a colleague: the version taken in is an alternate'), [d.blocks.some((b) => b.id === 'a2'), alts(d).sort(), recs(d)], [false, [O, V[0]].sort(), []]);
       }
       {
         // Taken in here, joined to its neighbour or put into the stash there: never both versions in one text.
@@ -460,18 +472,45 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const ups: Uint8Array[] = [];
     a.e.doc.on('update', (u: Uint8Array) => ups.push(u));
     change(a, take('v0'));
-    change(a, (p) => p.blocks.push(...p.blocks.splice(2, 1)));
+    change(a, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
     change(b, take('v0'));
     for (const u of ups) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
     settle(a, b);
     const r = read(a);
     eq(n('the same one, moved by one of them at once'), [blk(r).text, alts(r).sort(), [...a.e.doc.getMap('alt').values()].filter((v) => String(v).includes(V[0])).length, recs(r), a.said, b.said], [V[0], [O, V[1]].sort(), 0, [], [], []]);
   }
+  {
+    // Taken there and back by the other one: the version shown is there, only its shared text is another one.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    const p = read(a);
+    change(b, take('v0'));
+    change(b, takeText(O));
+    send(b, a);
+    type(`${O} Dvě.`)(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('taken there and back: the word is in the script'), [blk(r).text, alts(r).sort(), recs(r), a.said], [`${O} Dvě.`, [V[0], V[1]].sort(), [], []]);
+  }
+  {
+    // Both took the same one, words in it already.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(a, take('v0'));
+    change(a, type(`${V[0]} Dvě.`));
+    const p = read(a);
+    change(b, take('v0'));
+    send(b, a);
+    type(`${V[0]} Dvě. Tři.`)(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('the same one taken by both, typed on: all in the script'), [blk(r).text, alts(r).sort(), recs(r), a.said], [`${V[0]} Dvě. Tři.`, [O, V[1]].sort(), [], []]);
+  }
   for (const how of ['moved', 'joined up']) {
     // The other one was offline then; who switched is not back since.
     const [a, b] = start(seedOf(abc()), ca, cb);
     change(b, (p) => {
-      if (how === 'moved') p.blocks.push(...p.blocks.splice(2, 1));
+      if (how === 'moved') p.blocks.unshift(...p.blocks.splice(2, 1));
       else {
         blk(p, 'a1').text += O;
         p.blocks.splice(2, 1);
@@ -502,6 +541,12 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const reader = new SyncEngine();
     Y.applyUpdate(reader.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
     eq(n('one version from two branches: both'), [alts(read(b)).length, altsFor(reader.read(blank()), 'a2').length], [2, 2]);
+    // … also when its paragraph was switched by both.
+    const [e, f] = start(seedOf([alt('s', V[1], 0), alt('v2', V[2], 1), ...list.map((x) => ({ ...x, o: 5 }))]), ca, cb);
+    change(e, take('s'));
+    change(f, take('s'));
+    settle(e, f);
+    eq(n('… its paragraph switched by both'), alts(read(f)).sort(), [O, V[0], V[0], V[2]].sort());
     const [c, d] = start(seedOf(abc()), ca, cb);
     change(c, take('v0'));
     change(d, take('v0'));
@@ -556,6 +601,8 @@ let made = 0;
 const nextId = () => `x${((++made * 7919) % 46_656).toString(36).padStart(3, '0')}${made}`;
 /** The failed ones: what each device showed after each step and while they met – the shortest are told. */
 const lost: { kind: string; steps: number; trace: string[] }[] = [];
+/** How many runs ended with something in „Konflikty sloučení“. */
+const told: Record<string, number> = {};
 const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
   made = s;
@@ -595,7 +642,7 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
       const by = rnd(2) ? 1 : -1;
       change(d, (p) => {
         const at = p.blocks.findIndex((b) => b.id === 'a2');
-        const to = Math.min(p.blocks.length - 1, Math.max(1, at + by));
+        const to = by > 0 ? p.blocks.length - 1 : 0;
         p.blocks.splice(to, 0, ...p.blocks.splice(at, 1));
       });
       log.push(`${i} moves ${by}`);
@@ -631,6 +678,7 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p), ...recs(p).map((r) => r[4] ?? '')].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
+  if (recs(p).length) told[`${devices} ${words} ${moves}`] = (told[`${devices} ${words} ${moves}`] ?? 0) + 1;
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
   if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
 };
@@ -645,6 +693,7 @@ for (const devices of [2, 3]) {
 for (const kind of new Set(lost.map((x) => x.kind))) {
   for (const x of lost.filter((x) => x.kind === kind).sort((a, b) => a.steps - b.steps).slice(0, 4)) console.log(`FAIL how it went: ${x.trace.join('\n     ')}`);
 }
+console.log(`FAIL runs with a record: ${JSON.stringify(told)}`);
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);

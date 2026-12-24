@@ -1807,9 +1807,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Moved by one who had not seen the alternate taken in here (#619): taken in there – or it lost there to another one.
     const mineIn = !thrown && s.y ? switchBy(s.m, s.y) : null;
     const dst = mineIn && e && !e.u && e.o !== s.y ? live.get(s.id) : undefined;
-    // (Joined to a neighbour or put into the stash with the version before: never both of them in one text there – the one
-    // taken in here is an alternate.)
-    if (mineIn && e && !e.u && e.o !== s.y && !live.has(s.id) && (e.n || doc.getMap('sblk').has(s.id))) {
+    // (Joined to a neighbour, put into the stash or deleted with the version before: never both of them in one text there –
+    // the one taken in here is an alternate.)
+    if (mineIn && e && !e.u && e.o !== s.y && !live.has(s.id)) {
       keepLost(mineIn, s);
       drop(s.told);
       return end();
