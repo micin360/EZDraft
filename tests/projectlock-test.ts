@@ -814,7 +814,7 @@ onDrive('dA', proj('Začátek.'));
   await N.store.save();
   const r = await O.store.takeOver();
   const err = await O.store.openDrive('dZ2', '', () => false).catch((e) => e);
-  O.store.releaseLock('dZ2'); // as ProjectOpener.reloadTakenOver does (tested with it in opening-test TK2)
+  O.store.releaseLock('drive:dZ2'); // as ProjectOpener.reloadTakenOver does (tested with it in opening-test TK2)
   const before = await rows('dZ2');
   typeIn(O, 'O zastaralé.');
   await O.store.save();

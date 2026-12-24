@@ -1732,7 +1732,7 @@ export class ProjectsHub {
       b.append(h('span', 'hub-sr', ' EZDraftu – tady jen ke čtení'));
       main.append(b);
     }
-    // Edited by another window of this device (#55): only Drive projects have an edit lock (D-070, D-071).
+    // Edited by another window of this device (#55): shown for Drive projects (a shared local file has a lock too, D-203).
     if (key?.startsWith('drive:')) {
       main.dataset.lockKey = key;
       if (this.elsewhere.has(key)) main.append(this.elsewhereBadge());

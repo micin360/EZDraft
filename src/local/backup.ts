@@ -406,7 +406,7 @@ export class WindowBackups {
     if (ownBackup) mine.add(ownBackup);
     const open = new Set<string>();
     for (const k of edited) {
-      const own = me ? by.get(lockName.edit(k)) === me : k === ownBackup;
+      const own = me ? by.get(lockName.edit(k)) === me : k === ownBackup || (k.startsWith('local:') && !!ownBackup?.startsWith('local:') && localLockKey(ownBackup.slice('local:'.length), '') === k);
       if (own) mine.add(k);
       else open.add(k);
     }

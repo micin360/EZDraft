@@ -3748,6 +3748,22 @@ for (const role of ['owner', 'editor'] as const) {
     await ctrl.leave();
   }
 
+  // #581: what was loaded counts only until something else is shown (a session that may not send, a colleague's change)
+  {
+    const q = priv as unknown as { loadedPrint: unknown; docTooNew: boolean; applyRemote(p: Project): void };
+    await open('editor', project());
+    q.loadedPrint = { pid: 'pPrint581', print: 'x' };
+    q.docTooNew = true;
+    await ctrl.leave();
+    eq('#581: left without the right to send – not told apart by the loaded content', q.loadedPrint, null);
+    q.docTooNew = false;
+    await open('editor', project());
+    q.loadedPrint = { pid: 'pPrint581', print: 'x' };
+    q.applyRemote(clone(local));
+    eq('#581: a colleague’s change shown – nor then', q.loadedPrint, null);
+    await ctrl.leave();
+  }
+
   // c) #560 point 4: an accepted Správce opens the Sharing dialog from the menu; an editor does not have it.
   {
     await open('editor', project());

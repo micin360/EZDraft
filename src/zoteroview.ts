@@ -16,6 +16,7 @@ import {
   emptySummary,
   readEntries,
   readUpdate,
+  ZOTERO_LOCAL_PATH,
   IMPORT_MAX_ITEMS,
   webTransport,
   ZoteroClient,
@@ -177,7 +178,7 @@ export function zoteroSettingsSection(): SettingsSection {
         cb.checked = getSetting('zoteroLocal') === 'on';
         cb.addEventListener('change', () => setSetting('zoteroLocal', cb.checked ? 'on' : 'off'));
         local.append(cb, ' Číst také z programu Zotero v tomto počítači (bez účtu a klíče)');
-        const how = el('p', 'muted small', 'Zotero musí běžet a mít zapnuté propojení: Úpravy → Nastavení → Pokročilé → „Povolit jiným aplikacím v tomto počítači komunikovat se Zoterem“.');
+        const how = el('p', 'muted small', `Zotero musí běžet a mít zapnuté propojení: ${ZOTERO_LOCAL_PATH}.`);
         sec.append(local, how);
       }
       status = el('p', 'small');
@@ -452,6 +453,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
       if (host.readOnly()) return void setStatus('Projekt je teď jen ke čtení – nic se nezapsalo.');
       host.edit((p) => (sum = applyZotero(p, L, res.entries, undefined, K.libVersion(L), new Set(byColl ? [C] : []))));
       if (res.skipped) sum.errors.push(`${plural(res.skipped, 'položka není zdroj', 'položky nejsou zdroje', 'položek nejsou zdroje')} (samostatná poznámka nebo příloha) – vynecháno.`);
+      if (res.error) sum.errors.push(res.error);
       dlg.d.close();
       host.done();
       host.say(`${zoteroSummaryText(sum)} Celý import vrátíte jedním Zpět (Ctrl+Z).`);
