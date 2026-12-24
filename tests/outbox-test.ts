@@ -921,7 +921,7 @@ let accountNow = false;
     const other = new Y.Doc();
     other.clientID = 778;
     other.getMap('beats').set('k', '{}');
-    await yjsDelivery(l, 'w571')([{ seq: 1, kind: 'yjs', key: 'p571d', uid: 'u1', payload: Y.encodeStateAsUpdate(other), timestamp: 1, attempts: 0 } as never]);
+    await yjsDelivery(l, 'w571')([{ seq: 1, kind: 'yjs', key: 'p571d', uid: 'u1', payload: Y.encodeStateAsUpdate(other), timestamp: 1, attempts: 0 } as never], async () => undefined);
     eq('#571 the clients of a delivery are this device', [got, doc.getMap('beats').has('k')], [[[778, 0]], true]);
   }
   // No room for the window's own state beside the merged one: the merged copy is stored alone.
