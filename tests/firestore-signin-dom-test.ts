@@ -288,6 +288,23 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   eq('… the first answered then: nobody signed in', who(), [null, null, ['in u-a']]);
 }
 {
+  // … or through Google with the same address.
+  await begin();
+  let answer: () => void = () => undefined;
+  const hung = new Promise<void>((r) => (answer = r));
+  during = () => hung;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  button('Zrušit').click();
+  during = () => undefined;
+  await ctrl.signInInteractive();
+  button('Pokračovat přes Google').click();
+  await wait(1400);
+  eq('given up, then Google with the same address: signed in', [...who(), alerts], ['u-a', 'u-a', ['in u-a'], []]);
+  answer();
+  await wait();
+}
+{
   // „Zrušit“, the dialog opened again: what the first one finds out never takes the place of what the new one tells.
   await begin();
   during = () => elsewhere(B);

@@ -149,8 +149,30 @@ eq('unverified: the link sent again (with the typed password), said', [log.at(-1
     throw { code: 'auth/network-request-failed' };
   };
   await clickText('Poslat odkaz znovu');
-  calls.resendVerification = works;
   eq('the link again, the connection lost: not known whether it was sent', error().startsWith('Server neodpověděl, takže nevíme, jestli odkaz odešel.'), true);
+  const away = async () => {
+    signInDialog(host, calls, 'signin', 'neovereny@example.com');
+    type('password', 'spravne-heslo');
+    await submit();
+    [...dlg.querySelectorAll('button')].find((x) => x.textContent === 'Poslat odkaz znovu')!.click();
+    host.close();
+    await settle(20);
+    return log.at(-1);
+  };
+  const lost = await away();
+  calls.resendVerification = works;
+  eq('… the dialog closed meanwhile: said all the same, both ways', [lost?.startsWith('said Server neodpověděl'), (await away())?.startsWith('said Odkaz jsme poslali znovu')], [true, true]);
+  const creates = calls.signUpEmail;
+  calls.signUpEmail = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  signInDialog(host, calls, 'signup', 'novy@example.com');
+  type('password', 'dlouhe-heslo');
+  q<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  host.close();
+  await settle(20);
+  calls.signUpEmail = creates;
+  eq('… and an account not known to be created', log.at(-1)?.startsWith('said Server neodpověděl, takže nevíme, jestli účet vznikl.'), true);
 }
 host.close();
 

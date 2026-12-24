@@ -25,6 +25,7 @@ const user = (verified: boolean, email = 'nova@example.com') => ({
   photoURL: null,
   emailVerified: verified,
   providerData: [{ providerId: 'password' }],
+  getIdTokenResult: async () => ({ signInProvider: 'password' }),
 });
 
 let log: string[] = [];
@@ -142,6 +143,23 @@ eq('B2 … stays signed in', log, ['signin nova@example.com kapr-lampa-17', 'in 
   setup({ signIn: async () => ({ user: user(false) }) });
   current = B;
   eq('D5 … the link again: done, the first stays', [await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), log, current], [['ok', undefined], ['signin nova@example.com kapr-lampa-17', 'verify-mail lang=cs'], B]);
+  {
+    // A sign-in given up answers while the same address is being created anew.
+    let answer: () => void = () => undefined;
+    let taken: () => void = () => undefined;
+    setup({
+      signIn: () => new Promise((r) => (answer = () => r({ user: user(true) }))),
+      create: () => new Promise((_r, no) => (taken = () => no(err('auth/email-already-in-use')))),
+    });
+    const old = outcome(signInEmail('nova@example.com', 'kapr-lampa-17', null, () => false));
+    await new Promise((r) => setTimeout(r));
+    const creating = outcome(signUpEmail('nova@example.com', 'kapr-lampa-17', 'Jiné jméno'));
+    await new Promise((r) => setTimeout(r));
+    answer();
+    await old;
+    taken();
+    eq('A8 the address has an account, an older sign-in with it answered meanwhile: its name stays, the link to a new password goes', [await creating, log.slice(2), current], [['ok', undefined], ['reset-mail nova@example.com lang=cs'], null]);
+  }
   // Another sign-in of this window meanwhile is not mistaken for it.
   let go: () => void = () => undefined;
   setup({ create: () => new Promise((r) => (go = () => r({ user: user(false) }))) });

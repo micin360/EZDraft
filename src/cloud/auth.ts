@@ -13,7 +13,7 @@
  */
 import { cloudConfig } from './config';
 import { firebase, requestCacheClear } from './firebase';
-import { OtherAccountError } from './autherrors';
+import { codeOf, OtherAccountError } from './autherrors';
 import { isTauri } from '../fileio';
 import { currentAccount } from '../local/db';
 import { stripInvisible } from '../shorttext';
@@ -283,11 +283,15 @@ export async function signingIn<T>(fb: Fb, may: (u: FbUser) => void | Promise<vo
   try {
     return await run();
   } catch (e) {
-    throw refused ? (refused as { why: unknown }).why : e; // (Firebase's own says only that it was refused)
+    // Firebase's own says only that it was refused. (Another failure: it was another sign-in what `may` refused.)
+    throw refused && codeOf(e) === 'auth/login-blocked' ? (refused as { why: unknown }).why : e;
   } finally {
     off();
   }
 }
+
+/** How this account is being signed in: `password`, `google.com` … (read from its token, the server isn't asked). */
+export const signedInBy = async (u: FbUser): Promise<string | null> => (await u.getIdTokenResult()).signInProvider;
 
 /**
  * For `signingIn`: the account signed in now is replaced only when it is `was`, the one the user knew of when choosing
@@ -311,7 +315,7 @@ export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<vo
 export async function signIn(was: string | null, same = false): Promise<CloudUser> {
   const fb = await firebase();
   const other = replacing(fb, was);
-  const may = async (u: FbUser) => ((await u.getIdTokenResult()).signInProvider === 'google.com' ? other(u) : undefined);
+  const may = async (u: FbUser) => ((await signedInBy(u)) === 'google.com' ? other(u) : undefined);
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();

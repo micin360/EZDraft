@@ -227,7 +227,9 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
       } catch (x) {
         // The answer may have been lost after the account was created: never told as a failure.
         const unsure = mode === 'signup' && codeOf(x) === 'auth/network-request-failed';
-        fail(unsure ? 'Server neodpověděl, takže nevíme, jestli účet vznikl. Až budete online, zkuste se s tímto e-mailem a heslem přihlásit. Když to nepůjde, založte účet znovu.' : authErrorText(x));
+        const text = unsure ? 'Server neodpověděl, takže nevíme, jestli účet vznikl. Až budete online, zkuste se s tímto e-mailem a heslem přihlásit. Když to nepůjde, založte účet znovu.' : authErrorText(x);
+        fail(text);
+        if (unsure && !shown()) host.say(text);
         if (x instanceof OtherAccountError) {
           if (shown()) {
             tell(x.account);
@@ -235,7 +237,7 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
           }
         } else again = true;
         // Signed in with the right password, e-mail not verified yet: the link may be sent again.
-        if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value);
+        if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value, (text) => (shown() ? (err.textContent = text) : host.say(text)));
       } finally {
         go.disabled = g.disabled = false;
         f.removeAttribute('aria-busy');
@@ -265,16 +267,17 @@ function showSent(host: AccountHost, calls: AccountCalls, email: string) {
 }
 
 /** „Poslat odkaz znovu“ under the message of a sign-in refused for an unverified e-mail. */
-function offerResend(err: LiveLine, calls: AccountCalls, email: string, password: () => string) {
+function offerResend(err: LiveLine, calls: AccountCalls, email: string, password: () => string, done: (text: string) => void) {
   const again = btn('btn small', 'Poslat odkaz znovu');
   again.addEventListener('click', async () => {
     again.disabled = true;
     try {
       await calls.resendVerification(email, password());
-      err.textContent = `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`;
+      done(`Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`);
     } catch (e) {
       // The answer may have been lost after the link was sent.
-      err.textContent = codeOf(e) === 'auth/network-request-failed' ? 'Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.' : authErrorText(e);
+      if (codeOf(e) === 'auth/network-request-failed') done('Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.');
+      else err.textContent = authErrorText(e);
     }
   });
   err.el.append(' ', again);

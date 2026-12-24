@@ -8,7 +8,7 @@
  * e-mail is verified (owner's decision 2026-12-22, changing the earlier „works at once“).
  */
 import { firebase } from './firebase';
-import { replacing, signingIn, toUser, type CloudUser } from './auth';
+import { replacing, signedInBy, signingIn, toUser, type CloudUser } from './auth';
 import { normEmail } from './people';
 import { stripInvisible } from '../shorttext';
 import { codeOf } from './autherrors';
@@ -30,7 +30,7 @@ async function attempt<T>(address: string, run: (newest: () => boolean) => Promi
   const me = { address };
   attempts.push(me);
   try {
-    return await run(() => attempts.filter((a) => a.address === address).at(-1) === me);
+    return await run(() => attempts.filter((a) => a.address === address).slice(-1)[0] === me);
   } finally {
     attempts.splice(attempts.indexOf(me), 1);
   }
@@ -46,8 +46,8 @@ async function apart(fb: Awaited<ReturnType<typeof auth>>, address: string, run:
   const judged = (newest: () => boolean) =>
     signingIn(
       fb,
-      (u) => {
-        if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
+      async (u) => {
+        if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password') return; // another sign-in of this window
         mine = u;
         if (newest()) throw only;
       },
@@ -99,7 +99,7 @@ export async function signInEmail(email: string, password: string, was: string |
     signingIn(
       fb,
       async (u) => {
-        if (normEmail(u.email ?? '') !== address || !newest()) return; // another sign-in of this window
+        if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password' || !newest()) return; // another sign-in of this window
         if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
         await may(u);
         if (!still()) throw new Error('Přihlášení bylo zrušeno.');
