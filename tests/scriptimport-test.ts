@@ -156,16 +156,19 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
 
 {
   // #617: a wide space within a line is no dual dialogue – one element, its words in their order.
-  const read = (...rows: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows.flat()])])).blocks).slice(1);
+  // The rest of the page in lines of one distance (the reader measures it).
+  const full = Array.from({ length: 12 }, (_, i) => line(400 - i * 12, [15, 'Voda teče dál.'])).flat();
+  const read = (...rows: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows.flat(), ...full])])).blocks).slice(1, -1);
   eq('wide space: an action', read(line(676, [15, 'Olga vrazí ve dveřích do Petra.'], [50, 'Karel se blíží.']), line(652, [18, 'Karel couvá od dveří a jančí.'], [51, 'Petr zkouší']), line(640, [18, 'okna.'])), [['action', 'Olga vrazí ve dveřích do Petra. Karel se blíží.'], ['action', 'Karel couvá od dveří a jančí. Petr zkouší okna.']]);
   eq('wide space: a dialogue', read(line(676, [37, 'OLGA']), line(664, [25, 'odjinud.'], [47, 'Byl to jen']), line(652, [25, 'omyl, říkala jsem si.'])), [['character', 'OLGA'], ['dialogue', 'odjinud. Byl to jen omyl, říkala jsem si.']]);
   eq('wide space: the first line of a dialogue, an extension far from the name', read(line(676, [33, 'KUPEC'], [50, "(CONT'D)"]), line(664, [25, 'To není žena.'], [47, 'Nikdo ji']), line(652, [25, 'nechytil.'])), [['character', "KUPEC (CONT'D)"], ['dialogue', 'To není žena. Nikdo ji nechytil.']]);
+  eq('a page of sparse lines: a dual dialogue without a gap around it, a dialogue after it is not its column', shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...line(676, [15, 'Ticho.']), ...line(652, [25, 'JANA'], [55, 'PETR']), ...line(640, [18, 'Tady.'], [48, 'Konečně!']), ...line(616, [37, 'OLGA']), ...line(604, [25, 'Kde jste byli tak dlouho?']), ...line(580, [15, 'Ticho.']), ...line(556, [15, 'Tma.'])])])).blocks).slice(2, 8), [['character', 'JANA'], ['dialogue', 'Tady.'], ['character', 'PETR'], ['dialogue', 'Konečně!'], ['character', 'OLGA'], ['dialogue', 'Kde jste byli tak dlouho?']]);
   eq('buttons of a window, a table of capitals, two names without a line', [read(line(676, [20, '[ Zrušit ]'], [48, '[ Konec ]'])), read(line(676, [20, 'OLGA'], [48, 'PETR']), line(664, [20, 'JANA'], [48, 'KAREL'])).length, read(line(676, [20, 'OLGA'], [48, 'PETR'])).length], [[['action', '[ Zrušit ] [ Konec ]']], 1, 1]);
   // Real ones: extensions of the names, a wide space within a column, a parenthetical, one column longer.
   const both = [...line(676, [25, 'JANA'], [31, '(V.O.)'], [55, 'PETR'], [63, "(CONT'D)"]), ...line(664, [18, 'Tady.'], [27, 'Pojď.'], [50, '(tiše)']), ...line(652, [18, 'Honem.'], [48, 'Konečně!']), ...line(640, [48, 'Už jdu.'])];
   const two: [string, string][] = [['character', 'JANA (V.O.)'], ['dialogue', 'Tady. Pojď. Honem.'], ['character', "PETR (CONT'D)"], ['parenthetical', '(tiše)'], ['dialogue', 'Konečně! Už jdu.']];
   eq('dual dialogue: names with extensions, a wide space in a column, a longer column', read(both), two);
-  eq('… the second name is marked, an action after it is one line', (() => { const b = layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...both, ...line(616, [15, 'Olga stojí ve dveřích mlýna.'], [50, 'Čeká.'])])])).blocks; return [b.filter((x) => x.dual).map((x) => x.text), b[b.length - 1].text]; })(), [["PETR (CONT'D)"], 'Olga stojí ve dveřích mlýna. Čeká.']);
+  eq('… the second name is marked, an action after it is one line', (() => { const b = layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...both, ...line(616, [15, 'Olga stojí ve dveřích mlýna.'], [50, 'Čeká.']), ...full])])).blocks; return [b.filter((x) => x.dual).map((x) => x.text), b[b.length - 2].text]; })(), [["PETR (CONT'D)"], 'Olga stojí ve dveřích mlýna. Čeká.']);
   eq('dual dialogue over a page: both columns go on, then only one', [
     [...line(740, [72, '2.']), ...line(700, [18, 'Vidíš?'], [48, 'Vidím.']), ...line(676, [15, 'Ticho.'])],
     [...line(740, [72, '2.']), ...line(700, [55, "PETR (CONT'D)"]), ...line(688, [48, 'Vidím.']), ...line(664, [15, 'Ticho.'])],

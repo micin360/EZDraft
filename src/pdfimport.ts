@@ -150,44 +150,41 @@ interface Dual {
  */
 function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number, before: Dual | null): Dual | null {
   const inside = (l: RawLine) => (l.segs[0].x0 - margin) / cw >= 2.5;
-  const at: number[] = [];
-  let end = i;
-  for (; end < raw.length && raw[end].page === raw[i].page; end++) {
+  const first = raw[i];
+  const cues = withExtensions(first.segs);
+  const started = cues.length === 2 && inside(first) && cues.every((s) => isName(s.text)) && cues[1].x0 > first.width * 0.45;
+  if (!started && !before) return null;
+  let split = before?.split ?? 0;
+  const names = started ? cues.map((s) => cueName(s.text).toUpperCase()) : before!.names;
+  const isRight = (s: Seg) => s.x0 >= split - cw * 1.5;
+  // The lines under the names as long as they keep to the two columns: a gap (not on every page a sure one), a line
+  // at the margin or one across both columns ends them; a line of one column starts where its others do.
+  const at: { k: number; segs: Seg[] }[] = started ? [{ k: i, segs: cues }] : [];
+  const starts: Seg[] = [];
+  let end = started ? i + 1 : i;
+  for (; end < raw.length && raw[end].page === first.page; end++) {
     const l = raw[end];
-    if (l.drop || (end > i && isPageNoise(l.text))) continue;
-    if (end > i && l.gap) break;
-    // A line of the left column may start at the margin only beside the right one.
-    if (l.sceneNo !== undefined || (!inside(l) && (end === i || l.segs.length < 2))) break;
-    at.push(end);
+    if (l.drop || isPageNoise(l.text)) continue;
+    if ((l.gap && end > i) || l.sceneNo !== undefined || (l.segs.length < 2 && !inside(l))) break;
+    const segs = l.segs;
+    if (started) {
+      const next = columnStart([...at.map((x) => x.segs), segs], cw, cues[1].x0 + cw);
+      if (next === null) break;
+      split = next;
+    } else if (segs.some((s) => s.x0 < split - cw * 1.5 && s.x1 > split - cw * 0.5)) break;
+    const name = end === i && !started; // „PETR (CONT'D)“ in the middle of his column
+    if (segs.length === 1 && !name && starts.length && !/^\(/.test(segs[0].text) && !starts.some((s) => Math.abs(s.x0 - segs[0].x0) < cw * 1.5)) break;
+    if (!name || segs.length > 1) starts.push(...segs.filter((s, k) => k === 0 || (isRight(s) && !isRight(segs[k - 1]))));
+    at.push({ k: end, segs });
   }
-  if (!at.length) return null;
-  const cues = withExtensions(raw[i].segs);
-  const started = cues.length === 2 && cues.every((s) => isName(s.text)) && cues[1].x0 > raw[i].width * 0.45;
-  let split: number | null;
-  let names = before?.names ?? [];
-  if (started) {
-    if (at.length < 2) return null;
-    const under = at.slice(1).map((k) => raw[k].segs);
-    // Two columns of capitals are a table, not two speeches.
-    if (under.flat().every((s) => s.text === s.text.toUpperCase())) return null;
-    split = columnStart([cues, ...under], cw, cues[1].x0 + cw);
-    names = cues.map((s) => cueName(s.text).toUpperCase());
-  } else {
-    if (!before) return null;
-    split = before.split;
-    if (at.some((k) => raw[k].segs.some((s) => s.x0 < split! - cw * 1.5 && s.x1 > split! - cw * 0.5))) return null;
-  }
-  if (split === null) return null;
-  const rows: Dual['rows'] = new Map();
-  for (const k of at) {
-    const segs = k === i ? cues : raw[k].segs;
-    const right = segs.filter((s) => s.x0 >= split! - cw * 1.5);
-    rows.set(k, { left: segs.filter((s) => !right.includes(s)), right });
-  }
-  const said = [...rows].filter(([k]) => !started || k > i).map(([, x]) => x);
-  const both = said.some((x) => x.left.length) && said.some((x) => x.right.length);
+  const said = started ? at.slice(1) : at;
+  // Two columns of capitals are a table, not two speeches.
+  if (!said.length || (started && said.every((x) => x.segs.every((s) => s.text === s.text.toUpperCase())))) return null;
+  const rows: Dual['rows'] = new Map(at.map((x) => [x.k, { left: x.segs.filter((s) => !isRight(s)), right: x.segs.filter(isRight) }]));
+  const under = said.map((x) => rows.get(x.k)!);
+  const both = under.some((x) => x.left.length) && under.some((x) => x.right.length);
   // Only one of the two goes on over the page: „PETR (CONT'D)“ in his column.
-  const goesOn = !started && raw[i].segs.length <= 2 && CONTD_RE.test(raw[i].text) && names.includes(cueName(raw[i].text).toUpperCase());
+  const goesOn = !started && first.segs.length <= 2 && CONTD_RE.test(first.text) && names.includes(cueName(first.text).toUpperCase());
   return both || goesOn ? { rows, end, split, names } : null;
 }
 
@@ -279,7 +276,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     if (!dual || i >= dual.end) {
       const first = !raw.slice(Math.max(0, i - 8), i).some((b) => b.page === l.page && !b.drop && !isPageNoise(b.text));
       const before: Dual | null = first ? dual : null;
-      dual = l.gap || first ? dualRows(raw, i, margin, cw, before) : null;
+      dual = dualRows(raw, i, margin, cw, before);
     }
     const row = dual?.rows.get(i);
     if (row) {
