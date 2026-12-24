@@ -19,10 +19,33 @@ impl Rect {
         self.y + self.h
     }
 
-    /// Lying under `over`, it sticks out of it by at least `by` on some side.
-    fn seen_under(&self, over: &Rect, by: i32) -> bool {
-        self.x + by <= over.x || self.y + by <= over.y || self.right() - by >= over.right() || self.bottom() - by >= over.bottom()
+    fn clear_of(&self, o: &Rect) -> bool {
+        self.right() <= o.x || self.x >= o.right() || self.bottom() <= o.y || self.y >= o.bottom()
     }
+
+    /// Lying under all of `over`, a square of at least `by` of it is still seen.
+    fn seen_under(&self, over: &[Rect], by: i32) -> bool {
+        // Such a square can always be pushed to an edge of this window or of one lying over it.
+        let starts = |from: i32, to: i32, edges: &dyn Fn(&Rect) -> (i32, i32)| -> Vec<i32> {
+            let ends = over.iter().map(edges).flat_map(|(a, b)| [b, a - by]);
+            [from, to - by].into_iter().chain(ends).filter(|v| *v >= from && v + by <= to).collect()
+        };
+        let ys = starts(self.y, self.bottom(), &|o| (o.y, o.bottom()));
+        starts(self.x, self.right(), &|o| (o.x, o.right())).into_iter().any(|x| {
+            ys.iter().any(|&y| {
+                let square = Rect { x, y, w: by, h: by };
+                over.iter().all(|o| square.clear_of(o))
+            })
+        })
+    }
+}
+
+/// Each of the windows is seen, whichever of them are in front.
+fn all_seen(windows: &[Rect], by: i32) -> bool {
+    (0..windows.len()).all(|i| {
+        let over: Vec<Rect> = windows.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, r)| *r).collect();
+        windows[i].seen_under(&over, by)
+    })
 }
 
 /// A window takes at most this much of the work area.
@@ -43,7 +66,8 @@ fn spots(size: (i32, i32), area: &Rect, from: (i32, i32), step: i32) -> Vec<(i32
     let mut out = vec![base];
     out.extend((1..).map(|k| (base.0 + k * step, base.1 + k * step)).take_while(|p| p.0 <= max_x && p.1 <= max_y));
     out.extend((1..).map(|k| (base.0 + k * step, base.1)).take_while(|p| p.0 <= max_x));
-    let line = |from: i32, to: i32| (0..).map(move |k| from + k * step).take_while(move |v| *v < to).chain(Some(to));
+    let half = (step / 2).max(1);
+    let line = |from: i32, to: i32| (0..).map(move |k| from + k * half).take_while(move |v| *v < to).chain(Some(to));
     for y in line(area.y, max_y) {
         out.extend(line(area.x, max_x).map(|x| (x, y)));
     }
@@ -57,20 +81,23 @@ pub fn place(size: (i32, i32), min: (i32, i32), area: Rect, near: Option<(i32, i
     let full = within(size, &area);
     let min = (min.0.min(full.0), min.1.min(full.1));
     let centre = |s: (i32, i32)| (area.x + (area.w - s.0) / 2, area.y + (area.h - s.1) / 2);
-    let find = |ok: &dyn Fn(&Rect) -> bool| {
-        (0..=SHRINK).find_map(|k| {
+    let find = |smaller: std::ops::RangeInclusive<i32>, ok: &dyn Fn(&Rect) -> bool| {
+        smaller.into_iter().find_map(|k| {
             let s = ((full.0 - k * step).max(min.0), (full.1 - k * step).max(min.1));
             spots(s, &area, near.unwrap_or_else(|| centre(s)), step).into_iter().map(|(x, y)| Rect { x, y, w: s.0, h: s.1 }).find(|r| ok(r))
         })
     };
-    // Whichever of two windows is in front, the other is seen – by a whole step, or at least by half of one.
-    let apart = |by: i32| move |r: &Rect| others.iter().all(|o| o.seen_under(r, by) && r.seen_under(o, by));
-    find(&apart(step))
-        .or_else(|| find(&apart((step / 2).max(1))))
-        // No such place (a large window over most of the screen): the new one, in front, covers none of them …
-        .or_else(|| find(&|r: &Rect| others.iter().all(|o| o.seen_under(r, (step / 2).max(1)))))
-        // … or at least lies on none exactly.
-        .or_else(|| find(&|r: &Rect| others.iter().all(|o| (o.x, o.y) != (r.x, r.y))))
+    let half = (step / 2).max(1);
+    let with = |r: &Rect| others.iter().chain([r]).copied().collect::<Vec<Rect>>();
+    // A whole step of each window is seen, else half of one – in full size if it can be.
+    find(0..=0, &|r| all_seen(&with(r), step))
+        .or_else(|| find(0..=0, &|r| all_seen(&with(r), half)))
+        .or_else(|| find(1..=SHRINK, &|r| all_seen(&with(r), half)))
+        // Too many (or too large) windows for the screen: at least each two of them …
+        .or_else(|| find(0..=0, &|r| others.iter().all(|o| all_seen(&[*o, *r], half))))
+        // … or the new one, in front, covers none, or lies on none exactly.
+        .or_else(|| find(0..=0, &|r| others.iter().all(|o| o.seen_under(&[*r], half))))
+        .or_else(|| find(0..=0, &|r| others.iter().all(|o| (o.x, o.y) != (r.x, r.y))))
         .unwrap_or_else(|| {
             let (x, y) = centre(full);
             Rect { x, y, w: full.0, h: full.1 }
@@ -80,8 +107,26 @@ pub fn place(size: (i32, i32), min: (i32, i32), area: Rect, near: Option<(i32, i
 /// One window placed at a time: the next one sees where it is.
 static PLACING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The least size (inside, logical pixels) of the app's windows (tauri.conf.json).
+fn least<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) -> (f64, f64) {
+    use tauri::Manager;
+    let config = win.app_handle().config().app.windows.iter().find(|w| w.label == crate::windows::MAIN);
+    config.map_or((0.0, 0.0), |w| (w.min_width.unwrap_or(0.0), w.min_height.unwrap_or(0.0)))
+}
+
+/// Sets the size inside the frame. On a screen smaller than the app's least size that one gives way – the system
+/// would keep it, and the window would end up under the taskbar.
+pub fn set_inner<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, size: tauri::PhysicalSize<u32>, scale: f64) {
+    let min = least(win);
+    let min = ((min.0 * scale) as u32, (min.1 * scale) as u32);
+    if size.width < min.0 || size.height < min.1 {
+        let _ = win.set_min_size(Some(tauri::PhysicalSize::new(size.width.min(min.0), size.height.min(min.1))));
+    }
+    let _ = win.set_size(size);
+}
+
 /// Places the new hidden window `win` next to `near`. Called off the main thread only (it asks it for the windows).
-pub fn place_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: Option<&tauri::WebviewWindow<R>>, min: (f64, f64)) {
+pub fn place_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: Option<&tauri::WebviewWindow<R>>) {
     use tauri::Manager;
     let _one = PLACING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let monitor = near.and_then(|n| n.current_monitor().ok().flatten()).or_else(|| win.current_monitor().ok().flatten());
@@ -104,6 +149,7 @@ pub fn place_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: Opti
         Some(Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 })
     };
     let others: Vec<Rect> = win.app_handle().webview_windows().values().filter(|w| w.label() != win.label()).filter_map(rect).collect();
+    let min = least(win);
     let min = ((min.0 * scale) as i32 + frame.0, (min.1 * scale) as i32 + frame.1);
     let r = place((to_monitor(outer.width), to_monitor(outer.height)), min, area, near.and_then(rect).map(|n| (n.x, n.y)), &others, (32.0 * scale) as i32);
 
@@ -112,9 +158,8 @@ pub fn place_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: Opti
     // On a monitor with another scale the system resized it on the way, and may have moved it.
     if let (Ok(outer), Ok(inner)) = (win.outer_size(), win.inner_size()) {
         if (outer.width as i32, outer.height as i32) != (r.w, r.h) {
-            // set_size() sets the INNER size (without title bar and borders).
             let inner_of = |all: i32, outer: u32, inner: u32| (all as u32).saturating_sub(outer.saturating_sub(inner));
-            let _ = win.set_size(tauri::PhysicalSize::new(inner_of(r.w, outer.width, inner.width), inner_of(r.h, outer.height, inner.height)));
+            set_inner(win, tauri::PhysicalSize::new(inner_of(r.w, outer.width, inner.width), inner_of(r.h, outer.height, inner.height)), scale);
         }
     }
     if win.outer_position().is_ok_and(|p| p != at) {
@@ -159,6 +204,31 @@ mod tests {
         assert!(w.iter().all(|r| (r.w, r.h) == sizes(1.0).0), "in full size");
     }
 
+    /// What is left of a window under several others.
+    #[test]
+    fn seen_under_others_together() {
+        let r = |x, y| Rect { x, y, w: 100, h: 100 };
+        assert!(r(0, 0).seen_under(&[], 10));
+        assert!(!r(20, 0).seen_under(&[r(0, 0), r(40, 0)], 1), "between two others side by side: nothing");
+        assert!(r(20, 20).seen_under(&[r(0, 0), r(40, 40)], 20), "between two on the diagonal: a corner");
+        assert!(!r(20, 20).seen_under(&[r(0, 0), r(40, 40)], 21));
+        assert!(r(0, 0).seen_under(&[r(10, 0)], 10) && !r(0, 0).seen_under(&[r(9, 0)], 10));
+        assert!(!r(0, 0).seen_under(&[r(0, 0)], 1));
+    }
+
+    /// A window is made smaller only when there is no place for it in full size – and never under the least size.
+    #[test]
+    fn smaller_only_when_it_has_to_be() {
+        let small = Rect { x: 0, y: 0, w: 1366, h: 728 };
+        let w = open(4, small, 1.0, true);
+        assert_eq!((w[1].w, w[1].h), (w[0].w, w[0].h));
+        assert_eq!((w[3].w, w[3].h), (w[0].w - 32, w[0].h - 32), "the fourth one a step smaller");
+        assert!(all_seen(&w, 16), "{w:?}");
+        // The least size reaches over the area: pairs are still told apart, in that size.
+        let r = place((1296, 799), (1280, 690), small, Some((35, 15)), &w[..3], 32);
+        assert!(r.w >= 1280 && r.h >= 690 && w[..3].iter().all(|o| all_seen(&[*o, r], 16)), "{r:?}");
+    }
+
     /// 1920 × 1080 at 125 % (#629): no room below, so to the right.
     #[test]
     fn to_the_side_when_it_does_not_fit_below() {
@@ -168,7 +238,8 @@ mod tests {
         assert!(w.iter().all(|r| (r.w, r.h) == (w[0].w, w[0].h)), "in the same size");
     }
 
-    /// Every window is inside the work area and seen, whichever is in front: usual displays, scales and taskbars.
+    /// Every window of a start (at most four) is inside the work area and seen, whichever are in front – never one hidden
+    /// by two others together: usual displays, scales and taskbars.
     #[test]
     fn all_windows_are_seen_on_any_display() {
         let areas = [(FULL_HD, 1.0), (Rect { h: 1020, ..FULL_HD }, 1.25), (Rect { h: 1008, ..FULL_HD }, 1.5), (Rect { x: 0, y: 0, w: 1366, h: 728 }, 1.0), (Rect { x: 0, y: 48, w: 1280, h: 672 }, 1.0), (Rect { x: -2560, y: 100, w: 2560, h: 1392 }, 1.0), (Rect { x: 0, y: 0, w: 3840, h: 2088 }, 1.5)];
@@ -176,13 +247,11 @@ mod tests {
             for chain in [false, true] {
                 let w = open(4, area, scale, chain);
                 let by = (16.0 * scale) as i32;
-                for (i, a) in w.iter().enumerate() {
+                assert!(all_seen(&w, by), "{area:?} {scale}: {w:?}");
+                for a in &w {
                     assert!(inside(a, &area), "{area:?} {scale}: {a:?}");
                     let min = sizes(scale).1;
                     assert!(a.w >= min.0.min(area.w * 9 / 10) && a.h >= min.1.min(area.h * 9 / 10), "{area:?} {scale}: {a:?}");
-                    for b in &w[i + 1..] {
-                        assert!(a.seen_under(b, by) && b.seen_under(a, by), "{area:?} {scale}: {a:?} {b:?}");
-                    }
                 }
             }
         }

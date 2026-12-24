@@ -102,11 +102,19 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
   const a = g.file('D:/S/a.json', { auto: true });
   await new Promise((r) => setTimeout(r, 5));
   eq('another window asks: nothing asked yet', log, []);
+  allowed.add('D:/S/ok.json');
+  const open = Promise.all([g.file('D:/S/ok.json', { auto: false }).then((r) => r.kind), g.folder('D:/S/ok.json', { auto: false, why: 'x' })]);
+  eq('… a reachable file opens meanwhile', await Promise.race([open, new Promise((r) => setTimeout(r, 200))]), ['same', true]);
   go();
   eq('its turn: asked and picked', [(await a).kind, log.length], ['same', 2]);
   const late = (await new AccessGate({ ...io, turn: async (ask) => (allowed.add('D:/S/x.json'), ask()) }).file('D:/S/x.json', { auto: true })).kind;
   const dir = await new AccessGate({ ...io, turn: async (ask) => (allowed.add('D:/S/X'), ask()) }).folder('D:/S/X', { auto: true, why: 'x' });
   eq('allowed while waiting: not asked', [late, dir, log.length], ['same', true, 2]);
+  const g2 = new AccessGate({ ...io, turn: (ask) => ask() });
+  const old = await g2.file('D:/S/old.json', { auto: true, still: () => false });
+  eq('no longer wanted: not asked', [old.kind, log.length], ['cancel', 2]);
+  await g2.file('D:/S/old.json', { auto: true, still: () => true });
+  eq('… nor taken for declined', log.length, 3);
 }
 {
   // The same file picked through another path (a mapped drive): reachable afterwards = the same.

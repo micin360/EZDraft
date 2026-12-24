@@ -182,7 +182,6 @@ pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, 
     config.label = label.clone();
     // Hidden still, it would take the focus from the window in front.
     config.focus = !behind;
-    let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
     let built = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build());
     let win = match built {
         Ok(w) => w,
@@ -191,7 +190,7 @@ pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, 
             return Err(e.to_string());
         }
     };
-    crate::place::place_window(&win, near, min);
+    crate::place::place_window(&win, near);
     // Placed: shown once its page has something to show (D-214).
     crate::reveal::prepare(&win, behind);
     Ok(())

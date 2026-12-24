@@ -309,13 +309,15 @@ export class AccessGate {
   }
 
   /** A project file: `same` = reachable now; `other` = the user picked another file (never bound to the original path). */
-  file(path: string, o: { auto: boolean }): Promise<FileAccess> {
+  async file(path: string, o: { auto: boolean; /** Still wanted? (asked late, in its turn) */ still?: () => boolean }): Promise<FileAccess> {
+    // Reachable: never behind a question about another file (it may wait for another window, #629).
+    if (await this.io.can(path)) return { kind: 'same' };
     return this.serial(async () => {
-      if (await this.io.can(path)) return { kind: 'same' } as const;
       const key = keyOf(path);
       if (o.auto && this.declined.has(key)) return { kind: 'cancel' } as const;
       return this.turn(async () => {
         if (await this.io.can(path)) return { kind: 'same' } as const; // (allowed while waiting)
+        if (o.still && !o.still()) return { kind: 'cancel' } as const;
         const ok = await this.io.explain(
           `Soubor „${nameOf(path)}“ je mimo složky Dokumenty, Plocha a Stažené soubory. Aby ho aplikace mohla otevřít a ukládat, potvrďte k němu po spuštění jednou přístup: v dalším okně ho vyberte.\n\n${shownPath(path)}`,
           'Vybrat soubor…',
@@ -332,9 +334,9 @@ export class AccessGate {
   }
 
   /** A folder (renaming a project, a network folder): true = reachable now (the folder or one above it picked). */
-  folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
+  async folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
+    if (await this.io.can(dir)) return true;
     return this.serial(async () => {
-      if (await this.io.can(dir)) return true;
       const key = keyOf(dir);
       if (o.auto && this.declined.has(key)) return false;
       return this.turn(async () => {

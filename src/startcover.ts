@@ -6,6 +6,7 @@
  * The cover only lies over the page: focus, screen readers and the layout below it work as without it; dialogs
  * (the top layer) are above it.
  */
+import type { LockApi } from './local/projectlock';
 import type { Invoke } from './windows';
 
 /** The longest the page stays covered: then the Projects page is shown while the start goes on (a hung sign-in …). */
@@ -24,6 +25,14 @@ let shown: Promise<void> = Promise.resolve();
 let hidden = false;
 let safety: ReturnType<typeof setTimeout> | undefined;
 let waiters: (() => void)[] = [];
+let limit = START_LIMIT_MS;
+let call: ((args?: Record<string, unknown>) => Promise<void>) | null = null;
+/** The locks of the windows starting together (`inTurn`); null = questions are asked at once. */
+let locks: Pick<LockApi, 'request'> | null = null;
+let asking = false;
+
+/** The lock of a question asked while a window starts. */
+export const START_QUESTION = 'aidraft:startQuestion';
 
 function onScreen(): void {
   hidden = false;
@@ -43,24 +52,63 @@ export function heldUntilShown(f: () => void): boolean {
 export const starting = (): boolean => running;
 
 /** The start begins; `late` runs when it takes longer than `limit`, or fails before it is `decided` – before the cover goes. */
-export function beginStart(o: { desktop: boolean; late: () => void; limit?: number; safety?: number; invoke?: Invoke }): void {
+export function beginStart(o: { desktop: boolean; late: () => void; limit?: number; safety?: number; invoke?: Invoke; locks?: Pick<LockApi, 'request'> | null }): void {
   running = true;
   undecided = o.late;
   document.getElementById('start-cover')?.setAttribute('data-live', '');
-  reveal = o.desktop
-    ? async () => {
+  locks = o.locks ?? null;
+  limit = o.limit ?? START_LIMIT_MS;
+  call = o.desktop
+    ? async (args) => {
         try {
           const invoke = o.invoke ?? (await import('@tauri-apps/api/core')).invoke;
-          await invoke('window_ready');
+          await invoke('window_ready', args);
         } catch {
           /* the app shows the window itself */
         }
       }
     : null;
+  reveal = call && (() => call!());
   hidden = o.desktop;
   clearTimeout(safety);
   if (hidden) safety = setTimeout(onScreen, o.safety ?? SAFETY_MS);
-  timer = setTimeout(endStart, o.limit ?? START_LIMIT_MS);
+  timer = setTimeout(endStart, limit);
+}
+
+/**
+ * A question of the start (#629): the windows of the last run start together and each may ask – one waits for the
+ * answer of another, so none covers the one the user is reading. Meanwhile its page says so, and its start isn't
+ * taken for a hung one. After the answer the window in front before gets the focus back. After the start, in the
+ * browser, without Web Locks and inside another question of this window: at once.
+ */
+export async function inTurn<T>(ask: () => Promise<T>): Promise<T> {
+  if (!locks || asking) return ask();
+  let asked: Promise<T> | null = null;
+  const waits = running;
+  const text = document.querySelector('#start-cover span');
+  const before = text?.textContent ?? '';
+  if (waits) clearTimeout(timer);
+  if (text) text.textContent = 'Čeká se na odpověď v jiném okně…';
+  const run = () =>
+    (asked ??= (async () => {
+      asking = true;
+      if (text) text.textContent = before;
+      if (waits && running) timer = setTimeout(endStart, limit);
+      try {
+        return await ask();
+      } finally {
+        asking = false;
+        await call?.({ answered: true });
+      }
+    })());
+  // (A lock refused never keeps the question from the user.)
+  await locks.request(START_QUESTION, {}, () => run().then(() => undefined, () => undefined)).catch(() => undefined);
+  return run();
+}
+
+/** The start is over, its files opened: questions are asked at once from now on. */
+export function startOver(): void {
+  locks = null;
 }
 
 /** The desktop window shown now (once) – also with the page still covered, for a question asked during the start. */

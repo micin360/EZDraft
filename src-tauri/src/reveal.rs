@@ -41,6 +41,16 @@ struct State {
     behind: HashSet<String>,
     /// The window of the app that had the focus last.
     front: Option<String>,
+    /// … and the one before it.
+    before: Option<String>,
+}
+
+impl State {
+    fn to_front(&mut self, label: &str) {
+        if self.front.as_deref() != Some(label) {
+            self.before = self.front.replace(label.to_owned());
+        }
+    }
 }
 
 /// Each window is shown by exactly one of: its page, its placing (the page asked before), the safety timer.
@@ -86,13 +96,36 @@ impl Reveals {
     pub fn focused(&self, label: &str) {
         let mut s = lock(&self.0);
         if s.shown.contains(label) {
-            s.front = Some(label.to_owned());
+            s.to_front(label);
         }
     }
 
     /// The window of the app that was in front last.
     pub fn front(&self) -> Option<String> {
         lock(&self.0).front.clone()
+    }
+
+    /// A question of `label` was answered: the window in front before it gets the focus back – only from a window of
+    /// the last run (#629), which came in front with nothing but its question.
+    pub fn back_from(&self, label: &str) -> Option<String> {
+        let s = lock(&self.0);
+        let there = if s.front.as_deref() == Some(label) { &s.before } else { &s.front };
+        there.clone().filter(|f| f != label && s.behind.contains(label))
+    }
+
+    /// The window is gone (labels are never used again).
+    pub fn gone(&self, label: &str) {
+        let mut s = lock(&self.0);
+        s.placed.remove(label);
+        s.asked.remove(label);
+        s.shown.remove(label);
+        s.behind.remove(label);
+        if s.before.as_deref() == Some(label) {
+            s.before = None;
+        }
+        if s.front.as_deref() == Some(label) {
+            s.front = s.before.take();
+        }
     }
 
     /// The window `label` is shown behind; None = it comes in front as any new window (or nothing is there yet).
@@ -108,7 +141,7 @@ impl Reveals {
         match &s.front {
             Some(f) if order(f) > order(label) && !s.behind.contains(f) => f.clone(),
             _ => {
-                s.front = Some(label.to_owned());
+                s.to_front(label);
                 label.to_owned()
             }
         }
@@ -242,16 +275,46 @@ fn show_behind<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, front: &tauri::
         // SAFETY: windows of this app, alive on this (their) thread; only the order changes.
         unsafe { sys::SetWindowPos(w.0, f.0, 0, 0, 0, 0, sys::SWP_NOSIZE | sys::SWP_NOMOVE | sys::SWP_NOACTIVATE) };
     }
+    give_back(win, before, front);
+    // WebView2 takes the focus in its own time – it may activate the window once more.
+    let (win, front, before) = (win.clone(), front.clone(), before as usize);
+    std::thread::spawn(move || {
+        std::thread::sleep(LATE_FOCUS);
+        let w = win.clone();
+        let _ = w.run_on_main_thread(move || give_back(&win, before as *mut std::ffi::c_void, &front));
+    });
+}
+
+/// How long after a window was shown its page may still take the focus.
+#[cfg(windows)]
+const LATE_FOCUS: Duration = Duration::from_millis(150);
+
+/// `before` (or the question open over it) is in front again when `win` came there; anything else stays.
+#[cfg(windows)]
+fn give_back<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, before: *mut std::ffi::c_void, front: &tauri::WebviewWindow<R>) {
+    if !in_front(win) {
+        return;
+    }
     if before.is_null() {
         let _ = front.set_focus();
         return;
     }
-    // SAFETY: plain calls; a window gone meanwhile only makes the second one fail.
+    // SAFETY: plain calls; a window gone meanwhile only makes them fail.
     unsafe {
-        if sys::GetForegroundWindow() != before {
-            sys::SetForegroundWindow(before);
-        }
+        let popup = sys::GetLastActivePopup(before);
+        sys::SetForegroundWindow(if popup.is_null() { before } else { popup });
     }
+}
+
+/// Whether `win` itself is the window in front on the screen (not a dialog over it, not another program).
+#[cfg(windows)]
+fn in_front<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) -> bool {
+    // SAFETY: a plain call.
+    win.hwnd().is_ok_and(|w| w.0 == unsafe { sys::GetForegroundWindow() })
+}
+#[cfg(all(desktop, not(windows)))]
+fn in_front<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) -> bool {
+    win.is_focused().unwrap_or(false)
 }
 
 #[cfg(all(desktop, not(windows)))]
@@ -267,6 +330,7 @@ mod sys {
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn GetForegroundWindow() -> *mut c_void;
+        pub fn GetLastActivePopup(window: *mut c_void) -> *mut c_void;
         pub fn SetForegroundWindow(window: *mut c_void) -> i32;
         pub fn SetWindowPos(window: *mut c_void, after: *mut c_void, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     }
@@ -280,7 +344,13 @@ mod sys {
 pub fn on_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     use tauri::Manager;
     match event {
-        tauri::WindowEvent::Focused(true) => window.state::<Reveals>().focused(window.label()),
+        // Really in front: WebView2 also tells the focus of a window that only passed by, or is hidden.
+        tauri::WindowEvent::Focused(true) => {
+            if cfg!(not(windows)) || window.get_webview_window(window.label()).is_some_and(|w| in_front(&w)) {
+                window.state::<Reveals>().focused(window.label());
+            }
+        }
+        tauri::WindowEvent::Destroyed => window.state::<Reveals>().gone(window.label()),
         tauri::WindowEvent::ThemeChanged(theme) => {
             if let Some(w) = window.get_webview_window(window.label()) {
                 paint(&w, Some(*theme));
@@ -291,12 +361,21 @@ pub fn on_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::Win
 }
 
 /// The page has something to show (or to ask): its window is shown. Only the calling window, once – a reload
-/// or a repeated call never takes the focus.
+/// or a repeated call never takes the focus. `answered`: a question of the start was answered – a window of the last
+/// run that came in front with it goes back behind the one before (#629); it can only give the focus away.
 #[tauri::command]
-pub fn window_ready<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, reveals: tauri::State<'_, Reveals>) {
+pub fn window_ready<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, reveals: tauri::State<'_, Reveals>, answered: Option<bool>) {
     if reveals.ready(window.label()) {
         #[cfg(desktop)]
         show(&window);
+    } else if answered == Some(true) {
+        #[cfg(desktop)]
+        {
+            use tauri::Manager;
+            if let Some(w) = reveals.back_from(window.label()).filter(|_| in_front(&window)).and_then(|f| window.get_webview_window(&f)) {
+                let _ = w.set_focus();
+            }
+        }
     }
 }
 
@@ -396,6 +475,30 @@ mod tests {
         r.placed("w-0", false);
         assert!(r.ready("w-0"));
         assert_eq!(r.focus_for("w-0"), "w-0");
+    }
+
+    /// After its question a window of the last run gives the focus back; any other keeps it.
+    #[test]
+    fn the_focus_goes_back_after_a_question() {
+        let r = Reveals::default();
+        for (w, behind) in [("main", false), ("w-1", true), ("w-2", true), ("w-3", false)] {
+            r.placed(w, behind);
+            r.ready(w);
+        }
+        r.focused("main");
+        assert_eq!(r.back_from("w-1"), Some("main".into()), "its focus not told yet");
+        r.focused("w-1");
+        r.focused("w-1");
+        assert_eq!(r.back_from("w-1"), Some("main".into()));
+        r.focused("main");
+        r.focused("w-3");
+        assert_eq!(r.back_from("w-3"), None, "a window the user opened");
+        assert_eq!(r.back_from("w-2"), Some("w-3".into()));
+        // Closed windows are never gone back to, nor shown behind.
+        r.gone("w-3");
+        assert_eq!((r.front(), r.back_from("w-2")), (Some("main".into()), Some("main".into())));
+        r.gone("main");
+        assert_eq!((r.front(), r.behind("w-2")), (None, None));
     }
 
     #[test]

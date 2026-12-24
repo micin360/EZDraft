@@ -2,6 +2,7 @@
 // – with content, or for a question asked meanwhile –, the limit of a start that hangs, the theme told to the app;
 // and that index.html, the tokens, the native part and main.ts agree on it.
 import { settle, win } from './dom-setup';
+import { FakeLockHub } from './fakes/locks';
 import { between, declMap, readProjectFile, readStyle, resolve, rules } from './css-util';
 
 let fails = 0;
@@ -23,7 +24,7 @@ const invoke = async (cmd: string) => {
 };
 for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
 
-const { beginStart, decided, endStart, SAFETY_MS, showWindow, starting } = await import('../src/startcover');
+const { beginStart, decided, endStart, inTurn, SAFETY_MS, showWindow, START_QUESTION, starting, startOver } = await import('../src/startcover');
 const { ask, notify } = await import('../src/fileio');
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { tellTheme } = await import('../src/windows');
@@ -195,6 +196,71 @@ eq('a failed command never stops the start', covered(), false);
   eq('the app shows the window by then', Number(rust?.[1]), SAFETY_MS);
 }
 
+// ---- windows starting together ask one after another (#629)
+{
+  const hub = new FakeLockHub();
+  const cover = () => {
+    fresh();
+    document.getElementById('start-cover')!.innerHTML = '<div><span>Otevírám…</span></div>';
+  };
+  const text = () => document.querySelector('#start-cover span')?.textContent;
+  const told: unknown[] = [];
+  const inv = (async (cmd: string, args?: unknown) => {
+    calls.push(cmd);
+    told.push(args);
+  }) as never;
+  const go = (limit = 60_000, locks: ReturnType<FakeLockHub['client']> | null = hub.client('me')) => beginStart({ desktop: true, limit, late: () => void late++, invoke: inv, locks });
+  /** Another window's question; answered by the returned function. */
+  const other = () => {
+    let answer!: () => void;
+    void hub.client('other').request(START_QUESTION, {}, () => new Promise<void>((r) => (answer = r)));
+    return () => answer();
+  };
+  late = 0;
+  cover();
+  let answer = other();
+  go(40);
+  const q = ask('Otevřít?');
+  await tick(150);
+  eq('another window asks: this one waits, says so, stays covered and hidden, its start is not late', [calls, text(), starting(), late], [[], 'Čeká se na odpověď v jiném okně…', true, 0]);
+  answer();
+  await q;
+  eq('… its turn: shown, asked', [calls[0], calls[1]?.startsWith('plugin:dialog'), text()], ['window_ready', true, 'Otevírám…']);
+  eq('… then the focus given back, the next window may ask', [calls.at(-1), told.at(-1), hub.holder(START_QUESTION)], ['window_ready', { answered: true }, undefined]);
+  await tick(150);
+  eq('… and the limit holds again', late, 1);
+
+  cover();
+  answer = other();
+  go();
+  // The whole question of access is one turn, the dialogs in it don't wait for themselves.
+  const two = inTurn(async () => [await ask('Jedna?'), (await notify('Dvě'), 2)]);
+  await settle();
+  answer();
+  eq('a question of more dialogs: one turn', (await two).length, 2);
+  const failed = await inTurn(() => Promise.reject(new Error('dialog'))).catch((e: Error) => e.message);
+  eq('a failed one is thrown, the next one goes on', [failed, await inTurn(async () => 'dál')], ['dialog', 'dál']);
+  decided();
+  endStart();
+  startOver();
+  answer = other();
+  eq('after the start: at once', await inTurn(async () => 'hned'), 'hned');
+  await settle();
+  answer();
+  await settle();
+
+  let n = 0;
+  cover();
+  go(60_000, { ...hub.client('me'), request: () => Promise.reject(new Error('refused')) });
+  await inTurn(async () => ++n);
+  go(60_000, null);
+  await inTurn(async () => ++n);
+  eq('locks refused, or none: asked, once', n, 2);
+  decided();
+  endStart();
+  startOver();
+}
+
 // ---- the theme told to the app
 {
   const told: unknown[] = [];
@@ -239,7 +305,7 @@ eq('a failed command never stops the start', covered(), false);
   const lib = readProjectFile('src-tauri/src/lib.rs').replace(/\r/g, '');
   const windows = readProjectFile('src-tauri/src/windows.rs').replace(/\r/g, '');
   eq('lib.rs: the windows start hidden', /reveal::hide_at_first\(context\.config_mut\(\)\);\n\s*builder\n\s*\.build\(context\)/.test(lib), true);
-  eq('lib.rs, windows.rs: every window is prepared once it has its place', [/fit_to_work_area\(&win\);\n\s*reveal::prepare\(&win\);/.test(lib), /fit_to_work_area\(&win\);\n[^\n]*\n\s*crate::reveal::prepare\(&win\);/.test(windows)], [true, true]);
+  eq('lib.rs, windows.rs: every window is prepared once it has its place', [/fit_to_work_area\(&win\);\n\s*reveal::prepare\(&win, false\);/.test(lib), /place_window\(&win, near\);\n[^\n]*\n\s*crate::reveal::prepare\(&win, behind\);/.test(windows)], [true, true]);
   eq('lib.rs: the kept theme read at the start, focus and system theme followed; main.ts tells the theme', [/ThemePref>\(\)\.load\(/.test(lib), /on_window_event\(reveal::on_event\)/.test(lib), /initTheme\(\(pref\) => void tellTheme\(isTauri\(\), pref\)\);/.test(main)], [true, true, true]);
   eq('windows.rs: a window shown for a link never takes the focus again', /force\(w\.label\(\)\);\n\s*let _ = w\.unminimize\(\);/.test(windows), true);
   const perms = JSON.parse(readProjectFile('src-tauri/capabilities/default.json')).permissions as unknown[];

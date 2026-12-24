@@ -119,7 +119,7 @@ fn fit_to_work_area<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
         let frame_h = outer.height.saturating_sub(inner.height);
         let w = outer.width.min(max_w);
         let h = outer.height.min(max_h);
-        let _ = win.set_size(tauri::PhysicalSize::new(w.saturating_sub(frame_w), h.saturating_sub(frame_h)));
+        place::set_inner(win, tauri::PhysicalSize::new(w.saturating_sub(frame_w), h.saturating_sub(frame_h)), monitor.scale_factor());
         let _ = win.set_position(tauri::PhysicalPosition::new(
             area.position.x + ((area.size.width.saturating_sub(w)) / 2) as i32,
             area.position.y + ((area.size.height.saturating_sub(h)) / 2) as i32,
