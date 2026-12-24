@@ -2229,6 +2229,25 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   });
   eq(n('an edit by a third one × split by two'), ends, [['Petr', 'vstane z velké.', ''], ['Petr', 'vstane z velké.', '']]);
 }
+// Which paragraphs a move writes anew: as few as can be; of two neighbours that changed places the one now below (#580).
+{
+  const row = (name: string, order: string[], anew: string[]) => {
+    const e = dev(1).e;
+    e.seed(base());
+    e.read(base());
+    const item = (id: string) => e.blocks.toArray().find((x) => x.get('id') === id)!._item!.id.clock;
+    const was = new Map(order.map((id) => [id, item(id)]));
+    change(e, (p) => (p.blocks = order.map((id) => blk(p, id))));
+    eq(`moved: ${name}`, [e.read(base()).blocks.map((b) => b.id), order.filter((id) => item(id) !== was.get(id))], [order, anew]);
+  };
+  row('neighbours change places', ['s1', 'a2', 'a1', 'a3', 's2', 'b1'], ['a1']);
+  row('the last two change places', ['s1', 'a1', 'a2', 'a3', 'b1', 's2'], ['s2']);
+  row('the first two change places', ['a1', 's1', 'a2', 'a3', 's2', 'b1'], ['s1']);
+  row('one down over two', ['s1', 'a2', 'a3', 'a1', 's2', 'b1'], ['a1']);
+  row('one up over two', ['s1', 'a3', 'a1', 'a2', 's2', 'b1'], ['a3']);
+  row('two and two change places', ['s1', 'a3', 's2', 'a1', 'a2', 'b1'], ['a1', 'a2']);
+  row('a scene over a longer one', ['s2', 'b1', 's1', 'a1', 'a2', 'a3'], ['s2', 'b1']);
+}
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {
   const { a, b } = pair(1, 2);
