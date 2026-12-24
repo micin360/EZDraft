@@ -291,6 +291,9 @@ await settle(8);
 as(OWNER);
 await net(true);
 eq('… the Správce’s name is not overwritten, the owner is told once', [title(), seen(), owner.said, alerts.length, alerts[0]?.includes('„Správcův“'), await waits(owner)], ['Správcův', everywhere('Správcův'), [], 1, true, false]);
+owner.ctrl.projectShown();
+await settle(10);
+eq('… nor again when the project is shown', owner.said, []);
 
 // ---- the role lost between the choice and the sending
 for (const [what, why, lose] of [
@@ -303,10 +306,15 @@ for (const [what, why, lose] of [
   clear();
   await net(false);
   await rename(admin, 'Po odebrání');
+  const dialog = why.includes('oprávnění');
+  if (dialog) admin.ctrl.openShare();
+  await settle(5);
   clear();
   await lose();
   await net(true);
   eq(`${what} before it was sent: nothing changed, said`, [title(), alerts.length, alerts[0]?.includes('„Správcův“') && alerts[0].includes(why), await waits(admin)], ['Správcův', 1, true, false]);
+  if (dialog) eq('… the open dialog says no more that it waits', [admin.dlg.open, admin.dlg.querySelector('.share-name')!.textContent!.includes('čeká')], [true, false]);
+  admin.dlg.close();
   txFail.code = null;
 }
 await team();
@@ -409,10 +417,44 @@ clear();
 owner.file = 'Dru\u200bhý vlak';
 await owner.ctrl.renamed(owner.file, 'Druhá volba');
 eq('sent as everybody reads it', [title(), owner.priv.info?.title], ['Druhý vlak', 'Druhý vlak']);
-await owner.ctrl.renamed('Druhá volba', owner.file);
+const before = owner.file;
 owner.file = 'Druhá volba';
+await owner.ctrl.renamed('Druhá volba', before);
 await settle(10);
-eq('… renamed again: not taken for somebody else’s name', [title(), alerts], ['Druhá volba', []]);
+eq('… renamed again: not taken for somebody else’s name', [title(), alerts, owner.said], ['Druhá volba', [], []]);
+
+// ---- the same other name again: told again, also when the owner's own was back only for a while
+const byAdmin = async (name: string, from: string) => {
+  as(ADMIN);
+  await renameCloudProject(pid, name, [from], ADMIN);
+  await settle(10);
+  as(OWNER);
+};
+await byAdmin('Jiná', 'Druhá volba');
+await byAdmin('Druhá volba', 'Jiná');
+await byAdmin('Jiná', 'Druhá volba');
+eq('a Správce gave the owner’s name back and then the other one again: told both times', owner.said.length, 2);
+await net(false);
+owner.ctrl.openShare();
+await settle(5);
+await press(owner, 'Vrátit můj název');
+owner.dlg.close();
+await owner.ctrl.leave();
+await net(true);
+eq('given back, sent with the project closed', [title(), await waits(owner)], ['Druhá volba', false]);
+await byAdmin('Jiná', 'Druhá volba');
+clear();
+await owner.ctrl.openCloud(pid, true);
+await settle(10);
+eq('… the other name again meanwhile: told when opened', [owner.priv.info?.title, owner.said.length], ['Jiná', 1]);
+
+// ---- refused because another account is signed in by now: no answer for this one (D-215)
+as(ADMIN);
+txBetween.fn = () => {
+  as(OWNER);
+  throw Object.assign(new Error('denied'), { code: 'permission-denied' });
+};
+eq('refused under another account: not taken for a refusal', await renameCloudProject(pid, 'Cizím účtem', ['Jiná'], ADMIN).then(() => 'ok', (e: { code?: string }) => e.code ?? 'jiný účet'), 'jiný účet');
 
 // ---- renamed between the two reads of a connection (the project, then its team)
 await owner.ctrl.leave();

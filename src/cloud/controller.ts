@@ -2049,7 +2049,8 @@ export class CloudController {
       await renameCloudProject(pid, p.title, p.from, user);
       this.titleConfirmed.set(pid, Date.now());
       show(p.title); // first: until then the row tells of the name
-      await deleteDocs(titleToldKey(user.uid, pid)); // the owner's name again: told of the next other one, also of the same
+      // The owner's name again: told of the next other one, also of the same (another window may have told of this one).
+      await takeDoc(titleToldKey(user.uid, pid), (row) => row.content !== p.title);
       await settled();
       if (mine() && this.info?.pid === pid) void this.tellRenamed(); // the file may have another name by now
     } catch (e) {

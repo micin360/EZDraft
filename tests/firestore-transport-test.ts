@@ -292,7 +292,8 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   // a) Editor -> Čtenář: reported once as the new role.
   shared('p559a');
   {
-    const { t, got, members } = await watch('p559a');
+    const { t, got, members, titles } = await watch('p559a');
+    eq('#660: the title is told when connected', titles[0], 'Film');
     eq('#559 a: an accepted person listens to the team (one listener)', docListening() - listening, 1);
     await F.updateDoc(team('p559a'), { roles: { [b]: 'viewer' } });
     eq('#559 a: a role changed by the owner is reported at once', await until(() => got.length > 0), true);
