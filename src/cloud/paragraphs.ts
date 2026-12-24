@@ -446,7 +446,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       // Joined to a neighbour: its text is a part of that paragraph now (which may have been joined further).
       let into = p.joined;
-      for (let n = 0; into && !live.has(into) && n < 10; n++) into = [...pd().values()].map(entryOf).find((e) => e?.i === into && e.j)?.j;
+      for (let n = 0; into && !live.has(into) && n < 10; n++) into = [...pd().values()].map(entryOf).find((e) => e !== null && e.i === into && !!e.j)?.j;
       const target = into ? live.get(into)?.get('text') : undefined;
       if (into && target instanceof Y.Text) {
         const was = target.toString();
