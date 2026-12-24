@@ -874,6 +874,16 @@ let accountNow = false;
   await CollabSession.forget('p571', 'u1');
   eq('#571 the copy forgotten: its rows gone, another project\'s stay', [(await rowsOf('p571')).length, (await rowsOf('p571x')).length], [0, 1]);
   await deleteDocs('anc:u1:p571x:1:1');
+  // The rows cannot be read: who wrote what is not known – every replaced version counts.
+  const where = db.docs.where;
+  (db.docs as { where: unknown }).where = () => {
+    throw new Error('storage');
+  };
+  const s3 = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571y');
+  await s3.loadPersisted().catch(() => false);
+  (db.docs as { where: unknown }).where = where;
+  eq('#571 rows unreadable: nothing is taken for certain', (s3 as unknown as { ancestors: { unknown: boolean } }).ancestors.unknown, true);
+  await s3.stop();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

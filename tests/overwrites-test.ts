@@ -6,13 +6,14 @@
 // started here deletes what it wrote itself (#573).
 import * as Y from 'yjs';
 import { COLLECTIONS, REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { watchOverwrites, type AncestorRow, type Ancestors } from '../src/cloud/overwrites';
+import { Ancestors, watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { overwrittenFields } from '../src/local/merge';
 import { addSequence, renameSequence } from '../src/sequences';
 import { resolveConflict } from '../src/conflicts';
 import { altsFor, cycleAlt, saveAsAlt, updateAltText } from '../src/alts';
 import { addItem, removeItem } from '../src/stash';
-import { newProject, type Project } from '../src/types';
+import { APP_LEVEL } from '../src/caps';
+import { LINES_LEVEL, newProject, type Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -881,6 +882,7 @@ for (const [ca, cb] of [
     send(b.e, a.e);
     p.beatBoard.beats[0].start = 9;
     a.e.pushData(p);
+    eq(n('moved over an unread deletion: not written back even for a moment'), a.e.doc.getMap('beats').has('k1'), false);
     ends(n('moved over an unread deletion'), converge(a.e, b.e));
     eq(n('moved over an unread deletion: stays deleted'), [a.e.read(base()).beatBoard.beats.length, open(a.e.read(base())).length], [0, 0]);
     same(n('moved over an unread deletion'), a.e, b.e);
@@ -962,6 +964,37 @@ for (const [ca, cb] of [
     eq(n('moved × its old day deleted: it is in the new one'), a.e.read(base()).schedule.days.map((d) => [d.id, d.items.length]), [['d2', 1]]);
   }
   {
+    // Only moved offline (no edit), deleted by the other: it stays deleted.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (p.beatBoard.beats[0].start = 9));
+    change(b.e, (p) => (p.beatBoard.beats = []));
+    ends(n('moved offline × deleted'), converge(a.e, b.e));
+    same(n('moved offline × deleted'), a.e, b.e);
+    eq(n('moved offline × deleted: stays deleted, no record'), [a.e.read(base()).beatBoard.beats.length, values(a.e.read(base()))], [0, []]);
+  }
+  {
+    // A note's text changed on both sides before its bold word: the formatting follows the merged text.
+    const p0 = full();
+    p0.research = { notes: [{ id: 'n1', title: 'N', text: 'Jedna dvě tři čtyři', links: [], fm: [{ s: 14, e: 19, k: 'bold' }] }], refs: [], cites: [] } as never;
+    const { a, b } = pairDev(ca, cb, p0);
+    const note = (p: Project) => p.research!.notes[0] as unknown as { text: string; fm?: { s: number; e: number }[] };
+    change(a.e, (p) => Object.assign(note(p), { text: 'Nula Jedna dvě tři čtyři', fm: [{ s: 19, e: 24, k: 'bold' }] }));
+    change(b.e, (p) => Object.assign(note(p), { text: 'Jedna dvě tři a čtyři', fm: [{ s: 16, e: 21, k: 'bold' }] }));
+    ends(n('a formatted note'), converge(a.e, b.e));
+    const x = note(a.e.read(base()));
+    eq(n('a formatted note: both texts, the same word bold'), [x.text, (x.fm ?? []).map((f) => x.text.slice(f.s, f.e))], ['Nula Jedna dvě tři a čtyři', ['čtyři']]);
+  }
+  {
+    // What a read merges raises the format number with it (D-185).
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.title = 'Den A'));
+    change(b.e, (p) => (day1(p)!.notes = 'Vzít'));
+    send(b.e, a.e);
+    a.e.doc.getMap('f').set('rw', JSON.stringify(LINES_LEVEL));
+    a.e.read(base());
+    eq(n('a merge raises the format number'), a.e.doc.getMap('f').get('rw'), JSON.stringify(APP_LEVEL));
+  }
+  {
     // The day edited offline comes back with its strips.
     const { a, b } = pairDev(ca, cb);
     change(a.e, (p) => (day1(p)!.notes = 'Vzít'));
@@ -998,6 +1031,26 @@ for (const [ca, cb] of [
   }
 }
 
+// The first task of the project made and removed before a read: not left at the colleague (#573).
+{
+  const { a, b } = pairDev(1, 2);
+  const q = a.e.read(base());
+  (q.work ??= { statuses: [], marks: {}, tasks: [] } as never).tasks.push({ id: 't1', text: 'Úkol' } as never);
+  a.e.pushData(q);
+  eq('#573 a task is written', a.e.doc.getMap('wtask').size, 1);
+  q.work!.tasks = [];
+  a.e.pushData(q);
+  ends('#573 task', converge(a.e, b.e));
+  eq('#573 a task removed before a read is not left at the colleague', b.e.doc.getMap('wtask').size, 0);
+}
+// Kept versions older than 90 days go when they are read.
+{
+  const gone: string[] = [];
+  const anc = new Ancestors({ put: () => undefined, del: (ids) => void gone.push(...ids) });
+  anc.load([{ id: '1:1', k: 'x', v: '1', t: Date.now() - 91 * 86_400_000 }, { id: '1:2', k: 'x', v: '2', t: Date.now() }]);
+  eq('old kept versions go', [gone, anc.get('1:1'), anc.get('1:2')], [['1:1'], undefined, '2']);
+}
+
 // Pictures kept apart from their item (D-084), and what goes with a card that stays.
 {
   const pic = (c: string) => `data:image/png;base64,${c.repeat(40)}`;
@@ -1029,6 +1082,18 @@ for (const [ca, cb] of [
     exchange(a.e, b.e);
     const f = b.e.read(base());
     eq('a title over an unread picture: both', [f.beatBoard.beats[0].title, f.beatBoard.beats[0].image === pic('B'), open(f).length], ['Titulek A', true, 0]);
+  }
+  {
+    const { a, b, p } = start();
+    change(b.e, (q) => (q.beatBoard.beats[0].text = 'Text B'));
+    send(b.e, a.e);
+    p.beatBoard.beats[0].title = 'T';
+    a.e.pushData(p);
+    p.beatBoard.beats[0].title = 'Titulek A';
+    a.e.pushData(p);
+    exchange(a.e, b.e);
+    const f = b.e.read(base());
+    eq('two pushes over an unread text of a card with a picture: both edits', [f.beatBoard.beats[0].title, f.beatBoard.beats[0].text, open(f).length], ['Titulek A', 'Text B', 0]);
   }
   {
     const { a, b, p } = start();
