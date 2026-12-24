@@ -46,10 +46,11 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
@@ -2257,8 +2258,8 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
-  } catch {
-    return 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
@@ -2977,8 +2978,8 @@ async function openAsUnsaved(content: string, title: string, owner: string | nul
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
-  } catch {
-    return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
   const account = currentAccount();
   if (!(await beforeSwitch()) || currentAccount() !== account) return null;
@@ -3816,7 +3817,7 @@ async function importVersionFile(): Promise<string | null> {
     }
   } catch (e) {
     if (e instanceof FdxError) return e.message;
-    return 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
+    return damagedFileText(e) ?? 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
   }
   delete p.share;
   const name = cleanShortText(projectNameFromFile(f.name.replace(/\.fdx$/i, '')), 80) || 'Ze souboru';
@@ -3831,7 +3832,7 @@ const versionsDialog = new VersionsDialog({
   textMarks: () => editor.getTextMarks(),
   saveNamed: (name) => keepVersion('named', 'manual', name),
   importFile: () => importVersionFile(),
-  read: (key) => readVersion(key, currentAccount()),
+  read: (key) => readVersionOrWhy(key, currentAccount()),
   restore: async (v, content) => {
     if (tooNewJson(content)) return 'Tuto verzi uložila novější verze EZDraftu – otevřete ji tam, nebo ji stáhněte a otevřete po aktualizaci.';
     let p: Project;
