@@ -28,7 +28,9 @@ const TEXTS: Record<string, string> = {
 /** The Czech text of a Firestore error; null = not one (its own message is the app's). */
 export function firestoreErrText(e: unknown): string | null {
   const code = (e as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && Object.hasOwn(TEXTS, code) ? TEXTS[code] : null;
+  if (typeof code === 'string') return Object.prototype.hasOwnProperty.call(TEXTS, code) ? TEXTS[code] : null;
+  // The app's own wait for the server's answer (firestore.ts; the English text also marks it as a network error).
+  return e instanceof Error && e.message.startsWith('network timeout') ? NOT_ANSWERING : null;
 }
 
 /** A listener of the open project was refused: said until it is found out why (a moment later, firestore.ts `settle`). */

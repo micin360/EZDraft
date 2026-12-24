@@ -46,6 +46,9 @@ const reset = (link: string) => {
   store.set(`teams/${pid}`, { people: ['b@example.com'], roles: { 'b@example.com': 'admin' }, joined: ['b@example.com'], declined: [] });
 };
 reset('off');
+// The window starts without a network (Node has no navigator.onLine).
+Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+window.dispatchEvent(new Event('online'));
 connectivity.report(true);
 
 interface Side {
@@ -95,7 +98,7 @@ async function side(name: string, user: typeof OWNER): Promise<Side> {
     said.push(`${status.textContent}|${status.title}`);
   };
   priv.user = user;
-  eq(`${name}: the project opened`, await ctrl.openCloud(pid, own), true);
+  eq(`${name}: the project opened`, [await ctrl.openCloud(pid, own), alerts.splice(0)], [true, []]);
   return { name, ctrl, dlg: dialogs[dialogs.length - 1], status, said };
 }
 const sides = [await side('vlastník', OWNER), await side('správce', ADMIN), await side('druhé zařízení vlastníka', OWNER), await side('druhé zařízení správce', ADMIN)];

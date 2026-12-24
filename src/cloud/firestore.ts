@@ -436,7 +436,7 @@ export async function setLinkAccess(pid: string, link: LinkAccess) {
     tx.update(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
     return true;
   });
-  if (!(await raceTimeout(done, LINK_WRITE_MS))) throw Object.assign(new Error('network timeout – server did not confirm the write'), { code: 'deadline-exceeded' });
+  if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('network timeout – server did not confirm the write');
 }
 
 /** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */
@@ -1097,7 +1097,7 @@ export class FirestoreTransport implements Transport {
         if (!ok) {
           // Still the write the server would not take: still the quota, never "offline" (G4b C8).
           if (f.quota) throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
-          throw Object.assign(new Error('network timeout – an earlier write is still being sent'), { code: 'deadline-exceeded' });
+          throw new Error('network timeout – an earlier write is still being sent');
         }
         this.inflight = null;
         // It arrived after all: its items were acknowledged then, and these may repeat them.
@@ -1154,7 +1154,7 @@ export class FirestoreTransport implements Transport {
           this.inflight.quota = true;
           throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         }
-        throw Object.assign(new Error('network timeout – server did not confirm the write'), { code: 'deadline-exceeded' });
+        throw new Error('network timeout – server did not confirm the write');
       }
       if (c.completes.length) await onCommitted?.(c.completes);
     }
