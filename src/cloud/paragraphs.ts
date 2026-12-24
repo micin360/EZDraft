@@ -1074,7 +1074,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (const x of e && !(thrown && there && textOf(mc, mk)) ? newNotes(s, e) : []) {
       const n = noteNow(doc, x.key, x.text);
       if (!n) continue;
-      if (!may(x.by[0])) {
+      // (Who wrote what is not known there: the footnote, or only its text.)
+      if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
         others ||= !own;
         continue;
       }

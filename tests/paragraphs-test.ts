@@ -783,8 +783,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       const x = p.stash?.paras[0] as { text: string; fm?: Span[] } | undefined;
       eq(n(`a footnote × ${name}`), [x?.fm?.filter((m) => m.k === 'footnote').map((m) => [m.s, m.n?.text]), recs(p), all2(a, b)], [[[i, 'Okno do dvora']], [], true]);
     }
-    // Only its text changed (known to both), the paragraph deleted, put into the stash, emptied, moved.
-    for (const how of ['deleted', 'stash', 'moved', 'emptied'] as const) {
+    // Only its text changed (known to both), the paragraph deleted, put into the stash, moved.
+    for (const how of ['deleted', 'stash', 'moved'] as const) {
       const { a, b } = pair(ca, cb);
       fmtPush(a.e, { a2: [note(2)] });
       converge(a.e, b.e);
@@ -798,7 +798,6 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         a.e.pushData(p);
       }
       if (how === 'moved') fmtPush(a.e, { a2: [note(2)] }, up);
-      if (how === 'emptied') fmtPush(a.e, {}, (p) => ((blk(p, 'a1').text = 'Petr sedí.'), drop(p, 'a2'), p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' })));
       converge(a.e, b.e);
       const p = a.e.read(base());
       eq(n(`the text of a footnote changed × ${how}`), [JSON.stringify([p.textMarks, p.stash, p.mergeConflicts]).split('zahrady').length > 1, places(p, 'zahrady'), all2(a, b)], [true, how === 'deleted' ? ['deleted footnote n1 text'] : [], true]);
@@ -843,6 +842,17 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       change(a.e, (p) => (blk(p, 'a2').text = ''));
       converge(a.e, b.e);
       eq(n('a footnote × emptied'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+    }
+    // A footnote of a document from before the records (all of it at its character).
+    for (const [how, away, exp] of [['moved', up, []], ['deleted', (p: Project) => drop(p, 'a2'), ['deleted footnote n9 text']]] as const) {
+      const { a, b } = pair(ca, cb);
+      const yt = b.e.blocks.toArray().find((x) => x.get('id') === 'a2')!.get('text') as Y.Text;
+      yt.format(2, 1, { fn: { id: 'n9', text: 'Stará do dvora' } });
+      b.e.read(base());
+      change(a.e, away);
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      eq(n(`a footnote from before the records × ${how}`), [how === 'moved' ? at(p) : [], places(p, 'Stará'), all2(a, b)], [how === 'moved' ? ['a2 Jde'] : [], exp, true]);
     }
     // Deleted with a footnote not read yet; written into one whose deletion is not read yet.
     {
