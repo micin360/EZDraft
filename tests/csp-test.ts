@@ -63,11 +63,17 @@ eq('the app\'s command uses the same folders', /const PROJECT_SCOPE: &\[&str\] =
 eq('the refusal text is the command\'s', read('src-tauri', 'src', 'localfile.rs').includes(`pub const OUTSIDE_SCOPE: &str = "${OUTSIDE_SCOPE}";`), true);
 
 // The web build
-const html = read('index.html');
+// As the browser reads it: every line end LF, whatever the checkout has.
+const html = read('index.html').replace(/\r\n?/g, '\n');
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const hash = `'sha256-${createHash('sha256').update(inline[0] ?? '').digest('base64')}'`;
 const web = parse(webCsp(html, null));
 eq('web: one inline script (the theme) – allowed by its hash only; WebAssembly of the app (#303)', [inline.length, web['script-src']], [1, ["'self'", "'wasm-unsafe-eval'", hash, 'https://apis.google.com'].sort()]);
+// The hash of a script with LF, computed outside of webcsp.ts: a build on Windows (CRLF) must give the same (#657).
+const small = '<script>\n  a();\n  b();\n</script>';
+const LF_HASH = "'sha256-YNh7g92k9zwQBLcCu/TOcBf0GxhzmkGFZz7FrhSnIGg='";
+eq('web: the hash of the inline script is the browser\'s with LF, CRLF and CR', ['\n', '\r\n', '\r'].map((eol) => parse(webCsp(small.replace(/\n/g, eol), null))['script-src'].filter((v) => v.startsWith("'sha256-"))), [[LF_HASH], [LF_HASH], [LF_HASH]]);
+eq('web: index.html with CRLF gives the same CSP as with LF', webCsp(html.replace(/\n/g, '\r\n'), null), webCsp(html, null));
 eq('web: never unsafe-inline / unsafe-eval in scripts', Object.values(web['script-src']).some((v) => v === "'unsafe-eval'" || v === "'unsafe-inline'"), false);
 eq('web: connections – Firebase, Drive and Zotero\'s Web API only (#285)', web['connect-src'], ["'self'", ...FIREBASE, 'https://api.zotero.org', 'https://www.googleapis.com'].sort());
 eq('web: the sign-in frame only from the configured domain; none without', [web['frame-src'], parse(webCsp(html, 'x.firebaseapp.com'))['frame-src']], [["'none'"], ['https://x.firebaseapp.com']]);
