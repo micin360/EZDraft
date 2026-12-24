@@ -17,6 +17,7 @@ import {
   webTransport,
   ZOTERO_MAX_TOTAL,
   LOCAL_ANNOTATIONS_MAX,
+  LOCAL_ANNOTATIONS_REQUESTS,
   ZoteroClient,
   ZoteroError,
   zoteroLinks,
@@ -681,12 +682,12 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     }
     a['/users/0/items?itemType=annotation'] = Array.from({ length: 150 }, (_, i) => keyed(ann, 'AN' + String(i).padStart(6, '0'), 'ATTA000' + ((i % 3) + 1)));
     // Odd ones among them: a parent of a wrong shape, another type – left out, nothing falls.
-    a['/users/0/items?itemType=annotation'].push(keyed(ann, 'ODDA0001', '../x'), keyed(item, 'ODDA0002', 'ATTA0001'), { x: 1 });
+    a['/users/0/items?itemType=annotation'].push(keyed(ann, 'ODDA0001', '../x'), keyed(a['/users/0/items/BOOK0001/children'][0], 'ODDA0002', 'ATTA0001'), { ...keyed(ann, 'ODDA0003', 'ATTA0001'), data: { itemType: 'note', note: 'x', parentItem: 'ATTA0001' } }, { x: 1 });
     const f = serve(a);
     const cl = new ZoteroClient(f.t, 'local');
     const res = await readEntries(cl, 'u', ['BOOK0001', 'BOOK0002', 'BOOK0003']);
     const asked = () => f.log.filter((x) => x.q.some(([k]) => k === 'itemType')).length;
-    eq('local: 153 annotations of 3 sources – two pages read once, each to its source', [res.entries.map((e) => e.quotes.length), asked()], [[50, 50, 50], 2]);
+    eq('local: 150 annotations and odd ones of 3 sources – two pages read once, each to its source', [res.entries.map((e) => e.quotes.length), asked()], [[50, 50, 50], 2]);
     await readEntries(cl, 'u', ['BOOK0001']);
     eq('… the next import reads them again (new highlights)', asked(), 4);
   }
@@ -706,12 +707,43 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     eq('local: a limit on the number of annotations, told', [pages, /některá se nenačetla/.test(res.error ?? ''), res.entries.length], [LOCAL_ANNOTATIONS_MAX / 100, true, 1]);
     const big: ZoteroTransport = async (s, path, q) => {
       if (!q.some(([k]) => k === 'itemType')) return inner.t(s, path, q);
-      if (new Map(q).get('start') === '100') throw new ZoteroError('too-big');
+      // 100–199: too big as a hundred; by ten only 150–159 is.
+      const [start, limit] = [Number(new Map(q).get('start')), Number(new Map(q).get('limit'))];
+      if (start >= 100 && start < 200) {
+        if (limit === 100 || start === 150) throw new ZoteroError('too-big');
+        return ok(start === 190 ? [files.local['/users/0/items?itemType=annotation'][2], ...Array.from({ length: 9 }, () => ({ x: 1 }))] : Array.from({ length: 10 }, () => ({ x: 1 })), { total: 201 });
+      }
       const last = new Map(q).get('start') === '200';
       return ok(last ? [ann] : Array.from({ length: 100 }, (_, i) => ({ ...ann, key: 'B' + String(i).padStart(7, '0'), data: { itemType: 'annotation', parentItem: 'ATTA0009', annotationText: 'x' } })), { total: 201 });
     };
     const res2 = await readEntries(new ZoteroClient(big, 'local'), 'u', ['BOOK0001']);
-    eq('local: one page too big – left out and told, the next one read', [res2.entries[0].quotes.map((q) => q.key), !!res2.error], [['ANNO0001', 'NOTE0001'], true]);
+    eq('local: a page too big – read again by ten, only the ten too big left out and told', [res2.entries[0].quotes.map((q) => q.key), !!res2.error], [['ANNO0002', 'ANNO0001', 'NOTE0001'], true]);
+    // The very first page too big, no total known: the same, nothing lost.
+    const first: ZoteroTransport = async (s, path, q) => {
+      if (new Map(q).get('itemType') && new Map(q).get('limit') === '100') throw new ZoteroError('too-big');
+      return inner.t(s, path, q);
+    };
+    const res3 = await readEntries(new ZoteroClient(first, 'local'), 'u', ['BOOK0001']);
+    eq('local: the first page too big – read by ten, all come', [res3.entries[0].quotes.map((q) => q.key), res3.error], [['ANNO0001', 'ANNO0002', 'NOTE0001'], undefined]);
+    // Every answer too big / heavy: the list ends by its own limits, the import goes on.
+    let asked = 0;
+    const never: ZoteroTransport = async (s, path, q) => {
+      if (!new Map(q).get('itemType')) return inner.t(s, path, q);
+      asked++;
+      throw new ZoteroError('too-big');
+    };
+    const res4 = await readEntries(new ZoteroClient(never, 'local'), 'u', ['BOOK0001']);
+    eq('local: every page too big – ends, told, the source comes', [asked, res4.entries[0].quotes.length, !!res4.error], [LOCAL_ANNOTATIONS_REQUESTS, 1, true]);
+    const pad = ' '.repeat(4 * 1024 * 1024);
+    const heavy: ZoteroTransport = async (s, path, q) => (new Map(q).get('itemType') ? ok('[' + '{},'.repeat(99) + '{}]' + pad, { total: 100_000 }) : inner.t(s, path, q));
+    const res5 = await readEntries(new ZoteroClient(heavy, 'local'), 'u', ['BOOK0001']);
+    eq('local: a heavy library – the list stops at half the action\'s data, the source comes', [res5.entries.length, !!res5.error], [1, true]);
+    eq('… the last changed first', inner.log.length > 0 && (await (async () => {
+      const g = serve(files.local);
+      await readEntries(new ZoteroClient(g.t, 'local'), 'u', ['BOOK0001']);
+      const q = new Map(g.log.find((x) => x.q.some(([k]) => k === 'itemType'))!.q);
+      return [q.get('sort'), q.get('direction')];
+    })()), ['dateModified', 'desc']);
   }
 
   // Sources that came with their title only before: filled in by an update though nothing changed in Zotero.
@@ -769,6 +801,30 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     const before = researchEntries(still);
     const s6 = await update(still, cut);
     eq('… still the title only: nothing written', [diffResearch(before, researchEntries(still)), s6.updated, s6.kept], [null, 0, 0]);
+    // zotero.org: a source really of its title only, its highlights deleted here; filled in there later – not back.
+    const webEntry = (ver: number, ref: ZoteroEntry['ref'], extra: Partial<ZoteroEntry> = {}): ZoteroEntry => ({ key: 'BOOK0001', ver, ref, quotes: [{ key: 'ANNO0001', ver: 9, title: 't', text: '', quote: 'Citát', ann: true }], ...extra });
+    const authored = { type: 'book', title: 'Dokument', authors: [{ family: 'Nová' }] };
+    const doc = (extra: Partial<ZoteroEntry> = {}) => {
+      const q: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+      applyZotero(q, 'u', [webEntry(10, { type: 'other', title: 'Dokument', authors: [] })], undefined, 10);
+      researchOf(q).notes.length = 0;
+      return [applyZotero(q, 'u', [webEntry(20, authored, extra)], undefined, 20), q] as const;
+    };
+    const [s8, q8] = doc();
+    eq('… zotero.org, a newer version: filled in, a deleted highlight not back', [s8.updated, s8.quotes, researchOf(q8).refs[0].authors], [1, 0, [{ family: 'Nová' }]]);
+    eq('… from the local program (it never sent them before): they come', doc({ local: true })[0].quotes, 1);
+    // A broken CSL-JSON under a newer version never takes a whole source back to its title.
+    const s9 = applyZotero(q8, 'u', [webEntry(30, { type: 'other', title: 'Dokument', authors: [] }, { part: true })], undefined, 30);
+    eq('… a title only never replaces a whole source', [s9.updated, s9.kept, researchOf(q8).refs[0].authors.length], [0, 0, 1]);
+    // Completed by hand to the very same content: no edit to tell.
+    const same = await old();
+    Object.assign(researchOf(same).refs[0], FULL);
+    const s10 = await update(same);
+    eq('… completed by hand the same: nothing told', [s10.updated, s10.kept], [0, 0]);
+    // What was left out is told by an update too.
+    const told = serve(files.local);
+    const [cutUp] = await readUpdate(new ZoteroClient(async (s, path, q) => { if (new Map(q).get('itemType')) throw new ZoteroError('too-big'); return told.t(s, path, q); }, 'local'), same);
+    eq('… an update tells what was left out', /některá se nenačetla/.test(cutUp.error ?? ''), true);
     // A highlight already here (a title-only source read well): the other, deleted one stays deleted.
     const had = await old();
     const hz = researchOf(had);

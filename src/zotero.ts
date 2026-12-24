@@ -63,6 +63,9 @@ export const IMPORT_MAX_ITEMS = 1000;
 export const ZOTERO_MAX_TOTAL = 100 * 1024 * 1024;
 /** At most this many annotations read from the local program's list (the last changed first). */
 export const LOCAL_ANNOTATIONS_MAX = 20_000;
+/** … and at most this many requests and bytes for that list – the rest of the action has its own share. */
+export const LOCAL_ANNOTATIONS_REQUESTS = 400;
+const LOCAL_ANNOTATIONS_BYTES = ZOTERO_MAX_TOTAL / 2;
 
 // ------------------------------------------------------------------ errors
 
@@ -660,29 +663,37 @@ export class ZoteroClient {
   /**
    * The local program's annotations of a whole library by their attachment: its `items/<attachment>/children`
    * is empty and an attachment's `numChildren` always 0 (Zotero's item.js, `toResponseJSON`; #589). Read once
-   * into `list`, the last changed first, at most LOCAL_ANNOTATIONS_MAX.
+   * into `list`, the last changed first, at most LOCAL_ANNOTATIONS_MAX; what is over a limit is left out and
+   * told (`cut`), never an error of the whole import.
    */
   private async localAnnotations(lib: string, list: AnnotationList): Promise<Map<string, ZoteroQuote[]>> {
     if (list.byParent) return list.byParent;
     const out = new Map<string, ZoteroQuote[]>();
     const seen = new Set<string>();
+    const [requests0, bytes0] = [this.requests, this.bytes];
     let total: number | undefined;
-    for (let start = 0; ; start += 100) {
-      if (start >= LOCAL_ANNOTATIONS_MAX) {
+    /** The hundred read by ten (its whole answer was too big). */
+    let byTen = -1;
+    for (let start = 0; ; ) {
+      const size = byTen === start - (start % 100) ? 10 : 100;
+      if (start >= LOCAL_ANNOTATIONS_MAX || this.requests - requests0 >= LOCAL_ANNOTATIONS_REQUESTS || this.bytes - bytes0 > LOCAL_ANNOTATIONS_BYTES) {
         list.cut = true;
         break;
       }
       let page: unknown[] | null = null;
       try {
-        const r = await this.get(`${this.libPath(lib)}/items`, [['format', 'json'], ['include', 'data'], ['itemType', 'annotation'], ['sort', 'dateModified'], ['direction', 'desc'], ['limit', '100'], ['start', String(start)]]);
+        const r = await this.get(`${this.libPath(lib)}/items`, [['format', 'json'], ['include', 'data'], ['itemType', 'annotation'], ['sort', 'dateModified'], ['direction', 'desc'], ['limit', String(size)], ['start', String(start)]]);
         if (r.status === 404) break;
         total = r.total ?? total;
         page = readList(r.body);
       } catch (e) {
-        // One answer too big (long drawings): that page is left out and told; the action's own limit ends it.
+        // One answer too big (long drawings): the same ones again by ten; ten too big are left out and told.
         if (!(e instanceof ZoteroError) || e.kind !== 'too-big' || this.bytes > ZOTERO_MAX_TOTAL) throw e;
+        if (size === 100) {
+          byTen = start;
+          continue;
+        }
         list.cut = true;
-        if (total === undefined) break;
       }
       for (const v of page ?? []) {
         const x = readItem(v);
@@ -690,9 +701,13 @@ export class ZoteroClient {
         if (!x || x.type !== 'annotation' || !ZOTERO_KEY_RE.test(parent) || seen.has(x.key)) continue;
         seen.add(x.key);
         const q = readQuote(x);
-        if (q) out.set(parent, [...(out.get(parent) ?? []), q]);
+        if (!q) continue;
+        const same = out.get(parent);
+        if (same) same.push(q);
+        else out.set(parent, [q]);
       }
-      if ((page && page.length < 100) || (total !== undefined && start + 100 >= total)) break;
+      if ((page && page.length < size) || (total !== undefined && start + size >= total)) break;
+      start += size;
     }
     list.byParent = out;
     return out;
@@ -740,6 +755,10 @@ export interface ZoteroEntry {
   ref: Omit<Reference, 'id'>;
   quotes: ZoteroQuote[];
   coll?: string;
+  /** Read from the program on this computer. */
+  local?: true;
+  /** Its CSL-JSON was missing or broken: the title only. */
+  part?: true;
   /** Read because the project linked it (an update): gone from the project meanwhile = not added again. */
   was?: boolean;
 }
@@ -839,10 +858,14 @@ export function applyZotero(
       const coll = z.coll ?? e.coll;
       const full = cleanReference({ ...e.ref, ...(cur.key ? { key: cur.key } : {}), id: cur.id, zotero: undefined });
       const heal = !!full && refSum(full) !== bareSum(full.title) && (z.sum === bareSum(cur.title) || z.sum === bareSum(full.title));
-      late = heal && !e.quotes.some((q) => q.ann && r.notes.some((n) => linked(n.zotero, q.key)));
-      if (e.ver > z.ver || heal) {
+      // Zotero's same version proves the source was read badly; a newer one only from the local program (zotero.org
+      // sent the highlights then – one deleted here must not come back).
+      late = heal && (e.ver <= z.ver || !!e.local) && !e.quotes.some((q) => q.ann && r.notes.some((n) => linked(n.zotero, q.key)));
+      // A title only (a broken CSL-JSON) never replaces a source that is whole.
+      const poorer = !!e.part && refSum(cur) !== bareSum(cur.title);
+      if ((e.ver > z.ver && !poorer) || heal) {
         if (refSum(cur) !== z.sum) {
-          sum.kept++;
+          if (!heal || refSum(cur) !== refSum(full)) sum.kept++;
           // The user's edit stays; the hash is now of Zotero's whole content (filled in once only).
           if (heal) r.refs[i] = { ...cur, zotero: { ...z, sum: refSum(full), ...(coll !== z.coll ? { coll, ...lvFor(coll, z.lv) } : {}) } };
         } else {
@@ -1013,7 +1036,7 @@ export async function readEntries(
       skipped++;
       continue;
     }
-    entries.push({ key: it.key, ver: it.ver, ref, quotes: await client.quotes(lib, it, list), ...(coll ? { coll } : {}) });
+    entries.push({ key: it.key, ver: it.ver, ref, quotes: await client.quotes(lib, it, list), ...(coll ? { coll } : {}), ...(client.source === 'local' ? { local: true as const } : {}), ...(it.csl && cslToRef(it.csl) ? {} : { part: true as const }) });
   }
   progress?.(items.length, items.length);
   return { entries, skipped, ...(list.cut ? { error: 'Zvýraznění v Zoteru je příliš mnoho nebo jsou příliš velká – některá se nenačetla.' } : {}) };

@@ -229,8 +229,14 @@ const MD = `# Anotace
   eq('CSL: a date without the outer list', [one({ issued: { 'date-parts': [2020, 5] } }).ref.year, one({ accessed: { 'date-parts': [2026, 1, 2] } }).ref.accessed], ['2020', '2026-01-02']);
   eq('CSL: every note – a list, the annote variable', one({ note: ['Alfa', '<p>Beta</p>'], annote: 'Gama' }).quotes.map((x) => x.text), ['Alfa', 'Beta', 'Gama']);
 
-  const md = parseImport('# Poznámky\n(20. 12. 2026 10:00:00)\n\nPoznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)\n', 'md');
-  eq('Markdown: the heading and date left out, a sentence starting with „Poznámky“ kept', md.quotes, [{ quote: '', text: 'Poznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)' }]);
+  const md = parseImport('# Poznámky\n(20. 12. 2026 10:00:00)\n\nPoznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)\n\n(1914-1918)\n\nPoznámky (1. díl)\n', 'md');
+  eq('Markdown: the heading and date left out, a sentence starting with „Poznámky“ kept', md.quotes, [{ quote: '', text: 'Poznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)\n\n(1914-1918)\n\nPoznámky (1. díl)' }]);
+  eq('… the date on its own line, English', parseNoteText('Annotations\n(3/4/2026, 1:00:00 PM)\nText'), [{ quote: '', text: 'Text' }]);
+  eq('CSL: the type and dates as lists, a year as a text', [one({ type: ['book'] }).ref.type, one({ issued: [{ 'date-parts': [[2020]] }] }).ref.year, one({ issued: { 'date-parts': '2020' } }).ref.year], ['book', '2020', '2020']);
+  eq('an unknown entity stays as it is', htmlToText('<p>&constructor;</p>'), '&constructor;');
+  const twice = parseImport('@book{a, title={T}, annote={„Ano.“ (X, 2020, s. 1)}, annote={„Ano.“ (X, 2020, s. 9)}, note={„Ano.“ (X, 2020, s. 9)}}', 'bibtex');
+  const t = newProject();
+  eq('the same words on two pages: two quotations, imported again none', [applyImport(t, twice).quotes, applyImport(t, twice).quotes, researchOf(t).notes.map((n) => n.page)], [2, 0, ['1', '9']]);
   eq('… a heading with its date in brackets', parseNoteText('Annotations (3/4/2026, 1:00:00 PM)\nText'), [{ quote: '', text: 'Text' }]);
 }
 
