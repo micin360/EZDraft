@@ -9,9 +9,9 @@
  *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
-import { OnceSaid } from '../announce';
+import { announce, OnceSaid } from '../announce';
 import * as Y from 'yjs';
-import { newProject, normalizeProject, Project } from '../types';
+import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
@@ -27,12 +27,13 @@ import { linkSection, type LiveView } from './linkview';
 import { accountChanged, AccountChangedError, firestoreErrText, unconfirmed } from './firestoreerrors';
 import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
 import { dropWaiting, prepareWaiting, waiting, waitingModal } from './waiting';
-import { chooseAction } from '../promptdialog';
-import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
+import { chooseAction, promptText } from '../promptdialog';
+import { inviteMail, inviteTitle, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
-import { cleanShortText, iso } from '../shorttext';
+import { cleanShortText, clipText, iso, stripInvisible } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
+import type { PutAway } from './paragraphs';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, noAccessHere, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
@@ -51,7 +52,9 @@ import {
   updatePeople,
   readTeam,
   watchSharing,
+  NotManagerError,
   renameCloudProject,
+  TitleTakenError,
   answerInvite,
   leaveProject,
   listInvites,
@@ -60,7 +63,7 @@ import {
   type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -142,8 +145,16 @@ export interface CloudHost {
   hubShown?(): boolean;
   /** The open project's name as the owner sees it (file / Drive name) – the shared title (#566); '' = none. */
   projectName?(): string;
+  /** `name` as a file's name (a shared title may hold characters a file name can't, #660). */
+  asFileName?(name: string): string;
+  /** The own project's file gets the shared title (#660). */
+  renameFile?(name: string): void;
+  /** Said without stopping the work (a notice that stays; not over the Projects page). */
+  say?(text: string): void;
   /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
+  /** What this user wrote in the script went among a paragraph's alternates (#619): where it is. */
+  putAway?(text: string): void;
 }
 
 /**
@@ -152,6 +163,18 @@ export interface CloudHost {
  * account than the one sharing it, 'connect' = the shared state isn't shown yet (opening, offline, failed).
  */
 export type CanvasLockWhy = 'signin' | 'account' | 'connect';
+
+/**
+ * Where the version or the words of this user are when another device switched, joined … the same paragraph at once
+ * (#619; „jinde“: it may be another device of the same user). `names` = the beginnings of the paragraphs' texts.
+ */
+export function putAwayMsg(kind: PutAway, names: readonly string[]): string {
+  const many = names.length > 1;
+  const one = names[0] ? `Odstavec „${names[0]}“` : 'Odstavec';
+  if (kind === 'text') return many ? `Víc odstavců (${names.length}) bylo mezitím jinde přepnuto na jinou alternativu. Co jste do nich napsali, je mezi jejich alternativami.` : `${one} byl mezitím jinde přepnutý na jinou alternativu. Co jste do něj napsali, je mezi jeho alternativami.`;
+  if (kind === 'gone') return many ? `Víc odstavců (${names.length}) už ve scénáři není – jinde byly mezitím spojeny s vedlejšími, odloženy nebo smazány. Verze, na které jste přepnuli, jsou mezi alternativami.` : `${one} už ve scénáři není – jinde byl mezitím spojený s vedlejším, odložený nebo smazaný. Verze, na kterou jste přepnuli, je mezi alternativami.`;
+  return many ? `Víc odstavců (${names.length}) se ve stejnou chvíli změnilo i jinde. Ve scénáři jsou tamní verze, vaše jsou mezi jejich alternativami.` : `${one} se ve stejnou chvíli změnil i jinde. Ve scénáři je tamní verze, vaše je mezi jeho alternativami.`;
+}
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag'];
 
@@ -170,6 +193,17 @@ async function readCanvasMarks(pid: string): Promise<Set<CanvasCollection>> {
   for (const col of CANVAS_COLS) if (await getDoc(canvasMarkKey(pid, col))) out.add(col);
   return out;
 }
+
+/** A new shared title waiting to be sent (`title:<uid>:<pid>`, #660). `from`: the names it may replace; `id`: this choice. */
+interface PendingTitle {
+  title: string;
+  from: string[];
+  id: string;
+}
+/** Not sent though the device is online (the server doesn't answer): tried again after this. */
+const TITLE_RETRY_MS = 60_000;
+/** … then less and less often, at least this often (a spent daily limit: hours). */
+const TITLE_RETRY_MAX_MS = 30 * 60_000;
 
 export interface SessionInfo {
   pid: string | null;
@@ -206,6 +240,9 @@ function btn(cls: string, text: string): HTMLButtonElement {
   b.type = 'button';
   return b;
 }
+
+/** A project's name in a message: as text, in one line. */
+const quoted = (name: string) => `„${iso(cleanShortText(name, 120))}“`;
 
 /** What went wrong, in Czech (#588: never Firestore's own English text). */
 const errMsg = (e: unknown): string => firestoreErrText(e instanceof StopSharingError ? e.reason : e) ?? (e instanceof Error ? e.message : String(e));
@@ -420,6 +457,8 @@ export class CloudController {
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
     syncQueue.subscribe(() => this.countUnsent());
+    // A shared title chosen without a connection (#660).
+    connectivity.onChange((on) => on && void this.sendTitles());
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
@@ -550,6 +589,7 @@ export class CloudController {
     }
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
+    if (changed && u) void this.sendTitles();
     if (changed && !this.info?.local) void this.leave();
     if (changed && this.dlg.open) this.dlgWatch?.();
     this.canvasLockChanged();
@@ -587,7 +627,7 @@ export class CloudController {
   private storeShown(): Promise<boolean> {
     const s = this.session;
     if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
-    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
     s.pushData(this.host.project());
     return s.persistNow().catch(() => false);
   }
@@ -625,6 +665,10 @@ export class CloudController {
     return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 
+  /** The alternate shown instead of `id`, put away by a colleague's switch at once (#619); null = none. */
+  altTwin(id: string): string | null {
+    return this.session?.engine.altTwin(id) ?? null;
+  }
   /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
   canvasLock(): CanvasLockWhy | null {
     const c = this.canvasLoad;
@@ -1025,6 +1069,15 @@ export class CloudController {
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
     }
+    const away = [...(this.session?.engine.takePutAway() ?? [])];
+    if (away.length) {
+      const name = (id: string) => {
+        const text = (p.blocks.find((b) => b.id === id)?.text || p.alts?.find((a) => a.b === id)?.text || '').trim();
+        return text.length > 40 ? `${clipText(text, 40).trimEnd()}…` : text;
+      };
+      const say = (['switch', 'text', 'gone'] as const).map((kind) => [kind, away.filter(([, x]) => x === kind).map(([id]) => name(id))] as const);
+      this.host.putAway?.(say.filter(([, names]) => names.length).map(([kind, names]) => putAwayMsg(kind, names)).join(' '));
+    }
     if (this.loaded) this.sayNotCarried();
     if (!save) return;
     // Saved only once the opening succeeded (the own version may still have to be kept as a conflict copy).
@@ -1151,6 +1204,10 @@ export class CloudController {
       // Made a Správce or no longer one while open (#560): „Sdílení…“ in the menu follows.
       member: (m: PersonRole | null) => {
         if (current() && this.info && !this.info.local) this.info.member = m;
+      },
+      title: (t: string, asked: number) => {
+        // (Asked before an own name was confirmed: it may be the one before it.)
+        if (current() && asked >= (this.titleConfirmed.get(this.info?.pid ?? '') ?? 0)) this.sharedTitle(t);
       },
       roleChanged: (role: Role) => {
         if (!current()) return;
@@ -1466,7 +1523,7 @@ export class CloudController {
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
           const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
           if (typedOn) {
-            s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+            s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
             s.pushData(file, keepCanvas);
           }
           const d0 = typedOn ? 'same' : d1;
@@ -1543,6 +1600,7 @@ export class CloudController {
       this.renderStatus();
       this.renderAccount();
       this.countUnsent(); // what waits from before (another role, no access, offline – #559)
+      void this.tellRenamed(); // by a colleague while this device was away (#660)
       return true;
     } catch (e) {
       // A stale opening never touches the newer session or the project open now.
@@ -1738,7 +1796,7 @@ export class CloudController {
     const d = copiedBefore ? 'show' : d0 === 'replay' && this.docTooNew ? 'copy' : d0;
     if (d === 'replay') {
       s.read(file);
-      s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+      s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
       s.pushData(file, keepCanvas);
       this.applyRemote(s.read(file));
       return 'shown';
@@ -1886,18 +1944,264 @@ export class CloudController {
     const n = this.accessNotice;
     this.accessNotice = null;
     if (n && n.s === this.session && n.s.noAccess) void notify(n.text);
+    void this.tellRenamed();
   }
 
   /**
-   * The owner renamed the open shared project (#566): its shared title follows – the invitations, colleagues'
-   * „Sdíleno se mnou“ and the Sharing dialog. Offline: written by Firestore when back online.
+   * The owner renamed the file of the open shared project from `old` (#566): its shared title follows – the
+   * invitations, colleagues' „Sdíleno se mnou“ and the Sharing dialog – unless a Správce gave it another name
+   * (#660): that one stays until the owner chooses otherwise in the Sharing dialog.
    */
-  renamed(title: string) {
+  async renamed(title: string, old: string): Promise<void> {
     const info = this.info;
     const t = title.trim();
-    if (!info?.pid || info.local || info.role !== 'owner' || !t || t === info.title) return;
-    info.title = t;
-    void renameCloudProject(info.pid, t).catch(() => undefined);
+    if (!info?.pid || info.local || info.role !== 'owner' || !t) return;
+    const { pid } = info;
+    const uid = this.user?.uid;
+    const at = await this.wantedTitle(info);
+    if (this.user?.uid !== uid) return;
+    if (this.sameName(at, t)) return this.tellRenamed(); // the same name again (taken over): told of the next other one
+    if (!this.sameName(at, old)) return this.say(`Projekt je přejmenovaný jen u vás. Sdílený se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`);
+    await this.setTitle(pid, t, info.title);
+  }
+
+  // ------------------------------------------------------------------ the shared title (D-183, #660)
+
+  /** A Správce may rename the open colleague's project (its owner's file keeps its name). */
+  get canRenameShared(): boolean {
+    const i = this.info;
+    return !!i?.pid && !i.local && i.role !== 'owner' && i.member === 'admin' && !this.session?.noAccess;
+  }
+
+  /** „Přejmenovat…“ of a Správce: asked for the name, then sent (or kept until it can be). */
+  async renameShared(): Promise<void> {
+    if (!this.canRenameShared) return;
+    const info = this.info!;
+    const { pid } = info;
+    const { accountTurn } = this;
+    const old = await this.wantedTitle(info);
+    const from = info.title; // the one the user sees
+    const name = await promptText('Přejmenovat sdílený projekt', 'Nový název pro všechny (soubor vlastníka se nepřejmenuje)', old, 'Přejmenovat');
+    if (!name) return;
+    // The question belongs to that project and that account (D-225).
+    if (this.accountTurn !== accountTurn || this.info?.pid !== pid) return this.say('Mezitím se změnil otevřený projekt nebo účet – název se nezměnil.');
+    if (!this.canRenameShared) return this.say('Název se nezměnil – už nejste správce projektu.');
+    const title = inviteTitle(name);
+    if (title !== old) await this.setTitle(pid!, title, from);
+  }
+
+  private say(text: string) {
+    if (this.host.say) this.host.say(text);
+    else void notify(text);
+  }
+
+  /** The same name, as a file can have it. */
+  private sameName(a: string, b: string): boolean {
+    const f = (t: string) => {
+      const s = stripInvisible(t); // as the shared title is read
+      return this.host.asFileName?.(s) ?? s.trim();
+    };
+    return f(a) === f(b);
+  }
+
+  /** The name chosen on this device and not sent yet, otherwise the shared one – also when somebody else gave it another meanwhile. */
+  private async wantedTitle(info: SessionInfo): Promise<string> {
+    const uid = this.user?.uid;
+    const p = uid && info.pid ? ((await getDoc(titleKey(uid, info.pid)))?.info as PendingTitle | undefined) : undefined;
+    return p?.from.includes(info.title) ? p.title : info.title;
+  }
+
+  /** The shared project gets `title` instead of `from`: kept on this device first, then sent – now, or once it can be. */
+  private async setTitle(pid: string, name: string, from: string): Promise<void> {
+    const uid = this.user?.uid;
+    const title = stripInvisible(name).trim() || 'Bez názvu'; // as it is read back: known again the next time
+    if (!uid) return;
+    const id = newId();
+    const kept = await updateDoc(titleKey(uid, pid), (row) => {
+      // Chosen again before the last one was confirmed: that one may be on the server already.
+      const was = row?.info as PendingTitle | undefined;
+      const info: PendingTitle = { title, from: [...new Set([from, ...(was ? [...was.from, was.title] : [])])], id };
+      return { info };
+    });
+    if (!kept) return void notify('Sdílený název se nezměnil – úložiště zařízení je plné nebo nedostupné.');
+    this.titleView?.(); // the dialog covers the bar below
+    const done = waiting('Přejmenovávám sdílený projekt – čekám na server…');
+    await this.sendTitles();
+    done();
+    const left = (await getDoc(titleKey(uid, pid)))?.info as PendingTitle | undefined;
+    if (left?.id === id && this.user?.uid === uid) this.say(`Sdílený název ${quoted(title)} se zatím neodeslal. Odešle se sám, až bude spojení se serverem.`);
+    else if (this.info?.pid === pid && this.info.title === title) announce(`Sdílený projekt se teď jmenuje ${quoted(title)}.`);
+    this.titleView?.();
+  }
+
+  private titlesSent: Promise<void> | null = null;
+  private titlesAgain = false;
+  private titlesTimer = 0;
+  private titlesWait = TITLE_RETRY_MS;
+  /** When the server last confirmed a name given here, by project. */
+  private titleConfirmed = new Map<string, number>();
+
+  /** Sends the shared titles chosen on this device and not sent yet – of the signed-in account, also of projects not open. */
+  private sendTitles(again = false): Promise<void> {
+    this.titlesWait = again ? Math.min(this.titlesWait * 2, TITLE_RETRY_MAX_MS) : TITLE_RETRY_MS;
+    this.titlesAgain = true; // chosen while the others are being sent: read once more
+    return (this.titlesSent ??= (async () => {
+      await null; // `titlesSent` is set before it may end
+      try {
+        while (this.titlesAgain) {
+          this.titlesAgain = false;
+          clearTimeout(this.titlesTimer);
+          const user = this.user;
+          if (!user || !connectivity.browser) return;
+          const prefix = titleKey(user.uid, '');
+          let left = false;
+          for (const key of await keysWithPrefix(prefix)) {
+            if (this.user?.uid !== user.uid) break;
+            if (!(await this.sendTitle(user, key, key.slice(prefix.length)))) left = true;
+            this.titleView?.();
+          }
+          if (left) this.titlesTimer = window.setTimeout(() => void this.sendTitles(true), this.titlesWait);
+        }
+      } catch {
+        /* storage unavailable: nothing is kept there */
+      } finally {
+        this.titlesSent = null;
+      }
+    })());
+  }
+
+  /** One of them; false = not known yet (no connection, no answer): tried again later. */
+  private async sendTitle(user: CloudUser, key: string, pid: string): Promise<boolean> {
+    const p = (await getDoc(key))?.info as PendingTitle | undefined;
+    if (!p) return true;
+    /** Nothing more to send – true for the window that tells of it, and unless another name was chosen meanwhile. */
+    const settled = () => takeDoc(key, (row) => (row.info as PendingTitle | undefined)?.id === p.id);
+    const { accountTurn } = this;
+    const mine = () => this.accountTurn === accountTurn;
+    const show = (t: string) => {
+      if (mine() && this.info?.pid === pid) this.sharedTitle(t, false);
+    };
+    // It may be another project than the open one, and the page over it may hide a notice: said in a dialog, with its name.
+    const refused = async (why: string) => {
+      if ((await settled()) && mine()) void notify(`Sdílený projekt ${quoted(p.from[0])} se nepřejmenoval na ${quoted(p.title)} – ${why}`);
+    };
+    try {
+      await renameCloudProject(pid, p.title, p.from, user);
+      this.titleConfirmed.set(pid, Date.now());
+      show(p.title); // first: until then the row tells of the name
+      // The owner's name again: told of the next other one, also of the same (another window may have told of this one).
+      await takeDoc(titleToldKey(user.uid, pid), (row) => row.content !== p.title);
+      await settled();
+      if (mine() && this.info?.pid === pid) void this.tellRenamed(); // the file may have another name by now
+    } catch (e) {
+      if (!mine() || accountChanged(e)) return true; // that account's: sent when it is signed in again
+      if (e instanceof TitleTakenError) {
+        show(e.title);
+        await putDoc({ key: titleToldKey(user.uid, pid), content: e.title }); // told here
+        await refused(`mezitím ho někdo přejmenoval na ${quoted(e.title)}.`);
+      } else if (e instanceof NotManagerError) await refused('už nejste jeho správce.');
+      else if ((e as { code?: unknown }).code === 'permission-denied') await refused('už k tomu nemáte oprávnění.');
+      else if (e instanceof SharedGoneError) await refused('jeho sdílení skončilo.');
+      else return false;
+    }
+    return true;
+  }
+
+  /** The open shared project has this title on the server now; `tell`: the owner who calls it otherwise is told. */
+  private sharedTitle(title: string, tell = true) {
+    const { info } = this;
+    const uid = this.user?.uid;
+    if (!info?.pid || info.local || !uid || title === info.title) return;
+    info.title = title;
+    const key = shareKey(uid, info.pid);
+    // Also without a connection the next time.
+    void getDoc(key).then((row) => row && updateDoc(key, (old) => {
+      const was = (old ?? row).info as { info: CloudProjectInfo; role: Role };
+      return { info: { ...was, info: { ...was.info, title } } };
+    }));
+    this.host.stateChanged();
+    this.renderStatus();
+    this.titleView?.();
+    if (tell) void this.tellRenamed();
+  }
+
+  /**
+   * The owner is told – once for each name – that the shared project has another one than here. Never while an own name
+   * is being sent; over the Projects page only when the project is shown again (`projectShown`).
+   */
+  private async tellRenamed() {
+    const { info } = this;
+    const uid = this.user?.uid;
+    if (!info?.pid || info.local || info.role !== 'owner' || !uid) return;
+    const told = titleToldKey(uid, info.pid);
+    const differs = () => {
+      const name = this.host.projectName?.();
+      return this.info === info && this.user?.uid === uid && !!name && !this.sameName(info.title, name) ? name : '';
+    };
+    if (!differs()) return deleteDocs(told); // the same name again: told of the next one
+    if ((await getDoc(titleKey(uid, info.pid))) || this.host.hubShown?.() || !differs()) return;
+    let fresh = false;
+    const { title } = info;
+    await updateDoc(told, (old) => {
+      fresh = old?.content !== title;
+      return { content: title };
+    });
+    const name = differs();
+    if (fresh && name) this.say(`Sdílený projekt se jmenuje ${quoted(title)}, u vás má název ${quoted(name)}. V dialogu Sdílení můžete název převzít, nebo vrátit svůj.`);
+  }
+
+  /** The open sharing dialog follows the title. */
+  private titleView: (() => void) | null = null;
+
+  /** The name in the sharing dialog: a Správce changes it, the owner who calls it otherwise chooses. */
+  private titleSection(info: SessionInfo, head: HTMLElement): HTMLElement {
+    const box = h('div', 'share-name');
+    const text = h('p', 'muted small');
+    const row = h('div', 'share-row');
+    const owner = info.role === 'owner';
+    const rename = btn('btn', 'Přejmenovat…');
+    rename.addEventListener('click', () => void this.renameShared());
+    const take = btn('btn', 'Převzít název');
+    take.addEventListener('click', () => {
+      this.dlg.close();
+      this.host.renameFile?.(info.title);
+    });
+    const back = btn('btn', 'Vrátit můj název');
+    back.addEventListener('click', async () => {
+      const name = this.host.projectName?.().trim();
+      if (!name) return;
+      back.disabled = take.disabled = true;
+      await this.setTitle(info.pid!, name, info.title);
+      back.disabled = take.disabled = false;
+      await draw();
+      const at = document.activeElement;
+      if (!box.isConnected || !this.dlg.open || (at && at !== document.body && at !== this.dlg && at !== back)) return;
+      if (!row.hidden) return back.focus();
+      head.tabIndex = -1;
+      head.focus(); // the button is gone
+    });
+    if (owner) row.append(take, back);
+    else row.append(rename);
+    box.append(text, row);
+    const draw = async () => {
+      const wanted = await this.wantedTitle(info);
+      const waits = wanted !== info.title ? `Nový název ${quoted(wanted)} čeká na odeslání.` : '';
+      const name = this.host.projectName?.() ?? '';
+      const differs = owner && !!name && !this.sameName(info.title, name);
+      const t = [differs && !waits ? `U vás má projekt název ${quoted(name)}.` : '', waits].filter(Boolean).join(' ');
+      if (text.textContent !== t) text.textContent = t;
+      text.hidden = !t;
+      row.hidden = owner && (!differs || !!waits);
+      box.hidden = text.hidden && row.hidden;
+    };
+    box.hidden = owner;
+    const heading = this.titleView;
+    this.titleView = () => {
+      heading?.();
+      void draw();
+    };
+    void draw();
+    return box;
   }
 
   /**
@@ -2296,7 +2600,7 @@ export class CloudController {
 
   private open(build: (form: HTMLFormElement) => void) {
     this.stopShareWatch(); // whatever the dialog showed is replaced
-    this.dlgOf = this.dlgWatch = null;
+    this.dlgOf = this.dlgWatch = this.titleView = null;
     const form = h('form');
     form.method = 'dialog';
     build(form);
@@ -2473,6 +2777,13 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
+      this.titleView = () => {
+        const h2 = `Sdílet „${info.title}“`;
+        if (head.textContent === h2) return;
+        head.textContent = h2;
+        head.removeAttribute('aria-label');
+      };
+      if (manage) head.after(this.titleSection(info, head));
       // Failed after the dialog closed: said only to the account that did it.
       const { accountTurn } = this;
       const uid = this.user?.uid;

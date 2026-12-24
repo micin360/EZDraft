@@ -281,17 +281,19 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
     const members: (string | null)[] = [];
+    const titles: string[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
-    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
+    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m), title: (s) => void titles.push(s) }, () => new Uint8Array());
     await wait(10);
-    return { t, got, members };
+    return { t, got, members, titles };
   };
   const listening = docListening();
 
   // a) Editor -> Čtenář: reported once as the new role.
   shared('p559a');
   {
-    const { t, got, members } = await watch('p559a');
+    const { t, got, members, titles } = await watch('p559a');
+    eq('#660: the title is told when connected', titles[0], 'Film');
     eq('#559 a: an accepted person listens to the team (one listener)', docListening() - listening, 1);
     await F.updateDoc(team('p559a'), { roles: { [b]: 'viewer' } });
     eq('#559 a: a role changed by the owner is reported at once', await until(() => got.length > 0), true);
@@ -383,14 +385,15 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const t = new FirestoreTransport('p559f', userB, true);
     await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
     await wait(10);
-    eq('#559 f: the owner does not listen to the team', docListening(), listening);
+    eq('#660: the owner listens to the team (renamed by a Správce)', docListening(), listening + 1);
     await t.stop();
+    eq('#660: … stopped with it', docListening(), listening);
     store.set('projects/p559g', { owner: 'uOwner', ownerName: 'A', link: 'view', visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
     store.set('projects/p559g/state/v0_0', { v: 'v0', i: 0, n: 1, data: bytes(base) });
     const v = new FirestoreTransport('p559g', userB, false);
     await v.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
     await wait(10);
-    eq('#559 f: the owner and a link visitor never start a listener of the team', [docListened.includes('teams/p559f'), docListened.includes('teams/p559g')], [false, false]);
+    eq('#559 f: a link visitor never starts a listener of the team', docListened.includes('teams/p559g'), false);
     await v.stop();
     eq('#559: the link message is unchanged for a visitor', new NoAccessError().message, NO_ACCESS_LINK);
   }
@@ -471,7 +474,11 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const project = (pid: string) => F.doc(db, 'projects', pid);
     visit('p566a');
     {
-      const { t, got } = await watch('p566a', false);
+      const { t, got, titles } = await watch('p566a', false);
+      eq('#660: the title the server has is told when connected', titles[0], 'Film');
+      await F.updateDoc(project('p566a'), { title: 'Jiný film' });
+      await wait(10);
+      eq('#660: renamed – a link guest is told from the project document', titles.at(-1), 'Jiný film');
       eq('#566 3: a link guest listens to its project document (not to a team)', [docListened.includes('projects/p566a'), docListened.includes('teams/p566a')], [true, false]);
       await F.updateDoc(project('p566a'), { updatedAt: 2 }); // a colleague's edit touches it: nothing to tell
       await wait(20);

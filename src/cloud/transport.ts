@@ -36,6 +36,8 @@ export interface TransportHandlers {
   access?(e: Error): void;
   /** The account's place among the people: when connected, and when it changes (made a Správce or no longer one, #560); null = none. */
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
+  /** The project's title as the server had it at `asked` (ms): when connected, and when it is renamed (#660). */
+  title?(t: string, asked: number): void;
   /** The connection's listeners ended while the access stayed (#566 b): the session connects again. */
   reconnect?(): void;
   peers(p: Peer[]): void;
