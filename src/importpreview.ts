@@ -6,6 +6,7 @@
  */
 import { ELEMENT_LABELS, ELEMENT_ORDER } from './types';
 import { countTypes, FORMAT_LABELS, type ImportPick, type ImportResult, type TextMode } from './scriptimport';
+import { clipText } from './shorttext';
 
 /** Rows shown at most (the rest is counted). */
 export const PREVIEW_ROWS = 400;
@@ -104,7 +105,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       }
     }
 
-    // Revisions (FDX) and notes (Fountain [[ ]]) – each can be left out (on by default).
+    // Revisions (FDX) and notes (Fountain [[ ]], the ScriptNotes of an FDX) – each can be left out (on by default).
     const extras = el('div', 'ip-extras');
     const check = (label: string) => {
       const lab = el('label', 'ip-check');
@@ -141,7 +142,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       const rows = result.blocks.slice(0, PREVIEW_ROWS).map((b) => {
         const li = el('li', 'ip-row');
         li.dataset.type = b.type;
-        const text = b.text.length > ROW_CHARS ? `${b.text.slice(0, ROW_CHARS)}…` : b.text;
+        const text = b.text.length > ROW_CHARS ? `${clipText(b.text, ROW_CHARS)}…` : b.text;
         li.append(el('span', 'ip-type', ELEMENT_LABELS[b.type]), el('span', 'ip-text', text || '(prázdné)'));
         return li;
       });
@@ -158,7 +159,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       const sn = result.scriptNotes.length;
       const wn = result.blocks.filter((b) => b.type === 'note').length;
       const n = sn + wn;
-      noteBox.span.textContent = `Importovat poznámky [[ ]]: ${[wn ? `${plural(wn, ...TYPE_PLURALS.note)} ve scénáři` : '', sn ? `${sn} jako ScriptNotes na okraji` : ''].filter(Boolean).join(', ')}`;
+      noteBox.span.textContent = `Importovat poznámky${result.format === 'fdx' ? '' : ' [[ ]]'}: ${[wn ? `${plural(wn, ...TYPE_PLURALS.note)} ve scénáři` : '', sn ? `${sn} jako ScriptNotes na okraji` : ''].filter(Boolean).join(', ')}`;
       noteBox.lab.hidden = !n;
       extras.hidden = !revs && !n;
     };

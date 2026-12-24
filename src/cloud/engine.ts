@@ -26,6 +26,7 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { type Alt, Block, cleanAlt, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
+import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
@@ -691,7 +692,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
-      this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
+      this.blocks.push(p.blocks.map((b) => blockToMap(soundBlock(b), marks.get(b.id))));
       if (p.textMarks?.some((m) => m.kind === 'footnote')) this.blocks.forEach((m) => placeNotes(m.get('text'), marks.get(blockId(m))));
       this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(p.research?.notes)], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
@@ -1108,6 +1109,7 @@ export class SyncEngine {
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
+    p = { ...p, blocks: p.blocks.map(soundBlock) };
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     const marks = groupMarks(p.textMarks);
@@ -1250,6 +1252,9 @@ export class SyncEngine {
    * (#353) – without it the formatting in the document is left as it is. `alts`: the project's alternates now (#577).
    */
   pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
+    // Half of an emoji standing alone goes as the others would get it – and is remembered so: else it would look like
+    // a collaborator's change with every next edit (#614).
+    dom = dom.map(soundBlock);
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
@@ -1390,7 +1395,7 @@ export class SyncEngine {
               if (wrapped && chars && yt.toString() !== b.text) chars.r = undefined;
             }
             this.moveChars(b, yt, shadow, p);
-            // (What the project here has: a collaborator's words not read yet are never taken for deleted by the next edit.)
+            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#577, #614).
             this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
@@ -1468,7 +1473,7 @@ export class SyncEngine {
    */
   private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt } | null {
     // (Saved before the switch: it was there already.)
-    const p = added?.find((a) => a.text === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && a.text === shadow));
+    const p = added?.find((a) => wellFormed(a.text) === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && wellFormed(a.text) === shadow));
     // (The same text in both: only its type or formatting tells the switch.)
     if (shadow === b.text && !(p && (typed || (spans && !sameSpans(spans, this.shadowFmt.get(b.id)?.s ?? []))))) return null;
     const have = new Set((alts?.() ?? []).map((a) => a.id));
@@ -1482,6 +1487,8 @@ export class SyncEngine {
       let a: Alt | null = null;
       try {
         a = cleanAlt(JSON.parse(raw));
+        // (As the script holds it: half of an emoji an alternate from a file has is „\ufffd“ there, #614.)
+        if (a) a = { ...a, text: wellFormed(a.text) };
       } catch {
         /* unreadable: none */
       }
@@ -2293,12 +2300,15 @@ function altVersion(raw: string | undefined): string {
  */
 function splitOff(was: string, dom: readonly Block[], i: number, added: ReadonlySet<string>): { id: string; at: number } | null {
   const now = dom[i].text;
-  let p = 0;
-  while (p < was.length && p < now.length && was[p] === now[p]) p++;
-  while (p < was.length && !was[p].trim()) p++; // (the space at the split)
-  const end = was.slice(p);
-  if (!end.trim() || now.endsWith(end)) return null;
-  for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at: p };
+  const { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
+  let q = p;
+  while (q < was.length && !was[q].trim()) q++;
+  // (The space at the split: with the end, or gone.)
+  for (const at of new Set([p, q])) {
+    const end = was.slice(at);
+    if (!end.trim() || now.endsWith(end)) continue;
+    for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at };
+  }
   return null;
 }
 

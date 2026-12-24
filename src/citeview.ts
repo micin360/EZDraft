@@ -13,6 +13,7 @@ import { plain } from './citations';
 import { refName } from './researchview';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { LOCATOR_MAX } from './types';
+import { clipText } from './shorttext';
 
 export const CITE_KEY = 'Ctrl+Shift+K';
 
@@ -131,7 +132,7 @@ export class CiteMarks {
     const ro = this.host.readOnly();
     const items: MenuItem[] = [];
     if (ref) {
-      items.push({ label: citeOf(p, ref, c.locator), disabled: true }, { label: plain(entryOf(p, ref)).slice(0, 160), disabled: true }, { label: '', separator: true });
+      items.push({ label: citeOf(p, ref, c.locator), disabled: true }, { label: clipText(plain(entryOf(p, ref)), 160), disabled: true }, { label: '', separator: true });
       items.push({ label: 'Otevřít zdroj v Rešerši', action: () => this.host.openRef(ref.id) });
     }
     items.push(
@@ -210,7 +211,7 @@ export function pickSource(
     form.method = 'dialog';
     const title = h('h2', '', opts.edit ? 'Upravit citaci' : 'Vložit citaci');
     const quote = (opts.quote ?? '').trim();
-    const cited = quote ? h('p', 'muted small cite-quote', `Citovaný text: „${quote.length > 120 ? `${quote.slice(0, 120)}…` : quote}“`) : null;
+    const cited = quote ? h('p', 'muted small cite-quote', `Citovaný text: „${quote.length > 120 ? `${clipText(quote, 120)}…` : quote}“`) : null;
     const search = h('input', 'bible-input');
     search.type = 'search';
     search.placeholder = 'Hledat zdroj (autor, název, rok)…';

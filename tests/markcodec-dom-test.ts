@@ -210,6 +210,13 @@ const hl = (s: number, e: number, c: import('../src/textmarks').HlColor = 'yello
   eq('M10b … and that is quick', cpuMs() - t0 < 1000, true);
 }
 
+// ---- a footnote on an emoji (#614): copied and pasted with the emoji whole
+{
+  const html = toHtml([{ text: 'a😀b', spans: [{ s: 2, e: 3, k: 'footnote', n: { id: 'n1', text: 'Pozn' } }] }]);
+  const back = htmlRuns(html)!;
+  eq('E1 the emoji is whole in the HTML and after reading it', [html.includes('>😀</span>'), alignRuns(back, ['a😀b'])[0]], [true, [{ s: 2, e: 3, k: 'footnote', n: { id: 'n1', text: 'Pozn' } }]]);
+}
+
 // ---- Nothing polynomial on long lines (G4): Fountain emphasis and runs of alternating formatting
 {
   // Each italic match used to search the whole rest again for an underline that never comes.

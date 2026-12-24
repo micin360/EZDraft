@@ -6,8 +6,9 @@
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
 import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
-import { CONFLICT_LIMITS, ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
+import { clipText } from './shorttext';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -423,6 +424,9 @@ const ITEM_NAMES: Record<string, string> = {
   footnote: 'Poznámka pod čarou',
 };
 
+/** A field of a script line in words: its colour is the plot line of the scene (D-132). */
+const lineField = (f: string): string => (f === 'color' ? 'dějová linka' : FIELD_NAMES[f] ?? f);
+
 /** The fields of a sequence (one-letter names, D-143). */
 const SEQ_FIELDS: Record<string, string> = { n: 'název', a: 'akt', s: 'začátek', l: 'délka' };
 
@@ -435,13 +439,13 @@ function deletedLabel(col: string, was: unknown, field: string): string {
   // A paragraph of the script (#577): its kind and its scene.
   if (col === 'blocks') {
     const scene = typeof x.scene === 'string' && x.type !== 'scene' ? x.scene.replace(/\s+/g, ' ').trim() : '';
-    return `${BLOCK_NAMES[String(x.type)] ?? 'Odstavec'}${scene ? ` ve scéně „${scene.length > 60 ? `${scene.slice(0, 59)}…` : scene}“` : ''} · ${FIELD_NAMES[field] ?? field}`;
+    return `${BLOCK_NAMES[String(x.type)] ?? 'Odstavec'}${scene ? ` ve scéně „${scene.length > 60 ? `${clipText(scene, 59)}…` : scene}“` : ''} · ${FIELD_NAMES[field] ?? field}`;
   }
   const raw = [x.title, x.name, x.n, x.description, x.label, x.date, col === 'footnote' ? x.text : undefined].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? '';
   const name = raw.replace(/\s+/g, ' ').trim();
   const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
   const sub = /^replies\[/.test(field) ? 'odpověď' : /^comments\[/.test(field) ? 'komentář' : col === 'bseq' ? SEQ_FIELDS[f] ?? f : FIELD_NAMES[f] ?? f;
-  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${name.slice(0, 59)}…` : name}“` : ''} · ${sub}`;
+  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${clipText(name, 59)}…` : name}“` : ''} · ${sub}`;
 }
 
 /**
@@ -458,6 +462,32 @@ export function deletedRecord(place: ConflictPlace, was: unknown, text: string, 
 /** Whether a record's item is in the project (whatever its field). */
 export function itemThere(p: Project, place: ConflictPlace): boolean {
   return locate(p, { ...place, field: place.col === 'bseq' ? 'n' : 'id' }) !== null;
+}
+
+/** The fields of a script line whose change has a record when the line itself is gone (#350, #618). */
+const LINE_FIELDS = new Set(['color', 'dual']);
+
+/** A change of a script line's plot line / dual mark that the line took along (joined with another one or deleted). */
+export const isLineChange = (c: MergeConflict): boolean => c.kind === 'deleted' && c.place?.col === 'blocks' && LINE_FIELDS.has(c.place.field);
+
+/** The same plot line (by its id or an alias, D-132) / a dual mark (recorded as „ano“, kept as 1). */
+function sameSetting(p: Project, field: string, now: string, was: string): boolean {
+  if (field === 'dual') return now === '1' && was === 'ano';
+  const line = laneOf(p.beatBoard.lanes, now);
+  return !!line && line === laneOf(p.beatBoard.lanes, was);
+}
+
+/** A line that is no longer in the script in words (#618), e.g. „Postava „BOB“ ve scéně „INT. BYT – DEN“ · dvojitý dialog“. */
+export function lineLabel(blocks: readonly Block[], id: string, field: string): string {
+  const at = blocks.findIndex((b) => b.id === id);
+  const quote = (b: Block) => {
+    const t = [...stripMarkers(b.text).replace(/\s+/g, ' ').trim()];
+    return t.length ? ` „${t.length > 60 ? `${t.slice(0, 59).join('')}…` : t.join('')}“` : '';
+  };
+  const b = blocks[at];
+  const what = b ? `${BLOCK_NAMES[b.type] ?? ELEMENT_LABELS[b.type] ?? 'Řádek'}${quote(b)}` : 'Řádek scénáře';
+  const head = b && b.type !== 'scene' ? blocks.slice(0, at).reverse().find((x) => x.type === 'scene') : undefined;
+  return `${what}${head && quote(head) ? ` ve scéně${quote(head)}` : ''} · ${lineField(field)}`;
 }
 
 /** Fields of a date / time input (their `change` comes with each part typed). */
@@ -486,9 +516,11 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   }
   // (Longer than a record may be: several of them – nothing of the text is left out.)
   const max = CONFLICT_LIMITS.value;
-  const n = Math.ceil(text.length / max);
+  const parts: string[] = [];
+  for (let at = 0; at < text.length; at += parts[parts.length - 1].length) parts.push(clipText(text.slice(at), max));
+  const n = parts.length;
   for (let i = 0; i < n; i++) {
-    const rec = deletedRecord(place, was, text.slice(i * max, (i + 1) * max), valueHash(text) + (n > 1 ? `:${i}` : ''));
+    const rec = deletedRecord(place, was, parts[i], valueHash(text) + (n > 1 ? `:${i}` : ''));
     if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
     // (The same text again after its record gave way to another: a new record, a gone one never opens.)
     while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
@@ -604,7 +636,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     let scene = 0;
     for (let j = 0; j <= i; j++) if (p.blocks[j].type === 'scene') scene++;
     const b = p.blocks[i];
-    const what = pl.field === 'text' ? BLOCK_NAMES[b.type] ?? 'Text' : `${BLOCK_NAMES[b.type] ?? 'Blok'} · ${field(pl.field)}`;
+    const what = pl.field === 'text' ? BLOCK_NAMES[b.type] ?? 'Text' : `${BLOCK_NAMES[b.type] ?? 'Blok'} · ${lineField(pl.field)}`;
     return scene ? `Scéna ${scene} · ${what}` : what;
   }
   if (!locate(p, pl)) return 'Místo už v projektu není';
@@ -642,7 +674,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Citace ve scénáři · ${sub}`;
     case 'wtask': {
       const t = p.work?.tasks.find((x) => x.id === pl.item)?.text ?? '';
-      return `Úkol${t ? ` „${t.length > 40 ? t.slice(0, 40) + '…' : t}“` : ''} · ${sub}`;
+      return `Úkol${t ? ` „${t.length > 40 ? clipText(t, 40) + '…' : t}“` : ''} · ${sub}`;
     }
     case 'wst':
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;
@@ -651,7 +683,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     case 'stash':
       return `Položka odkladiště · ${sub}`;
     case 'sblk':
-      return `Odstavec v odkladišti · ${sub}`;
+      return `Odstavec v odkladišti · ${pl.field === 'color' ? lineField(pl.field) : sub}`;
     case 'tr':
       return `Překlad odstavce · ${sub}`;
     case 'brn':
@@ -692,18 +724,6 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     default:
       return `${pl.col} · ${sub}`;
   }
-}
-
-/**
- * A version of a record as shown in the list: a status (#554) by its name – the record keeps its id (what „use the
- * other“ writes); other values as they are.
- */
-export function shownVersion(p: Project, c: MergeConflict, v: string): string {
-  if (c.place?.col === 'wmark' && c.place.field === 's' && v) {
-    const st = p.work?.statuses.find((x) => x.id === v);
-    return st ? st.name || 'Bez názvu' : 'smazaný stav';
-  }
-  return v;
 }
 
 /** The value at a record's place as the record writes it (text as is, other values as JSON). */
@@ -858,7 +878,21 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
     // the text of the edit, and says when the item has another one now.
     const back = !!c.place && itemThere(p, c.place);
     const now = back ? current(p, c) : null;
-    const same = c.cut || (now !== null && now.repr === other0) || other0 === '(obrázek)';
+    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)';
+    // A line of the script whose plot line / dual mark was set while the other side joined or deleted it (#618).
+    if (isLineChange(c)) {
+      return {
+        mine: '',
+        other: other0,
+        status: 'info',
+        canUseOther: false,
+        why: back
+          ? same
+            ? 'Řádek je zpátky ve scénáři i s touto změnou.'
+            : 'Řádek je zpátky ve scénáři, ale bez téhle změny – když ji chcete, nastavte ji tam znovu.'
+          : 'Řádek byl mezitím smazán nebo spojen s jiným, proto se tahle změna nepřenesla. Když ji chcete, nastavte ji znovu.',
+      };
+    }
     return {
       mine: '',
       other: inWords(c.cut && now ? now.repr : other0),
@@ -981,14 +1015,14 @@ export type BulkAction = 'keep' | 'stale' | 'delete';
 /**
  * The records a bulk action applies to, of the given ones: 'keep' – open ones whose versions are both
  * here (marker in the text / a value); 'stale' – open ones that can only be marked resolved (marker
- * gone, place gone, a copy / summary – not an edit of a deleted item: its text may be only there); 'delete' – resolved ones that can be deleted.
+ * gone, place gone, a copy / summary, a setting of a line that is gone – not an edit of a deleted item: its text may be only there); 'delete' – resolved ones that can be deleted.
  */
 export function bulkTargets(p: Project, list: readonly MergeConflict[], action: BulkAction): MergeConflict[] {
   return list.filter((c) => {
     if (action === 'delete') return canDeleteConflict(p, c);
     if (c.state !== 'open') return false;
     const st = viewConflict(p, c).status;
-    return action === 'keep' ? st === 'marker' || st === 'value' : (st === 'stale' || st === 'gone' || st === 'info') && c.kind !== 'deleted';
+    return action === 'keep' ? st === 'marker' || st === 'value' : (st === 'stale' || st === 'gone' || st === 'info') && (c.kind !== 'deleted' || isLineChange(c));
   });
 }
 

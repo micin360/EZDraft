@@ -11,6 +11,7 @@
  * this device only (never in the project – a collaborator consents for themselves).
  */
 import { isLangTag, type Block, type Project } from './types';
+import { wellFormed } from './shorttext';
 import { setTranslation, stateOf, trMap, translatable } from './translation';
 
 export type MtProvider = 'deepl' | 'google';
@@ -169,7 +170,8 @@ export type MtCall = (provider: MtProvider, source: string, target: string, text
 export const appCall: MtCall = async (provider, source, target, texts) => {
   const core = await import('@tauri-apps/api/core');
   try {
-    return await core.invoke<string[]>('mt_translate', { provider, source, target, texts });
+    // (The app's commands refuse a text with half of an emoji alone – #614.)
+    return await core.invoke<string[]>('mt_translate', { provider, source, target, texts: texts.map(wellFormed) });
   } catch (e) {
     throw asMtError(e);
   }
