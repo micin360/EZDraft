@@ -597,7 +597,7 @@ const check = (name: string, got: unknown, exp: unknown) => {
     }
     const before = [D.st.lockState, D.st.readOnly, told.length];
     await D.take();
-    console.log('DBG', ended, seen, before, D.st.lockState, D.st.readOnly, told.slice(-3), JSON.parse(files.get(path2)!).share, D.w.shown.share);
+    const dbg: unknown[] = [seen, before, D.st.lockState, D.st.readOnly, told.slice(-3), JSON.parse(files.get(path2)!).share ?? null, D.w.shown.share ?? null];
     D.type('Napsáno v D.');
     await D.st.saveCurrent();
     D.type('Dál v D.');
@@ -606,7 +606,7 @@ const check = (name: string, got: unknown, exp: unknown) => {
     await D.st.saveCurrent();
     const got = () => ['Základ.', 'Napsáno v C.', 'Napsáno v D.', 'Dál v D.'].map((t) => times(cloudContent(made()!.slice(9)), t));
     await until(() => got().every((n) => n === 1));
-    check(`the server unreachable, ${ended ? 'the first window ended' : 'the editing taken over'} – what both typed is in it once, no conflict copy`, [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1, 1], true, 0]);
+    check(`the server unreachable, ${ended ? 'the first window ended' : 'the editing taken over'} – what both typed is in it once, no conflict copy`, [got(), D.live(), C.w.copies + D.w.copies, ...(got().every((n) => n === 1) ? [] : [dbg, told.slice(-3), D.st.lockState, D.st.readOnly, D.w.editor.map((b) => b.text)])], [[1, 1, 1, 1], true, 0]);
     if (!ended) C.close();
     D.close();
   }
