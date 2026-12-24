@@ -946,6 +946,7 @@ for (const [ca, cb] of [
     change(b0.e, (p) => (day1(p)!.notes = 'Vzít'));
     const rows = new Map([...b0.rows].filter(([id]) => id.startsWith('c')));
     const b = restart(b0, cb + 10, rows);
+    send(b.e, a.e); // (the server has the update as it was written)
     ends(n('the common version known to one'), converge(a.e, b.e));
     same(n('the common version known to one'), a.e, b.e);
     const d = day1(a.e.read(base()))!;

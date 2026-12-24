@@ -507,6 +507,20 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return out;
   };
 
+  /** Items with a record in the document (kept until the records change). */
+  let places: Set<string> | null = null;
+  doc.getMap('conflicts').observe(() => void (places = null));
+  const recorded = (): Set<string> => {
+    if (!places) {
+      places = new Set();
+      for (const raw of doc.getMap('conflicts').values()) {
+        const p = (parse(raw) as RecordLike | undefined)?.place;
+        if (p) places.add(`${p.col}/${p.item}`);
+      }
+    }
+    return places;
+  };
+
   // ---------------------------------------------------------------- on the next read
 
   const settle = (): Settled => {
@@ -536,7 +550,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (const r of pending.values()) {
       const { type, key, where } = r;
       const cur = type._map.get(key);
-      if (!cur || !r.others.size) continue;
+      if (!cur || (cur.deleted && !r.others.size)) continue;
       const curId = idKey(verId(cur));
       // (A collection's map is taken by its name: the one a transaction showed may be a plain type not opened yet.)
       const map = where.json ? doc.getMap<unknown>(where.metaField !== undefined ? 'meta' : where.col) : (type as Y.Map<unknown>);
@@ -887,6 +901,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const waiting = pending.get(k);
         // An ordinary later edit: written over the version shown.
         if (prev && !waiting && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
+          // An item with a record: it may be the rest of a series the record has a part of.
+          if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others: new Map() });
           // (Kept: a later concurrent edit of a third device may start from it.)
           keep.push({ id: idKey(verId(prev)), k, v: valueOf(prev) });
           continue;
