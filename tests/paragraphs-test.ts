@@ -7,7 +7,7 @@ import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import type { Span } from '../src/textmarks';
 import { cycleAlt, saveAsAlt } from '../src/alts';
 import { omitScene } from '../src/stash';
-import { placeLabel } from '../src/conflicts';
+import { placeLabel, resolveConflict } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { newProject, type Project } from '../src/types';
 
@@ -302,7 +302,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, blk(p, 'a1').text.includes('rychle') || recs(p).some((r) => String(r[3]).includes('rychle')), all(a.e) === all(b.e)], [1, true, true]);
+    eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
   }
   // Values beside the text.
   {
@@ -384,7 +384,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     run('edited × emptied step by step and deleted', slowly, [type('a2', 'Jde k ok'), type('a2', 'Jde'), type('a2', ''), (p) => drop(p, 'a2')], 'pomalu', ['deleted blocks a2 text'], (p, n) =>
       eq(`${n} – the whole text`, recs(p).map((r) => r[3]), ['Jde pomalu k oknu.']));
     run('edited × emptied and deleted', slowly, [type('a2', ''), (p) => drop(p, 'a2')], 'pomalu', ['deleted blocks a2 text']);
-    run('edited × emptied', slowly, [type('a2', '')], 'pomalu', ['value blocks a2 text'], (p, n) => eq(`${n} – it stays empty`, [blk(p, 'a2').text, recs(p).map((r) => r[3])], ['', ['Jde pomalu k oknu.']]));
+    run('edited × emptied', slowly, [type('a2', '')], 'pomalu', ['value blocks a2 text'], (p, n) => {
+      eq(`${n} – it stays empty`, [blk(p, 'a2').text, recs(p).map((r) => r[3])], ['', ['Jde pomalu k oknu.']]);
+      eq(`${n} – the other one can be chosen`, [resolveConflict(p, p.mergeConflicts!.find((c) => c.state === 'open')!.id, 'other').ok, blk(p, 'a2').text], [true, 'Jde pomalu k oknu.']);
+    });
     // (A selection over a whole line and Delete: the paragraph keeps its id and takes the next one's text.)
     run('edited × the next one took its place', slowly, [(p) => ((blk(p, 'a2').text = blk(p, 'a3').text), drop(p, 'a3'))], 'pomalu', ['value blocks a2 text'], (p, n) => eq(`${n} – the text`, blk(p, 'a2').text, 'Venku prší.'));
     run('the one that took another\'s place edited', type('a3', 'Venku hustě prší.'), [(p) => ((blk(p, 'a2').text = blk(p, 'a3').text), drop(p, 'a3'))], 'hustě', ['script a2']);
@@ -396,7 +399,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     run('edited × deleted and taken back', slowly, [(p) => drop(p, 'a2'), (p) => p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' })], 'pomalu', ['script a2']);
     run('a synopsis × the scene changed its own, then moved', (p) => (blk(p, 's1').synopsis = 'Zde'), [(p) => (blk(p, 's1').synopsis = 'Tam'), (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])], 'Zde', null, (p, n) =>
       eq(`${n} – one there, the other told`, [blk(p, 's1').synopsis, ...(p.mergeConflicts ?? []).flatMap((c) => [c.kept, c.other])].filter((v, i, l) => l.indexOf(v) === i).sort(), ['Tam', 'Zde']));
-    run('edited × swapped for an alternate twice', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text)], 'pomalu', ['alternate a2'], (p, n) => eq(`${n} – the texts`, [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']]));
+    run('edited × swapped for an alternate twice', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text)], 'pomalu', ['alternate a2'], (p, n) => {
+      // (Read in between: the alternate with the edit and the one put away afterwards – D-199, an edit is never deleted.)
+      eq(`${n} – the texts`, [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', mode === 'one by one' ? ['Jde pomalu k oknu.', 'Jde k oknu.'] : ['Jde pomalu k oknu.']]);
+    });
   }
   const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
   // Deleted, told, taken back (merged), deleted again before the merge is seen: told again.

@@ -186,6 +186,8 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   p3.mergeConflicts = [
     { id: 'mcDel', state: 'open', kind: 'deleted', place: { col: 'sdays', item: 'd4', field: 'notes' }, kept: 'Natáčecí den „Hrad“ · poznámky', other: 'Vzít deštník', at: AT },
     { id: 'mcDelLong', state: 'open', kind: 'deleted', place: { col: 'beats', item: 'k9', field: 'text' }, kept: 'Kartička · text', cut: true, at: AT },
+    { id: 'mcPara', state: 'open', kind: 'deleted', place: { col: 'blocks', item: 'a9', field: 'text' }, kept: 'Akce ve scéně „INT. BYT - DEN“ · text', other: 'Jde pomalu k oknu.', at: AT },
+    { id: 'mcOver', state: 'open', kind: 'value', place: { col: 'blocks', item: 's1', field: 'text' }, kept: 'INT. BYT - DEN', other: 'INT. DŮM - NOC', at: AT },
   ];
   const el = document.createElement('aside');
   document.body.append(el);
@@ -197,6 +199,12 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   eq('deleted item: said that the text is only here', li.querySelector('.cf-note')?.textContent?.includes('zůstal jen tady'), true);
   eq('deleted item: nothing to choose, only mark resolved', buttons(li).slice(1), ['Označit jako vyřešené']);
   eq('deleted item, a text too long: said', el.querySelector('li[data-id="mcDelLong"] dd')?.textContent, '(příliš dlouhé pro seznam)');
+  // A paragraph of the script (#577, D-200): deleted, or written over whole.
+  const para = el.querySelector<HTMLElement>('li[data-id="mcPara"]')!;
+  eq('deleted paragraph: kind, place, text', [para.querySelector('.cf-kind')?.textContent, para.querySelector('.cf-place')?.textContent, para.querySelector('dd')?.textContent], ['Smazaná položka', 'Akce ve scéně „INT. BYT - DEN“ · text', 'Jde pomalu k oknu.']);
+  eq('deleted paragraph: only mark resolved', buttons(para).slice(1), ['Označit jako vyřešené']);
+  const over = el.querySelector<HTMLElement>('li[data-id="mcOver"]')!;
+  eq('paragraph written over: both texts, either can be chosen', [[...over.querySelectorAll('dd')].map((x) => x.textContent), buttons(over).slice(1)], [['INT. BYT - DEN', 'INT. DŮM - NOC'], ['Ponechat moji', 'Použít druhou']]);
   el.remove();
 }
 
