@@ -287,7 +287,7 @@ export class ProjectsHub {
     this.netDirs = networkDirs();
     this.render();
     const loaded = this.reload();
-    if (focus) requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-primary')?.focus());
+    if (focus) requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-again .btn.primary, .hub-card:not([hidden]) > .hub-primary, .hub-new .hub-primary')?.focus());
     return loaded;
   }
 
@@ -336,6 +336,13 @@ export class ProjectsHub {
     [this.unsent, this.dropped, this.devCopies] = lists;
     const listedAt = Date.now();
     const cloud = this.askCloud();
+    const backupsRead = this.host.backups().catch(() => [] as BackupInfo[]);
+    // „Pokračovat“ doesn't wait for slow lists (Drive, a network folder) – #656.
+    void backupsRead.then((b) => {
+      if (stale() || !this.loading || !this.visible || gen !== this.backupsGen) return;
+      this.backups = b;
+      this.paintAgain();
+    });
     const [local, drive, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
@@ -344,7 +351,7 @@ export class ProjectsHub {
             return null;
           })
         : Promise.resolve(null),
-      this.host.backups().catch(() => [] as BackupInfo[]),
+      backupsRead,
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
       this.listLibraries(),
@@ -440,7 +447,7 @@ export class ProjectsHub {
     const inLists = !!lists && !!f && lists.contains(f);
     const label = inLists ? f!.getAttribute('aria-label') : null;
     // A control without a name would lose the focus, a question open in a card its answer: drawn once it is left.
-    this.redrawDue = this.pressed || (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
+    this.redrawDue = this.pressed || (inLists && !label) || !!this.body.querySelector('.hub-lists .hub-backup-confirm, .hub-again .hub-backup-confirm');
     // Said at once whatever keeps the lists; it stays while they do – and nothing moves under a press.
     // „Načítám…“ never stays once it is over.
     if (!this.pressed && (!this.redrawDue || this.cloudUnread() || this.noteLoading)) this.paintNote();
@@ -804,13 +811,16 @@ export class ProjectsHub {
     const card = b && this.backupCard(b, true);
     // The sample is not what the user goes on with then.
     const cur = top?.querySelector<HTMLElement>('.hub-current');
+    const onSample = !!cur?.contains(document.activeElement);
     if (cur) cur.hidden = !!card;
     const act = old?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
     if (card && old) {
       old.replaceWith(card);
       if (act) card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
-    } else if (card) top?.prepend(card);
-    else old?.remove();
+    } else if (card) {
+      top?.prepend(card);
+      if (onSample) card.querySelector<HTMLElement>('.btn.primary')?.focus();
+    } else old?.remove();
   }
 
   /** The scripts' statuses this account saw here. */
@@ -1146,9 +1156,9 @@ export class ProjectsHub {
       hint = h(
         'p',
         'small hub-elsewhere',
-        b.elsewhere ? 'Zavřete to okno, pak půjde záloha obnovit nebo zahodit. Stáhnout ji můžete hned.'
+        b.elsewhere ? `Zavřete to okno, pak půjde záloha obnovit nebo zahodit.${b.place ? '' : ' Stáhnout ji můžete hned.'}`
         : b.here && outside ? 'Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny. Stáhnout nebo zahodit ji můžete hned.'
-        : b.here ? 'Obnovit půjde, až tu otevřete jiný projekt. Stáhnout nebo zahodit ji můžete hned.'
+        : b.here ? `Obnovit půjde, až tu otevřete jiný projekt. ${b.place ? 'Zahodit' : 'Stáhnout nebo zahodit'} ji můžete hned.`
         : 'Změny v ní nemusí být v souboru. Pokud se liší, Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny.',
       );
       hint.id = `${tid}-elsewhere`;
@@ -1181,8 +1191,8 @@ export class ProjectsHub {
     );
     this.arm(card, download, () => this.host.downloadBackup(b.id));
     discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
-    // Only what the backup has (#652): nothing to download from a place, nothing to lose of a saved project.
-    actions.append(restore, ...(b.place ? [] : [download]), ...(b.unopened && !b.unsaved && b.locKey ? [] : [discard]));
+    // Only its place is known (#652): nothing to download.
+    actions.append(restore, ...(b.place ? [] : [download]), discard);
     card.append(actions);
     return card;
   }

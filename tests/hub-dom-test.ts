@@ -545,7 +545,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await settle();
   const again = () => document.querySelector<HTMLElement>('.hub-top .hub-again');
   const sec = () => document.getElementById('hub-recovery-h')?.closest('section') ?? null;
-  eq('#656 „Pokračovat“ is the project that could not be opened', [texts(again(), '.hub-kicker'), texts(again(), '.hub-title'), texts(again(), '.hub-backup-actions .btn')], [['Pokračovat'], ['Odesílaný'], ['Zkusit otevřít znovu', 'Stáhnout']]);
+  eq('#656 „Pokračovat“ is the project that could not be opened', [texts(again(), '.hub-kicker'), texts(again(), '.hub-title'), texts(again(), '.hub-backup-actions .btn')], [['Pokračovat'], ['Odesílaný'], ['Zkusit otevřít znovu', 'Stáhnout', 'Zahodit']]);
   eq('#656 … not twice: the section has only the other backup', [sec()?.querySelector('h2')?.textContent, texts(sec(), '.hub-title')], ['Neuložené zálohy z jiných oken', ['Jiná']]);
   again()!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.focus();
   again()!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
@@ -558,7 +558,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('#656 … the focus stays on its button', !!document.activeElement?.closest('.hub-again'), true);
   list = [info('u1', { place: true })];
   await hub['refreshBackups']();
-  eq('#652 only its place known: nothing to download or discard', texts(again(), '.hub-backup-actions .btn'), ['Zkusit otevřít znovu']);
+  eq('#652 only its place known: nothing to download', texts(again(), '.hub-backup-actions .btn'), ['Zkusit otevřít znovu', 'Zahodit']);
   // Another project open: that one is „Pokračovat“, the other among the backups
   currentProject = { name: 'Otevřený', where: 'Google Disk' };
   hub.hide();
@@ -572,6 +572,16 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await settle();
   const sample = () => document.querySelector<HTMLElement>('.hub-current')!.hidden;
   eq('#656 the sample shown: „Pokračovat“ is the project that could not be opened', [texts(again(), '.hub-title'), sample()], [['Odesílaný'], true]);
+  // Slow lists (Drive, a network folder): „Pokračovat“ doesn't wait for them
+  hub.hide();
+  let go!: () => void;
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
+  const shown = hub.show();
+  await settle();
+  eq('#656 the lists still being read: „Pokračovat“ is there already', [texts(again(), '.hub-title'), sample()], [['Odesílaný'], true]);
+  go();
+  await shown;
+  store.listLocal = async () => [];
   list = [];
   await hub['refreshBackups']();
   eq('#656 … gone: the sample again', [again(), sample()], [null, false]);

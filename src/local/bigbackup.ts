@@ -1,8 +1,9 @@
 /**
  * Contents of the windows' backups too big for localStorage (~5 MB for the whole site, #652, D-234): a row
- * `wbak:<time36>-<random>` of the local database per stored state. The backup itself stays in localStorage
+ * `wbak:<time36>-<the backup's id>-<random>` of the local database per stored state. The backup itself stays in localStorage
  * (local/backup.ts) – where the project is, whose it is – and names its row. A row is never written over: the
- * new one is complete before the backup names it, so a window that ends midway leaves the state before.
+ * new one is complete before the backup names it, so a window that ends midway leaves the state before. It keeps
+ * what the backup says (`info`: where, whose), for the case the browser lost the backup's last write.
  */
 import { db, keysWithPrefix, requestPersistence } from './db';
 import { freeHistory } from './drivehistory';
@@ -19,10 +20,10 @@ function within<T>(run: Promise<T>, ms: number): Promise<T> {
 
 export function bigBackups(waitMs = WAIT_MS): BigStore {
   return {
-    async put(content, now) {
-      const key = `${BIG_PREFIX}${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    async put(prefix, content, info, now) {
+      const key = `${prefix}${Math.random().toString(36).slice(2, 10)}`;
       const add = () =>
-        within(db.docs.add({ key, content, updatedAt: now }), waitMs).then(
+        within(db.docs.add({ key, content, info, updatedAt: now }), waitMs).then(
           () => 'ok',
           (e: unknown) => (e instanceof Error && e.message === TIMEOUT ? 'late' : 'failed'),
         );
@@ -36,7 +37,7 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
     },
     async get(key) {
       const row = await within(db.docs.get(key), waitMs);
-      return typeof row?.content === 'string' ? row.content : null;
+      return typeof row?.content === 'string' ? { content: row.content, info: row.info } : null;
     },
     async remove(key) {
       await db.docs.delete(key).catch(() => undefined);

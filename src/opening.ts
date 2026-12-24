@@ -387,6 +387,8 @@ export class BackupWriter {
     // Another project loaded meanwhile: nothing is said (or taken back) about it.
     if (id === this.id && r !== 'off') {
       this.unkept = r === 'quota';
+      // Its place says „pending“: written again once saved.
+      if (r === 'quota') this.writtenPending = pending;
       if (r === 'quota') this.tellUnkept();
       else this.quotaWarned = false;
     }
@@ -666,6 +668,8 @@ export class ProjectOpener {
       const onDiffers = this.h.backups.supported === false ? 'unsaved' : 'file';
       const force = taken.foreign ? 'foreign' : access === 'denied' ? 'access' : undefined;
       const o = await this.openBackup(taken, release, { force, onDiffers });
+      // Told now: the backup says it no more.
+      if (o.r === true && o.lost) this.h.writer.schedule();
       // Offered again on the Projects page, and at the next start (#656).
       if (o.r === false) this.h.backups.unopened?.(taken.info.id, true);
       const title = taken.data.name || taken.info.title;
@@ -846,7 +850,7 @@ export class ProjectOpener {
           return res(false);
         }
         detached = 'account';
-      } else if (loc.kind === 'drive' && (await store.droppedAt(loc.fileId)) >= Math.max(1, data.at ?? 0)) {
+      } else if (loc.kind === 'drive' && !missing && (await store.droppedAt(loc.fileId)) >= Math.max(1, data.at ?? 0)) {
         // Its unsent changes were discarded after this backup (#78): never bound to the file again
         // (offline it would be queued again) – opened unsaved.
         detached = 'discarded';
@@ -906,7 +910,7 @@ export class ProjectOpener {
       if (!o.still()) return res('stale');
       this.h.attempts.fail(o);
       const cant = `Projekt „${name}“ z Google Disku se teď nepodařilo otevřít (například se právě odesílá).`;
-      const where = this.work(data) ? 'Vaše neuložené změny jsou v záloze.' : data.pending ? '' : 'Vaše změny jsou uložené v tomto zařízení.';
+      const where = this.work(data) ? 'Vaše neuložené změny jsou v záloze.' : data.pending ? 'Poslední změny před ukončením se nepodařilo zálohovat.' : 'Vaše změny jsou uložené v tomto zařízení.';
       return { ...res(false), why: [cant, where, this.tryAgain()].filter(Boolean).join(' ') };
     }
     // Only where it is was backed up (#652) and it can't be opened from there: nothing else to show.
@@ -1002,10 +1006,11 @@ export class ProjectOpener {
     // Not what the user was told about any more (another window wrote it meanwhile): the Hub shows it as it is.
     if (opts.at !== undefined && t.info.at !== opts.at) {
       t.abandon();
-      return { msg: t.info.unsaved || !t.info.locKey ? 'Záloha se mezitím změnila. Najdete ji na úvodní stránce.' : 'Změny ze zálohy už jsou uložené v projektu.' };
+      return { msg: t.info.unsaved || !t.info.locKey ? 'Záloha se mezitím změnila. Najdete ji na úvodní stránce.' : 'Záloha se mezitím změnila – projekt se v jejím okně uložil, nebo tam byl otevřený jiný.' };
     }
     // A big project's content (#652): said why there is none; the backup stays as it is.
-    if (t.data.missing === 'gone' || t.data.missing === 'unread') {
+    // (Gone, but it has a file: that is opened, the missing changes are said.)
+    if (t.data.missing === 'unread' || (t.data.missing === 'gone' && (unsaved || !t.info.locKey))) {
       t.abandon();
       return { msg: contentMissing(t.data.missing) };
     }
@@ -1042,6 +1047,7 @@ export class ProjectOpener {
         unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
       );
       if (o.r !== true) {
+        if (o.r === false) this.h.backups.unopened?.(id);
         const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
         return { msg: o.r === 'stale' ? null : (o.why ?? (other ? 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
       }

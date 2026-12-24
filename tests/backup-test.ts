@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; keepAside?: (d: BackupData & { owner: string }) => Promise<boolean> } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -1457,7 +1457,7 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('#584 bez zámků: není kam ji odložit – nepřepíše se', [await W.b.write(bk('Nový')), titleOf(parseBackup(ls.getItem(LEGACY_KEY)))], ['quota', 'Odpojená']);
   const aside: string[] = [];
   let room = false;
-  const keepAside = async (d: BackupData & { owner: string }) => (room ? (aside.push(`${d.owner}: ${titleOf(d)}`), true) : false);
+  const keepAside = async (d: BackupData & { owner: string | null }) => (room ? (aside.push(`${d.owner}: ${titleOf(d)}`), true) : false);
   const K = win('k', undefined, { noLocks: true, account: () => 'uC', keepAside });
   await K.b.start();
   eq('#584 bez zámků: odložení selhalo – nepřepíše se', [await K.b.write(bk('Nový')), titleOf(parseBackup(ls.getItem(LEGACY_KEY)))], ['quota', 'Odpojená']);

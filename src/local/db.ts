@@ -31,7 +31,7 @@
  *                ver:<uid|~>:<t36>-<rnd>  a version of a project kept on this device (gzip of its JSON),
  *                               vinf:<that key> its description, vimg:<sha256> an image of one or more
  *                               versions – all in local/versions.ts (#176, D-121)
- *                wbak:<t36>-<rnd>  the content of a window's backup too big for localStorage (local/bigbackup.ts,
+ *                wbak:<t36>-<backup>-<rnd>  the content of a window's backup too big for localStorage (local/bigbackup.ts,
  *                               #652, D-234); the backup there names it, one nobody names is cleared
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
  *              sent in chronological order by the background sync engine.
