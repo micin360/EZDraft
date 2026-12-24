@@ -22,7 +22,8 @@ import { initialsOf, iso, stripInvisible } from './shorttext';
 const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
 import type { LostEdit } from './goneedit';
-import { ask, notify } from './fileio';
+import { notify } from './fileio';
+import { chooseAction } from './promptdialog';
 import { askDelete, goesOn } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
@@ -129,6 +130,10 @@ export class BibleView {
   private orig: Draft | null = null;
   /** The project the draft is of. */
   private draftOf: Project | null = null;
+  /** The draft the open question of `confirmLeave` is about. */
+  private asking: Draft | null = null;
+  /** The field of the entry written in last and its caret. */
+  private caret: { id: string; field: string; at: [number, number] | null } | null = null;
   private saveBar: { bar: HTMLElement } | null = null;
   visible = false;
 
@@ -183,6 +188,13 @@ export class BibleView {
       drawsAround: true,
       home: () => focusView(root, 'Bible'),
     });
+    // The field written in last and its caret: „Zrušit“ of the question about unsaved edits goes back there (#655).
+    this.detailEl.addEventListener('focusout', (ev) => {
+      const t = ev.target as HTMLElement;
+      if (!t.dataset.field || !this.draft) return;
+      const text = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
+      this.caret = { id: this.draft.id, field: t.dataset.field, at: text ? [t.selectionStart ?? 0, t.selectionEnd ?? 0] : null };
+    });
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;
@@ -212,9 +224,10 @@ export class BibleView {
 
   /** Opens the view on an entity (e.g. from the Scene Breakdown). */
   async focus(entityId: string) {
-    const e = this.bible.entities.find((x) => x.id === entityId);
+    const there = () => this.bible.entities.find((x) => x.id === entityId);
+    if (!there() || !(await this.mayShow(entityId))) return;
+    const e = there(); // (deleted while the question was open)
     if (!e) return;
-    if (e.id !== this.selected && !(await this.confirmLeave())) return;
     this.tab = e.kind;
     this.selected = e.id;
     this.query = '';
@@ -226,9 +239,16 @@ export class BibleView {
     if (item) requestAnimationFrame(() => item.isConnected && showFound(item));
   }
 
+  /** Whether the entry may be opened now: unsaved edits of another one are asked about first (before the view is shown). */
+  async mayShow(entityId: string): Promise<boolean> {
+    return entityId === this.selected || this.confirmLeave();
+  }
+
   /** Script / data changed elsewhere – refresh without disturbing what is being typed. */
   refresh() {
     if (!this.visible) return;
+    // Under the question about the edits (#655) nothing is drawn: they stay as they are, drawn after the answer.
+    if (this.asking && this.draft === this.asking && this.draftOf === this.host.project()) return;
     const drawn = this.left.mark(); // before the list is drawn: the neighbours are in it
     this.renderTabs();
     this.renderCategories();
@@ -332,24 +352,63 @@ export class BibleView {
   }
 
   /**
-   * Before switching to another entity / tab / project or closing the app: offer to save the edits
-   * („Uložit“ / „Zahodit“). Returns false only when the save was refused (empty name).
+   * Before switching to another entity / tab / project or closing the app: „Uložit“, „Zahodit“ or „Zrušit“ (#655).
+   * False = stay, with everything as it was: „Zrušit“ / Esc, a refused save (an empty name, read-only), or
+   * another way out tried while the question is open.
    */
   async confirmLeave(): Promise<boolean> {
-    if (!this.isDirty()) {
-      this.draft = this.orig = null;
-      return true;
-    }
+    if (this.asking) return false;
+    // (The entry stays shown when what follows is given up: its fields go on writing into this draft.)
+    if (!this.isDirty()) return true;
     // Deleted meanwhile: nothing to ask, its texts are kept in the conflicts (#620).
     if (this.keepGoneDraft(true)) return true;
-    const e = this.entityOf(this.draft);
-    const save = await ask(`„${iso(e?.name ?? '')}“ má neuložené změny. Uložit je?`, { ok: 'Uložit', cancel: 'Zahodit' });
-    if (save) {
-      this.save();
-      if (this.isDirty()) return false; // save refused (e.g. empty name) – stay
+    const d = this.draft;
+    this.asking = d;
+    let answer: string | null;
+    try {
+      answer = await chooseAction('Uložit změny?', `„${iso(this.entityOf(d)?.name ?? '')}“ má neuložené změny. Uložit je?`, [
+        { value: 'save', label: 'Uložit' },
+        { value: 'discard', label: 'Zahodit' },
+      ]);
+    } finally {
+      this.asking = null;
     }
-    this.draft = this.orig = null;
-    return true;
+    // Ended meanwhile without an answer (the project closed, its texts saved – `finish`).
+    if (this.draft !== d) {
+      this.refresh();
+      return false;
+    }
+    if (answer === 'discard') {
+      this.draft = this.orig = null;
+      if (this.visible) this.render(); // (what follows may still be given up: never the thrown away texts)
+      return true;
+    }
+    const from = document.activeElement;
+    let refused = false;
+    if (answer === 'save') {
+      if (this.host.readOnly()) void notify('Projekt je teď jen pro čtení – změny nejde uložit. Text si zkopírujte, nebo změny zahoďte.');
+      else {
+        this.save();
+        if (!this.isDirty()) return true;
+        refused = true; // (said why, the focus is in the field)
+      }
+    }
+    // Under the Projects page the focus stays there.
+    if (document.body.classList.contains('hub-open')) {
+      if (from instanceof HTMLElement && document.activeElement !== from) from.focus();
+    } else if (!refused) this.backToField();
+    this.refresh(); // what came while the question was open
+    return false;
+  }
+
+  /** The focus and the caret back in the field written in last. */
+  private backToField() {
+    const c = this.caret;
+    if (!this.visible || !c || c.id !== this.draft?.id) return;
+    const el = this.detailEl.querySelector<HTMLElement>(`[data-field="${c.field}"]`);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (c.at && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(c.at[0], c.at[1]);
   }
 
   private updateSaveBar() {
@@ -414,6 +473,8 @@ export class BibleView {
       const c = btn('bible-chip add', `+ ${n}`, `Přidat ${n} do Bible`);
       c.addEventListener('click', async () => {
         if (!(await this.confirmLeave())) return;
+        // Added by a collaborator, or read-only, while the question was open (#655).
+        if (this.host.readOnly() || !unknownInScript(this.host.scenes(), this.bible, kind).includes(n)) return this.render();
         const e = newEntity(kind, titleCase(n), { aliases: [n] });
         this.bible.entities.push(e);
         // Link it to every scene it appears in.
@@ -497,7 +558,7 @@ export class BibleView {
   }
 
   private async create(name: string) {
-    if (this.host.readOnly() || !(await this.confirmLeave())) return;
+    if (this.host.readOnly() || !(await this.confirmLeave()) || this.host.readOnly()) return;
     const e = newEntity(this.tab, name || BIBLE_LABELS[this.tab].add, this.category ? { category: this.category } : {});
     this.bible.entities.push(e);
     this.selected = e.id;
@@ -522,7 +583,8 @@ export class BibleView {
     }
     const ro = this.host.readOnly();
     if (this.draft?.id !== e.id) this.keepGoneDraft();
-    if (ro || this.draft?.id !== e.id) this.draft = this.orig = null;
+    // (Not edited, of a project closed meanwhile: the entry of this one.)
+    if (ro || this.draft?.id !== e.id || (this.draftOf !== this.host.project() && !this.isDirty())) this.draft = this.orig = null;
     if (!this.draft) {
       this.draftOf = this.host.project();
       this.draft = toDraft(e, this.bible);
@@ -540,6 +602,7 @@ export class BibleView {
     const edited = () => this.updateSaveBar();
     // A field not edited here, entered after a collaborator's change, shows it (#572); an edited one stays.
     const follow = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, f: Exclude<DraftField, 'images'>, after?: () => void) => {
+      el.dataset.field = f;
       const theirs = () => {
         const x = this.draft === dr ? this.entityOf(dr) : undefined;
         return x && toDraft(x, this.bible)[f];
