@@ -475,16 +475,17 @@ export class SyncQueue {
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    const out: { refusal?: Refused; confirmations?: number } = {};
+    const out: { refusal?: Refused; confirmations?: number; again?: boolean } = {};
     let next = 0;
     try {
       for (const group of groups) {
         const { kind, key } = group[0];
         const h = this.handlers.get(kind);
+        out.again = false;
         const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
-          waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
+          if (!out.again) waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
         }
         else if (r === 'busy') busy = true;
         else if (r === 'failed') failed = true;
@@ -507,6 +508,7 @@ export class SyncQueue {
         const [kind, key] = t.split('\u0000') as [QueueKind, string];
         this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
       } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
+      else if (waiting && this.refusedBy.get(t)?.code === LIMIT) this.refusedBy.delete(t); // its project was closed: that is what it waits for now
       this.status.refused = this.refusedBy.values().next().value ?? null;
       this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
       if (failed) {
@@ -543,7 +545,7 @@ export class SyncQueue {
    * Delivers a target's items of one account under the target's lock, with the items queued NOW
    * (another window may have sent some).
    */
-  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number }): Promise<Result> {
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number; again?: boolean }): Promise<Result> {
     const go = async (): Promise<Result> => {
       const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items, out) : 'ok';
@@ -561,7 +563,7 @@ export class SyncQueue {
     return r ?? go();
   }
 
-  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number } = {}): Promise<Result> {
+  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number; again?: boolean } = {}): Promise<Result> {
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
@@ -570,6 +572,7 @@ export class SyncQueue {
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) {
+        out.again = e.again; // (goes at once: not said to wait for its project)
         if (e.again) {
           this.wakes++;
           this.dirty = true;

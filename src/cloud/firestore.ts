@@ -231,7 +231,7 @@ async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
   for (const c of snapshotCommits(F, db, pid, version, state)) {
     const batch = F.writeBatch(db);
     for (const d of c.docs) batch.set(d.ref, d.data);
-    await writes.follow(batch.commit());
+    await writes.follow(batch.commit(), c.bytes);
   }
 }
 
@@ -473,7 +473,7 @@ export async function joinCloudProject(user: CloudUser, pid: string, confirm?: (
     // The owner's verified e-mail shown to link holders (D-191): written once, or after the address changed.
     const email = verifiedEmail(user);
     // Not waited for: offline the write would wait for the connection (persistent cache) and hold the opening.
-    if (email && info.ownerEmail !== email) void F.updateDoc(ref, { ownerEmail: email }).catch(() => undefined);
+    if (email && info.ownerEmail !== email) void writes.follow(F.updateDoc(ref, { ownerEmail: email })).catch(() => undefined);
   } else if (!info.member && !visited) {
     // Only the link: asked first (D-191) – the rules give the content only after this account added itself.
     if (!info.ownerEmail) throw new NoAccessError('Projekt z odkazu teď otevřít nejde: chybí ověřený e-mail jeho vlastníka. Požádejte vlastníka, aby projekt jednou otevřel v aktuální verzi EZDraftu.');
@@ -890,6 +890,9 @@ export class FirestoreTransport implements Transport {
 
   private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
     const { db, F } = await firebase();
+    // What an earlier run left unsent goes first (#649).
+    if (writes.of(this.user.uid)) writes.before(F.waitForPendingWrites(db));
+    this.noCarry = false;
     // From the server: the project may have been deleted (sharing ended) while we were away.
     let proj;
     try {
@@ -1293,11 +1296,12 @@ export class FirestoreTransport implements Transport {
       // adding another copy (its outcome does not matter here – a retry has its own ids).
       if (this.inflight) {
         const f = this.inflight;
-        const end = await this.confirmation(f.done, f.ms, f.small, f.quotaAt === writes.confirmed ? 'quota' : 'unsure');
+        const end = await this.confirmation(f.done, f.ms, f.small, f.quotaAt === writes.settled ? 'sure' : 'unsure');
+        if (end === 'account') throw new AccountChangedError();
         if (end !== 'ok') {
           // Still the write the server would not take: still the quota, never "offline" (G4b C8).
           if (end === 'quota') {
-            f.quotaAt = writes.confirmed;
+            f.quotaAt = writes.settled;
             throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
           }
           throw new Error('network timeout – an earlier write is still being sent');
@@ -1334,27 +1338,28 @@ export class FirestoreTransport implements Transport {
         }
         if (touch) batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
         if (me) batch.set(F.doc(db, 'projects', this.pid, 'presence', clientId), me);
-        return writes.follow(batch.commit());
+        return writes.follow(batch.commit(), c.bytes);
       };
       // Something of this app still on its way goes before this commit: its waiting says nothing about the limit yet.
       const behind = writes.pending > 0;
       const small = c.bytes <= STALL_PROBE_BYTES && !plan.slice(0, k).some((x) => x.bytes > STALL_PROBE_BYTES);
       const me = !this.noCarry && this.presenceIn() <= 0 ? this.takePresence() : null;
-      this.texts++;
-      clearTimeout(this.presenceTimer);
       const commit = !me
         ? send(null)
         : send(me).catch((e: unknown) => {
             // The text never depends on the presence: refused together, it goes alone.
             if (errCode(e) !== 'permission-denied') throw e;
-            this.sent = '';
             return send(null).then((r) => {
               this.noCarry = true;
+              this.sent = '';
               return r;
             });
           });
+      this.texts++;
+      clearTimeout(this.presenceTimer);
       const ended = (ok: boolean) => {
         this.texts--;
+        if (!ok) this.sent = ''; // (a position that went with it is written again)
         this.textAt = ticks();
         if (ok && touch) this.touchedAt = this.textAt;
         this.planPresence();
@@ -1380,7 +1385,8 @@ export class FirestoreTransport implements Transport {
           },
           () => false,
         );
-        this.inflight = { done, ms: commitTimeoutMs(c.bytes), small, quotaAt: end === 'quota' ? writes.confirmed : -1 };
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes), small, quotaAt: end === 'quota' ? writes.settled : -1 };
+        if (end === 'account') throw new AccountChangedError();
         if (end === 'quota') throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         throw new Error('network timeout – server did not confirm the write');
       }
@@ -1395,17 +1401,21 @@ export class FirestoreTransport implements Transport {
    *    read meanwhile. Only a small write, never while this transport writes a snapshot or after a large commit (they
    *    go first: G4b C8), and `unsure` (other writes stood before it, or the connection may have just come back) only
    *    after one more such wait (#649);
-   *  - 'timeout' = a slow or lost connection.
+   *  - 'timeout' = a slow or lost connection, or a large write in the line;
+   *  - 'account' = another account is signed in: the SDK never tells how this one's write ended.
    */
-  private async confirmation(write: Promise<unknown>, ms: number, small: boolean, now: 'sure' | 'unsure' | 'quota'): Promise<'ok' | 'quota' | 'timeout'> {
+  private async confirmation(write: Promise<unknown>, ms: number, small: boolean, now: 'sure' | 'unsure'): Promise<'ok' | 'quota' | 'timeout' | 'account'> {
+    const { auth } = await firebase();
     for (;;) {
-      const was = writes.confirmed;
+      const was = writes.settled;
       if (await raceTimeout(write.then(() => true), ms)) return 'ok';
-      if (writes.confirmed === was) {
-        if (now === 'quota') return 'quota';
-        if (!small || this.compacting || !(await this.serverAnswers())) return 'timeout';
-        if (writes.confirmed === was) {
-          if (now === 'sure') return 'quota';
+      if (auth.currentUser?.uid !== this.user.uid) return 'account';
+      if (writes.settled === was) {
+        if (!small || this.compacting || writes.large || !(await this.serverAnswers())) return 'timeout';
+        const moving = now !== 'unsure' && (await writes.movingElsewhere(ms));
+        // (Settled while asking – also this write, refused: found out at once in the next turn.)
+        if (writes.settled === was && !moving) {
+          if (now !== 'unsure') return 'quota';
           now = 'sure';
           continue;
         }
@@ -1473,7 +1483,7 @@ export class FirestoreTransport implements Transport {
     clearTimeout(this.presenceTimer);
     const due = this.presenceIn();
     if (this.texts || due === Infinity) return;
-    const grace = PRESENCE_GRACE_MS + Math.max(this.newSince || -Infinity, this.textAt) - ticks();
+    const grace = PRESENCE_GRACE_MS + Math.max(this.newSince || -Infinity, this.noCarry ? -Infinity : this.textAt) - ticks();
     this.presenceTimer = window.setTimeout(() => void this.writePresence(), Math.max(0, due, grace));
   }
 

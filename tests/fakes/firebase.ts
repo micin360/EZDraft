@@ -270,6 +270,7 @@ function matches(d: Data, w?: Where) {
 const F = {
   collection: (_db: unknown, ...p: string[]): Col => ({ col: p.join('/') }),
   doc: (a: unknown, ...p: string[]): Ref => ref(p.length ? p.join('/') : `${(a as Col).col}/auto${++auto}`),
+  waitForPendingWrites: async () => undefined,
   documentId: () => '__name__',
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
   query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),

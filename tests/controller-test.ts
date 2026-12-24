@@ -3784,7 +3784,7 @@ for (const role of ['owner', 'editor'] as const) {
     syncQueue.refusedAs = (kind, key) => (kind === 'yjs' && key === pidL ? 'resource-exhausted' : undefined);
     await syncQueue.enqueue('yjs', pidL, new Uint8Array([0, 0]), false, 'u1');
     for (let i = 0; i < 100 && !statusEl().textContent.includes('limit'); i++) await wait(10);
-    eq('#649: the daily limit – the count and the reason', statusEl().textContent.includes('1 změna čeká na odeslání – nejspíš je vyčerpaný denní limit cloudu'), true);
+    eq('#649: the daily limit – the count and the reason', statusEl().textContent.includes('1 změna čeká na odeslání (nejspíš je vyčerpaný denní limit cloudu)'), true);
     syncQueue.refusedAs = as;
     syncQueue.flushSoon(); // the queue changed: the same count, no reason any more
     for (let i = 0; i < 100 && statusEl().textContent.includes('limit'); i++) await wait(10);

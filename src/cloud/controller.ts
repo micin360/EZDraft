@@ -2081,7 +2081,7 @@ export class CloudController {
         ? n
           ? this.info.role === 'viewer' || this.session?.noAccess
             ? `neodesláno – ${waits} (vidíte je jen vy, odešlou se, až budete mít právo úprav)`
-            : waits + (this.limitHere ? ' – nejspíš je vyčerpaný denní limit cloudu' : '')
+            : waits + (this.limitHere ? ' (nejspíš je vyčerpaný denní limit cloudu)' : '')
           : 'synchronizováno'
         : this.status === 'offline'
           ? 'offline – změny se odešlou po připojení'
@@ -2089,7 +2089,7 @@ export class CloudController {
     el.hidden = false;
     el.textContent = `👥 ${where} · ${role} · ${st}`;
     el.title = this.statusDetail;
-    el.dataset.state = this.status;
+    el.dataset.state = this.status === 'online' && this.limitHere ? 'offline' : this.status; // (its warning colour)
   }
 
   /** Items for the "Soubor" menu. */
