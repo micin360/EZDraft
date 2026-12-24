@@ -812,21 +812,32 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const i = index.get(x.yt)!(x.c, x.k);
       return i && { yt: x.yt, ...i };
     };
+    const stood = (p: number) => !empty && nowAt(s.m, e, p).join() === idAt(e.r, p)!.join();
+    const standsIn = (yt: Y.Text, c: number, k: number) => {
+      const it = itemAt(c, k);
+      return !!it && !it.deleted && it.parent === (yt as unknown);
+    };
     for (const [p, list] of m.put) {
       let to: { yt: Y.Text; at: number } | null = empty ? { yt: empty, at: 0 } : null;
+      let by = -1;
       for (let q = p; q >= 0 && !to; q--) {
         const x = find(q);
-        if (x) to = { yt: x.yt, at: x.at + (x.there ? 1 : 0) };
+        if (x) [to, by] = [{ yt: x.yt, at: x.at + (x.there ? 1 : 0) }, q];
       }
       for (let q = Math.max(0, p + 1); q < len && !to; q++) {
         const x = find(q);
-        if (x) to = { yt: x.yt, at: x.at };
+        if (x) [to, by] = [{ yt: x.yt, at: x.at }, q];
       }
       if (!to) return false;
+      // (Next to a character that stays where it was: what was written there is in its place already, never written again
+      // – someone may be taking it on just now.)
+      if (by >= 0 && stood(by)) {
+        for (const x of list) for (let i = 0; i < x.s.length; i++) if (standsIn(to.yt, x.c, x.k + i)) m.same.set(`${x.c}:${x.k + i}`, by);
+      }
       list.forEach((x, n) => {
         let from = 0;
         for (let i = 0; i <= x.s.length; i++) {
-          if (i < x.s.length && !had(e, x.c, x.k + i)) continue;
+          if (i < x.s.length && !m.same.has(`${x.c}:${x.k + i}`) && !had(e, x.c, x.k + i)) continue;
           if (i > from) ops.push({ ...to!, len: 0, p: p + n / (list.length + 1), put: { ...x, k: x.k + from, s: x.s.slice(from, i) } });
           from = i + 1;
         }
@@ -892,9 +903,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return all.map(([c, k], j) => ({ at: placeIn(e.r, c, k), d: j <= i ? i - j : j - i + all.length })).filter((x) => x.at >= 0).sort((a, b) => a.d - b.d).map((x) => x.at);
   };
   /** The footnotes written there stand after the same characters again (where `apply` left them). */
-  const carry = (s: Shot, e: Entry): NoteAt[] => {
+  const carry = (s: Shot, e: Entry, m?: Merge): NoteAt[] => {
     const left: NoteAt[] = [];
     for (const n of newNotes(s, e)) {
+      if (m?.same.has(n.c.join(':'))) continue; // (it stays where it is)
       const p = placeIn(e.r, ...n.c);
       const { root, list } = copies();
       const at: [number, number][] = p >= 0 && e.n ? [nowAt(s.m, e, p)] : list.get(root(`${n.c[0]}:${n.c[1]}`)) ?? [];
@@ -1255,7 +1267,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
     });
     // (The text the other one had, typed again; or put in by another device already: nothing to tell.)
-    const same = !!e && !s.told && ((valueHash(text) === e.h && valueHash(s.run.map((p) => p.s).join('')) === e.h)
+    // (Of a split or a text taken back that stands nowhere any more: it is here only.)
+    const nowhere = !!e?.a && !!e.n && !each(e.r).some((_, p) => alive(...nowAt(s.m, e, p)));
+    const same = !!e && !s.told && ((!nowhere && valueHash(text) === e.h && valueHash(s.run.map((p) => p.s).join('')) === e.h)
       || (s.over === undefined && written.length > 0 && written.every((p) => Array.from(p.s).length > 0 && [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || had(e, p.c, p.k + j)))));
     const own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
     const wait = () => {
@@ -1416,7 +1430,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       wrote = true;
       if (whole.length) erase(whole);
       if (was && dest) tellOver('blocks', str(dest.get('id')), was, String(dest.get('text') ?? ''));
-      const left = carry(s, e);
+      const left = carry(s, e, m);
       if (!live.has(s.id)) set(left.flatMap(noteRecord)); // (else they stand in the paragraph)
       clear(true);
       const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
