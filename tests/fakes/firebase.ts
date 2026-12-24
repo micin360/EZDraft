@@ -413,6 +413,7 @@ export async function becomes(u: unknown): Promise<void> {
 export const askedBefore = () => before.length;
 /** The Auth instance the calls get (its languageCode and currentUser). */
 export const authInstance: Record<string, unknown> = {
+  authStateReady: async () => undefined,
   get currentUser() {
     return auth.uid ? { uid: auth.uid } : null;
   },

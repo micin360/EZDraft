@@ -465,8 +465,8 @@ export class CloudController {
   /** Resolved by Firebase's first answer about the account (startAccount). */
   private firstAuth: (() => void) | null = null;
 
-  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
-  private async watch(restoring = false) {
+  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). `quiet`: a failure isn't shown (tried again later). */
+  private async watch(restoring = false, quiet = false) {
     if (this.watching) return;
     this.watching = true;
     let first = true;
@@ -482,7 +482,8 @@ export class CloudController {
         first = false;
       });
     } catch (e) {
-      this.setStatus('error', errMsg(e));
+      this.watching = false;
+      if (!quiet) this.setStatus('error', errMsg(e));
       // No answer will come: start-up doesn't wait for one.
       this.firstAuth?.();
       this.firstAuth = null;
@@ -781,11 +782,14 @@ export class CloudController {
       open: (build) => this.open(build),
       close: () => this.dlg.close(),
       account: () => this.user && { uid: this.user.uid, email: this.user.email },
-      watch: (f) => void (this.dlgWatch = f),
-      google: async () => {
+      watch: (f) => {
+        this.dlgWatch = f;
+        void this.watch(false, true); // nobody was signed in at the start: Firebase isn't asked yet
+      },
+      google: async (known) => {
         // As after an e-mail sign-in: the lane's shared project connects under the new account.
         const was = this.user?.uid;
-        await this.doSignIn();
+        await this.doSignIn(undefined, known);
         if (this.user && this.user.uid !== was) this.accountBack();
       },
       signedIn: async (u) => {
@@ -2183,14 +2187,15 @@ export class CloudController {
     el.append(b);
   }
 
-  /** `same`: the account Drive access is given again to. */
-  private async doSignIn(same?: string) {
+  /** `same`: the account Drive access is given again to. `was`: the signed-in account the user knows of (null = nobody, D-232). */
+  private async doSignIn(same?: string, was = this.user?.uid ?? null) {
     try {
-      this.setUser(await signIn(this.user?.uid ?? null, !!same));
+      this.setUser(await signIn(was, !!same));
       this.renderAccount();
       await this.watch();
     } catch (e) {
       if (same && this.user?.uid !== same) return; // never told to another account (D-215)
+      if (e instanceof OtherAccountError) await this.watch(); // shown here too, so that it can be signed out
       void notify(e instanceof OtherAccountError ? e.message : `Přihlášení se nezdařilo.\n${errMsg(e)}`);
     }
   }

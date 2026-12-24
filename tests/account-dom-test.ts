@@ -111,6 +111,16 @@ await settle(200);
 eq('meter: very weak with advice', [q('.pw-meter').dataset.score, q('.pw-text').textContent], ['0', 'Síla hesla: velmi slabé. Heslo musí mít aspoň 8 znaků.']);
 await submit();
 eq('create: under 8 characters refused', [error(), log.some((l) => l.startsWith('signup'))], ['Heslo musí mít aspoň 8 znaků.', false]);
+{
+  const works = calls.signUpEmail;
+  calls.signUpEmail = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  type('password', 'dlouhe-heslo');
+  await submit();
+  calls.signUpEmail = works;
+  eq('create: the connection lost – not known whether it was created, never a failure', [error().startsWith('Server neodpověděl, takže nevíme, jestli účet vznikl.'), title()], [true, 'Vytvořit účet']);
+}
 type('password', 'slabeheslo');
 type('name', 'Nový Kolega');
 await settle(200);

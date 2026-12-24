@@ -266,7 +266,8 @@ type FbUser = import('firebase/auth').User;
 /**
  * Runs a sign-in of Firebase; `may` decides about its account right before it becomes the signed-in one – in every
  * window. Refused (it throws): nobody is signed in or out, and that error is thrown (D-232). Accounts changed in
- * another window don't go through it.
+ * another window don't go through it – other sign-ins of this window do (Google's window may stay open long): `may` lets
+ * those that aren't its own pass.
  */
 export async function signingIn<T>(fb: Fb, may: (u: FbUser) => void | Promise<void>, run: () => Promise<T>): Promise<T> {
   let refused: { why: unknown } | null = null;
@@ -296,6 +297,7 @@ export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<vo
   const from = Date.now();
   return async (u) => {
     await new Promise((r) => setTimeout(r, Math.max(0, from + ACCOUNT_SEEN_MS - Date.now())));
+    await fb.auth.authStateReady(); // the account kept in the browser is known
     const now = fb.auth.currentUser;
     // (One whose e-mail isn't verified is signed in for nobody – see watchUser.)
     if (now?.emailVerified && now.uid !== was && now.uid !== u.uid) throw new OtherAccountError({ uid: now.uid, email: now.email ?? '' });
@@ -308,7 +310,8 @@ export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<vo
  */
 export async function signIn(was: string | null, same = false): Promise<CloudUser> {
   const fb = await firebase();
-  const may = replacing(fb, was);
+  const other = replacing(fb, was);
+  const may = async (u: FbUser) => ((await u.getIdTokenResult()).signInProvider === 'google.com' ? other(u) : undefined);
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();

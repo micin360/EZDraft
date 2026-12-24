@@ -72,17 +72,21 @@ export async function signUpEmail(email: string, password: string, name: string)
 /**
  * The account (e-mail not verified yet: not signed in, `app/unverified` – it may not be used yet). `was`: the account
  * signed in that the user knows of (null = nobody) – another one signed in meanwhile stays, OtherAccountError (D-232).
+ * `still`: false = the user gave it up meanwhile: nobody is signed in.
  */
-export async function signInEmail(email: string, password: string, was: string | null): Promise<CloudUser> {
+export async function signInEmail(email: string, password: string, was: string | null, still: () => boolean = () => true): Promise<CloudUser> {
   const fb = await auth();
+  const address = normEmail(email);
   const may = replacing(fb, was);
   const cred = await signingIn(
     fb,
-    (u) => {
+    async (u) => {
+      if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
       if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
-      return may(u);
+      await may(u);
+      if (!still()) throw new Error('Přihlášení bylo zrušeno.');
     },
-    () => fb.A.signInWithEmailAndPassword(fb.auth, normEmail(email), password),
+    () => fb.A.signInWithEmailAndPassword(fb.auth, address, password),
   );
   return toUser(cred.user);
 }

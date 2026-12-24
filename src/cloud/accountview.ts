@@ -11,8 +11,8 @@ import { lengthError, MIN_PASSWORD, type Strength } from './password';
 import { isEmail, normEmail } from './people';
 
 export interface AccountCalls {
-  /** `was`: the signed-in account the dialog told of (null = nobody); another one is not replaced (OtherAccountError, D-232). */
-  signInEmail(email: string, password: string, was: string | null): Promise<CloudUser>;
+  /** `was`: the signed-in account the dialog told of (null = nobody); another one is not replaced (OtherAccountError, D-232). `still`: false = given up meanwhile. */
+  signInEmail(email: string, password: string, was: string | null, still: () => boolean): Promise<CloudUser>;
   /** Always the same answer (never tells whether the address has an account); the account works after the link. */
   signUpEmail(email: string, password: string, name: string): Promise<void>;
   resetPassword(email: string): Promise<void>;
@@ -27,11 +27,11 @@ export interface AccountHost {
   /** Shows the dialog with the form `build` fills. */
   open(build: (form: HTMLFormElement) => void): void;
   close(): void;
-  /** The account signed in now; `watch`: `f` runs when it changes while this form is shown. */
+  /** The account signed in now; `watch`: `f` runs when it changes while this form is shown (also in another window: from now on it is looked for). */
   account(): { uid: string; email: string } | null;
   watch(f: () => void): void;
-  /** „Pokračovat přes Google“ (the Google sign-in as before). */
-  google(): void;
+  /** „Pokračovat přes Google“ (the Google sign-in as before); `was`: the signed-in account the dialog told of (null = nobody). */
+  google(was: string | null): void;
   /** Signed in (or the account read again): the app takes the account. */
   signedIn(u: CloudUser): void | Promise<void>;
 }
@@ -125,11 +125,13 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
     f.classList.add('acc-form');
     const title = mode === 'signup' ? 'Vytvořit účet' : mode === 'reset' ? 'Zapomenuté heslo' : 'Přihlásit se';
     f.append(h('h2', '', title));
+    /** The account the user was told of: the only one a sign-in here replaces. */
+    let known: string | null = null;
+    const g = btn('btn acc-google', 'Pokračovat přes Google');
     if (mode !== 'reset') {
-      const g = btn('btn acc-google', 'Pokračovat přes Google');
       g.addEventListener('click', () => {
         host.close();
-        host.google();
+        host.google(known);
       });
       f.append(g, h('div', 'acc-or muted small', 'nebo e-mailem'));
     }
@@ -150,14 +152,13 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
     const who = new LiveLine('acc-who', true);
     if (mode !== 'reset') f.append(who.el);
     f.append(err.el);
-    /** The account the user was told of: the only one a sign-in here replaces. */
-    let known: string | null = null;
     const tell = (now: { uid: string; email: string } | null, later = true) => {
       known = now?.uid ?? null;
-      who.textContent = now ? `${later ? 'Mezitím se přihlásil' : 'Teď je přihlášený'} účet ${now.email}. ${mode === 'signup' ? 'Založením nového účtu se neodhlásí.' : 'Přihlášením ho nahradíte.'}` : '';
+      who.textContent = now ? `${later ? 'Mezitím se přihlásil' : 'Teď je přihlášený'} účet ${now.email}. ${mode === 'signup' ? 'Založením nového účtu se neodhlásí, přihlášením přes Google ho nahradíte.' : 'Přihlášením ho nahradíte.'}` : '';
     };
+    const shown = () => f.isConnected && !!f.closest('dialog')?.open;
     const changed = () => {
-      if (!f.isConnected || (mode === 'signin' && go.disabled)) return; // signing in: told with its result
+      if (!shown() || (mode === 'signin' && go.disabled)) return; // signing in: told with its result
       const now = host.account();
       if ((now?.uid ?? null) === known) return;
       const typed = normEmail(mail.input.value);
@@ -204,7 +205,7 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
         const short = lengthError(pass.input.value);
         if (short) return fail(short, pass.input);
       }
-      go.disabled = true;
+      go.disabled = g.disabled = true;
       f.setAttribute('aria-busy', 'true');
       let again = false;
       try {
@@ -215,18 +216,22 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
           await calls.signUpEmail(address, pass!.input.value, name?.input.value ?? '');
           checkMail(host, calls, address);
         } else {
-          const u = await calls.signInEmail(address, pass!.input.value, known);
+          const u = await calls.signInEmail(address, pass!.input.value, known, shown);
           await host.signedIn(u);
-          host.close();
+          if (shown()) host.close();
         }
       } catch (x) {
-        fail(authErrorText(x));
-        if (x instanceof OtherAccountError) tell(x.account);
-        else again = true;
+        // The answer may have been lost after the account was created: never told as a failure.
+        const unsure = mode === 'signup' && codeOf(x) === 'auth/network-request-failed';
+        fail(unsure ? 'Server neodpověděl, takže nevíme, jestli účet vznikl. Až budete online, zkuste se s tímto e-mailem a heslem přihlásit. Když to nepůjde, založte účet znovu.' : authErrorText(x));
+        if (x instanceof OtherAccountError) {
+          tell(x.account);
+          host.watch(changed);
+        } else again = true;
         // Signed in with the right password, e-mail not verified yet: the link may be sent again.
         if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value);
       } finally {
-        go.disabled = false;
+        go.disabled = g.disabled = false;
         f.removeAttribute('aria-busy');
         if (again) changed(); // an account signed in while this one was refused
       }

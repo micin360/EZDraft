@@ -24,8 +24,8 @@ for (const id of ['account', 'presence', 'cloud-status']) {
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 
-type User = { uid: string; displayName: null; email: string; photoURL: null; emailVerified: boolean; providerData: { providerId: string }[] };
-const user = (name: string, verified = true): User => ({ uid: `u-${name}`, displayName: null, email: `${name}@example.com`, photoURL: null, emailVerified: verified, providerData: [{ providerId: 'password' }] });
+type User = { uid: string; displayName: null; email: string; photoURL: null; emailVerified: boolean; providerData: { providerId: string }[]; getIdTokenResult(): Promise<{ signInProvider: string }> };
+const user = (name: string, verified = true, by = 'password'): User => ({ uid: `u-${name}`, displayName: null, email: `${name}@example.com`, photoURL: null, emailVerified: verified, providerData: [{ providerId: by }], getIdTokenResult: async () => ({ signInProvider: by }) });
 const B = user('b');
 let current: User | null = null;
 Object.defineProperty(authInstance, 'currentUser', { configurable: true, get: () => current });
@@ -34,7 +34,10 @@ let log: string[] = [];
 let verified = new Set<string>();
 /** What happens while the server answers. */
 let during: () => unknown = () => undefined;
+let offline = false;
 let tell: (u: User | null) => void = () => undefined;
+/** Google's window: open until this ends. */
+let popup: Promise<void> | null = null;
 const signsIn = async (u: User) => {
   await during();
   await becomes(u);
@@ -45,7 +48,9 @@ const signsIn = async (u: User) => {
 };
 Object.assign(authApi, {
   onAuthStateChanged: (_a: unknown, cb: (u: User | null) => void) => {
+    if (offline) throw new Error('offline');
     tell = cb;
+    setTimeout(() => cb(current)); // as Firebase: told at once who is signed in
     return () => undefined;
   },
   signInWithEmailAndPassword: async (_a: unknown, e: string, p: string) => {
@@ -73,7 +78,10 @@ Object.assign(authApi, {
     },
     { credentialFromResult: () => ({ accessToken: 'google' }) },
   ),
-  signInWithPopup: () => signsIn(user('a')),
+  signInWithPopup: async () => {
+    await popup;
+    return signsIn(user('a', true, 'google.com'));
+  },
 });
 
 const open = newProject();
@@ -95,7 +103,6 @@ const host = {
   saveCurrent: async () => true,
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
-await (ctrl as unknown as { watch(): Promise<void> }).watch();
 const dlg = document.querySelector<HTMLDialogElement>('dialog.cloud-dialog')!;
 const TOKENS = 'aidraft.google.tokens';
 /** The account signed in in another window: in the browser's storage and, at once, in this window. */
@@ -127,14 +134,36 @@ const begin = async (mode: 'signin' | 'signup' = 'signin', email = 'a@example.co
   log = [];
   alerts.length = 0;
   await ctrl.signInInteractive();
+  await wait(1);
   if (mode === 'signup') button('Nemáte účet? Vytvořit účet').click();
   type('email', email);
   type('password', password);
 };
 const who = () => [current?.uid ?? null, ctrl.user?.uid ?? null, log];
 const tokens = () => (JSON.parse(localStorage.getItem(TOKENS) ?? 'null') as { uid: string } | null)?.uid ?? null;
+
 const REPLACES = 'Mezitím se přihlásil účet b@example.com. Přihlášením ho nahradíte.';
 const STOPPED = 'Přihlášení se zastavilo, aby účet přihlášený mezitím nenahradilo bez vašeho souhlasu.';
+
+// ---- a window where nobody was signed in at its start: Firebase isn't asked before the dialog
+offline = true;
+current = B;
+await ctrl.signInInteractive();
+await wait();
+eq('who is signed in can’t be found out: the dialog works, no error shown', [title(), ctrl.user, alerts, document.querySelector('#cloud-status')!.textContent], ['Přihlásit se', null, [], '']);
+type('email', 'a@example.com');
+type('password', 'spravne-heslo');
+verified.add('a@example.com');
+offline = false;
+await submit();
+await wait();
+eq('… another account found when signing in: it stays, said, and the window knows of it', [title(), said('acc-who'), ...who()], ['Přihlásit se', REPLACES, 'u-b', 'u-b', []]);
+type('password', 'spatne');
+await submit();
+type('password', 'spravne-heslo');
+eq('… a wrong password next: still said', said('acc-who'), REPLACES);
+await submit();
+eq('… chosen: replaced', [title(), ...who()], [null, 'u-a', 'u-a', ['in u-a']]);
 
 // ---- „Přihlásit se“
 await begin();
@@ -187,13 +216,56 @@ button('Pokračovat přes Google').click();
 await wait(1400);
 eq('Google, another account while its window is open: it stays with its Drive access, said', [...who(), tokens(), alerts], ['u-b', 'u-b', [], 'u-b', ['Mezitím se přihlásil účet b@example.com a zůstal přihlášený. Chcete-li použít jiný účet, nejdřív se odhlaste a pak se přihlaste znovu.']]);
 
+await begin('signup');
+elsewhere(B);
+button('Pokračovat přes Google').click();
+await wait(1400);
+eq('Google chosen after the dialog said who is signed in: replaced', [...who(), alerts], ['u-a', 'u-a', ['in u-a'], []]);
+{
+  // Google's window left open: another sign-in of this window is not judged by it.
+  await begin();
+  let close: () => void = () => undefined;
+  popup = new Promise((r) => (close = r));
+  button('Pokračovat přes Google').click();
+  await wait();
+  await ctrl.signInInteractive();
+  button('Nemáte účet? Vytvořit účet').click();
+  type('email', 'novy@example.com');
+  type('password', 'spravne-heslo');
+  elsewhere(B);
+  await submit();
+  eq('an account created with Google’s window open: done', [title(), ...who()], ['Zkontrolujte e-mail', 'u-b', 'u-b', ['create novy@example.com', 'link novy@example.com']]);
+  button('Přihlásit se').click();
+  type('email', 'c@example.com');
+  type('password', 'spravne-heslo');
+  verified.add('c@example.com');
+  log = [];
+  await submit();
+  eq('… signed in by e-mail', [title(), ...who()], [null, 'u-c', 'u-c', ['in u-c']]);
+  close();
+  popup = null;
+  await wait(1400);
+  eq('… Google finished then: the account signed in meanwhile stays, said', [...who(), alerts.length], ['u-c', 'u-c', ['in u-c'], 1]);
+}
+{
+  // Given up while the server answers.
+  await begin();
+  elsewhere(B);
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  eq('while signing in, Google can’t be chosen', button('Pokračovat přes Google').disabled, true);
+  button('Zrušit').click();
+  button('Zapomenuté heslo?').click();
+  await wait(1400);
+  eq('„Zrušit“ while signing in: nobody replaced, another dialog stays open', [title(), ...who()], ['Zapomenuté heslo', 'u-b', 'u-b', []]);
+}
+
 // ---- „Vytvořit účet“
 await begin('signup', 'novy@example.com');
 await submit();
 eq('create: done, nobody signed in', [title(), dlg.textContent!.includes('jako bez přihlášení'), ...who()], ['Zkontrolujte e-mail', true, null, null, ['create novy@example.com', 'link novy@example.com']]);
 await begin('signup', 'novy@example.com');
 elsewhere(B);
-eq('create, another account before it is sent: said', [title(), said('acc-who')], ['Vytvořit účet', 'Mezitím se přihlásil účet b@example.com. Založením nového účtu se neodhlásí.']);
+eq('create, another account before it is sent: said', [title(), said('acc-who')], ['Vytvořit účet', 'Mezitím se přihlásil účet b@example.com. Založením nového účtu se neodhlásí, přihlášením přes Google ho nahradíte.']);
 await submit();
 eq('… sent: done, the other account stays', [title(), dlg.textContent!.includes('jako bez přihlášení'), ...who()], ['Zkontrolujte e-mail', false, 'u-b', 'u-b', ['create novy@example.com', 'link novy@example.com']]);
 button('Přihlásit se').click();
