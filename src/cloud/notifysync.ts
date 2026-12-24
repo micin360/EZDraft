@@ -144,6 +144,7 @@ export class NotifyStore {
     this.device = readDevice();
     this.load();
     this.splitOlder();
+    this.ownFiles();
   }
 
   /** Another number = somebody else's marks apply since (the first account taking over NOBODY's is the same reader). */
@@ -233,8 +234,13 @@ export class NotifyStore {
     writeKey(PENDING_KEY, null);
     this.storeDevice();
     this.take(marks, opened, pending);
-    const files = Object.entries(this.device).filter(([k, v]) => k.startsWith('l:') && v.t > 0);
-    if (files.length) writeMadeBy({ ...Object.fromEntries(files.map(([k]) => [k, this.who])), ...readMadeBy() }, this.device);
+  }
+
+  /** A marked file of this device nobody is written at (kept by an older version, a refused write): the last account's. */
+  private ownFiles() {
+    const by = readMadeBy();
+    const files = Object.entries(this.device).filter(([k, v]) => k.startsWith('l:') && v.t > 0 && !by[k]);
+    if (files.length) writeMadeBy({ ...Object.fromEntries(files.map(([k]) => [k, this.who])), ...by }, this.device);
   }
 
   /** The first time this device sees a project: a baseline (never uploaded) – the device's, for every account on it. */
@@ -347,6 +353,14 @@ export class NotifyStore {
   /** Another window of the app changed `key` (the `storage` event): taken over – never another account's marks. */
   reloadLocal(key: string = STATE_KEY) {
     this.settle();
+    if ((key === STATE_KEY || key === MADE_BY_KEY) && unsaved.has(MADE_BY_KEY)) {
+      // Whose the files' marks are, refused here before: together with what the other window stored.
+      const here = readMadeBy();
+      unsaved.delete(MADE_BY_KEY);
+      const there = readMadeBy();
+      const both = Object.entries(here).map(([k, who]) => [k, there[k] && there[k] !== who ? SEVERAL : who]);
+      writeMadeBy({ ...there, ...Object.fromEntries(both) }, mergeStates(this.device, readDevice()));
+    }
     // Signed out here: an account signed in in another window is the last one now.
     const holder = key === ACCOUNT_KEY && !this.backend.user() ? readKey(ACCOUNT_KEY) : null;
     if (holder && holder !== this.who) this.enter(holder);

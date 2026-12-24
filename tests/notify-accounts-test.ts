@@ -424,6 +424,26 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   s.settle();
 }
 
+// ---- whose a file's mark is, refused by a full storage: written with what another window stored
+{
+  const d = new Device();
+  const w = d.open('A');
+  const s = d.stores[w];
+  s.settle();
+  quota = 0;
+  s.set('l:x', real(400, 'none', 50));
+  s.set('l:both', real(400, 'none', 50));
+  quota = Infinity;
+  mem.set(STATE_KEY, JSON.stringify({ 'l:y': real(1, 'none', 60), 'l:both': real(1, 'none', 60) }));
+  mem.set(MADE_BY_KEY, JSON.stringify({ 'l:y': 'A', 'l:both': 'B' }));
+  s.reloadLocal(STATE_KEY);
+  s.reloadLocal(MADE_BY_KEY);
+  eq('a refused write: all authors stored', Object.entries(JSON.parse(mem.get(MADE_BY_KEY)!) as object).sort(), [['l:both', '*'], ['l:x', 'A'], ['l:y', 'A']]);
+  d.users[w] = 'B';
+  for (const k of ['l:x', 'l:y', 'l:both']) s.carry(k, `p:${k.slice(2)}`, false);
+  eq('… nothing of A for B’s document', ['p:x', 'p:y', 'p:both'].map((k) => s.get(k)), [undefined, undefined, undefined]);
+}
+
 // ---- the marks kept by the version before: the last account's
 {
   const old = (uid: string | null, room = Infinity) => {
@@ -449,6 +469,17 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   d = old(null);
   s = d.stores[d.open(null)];
   eq('… by no account: still there, then the first account’s', [s.get(K)?.m, ((d.users[0] = 'A'), s.get(K)?.m), localStorage.getItem(MADE_BY_KEY)], ['none', 'none', '{"l:x":"A"}']);
+  // Only a file of this device was marked (nothing for the account's document).
+  d = new Device();
+  localStorage.setItem(STATE_KEY, JSON.stringify({ 'l:x': real(400, 'none', 5) }));
+  localStorage.setItem(ACCOUNT_KEY, 'A');
+  s = d.stores[d.open('B')];
+  s.carry('l:x', 'p:id', false);
+  await d.pass(3 * PUSH_DELAY_MS);
+  eq('… only a file was marked: nothing of it in B’s document', [s.get('l:x')?.m, s.get('p:id'), d.docs.B], ['none', undefined, undefined]);
+  d.users[0] = 'A';
+  s.carry('l:x', 'p:id', false);
+  eq('… A’s goes along', s.get('p:id')?.m, 'none');
   // Hardly any room left: the marks take the place of the old ones (written twice, they would not fit).
   d = old('A', 90);
   d.open('A');
