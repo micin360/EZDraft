@@ -4022,9 +4022,10 @@ async function cmdRename() {
     if (state.project === renamed && toKey) {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
-      moveConsent(fromKey, toKey); // … the consent to machine translation and the notifications' state (#591)
-      chatApp?.moved(fromKey);
     }
+    // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
+    moveConsent(fromKey, state.project === renamed ? toKey : null);
+    chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // Shared by this account: its shared title follows (#566).

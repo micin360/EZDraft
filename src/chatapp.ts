@@ -298,7 +298,10 @@ export class ChatApp {
   // ------------------------------------------------------------------ notifications
 
   private key(): string | null {
-    return notifyKeys(this.host.ids())[0] ?? null;
+    const ids = this.host.ids();
+    // A colleague's project left (disconnected, not saved as an own copy): none – its `meta.pid` may be an own copy's.
+    if (!ids.share && !ids.loc && this.keyed?.guest && this.keyed.p === this.host.project()) return null;
+    return notifyKeys(ids)[0] ?? null;
   }
 
   /**
@@ -312,9 +315,10 @@ export class ChatApp {
     // Shared: never the state kept by `meta.pid` (a copy without the sharing has the same one) – what the project
     // had before it was shared here comes along as `from`, another device's through the account.
     const [k, ...older] = notifyKeys(ids.share ? { ...ids, pid: null } : ids);
-    if (!k) return null;
+    if (!k || !this.key()) return null;
     const was = this.keyed?.p === p ? this.keyed : null;
-    const guest = !!this.host.guest?.();
+    // (While it is only being opened, the project shown is still the one before.)
+    const guest = !!this.host.guest?.() && !!ids.share;
     if (was?.k === k && was.guest === guest) return k;
     this.keyed = { p, k, guest };
     if (guest) return k;

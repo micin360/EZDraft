@@ -230,6 +230,13 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
     eq(`${name}, second device: all read`, [b.counts(), b.readBtn.textContent], [[0, 0], 'Vrátit']);
     b.readBtn.click();
     eq(`${name}, second device: „Vrátit“`, b.counts(), [1, 1]);
+    if (role !== 'owner') {
+      await wait(330); // nothing waits to be redrawn: only the changed key redraws
+      await b.cloud.leave();
+      eq(`${name}, second device: disconnected – the count goes, the button is off`, [await until(() => b.counts()[0] === 0 && b.readBtn.disabled), b.readBtn.title], [true, NO_KEY]);
+      b.setMute('none');
+      eq(`${name}, second device: … nothing is kept for the project left`, [b.notices.at(-1), b.state()!.m, b.all()[`p:later${seq}abc`]], [NO_KEY, 'all', undefined]);
+    }
     await b.close();
   }
 }
@@ -291,6 +298,8 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   const muted = JSON.stringify(st().get('p:ownid123'));
   p = newProject();
   guest = true;
+  ids = { pid: 'ownid123', share: null, loc: null }; // its content loaded, the shared id known a moment later
+  app.keyChanged();
   ids = { pid: 'ownid123', share: 'G1', loc: null };
   draw();
   eq('a guest: the own copy’s mute never applies', [keep !== muted, st().get('s:G1')?.m, st().get('s:G1')?.t], [true, 'all', 0]);
@@ -300,6 +309,9 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   ids = { pid: 'ownid123', share: null, loc: null };
   draw();
   eq('… and after leaving it the own copy’s state is untouched', JSON.stringify(st().get('p:ownid123')), muted);
+  ids = { ...ids, loc: 'local:C:/copy' };
+  draw();
+  eq('… nor when it is saved as an own copy (the copy’s own state applies)', [JSON.stringify(st().get('p:ownid123')), sel.value], [muted, 'none']);
 
   // An own shared project opened with a muted copy of the same id on the device: not muted (two projects).
   p = newProject();
