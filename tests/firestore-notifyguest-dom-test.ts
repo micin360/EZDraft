@@ -313,6 +313,23 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   draw();
   eq('… nor when it is saved as an own copy (the copy’s own state applies)', [JSON.stringify(st().get('p:ownid123')), sel.value], [muted, 'none']);
 
+  // A guest reads all, saves an own copy within the 10 s and takes it back: only the shared project's mark goes back.
+  p = newProject();
+  guest = true;
+  ids = { pid: 'ownid123', share: 'G2', loc: null };
+  draw();
+  await wait(5);
+  sendMessage(p, newMessage(petr, 'Kolegovi', Date.now(), 'z1')!);
+  await wait(5);
+  draw();
+  readBtn.click();
+  const readTo = st().get('s:G2')!.r;
+  guest = false;
+  ids = { pid: 'ownid123', share: null, loc: 'local:C:/copy2' };
+  draw();
+  readBtn.click();
+  eq('„Vrátit“ after saving an own copy: the shared key only', [st().get('s:G2')!.r < readTo, JSON.stringify(st().get('p:ownid123'))], [true, muted]);
+
   // An own shared project opened with a muted copy of the same id on the device: not muted (two projects).
   p = newProject();
   ids = { pid: 'ownid123', share: 'O1', loc: 'local:C:/o' };
@@ -342,7 +359,7 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   eq('no key: the mute says why and goes back', [notices.at(-1), sel.value], [NO_KEY, 'all']);
   (app.menu().find((m) => m.label.startsWith('Označit všechna')) as { action(): void }).action();
   eq('no key: the command says why too', [notices.length, notices.at(-1), JSON.stringify(st().state) === states], [2, NO_KEY, true]);
-  eq('the device keeps the states', Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), ['d:F', 'l:local:C:/o2', 'p:ownid123', 's:G1', 's:O1', 's:S1', 's:S2']);
+  eq('the device keeps the states', Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), ['d:F', 'l:local:C:/o2', 'p:ownid123', 's:G1', 's:G2', 's:O1', 's:S1', 's:S2']);
 }
 
 // ---- main.ts: every key from the one place, nothing written into a colleague's project
