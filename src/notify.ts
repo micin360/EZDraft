@@ -128,7 +128,7 @@ export function cleanState(v: unknown): NotifyState {
     if (!KEY_RE.test(k) || UNSAFE.has(k) || !isObj(x) || !okTime(x.r) || !okTime(x.t)) continue;
     list.push([k, { r: Math.floor(x.r), m: MUTES.includes(x.m as MuteLevel) ? (x.m as MuteLevel) : 'all', t: Math.floor(x.t) }]);
   }
-  list.sort((a, b) => b[1].t - a[1].t);
+  list.sort((a, b) => b[1].t - a[1].t || b[1].r - a[1].r); // (baselines: the newest)
   for (const [k, x] of list.slice(0, STATE_MAX)) out[k] = x;
   return out;
 }
