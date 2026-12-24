@@ -6,6 +6,7 @@
  * are merged as they are and go back only by restoring the version kept before the merge (said in the preview).
  * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
  */
+import { announce } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts, tooLong } from './alts';
@@ -103,7 +104,8 @@ export interface BranchHost {
   recordSide(side: StepSideLike): void;
   changed(): void;
   author(): string;
-  say(text: string): void;
+  /** `urgent`: work not saved. */
+  say(text: string, urgent?: boolean): void;
   prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   confirm(message: string, ok: string): Promise<boolean>;
 }
@@ -239,8 +241,6 @@ export class BranchView {
     close.addEventListener('click', () => d.close());
     head.append(title, close);
     this.status = h('p', 'brn-status');
-    this.status.setAttribute('role', 'status');
-    this.status.setAttribute('aria-live', 'polite');
     this.body = h('div', 'brn-body');
     const note = h(
       'p',
@@ -255,8 +255,12 @@ export class BranchView {
     this.preview.addEventListener('keydown', (e) => this.previewKey(e));
   }
 
+  /** The summary of the merge's preview as last drawn. */
+  private sumSaid = '';
+
   private say(text: string) {
     this.status.textContent = text;
+    announce(text);
   }
 
   /** Soubor › Větve › Větve… */
@@ -369,7 +373,7 @@ export class BranchView {
       this.el.close();
       const r = await this.host.openAsNew(branch, branchFileName(this.host.name(), clean), near);
       if (!r) return; // the user kept the main version open: the record stays (the branch can be made again)
-      if ('error' in r) return this.host.say(`Větev „${clean}“ je otevřená, ale zatím neuložená: ${r.error} Uložte ji přes Soubor › Uložit jako.`);
+      if ('error' in r) return this.host.say(`Větev „${clean}“ je otevřená, ale zatím neuložená: ${r.error} Uložte ji přes Soubor › Uložit jako.`, true);
       await rememberPlaces(rec.id, { branch: r.key });
       this.host.say(`Větev „${clean}“ je vytvořená a otevřená. Do hlavní verze ji vrátíte přes Soubor › Větve › Sloučit do hlavní verze…`);
     } finally {
@@ -493,6 +497,7 @@ export class BranchView {
     this.plan = made.plan;
     this.ask = made.ask;
     this.again = false;
+    this.sumSaid = '';
     this.choices = new Map();
     this.archiveSet = false;
     if (this.el.open) this.el.close();
@@ -516,8 +521,10 @@ export class BranchView {
     head.append(title);
     d.append(head);
     const sum = h('p', 'mrg-summary');
-    sum.setAttribute('role', 'status');
     sum.textContent = `Scénář: ${itemsSummary(plan.items)}.`;
+    // Drawn anew after every choice: what the choice changed is said (#598), never the opening state.
+    if (this.sumSaid && this.sumSaid !== sum.textContent) announce(sum.textContent);
+    this.sumSaid = sum.textContent;
     d.append(sum);
     // The other parts: merged as they are – and how they go back (Q1 B of the owner, 2026-12-22).
     const other = h('p', 'mrg-other');

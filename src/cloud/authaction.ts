@@ -18,6 +18,7 @@
  * The calls are injected (src/authpage.ts gives Firebase's), so tests run without Firebase
  * (tests/authaction-dom-test.ts).
  */
+import { LiveLine } from '../announce';
 import { codeOf } from './autherrors';
 import { lengthError, type Strength } from './password';
 import { strengthMeter } from './accountview';
@@ -136,8 +137,7 @@ async function verifyPage(code: string, show: (title: string, ...parts: HTMLElem
   const form = h('form', 'acc-form');
   form.noValidate = true;
   const { label, input } = passwordField('Heslo k účtu', 'current-password');
-  const err = h('p', 'acc-error');
-  err.setAttribute('role', 'alert');
+  const err = new LiveLine('acc-error', true);
   const go = h('button', 'btn primary', 'Ověřit e-mail');
   go.type = 'submit';
   const actions = h('div', 'dlg-actions');
@@ -145,7 +145,7 @@ async function verifyPage(code: string, show: (title: string, ...parts: HTMLElem
   form.append(
     h('p', '', `Ověření e-mailu ${email} pro účet EZDraftu. Zadejte heslo, které jste při vytváření účtu zvolili.`),
     label,
-    err,
+    err.el,
     actions,
     h('p', 'muted small', 'Účet jste nezakládali? Odkaz ignorujte – bez hesla se nic neověří a nic se nezmění.'),
   );
@@ -206,13 +206,12 @@ export async function renderAction(root: HTMLElement, search: string, calls: Act
   const form = h('form', 'acc-form');
   form.noValidate = true;
   const { label, input } = passwordField('Nové heslo', 'new-password');
-  const err = h('p', 'acc-error');
-  err.setAttribute('role', 'alert');
+  const err = new LiveLine('acc-error', true);
   const go = h('button', 'btn primary', 'Nastavit heslo');
   go.type = 'submit';
   const actions = h('div', 'dlg-actions');
   actions.append(go);
-  form.append(h('p', '', `Nové heslo pro ${email}.`), label, strengthMeter(input, () => [email], calls), err, actions);
+  form.append(h('p', '', `Nové heslo pro ${email}.`), label, strengthMeter(input, () => [email], calls), err.el, actions);
   show('Nové heslo', form);
   setTimeout(() => input.focus());
   await new Promise<void>((resolve) => {

@@ -54,6 +54,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const timers = holdLongTimers(5000);
+/** The kinds of the regions a message was said in, one for each time (announce.ts; not removed – long timers are held). */
+const saidLines = (text: string) => [...document.querySelectorAll<HTMLElement>('[data-say] > div')].filter((x) => x.textContent === text).map((x) => x.parentElement!.dataset.say);
 const AT = Date.parse('2026-12-01T10:00:00.000Z');
 const copy: DeviceCopy = { kind: 'project', title: 'Film', at: AT, size: 2048, owners: null, key: 'ccopy:~:local:abc', updatedAt: 7 };
 const image: DeviceCopy = { kind: 'image', title: 'Film', at: AT, size: 70, owners: null, key: 'cimg:mcImg:h1', updatedAt: 9 };
@@ -177,7 +179,9 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
   eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
-  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('[role="alert"]')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
+  await settle(80);
+  eq('… said once to screen readers, politely (#598)', saidLines('Kopie je otevřená jako neuložený projekt.'), ['polite']);
+  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('.hub-error')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
 }
 
 // ---- Zahodit: asked in the card, „Zpět“ (the safe choice) focused; Zpět gives the focus back
@@ -200,7 +204,9 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   await settle();
   eq('confirmed: the version shown deleted (its updatedAt)', calls.filter((x) => x.startsWith('delete')), [`delete ${copy.key} 7`]);
   const note = document.getElementById('hub-recovery-note');
-  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', 'status', true]);
+  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', null, true]);
+  await settle(80);
+  eq('… read by the focus, not said again (#598)', saidLines('Zahozeno: kopie projektu – Film.'), []);
   eq('… the image card stays', texts(section(), '.hub-backup .hub-title'), ['Film']);
 }
 
@@ -212,7 +218,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   prev().click();
   await settle();
   const miss = card(image)!.querySelector('.hub-dthumb-missing');
-  eq('preview of a version that is gone: said (role status), no image, expanded', [miss?.textContent, miss?.getAttribute('role'), card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', 'status', null, 'true']);
+  eq('preview of a version that is gone: said (announce.ts), no image, expanded', [miss?.textContent, miss?.getAttribute('role') ?? null, card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', null, null, 'true']);
   prev().click();
   contents[image.key] = 'data:image/svg+xml;base64,PHN2Zy8+';
   prev().click();
@@ -240,7 +246,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
   [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
   await settle();
-  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('[role="alert"]')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
+  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('.hub-error')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
   eq('… the card’s first action focused', focused(), 'button.btn.primary "Náhled"');
   deleteResult = 'deleted';
 }
@@ -384,8 +390,11 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: no longer valid – said, its card gone (#560 3)', [answered, card(), document.querySelector('.hub-invite-msg')?.textContent], [['pInv1:joined'], null, 'Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.']);
   answerFails = null;
   await hub.show(); // a new visit (the invitation sent again)
+  await settle(10); // its own focus (the next frame) first
   btns()[0].click();
   await settle(30);
+  await settle(80);
+  eq('#598 the answer said once, the focus at the heading above it', [saidLines('Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).'), document.activeElement === document.querySelector('.hub-invites h2')], [['polite'], true]);
   eq('D-191 Hub: accepted – the card gone, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv1:joined', null, 'Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).']);
   waiting = [{ pid: 'pInv2', title: 'Druhý', from: 'ota@example.com', at: AT }];
   c.online = false;
@@ -509,6 +518,16 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await hub.show();
   eq('#544 the page left: the next new project starts with no name', input().value, '');
   host.newProject = async () => undefined;
+}
+
+// ---- #598: a message told from outside (a colleague's project closed on signing out, D-204)
+{
+  await hub.show();
+  hub.tell('Projekt kolegy se zavřel.');
+  hub.tell('Projekt kolegy se zavřel.');
+  await settle(250);
+  const note = document.getElementById('hub-recovery-note');
+  eq('#598 told from outside: shown and said once, politely; the line itself is no live region', [note?.textContent, note?.getAttribute('role'), saidLines('Projekt kolegy se zavřel.')], ['Projekt kolegy se zavřel.', null, ['polite']]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

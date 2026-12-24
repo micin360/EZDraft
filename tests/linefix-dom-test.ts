@@ -269,7 +269,7 @@ eq('the last line in the legend: its delete disabled, nothing asked', [last?.dis
 let undo = 0;
 board.lineNotice('Linka přejmenována na „X“.', () => undo++);
 const note = bHost.querySelector<HTMLElement>('.board-notice')!;
-eq('a change of the lines said with „Zpět“ (role status)', [note.hidden, note.getAttribute('role'), note.querySelector('span')?.textContent], [false, 'status', 'Linka přejmenována na „X“.']);
+eq('a change of the lines said with „Zpět“ (a named group; announce.ts says it)', [note.hidden, note.getAttribute('role'), note.querySelector('span')?.textContent], [false, 'group', 'Linka přejmenována na „X“.']);
 note.querySelector('button')!.click();
 eq('„Zpět“ undoes it and the note goes', [undo, note.hidden], [1, true]);
 board.lineNotice('Mezitím přibyla jiná změna.');

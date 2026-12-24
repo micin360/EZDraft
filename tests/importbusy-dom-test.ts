@@ -104,7 +104,7 @@ const shown = () => lines().map((l) => l.textContent);
   eq('S4 nothing shown before the read starts', lines().length, 0);
   st.set({ step: 'file' });
   const l = lines()[0];
-  eq('S5 one status line, a live region, filled a frame after it is in the page', [lines().length, l.getAttribute('role'), l.textContent], [1, 'status', '']);
+  eq('S5 one status line with its text at once (said by announce.ts, #598 – no live region of its own)', [lines().length, l.getAttribute('role'), l.children[0].textContent], [1, null, 'Import „velký.pdf“ – čtu soubor…']);
   await frame();
   eq('S6 … then its text', shown(), ['Import „velký.pdf“ – čtu soubor…']);
   st.name = 'jiný.pdf';
@@ -122,21 +122,12 @@ const shown = () => lines().map((l) => l.textContent);
   st.done();
   eq('S11 done twice is harmless', lines().length, 0);
 
-  // Done before its first frame: nothing left behind, and its frame does not fail (an uncaught error).
-  const raf = globalThis.requestAnimationFrame;
-  let later: FrameRequestCallback | null = null;
-  globalThis.requestAnimationFrame = (f: FrameRequestCallback) => ((later = f), 0);
+  // Done at once: nothing left behind, nothing changed later.
   const quick = new ReadingStatus('malý.fountain');
   quick.set({ step: 'file' });
   quick.done();
-  globalThis.requestAnimationFrame = raf;
-  let threw = false;
-  try {
-    (later as FrameRequestCallback | null)?.(0);
-  } catch {
-    threw = true;
-  }
-  eq('S12 a quick read: gone, its frame comes to nothing', [lines().length, later !== null, threw], [0, true, false]);
+  await frame();
+  eq('S12 a quick read: gone for good', lines().length, 0);
 }
 
 // ---- recognising: the status line is gone before the preview opens, and after an error
