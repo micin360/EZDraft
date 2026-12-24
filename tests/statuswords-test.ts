@@ -1,0 +1,89 @@
+// #645: exact words of the messages – edits waiting for another project, no connection in Czech wherever an error is
+// shown, the window that handed editing over.
+import { readProjectFile } from './css-util';
+import { takenText, waitingText } from '../src/statuswords';
+import { fromDrive, netErrText, webErrText } from '../src/neterror';
+import { errText } from '../src/local/access';
+import { isNetworkError } from '../src/local/connectivity';
+import { firestoreErrText } from '../src/cloud/firestoreerrors';
+import { authErrorText } from '../src/cloud/autherrors';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- 1. edits waiting
+const at = (key: string, title: string | null = null) => ({ kind: 'yjs' as const, key, title });
+const say = (waiting: number, waitingFor: ReturnType<typeof at>[], open: (string | null | undefined)[] = ['here', undefined, null]) => waitingText({ waiting, waitingFor }, open);
+eq('this project: the verbs by the count', [say(1, [at('here', 'Film')]), say(3, [at('here')]), say(5, [at('here')])], [
+  '⏸ 1 změna čeká – odešle se, až bude projekt otevřený s právem úprav',
+  '⏸ 3 změny čekají – odešlou se, až bude projekt otevřený s právem úprav',
+  '⏸ 5 změn čeká – odešle se, až bude projekt otevřený s právem úprav',
+]);
+eq('not known which: nothing claimed', say(1, []), '⏸ 1 změna čeká – odešle se, až bude projekt otevřený s právem úprav');
+eq('another project, named', [say(1, [at('a', 'Film')]), say(3, [at('a', 'Film')]), say(5, [at('a', 'Film')])], [
+  '⏸ 1 změna v jiném projektu „Film“ čeká – odešle se, až ho otevřete s právem úprav',
+  '⏸ 3 změny v jiném projektu „Film“ čekají – odešlou se, až ho otevřete s právem úprav',
+  '⏸ 5 změn v jiném projektu „Film“ čeká – odešle se, až ho otevřete s právem úprav',
+]);
+eq('another one without a name', [say(1, [at('a')]), say(1, [at('a', ' \u200b\n ')])], Array(2).fill('⏸ 1 změna v jiném projektu čeká – odešle se, až ho otevřete s právem úprav'));
+eq('a long name of more lines: one line, cut', say(1, [at('a', `A\n${'b'.repeat(60)}`)]), `⏸ 1 změna v jiném projektu „A ${'b'.repeat(38)}…“ čeká – odešle se, až ho otevřete s právem úprav`);
+eq('a name of just the length: whole', say(1, [at('a', 'c'.repeat(40))]).includes(`„${'c'.repeat(40)}“`), true);
+eq('more other projects', say(3, [at('a', 'Film'), at('b')]), '⏸ 3 změny v jiných projektech čekají – odešlou se, až je otevřete s právem úprav');
+eq('this one and another', say(2, [at('here'), at('b', 'Film')]), '⏸ 2 změny čekají v tomto a v jiném projektu – odešlou se, až je otevřete s právem úprav');
+
+// ---- 2. no connection
+const SERVER = 'Nepodařilo se spojit se serverem. Zkontrolujte připojení k internetu a zkuste to znovu.';
+const DRIVE = 'Nepodařilo se spojit s Google Diskem. Zkontrolujte připojení k internetu a zkuste to znovu.';
+for (const m of [
+  'Failed to fetch',
+  'Failed to fetch (www.example.com)',
+  'NetworkError when attempting to fetch resource.',
+  'NetworkError when attempting to fetch resource',
+  'Load failed',
+  'Load failed (www.example.com)',
+  'The network connection was lost.',
+  'The Internet connection appears to be offline.',
+  'The request timed out.',
+  'A server with the specified hostname could not be found.',
+  'Could not connect to the server.',
+  'error sending request for url (https://www.example.com/x)',
+]) {
+  const e = new TypeError(m);
+  eq(`no connection in Czech: ${m}`, [errText(e), errText(m), firestoreErrText(e), authErrorText(e), webErrText(e)], Array(5).fill(SERVER));
+}
+{
+  const e = new TypeError('Failed to fetch');
+  eq('a request to Google Drive: the same error, its words name Drive', [fromDrive(e) === e, errText(e), firestoreErrText(e), e.message, isNetworkError(e)], [true, DRIVE, DRIVE, 'Failed to fetch', true]);
+  eq('… told by the address too, a file’s and an upload’s', ['drive/v3/files/x', 'upload/drive/v3/files'].map((p) => netErrText(`error sending request for url (https://www.googleapis.com/${p})`)), [DRIVE, DRIVE]);
+  eq('not an object: given back', [fromDrive('x'), fromDrive(null), fromDrive(undefined)], ['x', null, undefined]);
+}
+eq('another error stays as it is', ['Google Disk: 403', 'Něco jiného', 'It Failed to fetch the thing', 'Failed to fetch the list of files'].map((m) => [errText(new Error(m)), netErrText(new Error(m))]), [
+  ['Google Disk: 403', null],
+  ['Něco jiného', null],
+  ['It Failed to fetch the thing', null],
+  ['Failed to fetch the list of files', null],
+]);
+eq('no error at all', [netErrText(null), netErrText({}), netErrText('')], [null, null, null]);
+eq('a part of the app not downloaded: its own words', errText(new TypeError('Failed to fetch dynamically imported module: https://x.example/a.js')).startsWith('Tuhle část aplikace se nepodařilo stáhnout.'), true);
+
+// ---- 3. editing taken over
+const OLD = 'Tady projekt můžete jen číst; text nemusí být aktuální.';
+eq('the window that handed editing over: every wording says the text may be old', [takenText('handed', 'none', false), takenText('lost', 'none', false), takenText('lost', 'copy', true), takenText('lost', 'copy', false), takenText('lost', 'failed', false)], [
+  `Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené. ${OLD}`,
+  `Úpravy převzalo jiné okno. ${OLD}`,
+  `Úpravy převzalo jiné okno. Vaše neuložené změny jsou uložené jako samostatný projekt (Dokumenty › AIDraft). ${OLD}`,
+  `Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů. ${OLD}`,
+  `Úpravy převzalo jiné okno. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako. ${OLD}`,
+]);
+
+// ---- the app (main.ts can't be loaded in Node)
+{
+  const main = readProjectFile('src/main.ts');
+  eq('main.ts: the banner and the status bar say these', [/store\.lockNote === 'handed' \|\| store\.lockNote === 'lost'\n\s*\? takenText\(store\.lockNote, store\.lostCopy, isTauri\(\)\)/.test(main), /: s\.waiting\n[^\n]*\n\s*waitingText\(s, \[cloud\.info\?\.pid, state\.project\.share\?\.pid, store\.loc\.kind === 'drive' \? store\.loc\.fileId : null\]\)/.test(main)], [true, true]);
+}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

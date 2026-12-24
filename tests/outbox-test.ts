@@ -4,11 +4,11 @@
 // copy `y:<pid>` written by two windows keeps the edits of both.
 import './offline-setup';
 import * as Y from 'yjs';
-import { NotReady, Refused, SyncQueue, syncQueue } from '../src/local/syncqueue';
+import { NotReady, Refused, SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
-import { db, deleteDocs, getDoc, putDoc, setCurrentAccount } from '../src/local/db';
+import { currentAccount, db, deleteDocs, getDoc, putDoc, setCurrentAccount, shareKey } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
 import type { Transport } from '../src/cloud/transport';
@@ -1000,6 +1000,44 @@ let accountNow = false;
   (db.docs as { where: unknown }).where = where;
   eq('#571 rows unreadable: nothing is taken for certain', (s3 as unknown as { ancestors: { unknown: boolean } }).ancestors.unknown, true);
   await s3.stop();
+}
+
+// #645: which project the waiting edits are of – named only to the account they belong to.
+{
+  const was = currentAccount();
+  await db.sync_queue.clear();
+  setCurrentAccount('u1');
+  await putDoc({ key: shareKey('u1', 'p645'), info: { info: { title: 'Film „A“' }, role: 'viewer' } });
+  const V = win('V645', new FakeFS(), 'p645');
+  V.live.get('p645')!.canWrite = false;
+  await wait(600);
+  await add('p645', new Uint8Array([0, 0]));
+  await db.sync_queue.toCollection().modify({ uid: 'u1' });
+  await V.q.flush();
+  let st: QueueStatus | null = null;
+  const all: QueueStatus[] = [];
+  const off = V.q.subscribe((s) => all.push((st = s)));
+  const now = () => st && [st.waiting, st.waitingFor.map((w) => [w.kind, w.key, w.title])];
+  await until(() => st?.waitingFor[0]?.title === 'Film „A“');
+  eq('#645 the waiting edits: their project named', now(), [1, [['yjs', 'p645', 'Film „A“']]]);
+  all.length = 0;
+  setCurrentAccount('u2');
+  eq('#645 another account: the name gone at once', [all.length > 0, all.some((s) => s.waitingFor.some((w) => w.title))], [true, false]);
+  await wait(50);
+  await V.q.flush();
+  await wait(50);
+  eq('#645 … and never told to it later', [all.some((s) => s.waitingFor.some((w) => w.title)), now()], [false, [0, []]]);
+  setCurrentAccount('u1');
+  await V.q.flush();
+  await until(() => st?.waitingFor[0]?.title === 'Film „A“');
+  eq('#645 the account back: named again', now(), [1, [['yjs', 'p645', 'Film „A“']]]);
+  await deleteDocs(shareKey('u1', 'p645'));
+  await V.q.flush();
+  await until(() => st?.waitingFor[0]?.title === null);
+  eq('#645 no name known here: none', now(), [1, [['yjs', 'p645', null]]]);
+  off();
+  await db.sync_queue.clear();
+  setCurrentAccount(was);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -2,7 +2,8 @@
  * The message bar over modal dialogs (#320): a modal dialog is in the top layer and makes the rest of the
  * page inert – the bar under it is neither seen nor closable (a popover over the dialog stays inert too; what
  * screen readers hear: announce.ts). While a modal dialog is open, the bar is moved into the topmost one (drawn at
- * the bottom of the window as before) and back to its place when the last one closes.
+ * the bottom of the window as before) and back to its place when the last one closes. Its height is told to the
+ * styles (`--notice-h`): a tall dialog ends above it (#645).
  */
 
 export interface NoticeHostOpts {
@@ -74,6 +75,8 @@ export class NoticeHost {
     this.obs = new MutationObserver(() => this.update());
     // `open` of any dialog, and dialogs (or the one holding the bar) added or removed.
     this.obs.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    if (typeof ResizeObserver !== 'undefined')
+      new ResizeObserver(() => document.documentElement.style.setProperty('--notice-h', `${bar.offsetHeight}px`)).observe(bar, { box: 'border-box' });
     this.update();
   }
 

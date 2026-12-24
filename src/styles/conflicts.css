@@ -286,15 +286,30 @@
 .notice[hidden] {
   display: none;
 }
-/* In an open modal dialog (#320, the page under it is inert): at the bottom of the dialog, across its width,
-   kept in view while the dialog scrolls; its actions for the app under the dialog wait until it is closed,
-   and a message that stays can't be closed there. */
+/* In an open modal dialog (#320, the page under it is inert): at the bottom of the window as before, over the
+   dialog and out of its layout (#645); its actions for the app under the dialog wait until it is closed, and a
+   message that stays can't be closed there. */
 .notice.in-dialog {
-  position: sticky;
-  bottom: calc(-1 * var(--sp-5));
-  z-index: 1;
-  margin: var(--sp-4) calc(-1 * var(--sp-5)) calc(-1 * var(--sp-5));
-  border-radius: 0 0 var(--r-4) var(--r-4);
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 5;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+/* A dialog tall enough to reach under the bar (its height: --notice-h, noticehost.ts) ends above it. */
+dialog:not(.palette):has(> .notice.in-dialog:not([hidden])) {
+  max-height: calc(100dvh - 2 * var(--notice-h, 0px) - 32px);
+}
+@media (max-width: 600px), (max-height: 600px) {
+  dialog:not(.palette):has(> .notice.in-dialog:not([hidden])) {
+    bottom: var(--notice-h, 0px);
+    max-height: calc(100dvh - var(--notice-h, 0px) - 16px);
+  }
+}
+@media not all and (pointer: coarse) {
+  dialog.palette:has(> .notice.in-dialog:not([hidden])) {
+    max-height: min(70dvh, 560px, calc(88dvh - var(--notice-h, 0px) - 8px));
+  }
 }
 .notice.in-dialog .btn:not(#notice-close),
 .notice.in-dialog.keep #notice-close {
@@ -303,6 +318,7 @@
 .notice-text {
   flex: 1;
   min-width: 200px;
+  overflow-wrap: anywhere;
 }
 .notice .btn {
   min-height: var(--touch);

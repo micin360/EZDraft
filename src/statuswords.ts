@@ -1,7 +1,7 @@
 /** Sentences of the status bar and the banner of a project open in more windows (#645). Pure: tested in Node. */
 import { clipGraphemes, stripInvisible } from './shorttext';
 import type { QueueStatus } from './local/syncqueue';
-import { pluralForm } from './workspacestatus';
+import { pluralForm } from './plural';
 
 const NAME_MAX = 40;
 
