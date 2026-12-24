@@ -38,6 +38,7 @@ import {
 } from './translation';
 import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
+import { typingTarget } from './focusreturn';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
   applyMt,
@@ -161,7 +162,8 @@ export class TranslationView {
     document.addEventListener('keydown', (e) => this.onPageKey(e));
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        const a = document.activeElement;
+        // The palette open over a field counts as typing there (src/focusreturn.ts, #535).
+        const a = typingTarget();
         if (!a || !this.root.contains(a) || !a.matches('textarea')) {
           this.history.seal();
           if (this.pending) this.render();
@@ -206,7 +208,7 @@ export class TranslationView {
   /** Data changed elsewhere (sync, the Editor). Typing in a field is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    const a = document.activeElement;
+    const a = typingTarget();
     if (a && this.root.contains(a) && a.matches('textarea')) {
       this.pending = true;
       return;
