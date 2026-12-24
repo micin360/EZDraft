@@ -576,7 +576,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
                   }
                 }
       }
-      eq(`#580: three paragraphs, ${n} combinations – each once (${bad.length} wrong)`, bad.slice(0, 25), []);
+      eq(`#580: three paragraphs, ${n} combinations – each once (${bad.length} wrong)`, bad.filter((_, i) => i % Math.ceil(bad.length / 25) === 0), []);
     }
     // The place: where the main version has the paragraph – after its own new one before it.
     {

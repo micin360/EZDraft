@@ -415,6 +415,13 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     for (const id of own) groupOf.set(id, `g:${r.k}`);
   }
   for (const d of rp.deleted) for (const id of [d.k, ...d.ids]) groupOf.set(id, `g:${d.k}`);
+  // … and the joined ones wherever the other version moved them.
+  for (const s of sets) {
+    const g = [...s].map((id) => groupOf.get(id)).find((x) => x) ?? `g:${[...s][0]}`;
+    const old = new Set([...s].map((id) => groupOf.get(id)));
+    for (const [id, x] of groupOf) if (old.has(x)) groupOf.set(id, g);
+    for (const id of s) groupOf.set(id, g);
+  }
   const members = new Map<string, number>();
   for (const it of items) {
     const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
