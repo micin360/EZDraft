@@ -148,7 +148,7 @@ const { ProjectStore } = await import('../src/store');
 const { OpenAttempts, ProjectOpener } = await import('../src/opening');
 const { CloudController } = await import('../src/cloud/controller');
 const { merge3, sameContent } = await import('../src/local/merge');
-const { SyncEngine } = await import('../src/cloud/engine');
+const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 
 // ------------------------------------------------------------------ a window of the app (as src/main.ts wires it)
 const lh = new FakeLockHub();
@@ -571,6 +571,25 @@ const check = (name: string, got: unknown, exp: unknown) => {
     states.push([x.st.readOnly, y.st.readOnly]);
   }
   check('shared and ended by both windows in turns – one live copy, then both edit again', [states, [...cloudDocs.values()].filter((d) => d.title === `Stridave ${id}`).length], [[[true, true], [false, false], [true, true], [false, false]], 0]);
+  // A colleague's change arrives, isn't shown yet and the live copy is left; typed on, joined again: nothing of theirs is lost
+  await A.cloud.startSharing();
+  await until(() => A.live());
+  const pid = A.w.shown.share!.pid;
+  const doc = A.cloud.session!.engine.doc;
+  const col = new SyncEngine();
+  Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(doc));
+  const theirs = col.read(newProject());
+  col.pushBlocks([...theirs.blocks, { id: `k${id}`, type: 'action', text: 'Od kolegy.' }]);
+  const u = Y.encodeStateAsUpdate(col.doc, Y.encodeStateVector(doc));
+  cloudDocs.set(`projects/${pid}/updates/kolega`, { u: { toUint8Array: () => u }, by: 'u2' });
+  Y.applyUpdate(doc, u, REMOTE_ORIGIN);
+  await A.cloud.leave();
+  A.type('Po odpojení.');
+  await A.cloud.reconnect();
+  await A.st.saveCurrent();
+  const kept = () => times(cloudContent(pid), 'Po odpojení.') + A.w.copies;
+  await until(() => kept() > 0);
+  check('a colleague’s change not shown yet when the live copy was left stays; what was typed is there or in a copy', [times(cloudContent(pid), 'Od kolegy.'), times(A.w.shown, 'Od kolegy.'), kept()], [1, 1, 1]);
   A.close();
   B.close();
 }

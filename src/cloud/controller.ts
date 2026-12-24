@@ -967,10 +967,13 @@ export class CloudController {
     if (this.canSend) {
       s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       s.pushData(this.host.project());
-      // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203).
+      // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
+      // – never when a colleague's change arrived that isn't shown here yet.
       if (this.info?.pid && this.info.role === 'owner') {
         try {
-          this.loadedPrint = { pid: this.info.pid, print: workPrint(s.peek(this.host.project())) };
+          this.host.refresh?.();
+          const print = workPrint(s.peek(this.host.project()));
+          this.loadedPrint = workPrint(this.host.project()) === print ? { pid: this.info.pid, print } : null;
         } catch {
           this.loadedPrint = null;
         }
@@ -1176,7 +1179,14 @@ export class CloudController {
             // The own version as it is now: the open project may change in place while the copy is saved.
             const own = JSON.parse(JSON.stringify(file)) as Project;
             // Kept under the account the opening started with (#115), never one signed in meanwhile.
-            const r = await this.host.saveConflictCopy(file, BOTH_CHANGED, user?.uid ?? null);
+            // Nothing typed meanwhile could be kept: read-only until it is saved.
+            this.host.setReadOnly(true);
+            let r: boolean | { error: string } = false;
+            try {
+              r = await this.host.saveConflictCopy(file, BOTH_CHANGED, user?.uid ?? null);
+            } finally {
+              if (this.session === s) this.host.setReadOnly(role === 'viewer' || !!s.noAccess || this.holdReadOnly || this.remoteApplyFailed || this.docTooNew);
+            }
             const kept = r === true;
             copied = kept;
             if (!live()) return this.stale(s);
@@ -1597,7 +1607,8 @@ export class CloudController {
       if (this.openings) return void notify('Sdílený projekt se právě otevírá – chvíli počkejte.');
       await this.reconnect();
       if (this.info && !this.info.local) this.openShare();
-      return;
+      if (this.host.project().share) return;
+      // Its live copy is gone (the sharing ended elsewhere): shared anew.
     }
     // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
     // (Only a missing network counts: a server's failure reported before may be over.)
