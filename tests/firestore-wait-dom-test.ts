@@ -19,9 +19,11 @@ const eq = (name: string, a: unknown, b: unknown) => {
 const clock = startClock();
 const { go } = clock;
 const alerts: string[] = [];
+/** The questions asked (each answered yes). */
+const asks: string[] = [];
 for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
   t.alert = (m: unknown) => void alerts.push(String(m));
-  t.confirm = () => true;
+  t.confirm = (m: unknown) => (asks.push(String(m)), true);
 }
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 /** `s` seconds of the app. */
@@ -32,11 +34,13 @@ const until = async (f: () => unknown, s = 60) => {
 };
 
 const { SyncEngine } = await import('../src/cloud/engine');
-const { db, putDoc, shareKey } = await import('../src/local/db');
+const { claimLegacy, db, putDoc, shareKey } = await import('../src/local/db');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 const { ProjectsHub } = await import('../src/hub');
-const { abandoned } = await import('../src/cloud/abandoned');
+const { abandon, abandoned } = await import('../src/cloud/abandoned');
+const { sweepAbandoned } = await import('../src/cloud/firestore');
+const { NO_ACCESS_LINK, NO_ACCESS_NEVER, NO_ACCESS_PEOPLE } = await import('../src/cloud/transport');
 
 const ME = { uid: 'uM', name: 'Marie', email: 'm@example.com', photo: null, verified: true };
 auth.uid = ME.uid;
@@ -111,9 +115,11 @@ const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof
 const dlg = document.querySelector<HTMLDialogElement>('dialog.cloud-dialog')!;
 const none = async () => null;
 const empty = async () => [];
+/** The shared projects the Projects page was asked to open. */
+const opened: string[] = [];
 const hub = new ProjectsHub({
   cloud: ctrl, store: { listLocal: empty, loc: { kind: 'none' } }, current: () => null, continueCurrent() {}, openSettings() {}, newProject: none, openFile: none, openLocal: none, openDrive: none,
-  openShared: none, trashDrive: async () => false, openRecent: none, recent: () => [], forgetRecent() {}, isDesktop: () => false, backups: empty, restoreBackup: none, downloadBackup: none, discardBackup: none,
+  openShared: async (pid: string) => (opened.push(pid), null), trashDrive: async () => false, openRecent: none, recent: () => [], forgetRecent() {}, isDesktop: () => false, backups: empty, restoreBackup: none, downloadBackup: none, discardBackup: none,
   openRescued: none, unsentDamaged: empty, openUnsent: none, downloadUnsent: none, discardUnsent: none, droppedVersions: empty, openDropped: none, downloadDropped: none, deleteDropped: none, deviceCopies: empty,
   readDeviceCopy: none, openDeviceCopy: none, deleteDeviceCopy: none,
 } as unknown as HubHost);
@@ -354,7 +360,7 @@ for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
   open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
   await go(ctrl.startSharing());
   const r = await run(how, () => ctrl.stopSharing());
-  if (how === 'late') eq('sharing off, answers after 15 s: ended, said meanwhile', [mine().length, open.share ?? null, /Ukončuji/.test(r.shown)], [0, null, true]);
+  if (how === 'late') eq('sharing off, answers after 15 s: ended, said meanwhile', [r.ended, r.left, mine().length, open.share ?? null, /Ukončuji/.test(r.shown)], [true, '', 0, null, true]);
   else {
     eq(`sharing off, ${how}: ended with why, still shared`, [r.ended, how === 'offline' ? /jen s připojením/.test(r.said) : LIMIT.test(r.said), !!open.share, r.soon, r.took < 25], [true, true, true, true, true]);
     answer();
@@ -690,6 +696,572 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   c.user = ME;
   c.emit();
   await until(() => cards().length === 3);
+  hub.hide();
+}
+
+// ------------------------------------------------------------------ another account while an action waits (#616, D-215)
+{
+  const JINY = { uid: 'uJiny', name: 'Jiný', email: 'jiny@example.com', photo: null, verified: true };
+  const FOR_B = 'pForOther616';
+  const c = ctrl as unknown as { accountTold(u: unknown): void; emit(): void };
+  /** Signed in as another account (null = signed out), as Firebase tells it. */
+  const sign = (u: typeof ME | null) => {
+    auth.uid = u?.uid ?? '';
+    auth.email = u?.email ?? '';
+    c.accountTold(u);
+    c.emit();
+  };
+  /** The question asked now is agreed to only after another account signed in (from the n-th one on). */
+  const agreedLate = async (act: () => Promise<unknown>, from = 1) => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const yes = window.confirm;
+    let n = 0;
+    g.confirm = window.confirm = () => {
+      if (++n >= from) sign(JINY);
+      return true;
+    };
+    await act();
+    await secs(3);
+    g.confirm = window.confirm = yes;
+    return n;
+  };
+  const CHANGED = 'Účet se mezitím změnil. Zkontrolujte výsledek a případně to zkuste znovu.';
+  const titles = () => ['.hub-invite', '.hub-card.shared'].map((s) => [...document.querySelectorAll(`${s} .hub-title`)].map((e) => e.textContent).sort());
+  /** Nothing of the first account on the screen or in a message: its projects, who invited it, its people. */
+  const PRIVATE = /Pozvání|Podle e-mailu|Přes odkaz|ota@example|m@example|nova@example|Tajný/;
+  const shownText = () => {
+    const page = document.body.cloneNode(true) as HTMLElement;
+    for (const e of page.querySelectorAll('[hidden], dialog:not([open])')) e.remove();
+    return page.textContent ?? '';
+  };
+  const quiet = () => [alerts.splice(0), PRIVATE.test(shownText()) || asks.some((q) => PRIVATE.test(q)), says()];
+  const QUIET = [[], false, ''];
+  const button = (text: string, inside: ParentNode = document) => [...inside.querySelectorAll('button')].find((b) => b.textContent === text)!;
+  const joined = (pid: string) => (store.get(`teams/${pid}`)?.joined as string[] | undefined) ?? [];
+  const begin = async (project = false) => {
+    reset();
+    open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+    sign(ME);
+    await go(db.docs.clear());
+    alerts.length = 0;
+    if (project) {
+      open.meta.title = 'Tajný film';
+      await go(ctrl.startSharing());
+      await until(() => !/Zjišťuji/.test(dlg.textContent ?? ''));
+    }
+    asks.length = 0;
+  };
+
+  // On the Projects page: an invitation answered, a project left.
+  const invitation = (label: string) => [...document.querySelectorAll('.hub-invite')].find((e) => /Pozvání/.test(e.textContent ?? ''))!.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)!;
+  // (Back again: what waits and what is shared as the server has it. A project is left by two requests: the second one isn't sent.)
+  const page: [string, () => void | Promise<void>, () => boolean, boolean, string[][]][] = [
+    ['invitation accepted', () => invitation('Přijmout').click(), () => joined(INVITED).length === 1, true, [[], ALL]],
+    ['invitation declined', async () => {
+      invitation('Odmítnout').click();
+      await secs(0);
+      button('Odmítnout', document.querySelector('.hub-backup-confirm')!).click();
+    }, () => (store.get(`teams/${INVITED}`)!.declined as string[]).length === 1, true, [[], ['Podle e-mailu', 'Přes odkaz']]],
+    ['project left', async () => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Další akce – Podle e-mailu"]')!.click();
+      [...document.querySelectorAll<HTMLElement>('.ctx-item')].find((b) => /Opustit projekt/.test(b.textContent ?? ''))!.click();
+      await secs(0);
+      asks.length = 0; // asked while it was still the first account
+    }, () => !joined(BY_MAIL).includes(ME.email), false, [['Pozvání'], ['Podle e-mailu', 'Přes odkaz']]],
+  ];
+  for (const [name, act, done, written, after] of page) {
+    for (const [who, next] of [['another account', JINY], ['signed out', null]] as const) {
+      for (const late of [true, false]) {
+        await begin();
+        store.set(`projects/${FOR_B}`, { owner: 'uX', ownerName: 'Ota', link: 'off', visitors: [], title: 'Pro jiného', stateVersion: 'v0', updatedAt: 5 });
+        store.set(`teams/${FOR_B}`, { people: [JINY.email], roles: { [JINY.email]: 'editor' }, joined: [], declined: [] });
+        store.set(`invites/${FOR_B}~${JINY.email}`, { pid: FOR_B, to: JINY.email, from: 'jina@example.com', title: 'Pro jiného', createdAt: 5 });
+        await go(hub.show());
+        net.how = 'silent';
+        await act();
+        await secs(3);
+        const waited = /čekám na server/.test(says());
+        net.how = 'ok'; // what is asked from now on is answered; the action's own request only with answer()
+        sign(next);
+        const at = quiet();
+        await secs(1);
+        const own = next ? [cards(), document.querySelector<HTMLButtonElement>('.hub-invite .hub-answer')?.disabled] : [cards(), false];
+        if (next) document.querySelector<HTMLButtonElement>('.hub-invite .hub-answer')!.click(); // its own, answered at once
+        await secs(1);
+        eq(`${name}, then ${who}: its own invitation answered meanwhile`, joined(FOR_B), next ? [JINY.email] : []);
+        if (late) answer();
+        await secs(late ? 3 : 25);
+        eq(`${name}, then ${who}, ${late ? 'answered' : 'never answered'}: nothing of it shown, its own page usable`, [waited, at, own, quiet(), cards()], [true, QUIET, next ? [['Pro jiného'], false] : [[], false], QUIET, next ? ['Pro jiného'] : []]);
+        answer();
+        sign(ME);
+        await secs(3);
+        eq(`${name}, then ${who}, ${late ? 'answered' : 'never answered'}: back again – shown as it is on the server`, [done(), titles(), alerts.splice(0)], [written, after, []]);
+        hub.hide();
+      }
+    }
+  }
+  {
+    // Refused because of the account signed in meanwhile: never „the invitation no longer waits“, whoever is there then.
+    await begin();
+    await go(hub.show());
+    commitHook.fn = () => 'again';
+    invitation('Přijmout').click();
+    await secs(3);
+    sign(JINY);
+    await secs(1);
+    sign(ME);
+    await secs(1);
+    commitHook.fn = () => 'denied';
+    held.release();
+    await secs(3);
+    commitHook.fn = null;
+    eq('invitation, refused for the account in between: said so, it still waits', [document.querySelector('.hub-invite-msg')?.textContent, cards(), store.has(`invites/${INVITED}~${ME.email}`)], [CHANGED, ALL, true]);
+    hub.hide();
+    // The same when the first request itself is refused.
+    await begin();
+    await go(hub.show());
+    net.how = 'silent';
+    invitation('Přijmout').click();
+    await secs(3);
+    sign(JINY);
+    sign(ME);
+    let sent = 0;
+    commitHook.fn = () => (++sent === 1 ? 'denied' : 'ok');
+    answer();
+    await secs(3);
+    commitHook.fn = null;
+    eq('invitation, its first request refused then: the same', [document.querySelector('.hub-invite-msg')?.textContent, store.has(`invites/${INVITED}~${ME.email}`)], [CHANGED, true]);
+    hub.hide();
+  }
+
+  // Sharing turned on: the project stays unshared, nothing is left on the server.
+  for (const late of [true, false]) {
+    await begin();
+    open.meta.title = 'Tajný film';
+    net.how = 'silent';
+    const p = ctrl.startSharing();
+    await secs(3);
+    sign(JINY);
+    const at = quiet();
+    if (late) answer();
+    await go(p);
+    await secs(late ? 3 : 45);
+    eq(`sharing on, then another account, ${late ? 'answered' : 'never answered'}: nothing said, not shared`, [at, quiet(), open.share ?? null, ctrl.active], [QUIET, QUIET, null, false]);
+    answer();
+    sign(ME);
+    await go(hub.show());
+    await until(() => !mine().length);
+    hub.hide();
+    await go(ctrl.startSharing());
+    eq('… back again: the next try makes one copy', [mine().length, mine()[0]?.[0] === `projects/${open.share?.pid}`], [1, true]);
+    await go(ctrl.stopSharing());
+  }
+
+  // Sharing ended: while the project is being left (nothing sent yet), and while its copy is being deleted.
+  // (`seen`: the other account may open the project too, so the server refuses it only the writes.)
+  for (const [when, at, seen] of [['while leaving', 1, true], ['while deleting', 3, false], ['while deleting, refused', 3, true], ['before its deletion is confirmed', 4, false]] as const) {
+    await begin(true);
+    const pid = open.share!.pid;
+    if (seen) store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'view' });
+    const gone = at === 4; // the last request was sent under the first account: it goes through
+    if (!gone) net.how = 'silent';
+    let n = 0;
+    commitHook.fn = (_n, paths) => (gone && paths.includes(`projects/${pid}`) && ++n === 2 ? 'hang' : at === 3 && seen && auth.uid !== ME.uid ? 'denied' : 'ok');
+    const p = ctrl.stopSharing();
+    await secs(at);
+    sign(JINY);
+    const now = quiet();
+    answer();
+    if (gone) held.release();
+    await go(p);
+    await secs(3);
+    commitHook.fn = null;
+    eq(`sharing off, another account ${when}: nothing said, the project keeps its share`, [now, quiet(), open.share?.pid === pid, store.has(`projects/${pid}`)], [QUIET, QUIET, true, !gone]);
+    sign(ME);
+    await secs(3);
+    eq(`sharing off, another account ${when}: back again – as it is on the server`, [open.share?.pid ?? null, ctrl.active, alerts.splice(0)], gone ? [null, false, []] : [pid, true, []]);
+    if (!gone) await go(ctrl.stopSharing());
+  }
+
+  // The dialog: the link, a person added, removed, another role.
+  const NOVA = 'nova@example.com';
+  const dialog: [string, () => void, () => unknown, unknown, unknown, RegExp][] = [
+    ['link changed', () => dlg.querySelector<HTMLInputElement>('input[value="view"]')!.click(), () => mine()[0]?.[1].link, 'off', 'view', /^projects/],
+    ['person added', () => {
+      dlg.querySelector<HTMLInputElement>('.people-input')!.value = 'dalsi@example.com';
+      button('Přidat', dlg).click();
+    }, () => (store.get(`teams/${open.share!.pid}`)!.people as string[]).length, 1, 2, /^invites/],
+    ['role changed', () => {
+      const s = dlg.querySelector<HTMLSelectElement>('.people-row .people-role')!;
+      s.value = 'viewer';
+      s.dispatchEvent(new Event('change'));
+    }, () => (store.get(`teams/${open.share!.pid}`)!.roles as Record<string, string>)[NOVA], 'editor', 'viewer', /^teams/],
+    ['person removed', () => dlg.querySelector<HTMLButtonElement>(`button[aria-label$="${NOVA}"].btn:last-of-type`)!.click(), () => ((store.get(`teams/${open.share!.pid}`)?.people as string[]) ?? []).length, 1, 0, /^teams/],
+  ];
+  for (const [name, act, state, before, written, last] of dialog) {
+    for (const how of ['answered', 'answered after it was sent', 'never answered'] as const) {
+      const late = how !== 'never answered';
+      const sent = how === 'answered after it was sent'; // only the confirmation waits: written
+      await begin(true);
+      dlg.querySelector<HTMLInputElement>('.people-input')!.value = NOVA;
+      button('Přidat', dlg).click();
+      await until(() => dlg.querySelector('.people-email'));
+      if (sent) afterTxGet.fn = (p) => void (last.test(p) && (net.how = 'silent'));
+      else net.how = 'silent';
+      act();
+      await secs(3);
+      afterTxGet.fn = null;
+      sign(JINY);
+      const at = [dlg.open, ...quiet()];
+      if (late) answer();
+      await secs(late ? 3 : 25);
+      eq(`${name}, then another account, ${how}: the dialog closed, nothing said`, [at, dlg.open, ...quiet()], [[false, [], false, ''], false, [], false, '']);
+      answer();
+      sign(ME);
+      await secs(3);
+      eq(`${name}, then another account, ${how}: back again – as it is on the server`, [state(), alerts.splice(0)], [sent ? written : before, []]);
+      await go(ctrl.stopSharing());
+    }
+  }
+
+  {
+    // Back before the server refused or gave up: the reason may be the other account's.
+    await begin(true);
+    net.how = 'silent';
+    dialog[0][1]();
+    await secs(3);
+    sign(JINY);
+    sign(ME);
+    await secs(25);
+    eq('link changed, another account in between, not confirmed: not said to have failed', alerts.splice(0), [CHANGED]);
+    answer();
+    await secs(3);
+    await go(ctrl.stopSharing());
+  }
+
+  // A link opened for the first time (its title and owner are asked about), a project left for it, its content downloaded.
+  for (const [name, ready, at] of [
+    ['link opened', async () => void store.set(`projects/${LINKED}`, { ...store.get(`projects/${LINKED}`), visitors: [] }), 3],
+    ['another project opened, the first one being left', async () => void (await go(ctrl.openCloud(BY_MAIL))), 1],
+    ['project downloaded', async () => {
+      const slow = (_k: unknown, row: { key: string }) => {
+        if (row.key.startsWith('share:')) net.how = 'silent'; // joined, its content only now
+      };
+      db.docs.hook('creating', slow as never);
+      await secs(0);
+      setTimeout(() => db.docs.hook('creating').unsubscribe(slow as never), 2000);
+    }, 3],
+  ] as [string, () => Promise<void>, number][]) {
+    await begin();
+    await ready();
+    const shown = open;
+    asks.length = 0;
+    if (name !== 'project downloaded') net.how = 'silent';
+    const p = ctrl.openCloud(LINKED);
+    await secs(at);
+    sign(JINY);
+    const now = [alerts.splice(0), asks.length, says()];
+    answer();
+    const opened = await go(p);
+    await secs(3);
+    eq(`${name}, then another account: not opened, not asked, nothing said`, [now, opened, open === shown, ctrl.active, asks.length, alerts.splice(0), says()], [[[], 0, ''], false, true, false, 0, [], '']);
+    sign(ME);
+    eq(`${name}, then another account: back again – it opens`, [await go(ctrl.openCloud(LINKED)), open.blocks.some((b) => b.text === 'INT. KAVÁRNA - DEN')], [true, true]);
+    await go(ctrl.leave());
+  }
+  {
+    // Asked while the first account is there, answered after the change (a native question can't be closed): it doesn't count.
+    await begin(true);
+    const pid = open.share!.pid;
+    await agreedLate(() => go(ctrl.stopSharing()));
+    eq('sharing off, agreed to after the account changed: nothing ended', [store.has(`projects/${pid}`), open.share?.pid === pid, alerts.splice(0)], [true, true, []]);
+    sign(ME);
+    await secs(3);
+    // The rest of the copy not deleted: „Zopakovat úklid?“ agreed to under another account.
+    let n = 0;
+    commitHook.fn = (_n, paths) => {
+      if (!paths.includes(`projects/${pid}`) || ++n < 2) return 'ok';
+      store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'view' }); // the other account could read it
+      return 'denied';
+    };
+    const questions = await agreedLate(() => go(ctrl.stopSharing()), 2);
+    commitHook.fn = null;
+    eq('sharing off, the tidying agreed to after the account changed: nothing more sent', [questions, n, open.share?.pid === pid, store.has(`projects/${pid}`), alerts.splice(0)], [2, 2, true, true, []]);
+    sign(ME);
+    await secs(3);
+    await go(ctrl.stopSharing());
+  }
+  {
+    // Turned on / off, another account in between, the first one back before the server answers (or never answers).
+    for (const late of [true, false]) {
+      await begin();
+      net.how = 'silent';
+      const p = ctrl.startSharing();
+      await secs(3);
+      sign(JINY);
+      sign(ME);
+      if (late) answer();
+      await go(p);
+      await secs(3);
+      eq(`sharing on, another account in between, ${late ? 'answered' : 'never answered'}: said, not shared`, [alerts.splice(0), open.share ?? null, ctrl.active], [['Sdílení se nezapnulo – účet se mezitím změnil. Zapněte ho znovu.'], null, false]);
+      answer();
+      await secs(45);
+
+      await begin(true);
+      const pid = open.share!.pid;
+      net.how = 'silent';
+      const q = ctrl.stopSharing();
+      await secs(3);
+      sign(JINY);
+      sign(ME);
+      if (late) answer();
+      await go(q);
+      answer();
+      await secs(5);
+      eq(`sharing off, another account in between, ${late ? 'answered' : 'never answered'}: as it is on the server`, [store.has(`projects/${pid}`), open.share?.pid ?? null, ctrl.active, alerts.splice(0)], late ? [false, null, false, []] : [true, pid, true, []]);
+      if (!late) await go(ctrl.stopSharing());
+    }
+    // The other account is among the people (an editor may delete the content): the rest is never deleted under it.
+    await begin(true);
+    const pid = open.share!.pid;
+    store.set(`teams/${pid}`, { people: [JINY.email], roles: { [JINY.email]: 'editor' }, joined: [JINY.email], declined: [] });
+    commitHook.fn = (_n, paths) => (paths.includes(`projects/${pid}`) ? 'hang' : 'ok');
+    const p = ctrl.stopSharing();
+    await secs(4);
+    sign(JINY);
+    held.release();
+    await go(p);
+    await secs(3);
+    commitHook.fn = null;
+    eq('sharing off, then one of its people signed in: its content and people stay', [store.get(`projects/${pid}`)?.link, store.has(`teams/${pid}`), [...store.keys()].some((k) => k.startsWith(`projects/${pid}/state/`)), alerts.splice(0)], ['off', true, true, []]);
+    sign(ME);
+    await secs(3);
+    await go(ctrl.stopSharing());
+    // An abandoned copy being removed: a refusal to the other account doesn't mean it is gone.
+    await begin();
+    const LEFT = 'pLeftOver6160';
+    store.set(`projects/${LEFT}`, { owner: ME.uid, link: 'off', visitors: [], title: 'Tajný film', stateVersion: '', updatedAt: 5 });
+    abandon(ME.uid, LEFT);
+    await secs(700); // later than a late write could come
+    net.how = 'silent';
+    const sweep = sweepAbandoned(ME.uid).then(() => 'done', (e: Error) => e.message);
+    await secs(1);
+    sign(JINY);
+    answer();
+    eq('an abandoned copy, another account while it is removed: remembered further', [await go(sweep), abandoned(ME.uid).has(LEFT)], [CHANGED, true]);
+    eq('… nor started under it', [await go(sweepAbandoned(ME.uid).then(() => 'done', (e: Error) => e.message)), abandoned(ME.uid).has(LEFT)], [CHANGED, true]);
+    sign(ME);
+    await go(sweepAbandoned(ME.uid));
+    eq('… removed once its account is back', [abandoned(ME.uid).has(LEFT), store.has(`projects/${LEFT}`)], [false, false]);
+  }
+  {
+    // The server already takes the requests as another account's, the app is told a moment later: nothing said.
+    for (const what of ['off', 'on'] as const) {
+      await begin(what === 'off');
+      net.how = 'silent';
+      const p = what === 'off' ? ctrl.stopSharing() : ctrl.startSharing();
+      await secs(3);
+      auth.uid = JINY.uid;
+      auth.email = JINY.email;
+      answer();
+      await go(p);
+      await secs(1);
+      eq(`sharing ${what}, the change of the account found out by a request: nothing said`, [alerts.splice(0), says(), !!open.share], [[], '', what === 'off']);
+      sign(JINY);
+      sign(ME);
+      await secs(3);
+      if (what === 'on') continue;
+      eq('… back again: connected', [!!open.share, ctrl.active], [true, true]);
+      // Firebase knows of the other account already when the first request is to be sent (the app doesn't yet).
+      const pid = open.share!.pid;
+      net.how = 'silent';
+      const q = ctrl.stopSharing();
+      await secs(1);
+      auth.uid = JINY.uid;
+      auth.email = JINY.email;
+      answer();
+      await go(q);
+      eq('sharing off, another account before the first request: a refusal is not taken for deleted', [open.share?.pid === pid, store.has(`projects/${pid}`), alerts.splice(0)], [true, true, []]);
+      sign(JINY);
+      sign(ME);
+      await secs(3);
+      await go(ctrl.stopSharing());
+    }
+    // Told of the account twice (the sign-in and Firebase): its project connects once.
+    await begin(true);
+    sign(null);
+    await secs(3);
+    const real = ctrl.openCloud.bind(ctrl);
+    let times = 0;
+    ctrl.openCloud = (...a) => (times++, real(...a));
+    const h = ctrl as unknown as { watching: boolean; accountHost(): { signedIn(u: unknown): Promise<void> } };
+    h.watching = true;
+    auth.uid = ME.uid;
+    auth.email = ME.email;
+    const signing = h.accountHost().signedIn(ME);
+    sign(ME);
+    await go(signing);
+    sign(ME);
+    await secs(3);
+    ctrl.openCloud = real;
+    eq('signed in again: the own shared project connects by itself, once', [times, ctrl.active], [1, true]);
+    // Back while its live copy is still being deleted: not connected to it meanwhile.
+    net.how = 'silent';
+    const p = ctrl.stopSharing();
+    await secs(3);
+    sign(JINY);
+    ctrl.openCloud = (...a) => (times++, real(...a));
+    sign(ME);
+    await secs(3);
+    const meanwhile = times;
+    answer();
+    await go(p);
+    await secs(3);
+    ctrl.openCloud = real;
+    eq('sharing off, back while it is being deleted: connected only after it ended', [meanwhile, open.share ?? null, ctrl.active], [1, null, false]);
+  }
+  {
+    // Questions agreed to only after another account signed in.
+    await begin();
+    store.set(`teams/${BY_MAIL}`, { people: [ME.email, JINY.email], roles: { [ME.email]: 'editor', [JINY.email]: 'editor' }, joined: [ME.email, JINY.email], declined: [] });
+    await go(hub.show());
+    const menu = (item: RegExp) => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Další akce – Podle e-mailu"]')!.click();
+      return [...document.querySelectorAll<HTMLElement>('.ctx-item')].find((b) => item.test(b.textContent ?? ''))!;
+    };
+    await agreedLate(async () => menu(/Opustit projekt/).click());
+    eq('project left, agreed to after the account changed: neither of them leaves', joined(BY_MAIL), [ME.email, JINY.email]);
+    sign(ME);
+    await secs(3);
+    const item = menu(/Otevřít/);
+    opened.length = 0;
+    sign(JINY);
+    item.click();
+    await secs(1);
+    eq('a menu opened by the previous account opens nothing', opened, []);
+    hub.hide();
+    await begin();
+    store.set(`projects/${LINKED}`, { ...store.get(`projects/${LINKED}`), visitors: [] });
+    let got: unknown;
+    await agreedLate(async () => void (got = await go(ctrl.openCloud(LINKED))));
+    eq('link opened, agreed to after the account changed: nobody joins', [got, store.get(`projects/${LINKED}`)?.visitors, says(), alerts.splice(0)], [false, [], '', []]);
+  }
+  {
+    // A link that doesn't open: said as it is in this device.
+    const FAILED = 'Sdílený projekt se nepodařilo otevřít.\n';
+    await begin();
+    const off = (visitors: string[]) => store.set(`projects/${LINKED}`, { ...store.get(`projects/${LINKED}`), link: 'off', visitors });
+    off([]);
+    await go(ctrl.openCloud(LINKED));
+    eq('link switched off, never opened here: neither a removal nor a local copy', alerts.splice(0), [FAILED + NO_ACCESS_NEVER]);
+    off([ME.uid]);
+    await go(ctrl.openCloud(LINKED));
+    eq('link switched off, opened in another device: no local copy promised', alerts.splice(0), [FAILED + NO_ACCESS_LINK.replace(/ Vaše místní kopie.*/, '')]);
+    theirs(LINKED, 'Přes odkaz');
+    await go(ctrl.openCloud(LINKED));
+    await go(ctrl.leave());
+    off([ME.uid]);
+    await go(ctrl.openCloud(LINKED));
+    eq('link switched off, a copy in this device: said that it stays', alerts.splice(0), [FAILED + NO_ACCESS_LINK]);
+    // The same with the copy an earlier version kept (its keys without the account).
+    for (const k of ['y', 'share']) {
+      const row = (await go(db.docs.toArray())).find((r) => r.key.startsWith(`${k}:`) && r.key.endsWith(LINKED))!;
+      await go(db.docs.delete(row.key));
+      await go(db.docs.put({ ...row, key: `${k}:${LINKED}` }));
+    }
+    claimLegacy(ME.uid);
+    off([]);
+    await go(ctrl.openCloud(LINKED));
+    eq('… also a copy kept by an earlier version', alerts.splice(0), [FAILED + NO_ACCESS_PEOPLE]);
+    await go(db.docs.delete(`y:${LINKED}`));
+    await go(ctrl.openCloud(LINKED));
+    eq('… opened here before, its copy gone: the removal, no copy promised', alerts.splice(0), [FAILED + NO_ACCESS_PEOPLE.replace(/ Vaše místní kopie.*/, '')]);
+    await go(ctrl.leave());
+  }
+  {
+    // Leaving a project that is open: another account before its session ended – nothing is sent.
+    await begin();
+    await go(ctrl.openCloud(BY_MAIL));
+    net.how = 'silent';
+    const p = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
+    await secs(1);
+    sign(JINY);
+    answer();
+    eq('open project left, another account while it closes: nothing sent', [/Účet se mezitím změnil/.test(await go(p)), joined(BY_MAIL)], [true, [ME.email]]);
+    // The same when Firebase knows of the other account before the app does.
+    await begin();
+    store.set(`projects/${BY_MAIL}`, { ...store.get(`projects/${BY_MAIL}`), visitors: [ME.uid] });
+    await go(ctrl.openCloud(BY_MAIL));
+    net.how = 'silent';
+    const early = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
+    await secs(1);
+    auth.uid = JINY.uid;
+    auth.email = JINY.email;
+    answer();
+    eq('open project left, another account before the first request: nothing sent', [(await go(early)).startsWith(CHANGED), store.get(`projects/${BY_MAIL}`)?.visitors, joined(BY_MAIL)], [true, [ME.uid], [ME.email]]);
+    sign(JINY);
+    // Asked on the Projects page only while the account is the one that chose it.
+    await begin();
+    await go(hub.show());
+    document.querySelector<HTMLButtonElement>('button[aria-label="Další akce – Podle e-mailu"]')!.click();
+    [...document.querySelectorAll<HTMLElement>('.ctx-item')].find((b) => /Opustit projekt/.test(b.textContent ?? ''))!.click();
+    sign(JINY);
+    await secs(3);
+    eq('project left, another account before the question: never asked', [asks.length, joined(BY_MAIL)], [0, [ME.email]]);
+    hub.hide();
+    // Another project opened from a shared one: which one to come back to is nothing to the other account.
+    await begin();
+    await go(ctrl.openCloud(LINKED));
+    net.how = 'silent';
+    const s = ctrl.leaveForSwitch();
+    await secs(1);
+    sign(JINY);
+    answer();
+    await go(s);
+    eq('switched from a shared project, another account meanwhile: not offered to it', ctrl.pendingShared, null);
+    // Not to be opened after all (the project shown is not shared any more): nothing left said.
+    await begin();
+    const not = await go(ctrl.openCloud(LINKED, true));
+    await secs(5);
+    eq('opening given up before it starts: nothing left said', [not, says()], [false, '']);
+  }
+  // An opening replaced by a newer one while the project open before is being left: its line doesn't stay (#597).
+  await begin();
+  store.set(`teams/${INVITED}`, { ...store.get(`teams/${INVITED}`), joined: [ME.email] });
+  await go(ctrl.openCloud(BY_MAIL));
+  net.how = 'silent';
+  const older = ctrl.openCloud(LINKED);
+  await secs(1);
+  const newer = ctrl.openCloud(INVITED);
+  const early: number[] = [];
+  const lines: number[] = [];
+  const t0 = clock.now();
+  // Looked at after every timer: not even for a moment.
+  await go(new Promise<void>((r) => void setTimeout(r, 5000)), () => (clock.now() - t0 < 2000 ? early : lines).push(document.querySelectorAll('.cloud-wait > *').length));
+  answer();
+  const got = [await go(older), await go(newer)];
+  await secs(5);
+  eq('an opening replaced by a newer one: only the newer one says what it waits for, after its own 2 s', [early.length > 0, Math.max(...early), Math.max(...lines), lines.at(-1)], [true, 0, 1, 1]);
+  eq('… and only the newer one opens, nothing left said', [got, (ctrl as unknown as { info: { pid: string } | null }).info?.pid, says()], [[false, true], INVITED, '']);
+  await go(ctrl.leave());
+}
+{
+  // „Načítám…“ while a question open in a card holds the lists: gone once they are read.
+  reset();
+  remember();
+  net.how = 'silent';
+  void hub.show();
+  await secs(6);
+  document.querySelector<HTMLButtonElement>('.hub-invite button[aria-label^="Odmítnout"]')!.click();
+  await secs(0);
+  again()!.focus();
+  again()!.click();
+  await secs(0);
+  const loading = /Načítám/.test(note());
+  await secs(1);
+  answer();
+  await secs(1);
+  eq('page: read again with a question open – „Načítám…“ gone, the question and the focus stay', [loading, note(), document.activeElement?.closest('.hub-backup-confirm') ? document.activeElement.textContent : null], [true, '', 'Zpět']);
   hub.hide();
 }
 

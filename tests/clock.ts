@@ -1,6 +1,7 @@
 // A clock the suite moves itself (#597): the app's timers, animation frames and Date.now run on it, so nothing depends
 // on how fast the machine is. Before it moves on, everything already under way (promises, the in-memory IndexedDB)
-// finishes. Not a suite (no -test suffix).
+// finishes. Not run by it: work outside timers and the in-memory IndexedDB (crypto.subtle, compression) – it may move on
+// before that ends – and `new Date()`, which stays the real one. Not a suite (no -test suffix).
 interface Timer {
   id: number;
   at: number;
