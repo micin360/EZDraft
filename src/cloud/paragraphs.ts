@@ -288,7 +288,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (const [key, raw] of all) {
       const k = key.startsWith(`z:${m}|`) ? stubOf(raw)?.k : null;
       // (Thrown away more than once: whoever had seen the least.)
-      if (k) out = out ? Object.fromEntries(Object.entries(out).filter(([c]) => k[c]).map(([c, n]) => [c, Math.min(n, k[c])])) : k;
+      if (k) out = out ? Object.fromEntries(Object.entries<number>(out).filter(([c]) => k[c]).map(([c, n]) => [c, Math.min(n, k[c])])) : k;
     }
     if (out) return out;
     for (const [key, raw] of all) {
