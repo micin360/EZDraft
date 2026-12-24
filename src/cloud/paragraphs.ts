@@ -631,7 +631,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /**
    * A value written (cleared) here the deletion had not seen: `base` = the last version both had (null = its value is
    * not known), `free` = the other one has not changed it since; `apart` = this one was written
-   * without knowing it (or over a merge of the two, with a value both devices chose).
+   * without knowing it (or after the two were merged: what a merge holds is not asked here – told once more rather than lost).
    */
   const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean; apart?: boolean } | null => {
     const v = s.v[key];

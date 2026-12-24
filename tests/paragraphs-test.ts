@@ -356,7 +356,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     a.e.read(base());
     Y.applyUpdate(b.e.doc, split, REMOTE_ORIGIN);
     b.e.read(base());
-    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(1, 1)));
+    change(a.e, down);
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('a word in the end × split, the first part moved'), [texts(p).join('|').split('velké').length - 1, all(a.e) === all(b.e)], [1, true]);
