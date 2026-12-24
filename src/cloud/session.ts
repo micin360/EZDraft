@@ -268,7 +268,7 @@ export class CollabSession {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
-            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => void (ok || this.unqueued++));
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
