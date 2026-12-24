@@ -24,9 +24,12 @@ import {
   withMovedBase,
   addBranchRecord,
   recordMergedBranch,
+  rememberMergedParts,
   rememberPlaces,
   setBranchState,
+  staleBase,
   type BranchStep,
+  type StaleBase,
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { errText } from './local/access';
@@ -207,7 +210,7 @@ export class BranchView {
   private plan: MergePlan | null = null;
   private choices = new Map<string, Choice>();
   /** What the preview merges: the branch's record id, its name, its link (for a branch not in the list). */
-  private source: { project: Project; name: string; key?: string; base: Project; stale: boolean } | null = null;
+  private source: { project: Project; name: string; key?: string; base: Project; stale: StaleBase | null } | null = null;
   /** The other parts asked about (the base is older than the last merge) and whether the user wants them again (#580). */
   private ask: string[] = [];
   private again = false;
@@ -461,7 +464,7 @@ export class BranchView {
     // The base: the branch as last merged while the main version still has that merge (#358).
     const base = await branchBase(await mergeBaseFor(link, findBranch(main, link.id)), [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
-    const stale = link.mt !== findBranch(main, link.id)?.m;
+    const stale = await staleBase(link, findBranch(main, link.id));
     let made: AgainPlan;
     try {
       made = planAgain(base, main, branch, link.name, stale, false, { by: this.host.author() });
@@ -514,7 +517,7 @@ export class BranchView {
       box.type = 'checkbox';
       box.checked = this.again;
       box.addEventListener('change', () => this.setAgain(box.checked));
-      again.append(box, ` Sloučit znovu i ostatní části: ${this.ask.join(', ')}. Větev si nepamatuje své poslední sloučení, takže by se mohlo vrátit i to, co jste od té doby v hlavní verzi smazali nebo změnili.`);
+      again.append(box, ` Sloučit znovu i ostatní části: ${this.ask.join(', ')}. Dřívější sloučení větve už je do projektu přineslo nebo mohlo přinést, takže by se mohlo vrátit i to, co jste od té doby v hlavní verzi smazali nebo změnili.`);
       d.append(again);
     }
     const bulk = h('div', 'brn-acts');
@@ -700,7 +703,7 @@ export class BranchView {
    * Never over a file changed since it was read; why it stayed (said to the user), or null = moved.
    */
   private async moveBase(src: NonNullable<BranchView['source']>, at: number, as: Project): Promise<string | null> {
-    const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny scénáře sloučené teď a na ostatní části se zeptá.`;
+    const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny scénáře sloučené teď a na ostatní části se zeptá, pokud by hlavní verzi měnily.`;
     if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
     if (sameFile(src.key, this.host.locKey())) return stays('soubor větve je otevřený v tomto okně');
     // Open in another window (#507): that window would save its own link over the moved base unseen.
@@ -742,7 +745,12 @@ export class BranchView {
   /** The other parts merged again from the older base, or left out: the plan made for it. */
   private setAgain(on: boolean) {
     const src = this.source;
-    if (!src || !this.plan || this.busy) return;
+    if (!src || !this.plan || this.busy) {
+      // The merge is running: the box shows what it uses.
+      const box = this.preview.querySelector<HTMLInputElement>('.mrg-again input');
+      if (box) box.checked = this.again;
+      return;
+    }
     this.again = on;
     this.plan = planAgain(src.base, this.plan.main, src.project, src.name, src.stale, on, { by: this.host.author() }).plan;
     this.redraw();
@@ -757,9 +765,14 @@ export class BranchView {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
       return;
     }
+    const stale = await staleBase(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id));
     try {
-      const stale = src.project.branch!.mt !== findBranch(this.host.project(), src.project.branch!.id)?.m;
-      const made = planAgain(base, this.host.project(), src.project, src.name, stale, this.again, { by: this.host.author() });
+      let made = planAgain(base, this.host.project(), src.project, src.name, stale, this.again, { by: this.host.author() });
+      // Another part to ask about since: the tick was not for it.
+      if (this.again && made.ask.some((x) => !this.ask.includes(x))) {
+        this.again = false;
+        made = planAgain(base, this.host.project(), src.project, src.name, stale, false, { by: this.host.author() });
+      }
       this.plan = made.plan;
       this.ask = made.ask;
       src.base = base;
@@ -838,6 +851,8 @@ export class BranchView {
         applyBranchStep(this.host.project(), step, 'undo');
         step.after = step.before;
         this.host.changed();
+        // What came of the other parts stays in the project: the next merge asks about them.
+        if (plan.other.length) await rememberMergedParts(link.id, at);
         this.host.say(
           `Sloučení větve „${src.name}“ se nepovedlo celé${missing.length ? `: ${missing.length} z ${plan.items.length} změn není v projektu tak, jak ukazoval náhled (${quoted((missing[0].branch ?? missing[0].main)?.text)})` : ''}. Větev se neoznačila jako sloučená. Vraťte scénář (Zpět)${versionKept ? ` nebo obnovte verzi „${name}“` : ''} a slučte ji znovu.`,
         );
@@ -845,6 +860,8 @@ export class BranchView {
       }
       // Only now, the merge done: the branch's base moves to the branch as merged (the next merge offers
       // only what changed since).
+      // Zpět gives the record back, the other parts stay merged: the next merge knows it (#580).
+      if (plan.other.length) await rememberMergedParts(link.id, at);
       const moved = moves ? await this.moveBase(src, at, whole ? src.project : partBase(src.base, src.project)) : null;
       this.host.say(mergedText(src.name, plan, n, archived, moved, orphans, left));
     } finally {

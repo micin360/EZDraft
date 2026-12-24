@@ -9,6 +9,7 @@
  * Paragraphs are matched by id: a branch is a copy of the main version, so a paragraph keeps its id in both.
  * Pure logic, no DOM.
  */
+import type { StaleBase } from './branches';
 import { findMarkers } from './conflicts';
 import { merge3, type MergeReport } from './local/merge';
 import { restructurePlan } from './local/mergesplit';
@@ -108,6 +109,8 @@ const PARTS: [string, (p: Project) => unknown][] = [
   ['Barvy scénáře', (p) => p.scriptColors ?? null],
   ['Rozvržení a zamčené strany', (p) => [p.pageSize, p.pageLayout ?? null, p.pageLock ?? null]],
   ['Revize a čísla scén', (p) => [{ ...p.revisions, marks: undefined }, p.sceneLock]],
+  ['Série', (p) => [p.season ?? null, p.episode ?? null]],
+  ['Chat', (p) => [p.chat ?? null, p.chatOpts ?? null]],
 ];
 
 /** The formatting and footnotes of the paragraphs the branch left as they were (a changed one's are in the preview). */
@@ -122,13 +125,16 @@ function sameParagraphs(base: Project, branch: Project): Set<string> {
   return new Set(base.blocks.filter((b) => own.has(b.id) && sameBlock(b, own.get(b.id)!)).map((b) => b.id));
 }
 
+const MARKS_PART = 'Formátování a poznámky pod čarou';
+const ALTS_PART = 'Alternativy odstavců';
+
 /** The parts the branch changed since its base (the text of the script is the preview's own). */
 export function otherChanges(base: Project, branch: Project): string[] {
   const out = PARTS.filter(([, f]) => JSON.stringify(f(base)) !== JSON.stringify(f(branch))).map(([label]) => label);
   // Merged without a line in the preview: said too, never „nothing new“ (#580).
   const same = sameParagraphs(base, branch);
-  if (keptMarks(base, same) !== keptMarks(branch, same)) out.push('Formátování a poznámky pod čarou');
-  if (JSON.stringify(base.alts ?? []) !== JSON.stringify(branch.alts ?? [])) out.push('Alternativy odstavců');
+  if (keptMarks(base, same) !== keptMarks(branch, same)) out.push(MARKS_PART);
+  if (JSON.stringify(base.alts ?? []) !== JSON.stringify(branch.alts ?? [])) out.push(ALTS_PART);
   return out;
 }
 
@@ -145,6 +151,11 @@ export function partBase(base: Project, branch: Project): Project {
   if (marks.length) p.textMarks = clone(marks);
   else delete p.textMarks;
   p.revisions.marks = clone(base.revisions.marks);
+  for (const id of same) {
+    // A revision mark cleared in the main version since does not come back.
+    if (branch.revisions.marks[id]) p.revisions.marks[id] = clone(branch.revisions.marks[id]);
+    else delete p.revisions.marks[id];
+  }
   if (base.scriptImages) p.scriptImages = { ...p.scriptImages, ...base.scriptImages };
   return p;
 }
@@ -357,14 +368,23 @@ export interface AgainPlan {
 
 /**
  * The merge from a base older than the branch's last merge (`stale`: its file could not be written, that merge was
- * undone, #580): the other parts merge without a preview of their own, so what the main version deleted since would
- * come back unseen. When they would change it, they are left out unless the user says so (`again`).
+ * undone – staleBase, #580): the other parts merge without a preview of their own, so what the main version deleted since would
+ * come back unseen. When they would change it, they are left out unless the user says so (`again`). Formatting and
+ * alternates went back with the script by Zpět: after it they merge with the script, nothing is asked about them.
  */
-export function planAgain(base: Project, main: Project, branch: Project, name: string, stale: boolean, again: boolean, opts: PlanOptions = {}): AgainPlan {
+export function planAgain(base: Project, main: Project, branch: Project, name: string, stale: StaleBase | null, again: boolean, opts: PlanOptions = {}): AgainPlan {
   const plan = planMerge(base, main, branch, name, opts);
-  const ask = stale && plan.other.length ? otherChanges(plan.main, plan.result) : [];
+  const back = stale === 'undone';
+  const ask = stale && plan.other.length ? otherChanges(plan.main, plan.result).filter((x) => !back || (x !== MARKS_PART && x !== ALTS_PART)) : [];
   if (!ask.length || again) return { plan, ask };
-  return { plan: planMerge(partBase(base, branch), main, branch, name, opts), ask };
+  const from = partBase(base, branch);
+  if (back) {
+    if (base.alts) from.alts = clone(base.alts);
+    else delete from.alts;
+    if (base.textMarks) from.textMarks = clone(base.textMarks);
+    else delete from.textMarks;
+  }
+  return { plan: planMerge(from, main, branch, name, opts), ask };
 }
 
 /** What an item does when the user chooses nothing: changes accepted, a conflict keeps both versions. */
@@ -483,7 +503,8 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   for (const it of plan.items) {
     const c = used.get(it.key)!;
     // The main version's text stays: its alternates too – the one the branch took into its script would be nowhere (#580).
-    if (it.main && it.kind !== 'move' && outcomeOf(it, c) !== 'script') {
+    // Also of a paragraph the main version deleted (its alternates are „Bez odstavce“).
+    if (it.kind !== 'move' && outcomeOf(it, c) !== 'script') {
       for (const a of plan.main.alts ?? []) if (a.b === it.id && !alts.some((x) => x.id === a.id)) alts.push(clone(a));
     }
     if (it.kind === 'add' && c === 'reject') remove(it.id);

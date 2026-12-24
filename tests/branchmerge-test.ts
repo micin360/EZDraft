@@ -3,7 +3,7 @@
 // as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, partBase, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, partBase, planAgain, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -379,6 +379,11 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     eq('#580: …of a changed paragraph it is not', otherChanges(b0, fb), []);
     fb.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
     eq('#580: alternates of the branch are named', otherChanges(b0, fb), ['Alternativy odstavců']);
+    // A revision mark of an unchanged paragraph: the branch's (merged already), a changed one's the base's.
+    const rb = clone(b0);
+    set(rb, 'a1', 'Petr jde.');
+    rb.revisions.marks = { a1: { set: 1 }, s1: { set: 1 } } as unknown as typeof rb.revisions.marks;
+    eq('#580: revision marks of the next base', Object.keys(partBase(b0, rb).revisions.marks), ['s1']);
     // The base after a merge that left the script out: only the script is offered again.
     const next = partBase(b0, fb);
     eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);
@@ -393,6 +398,18 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const pa = plan(b1, clone(b1), sw);
     const altIds = (c: Choice) => (pick(pa, { 'chg:a1': c }).alts ?? []).map((x) => x.id).sort();
     eq('#580: an alternate taken into the branch\'s script – accepted, refused', [altIds('accept'), altIds('reject')], [['x2'], ['x1', 'x2']]);
+    const gone = clone(b1);
+    gone.blocks = gone.blocks.filter((x) => x.id !== 'a1');
+    const pg = plan(b1, gone, sw);
+    eq('#580: …the paragraph deleted in the main version: its alternate stays', [kinds(pg), pick(pg, { 'conflict:a1': 'main' }).alts?.some((x) => x.id === 'x1')], [['conflict/mainDeleted:a1'], true]);
+    // The merge undone (its alternates went back with the script): nothing asked about them, the main text not lost.
+    const un = planAgain(b1, clone(b1), sw, 'V', 'undone', false);
+    eq('#580: undone – alternates merge with the script, no question', [un.ask, (applyMerge(un.plan, new Map()).alts ?? []).map((x) => x.id)], [[], ['x2']]);
+    const sb = clone(sw);
+    sb.meta.title = 'Jiný název';
+    const un2 = planAgain(b1, clone(b1), sb, 'V', 'undone', false);
+    eq('#580: …also when other parts are left out', [un2.ask, (applyMerge(un2.plan, new Map()).alts ?? []).map((x) => x.id), un2.plan.result.meta.title === b1.meta.title], [['Titulní strana a údaje projektu'], ['x2'], true]);
+    eq('#580: not written – alternates are asked about too', planAgain(b1, clone(b1), sw, 'V', 'unwritten', false).ask, ['Alternativy odstavců']);
   }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }

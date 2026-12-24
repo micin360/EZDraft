@@ -224,6 +224,26 @@ export async function keepMergedBase(id: string, mt: number, base: string): Prom
   }
 }
 
+/** Device row: the time of a branch's last merge into the main version that took its other parts (#580). */
+export const MERGED_PARTS = 'brparts:';
+
+/** Records on this device that a merge took the branch's other parts: Zpět gives back the record, never them. */
+export async function rememberMergedParts(id: string, at: number): Promise<void> {
+  await putDoc({ key: MERGED_PARTS + id, content: String(at) }).catch(() => false);
+}
+
+/**
+ * Whether the branch's base is older than its last merge into the main version (#580): that merge brought the other
+ * parts already. `unwritten` = the branch's file could not be written; `undone` = Zpět took the merge back (the script,
+ * its formatting and alternates with it, the other parts not). null = the base is the last merge's (or no merge yet).
+ */
+export async function staleBase(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<StaleBase | null> {
+  const parts = Number((await getDoc(MERGED_PARTS + link.id))?.content) || 0;
+  if (link.mt === rec?.m && parts <= (link.mt ?? 0)) return null;
+  return rec?.m !== undefined && rec.m > (link.mt ?? 0) && rec.m >= parts ? 'unwritten' : 'undone';
+}
+export type StaleBase = 'unwritten' | 'undone';
+
 /** The branch as merged, as the next base (images as references); null = too large to keep. */
 export async function nextBase(branch: Project): Promise<string | null> {
   const p = baseOf(branch);

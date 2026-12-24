@@ -298,6 +298,13 @@ for (const how of [null, 'throw'] as const) {
     eq('#580: deleted since – asked, left out by default, not archived by itself', [again()?.checked, /Bible/.test(again()?.parentElement?.textContent ?? ''), box().checked], [false, true, false]);
     await mergeNow();
     eq('#580: …it does not come back, the base and the merge time stay', [has(), findBranch(main, 'c13')?.m === m13, (JSON.parse(files.get(kf)!) as Project).branch?.mt, /neslučovaly: Bible/.test(said.at(-1) ?? '')], [false, true, undefined, true]);
+    // The script taken, the other parts left out: something of the branch still waits – not archived by itself, the base stays.
+    main.blocks[1].text = 'Třetí od kolegy.';
+    await next();
+    pickRadio('branch');
+    eq('#580: …the script taken, the other parts not – not archived by itself, said why', [box().checked, /Ostatní části větve se neslučují/.test(totals())], [false, true]);
+    await mergeNow();
+    eq('#580: …the text is in, the base stays', [main.blocks[1].text, has(), (JSON.parse(files.get(kf)!) as Project).branch?.mt], ['Třetí ve větvi.', false, undefined]);
     await next();
     again()!.click();
     eq('#580: …ticked: named among the merged parts, the focus stays', [again()?.checked, /sloučí samy: Bible/.test(doc.querySelector('.merge-dialog .mrg-other')!.textContent ?? ''), doc.activeElement === again()], [true, true, true]);
@@ -307,6 +314,39 @@ for (const how of [null, 'throw'] as const) {
     pickRadio('branch');
     await mergeNow();
     eq('#580: …merged again, the base moved', [has(), (JSON.parse(files.get(kf)!) as Project).branch?.mt === findBranch(main, 'c13')?.m, main.blocks[1].text], [true, true, 'Třetí ve větvi.']);
+    // Not written and then undone (Zpět leaves the Bible merged): asked too. The same after a merge that failed.
+    for (const [id, how] of [['c14', 'undo'], ['c15', 'fail']] as const) {
+      elsewhere = true;
+      await run(id, hana);
+      pickRadio('branch');
+      const ap = host.applyMerged;
+      if (how === 'fail')
+        host.applyMerged = (p, side) => {
+          const q = clone(p);
+          q.blocks[1].text = 'Nic.';
+          return ap(q, side);
+        };
+      await mergeNow();
+      host.applyMerged = ap;
+      if (how === 'undo') sides.at(-1)!.undo();
+      elsewhere = false;
+      eq(`#580: ${how} – the record as before, the Bible merged`, [findBranch(main, id)?.m, findBranch(main, id)?.state, has()], [undefined, 'active', true]);
+      main.bible.entities = main.bible.entities.filter((x) => x.id !== 'bb1');
+      await view.mergeRecord(findBranch(main, id)!);
+      await settle();
+      eq(`#580: ${how} – deleted since, asked`, again()?.checked, false);
+      await mergeNow();
+      eq(`#580: ${how} – it does not come back`, has(), false);
+    }
+    // A click while the merge is running: the box shows what is used.
+    await view.mergeRecord(findBranch(main, 'c15')!);
+    await settle();
+    const keepV = host.keepVersion;
+    let shown: boolean | undefined;
+    host.keepVersion = async () => (again()!.click(), (shown = again()!.checked), true);
+    await mergeNow();
+    host.keepVersion = keepV;
+    eq('#580: ticked while merging – not taken, not shown', [shown, has()], [false, false]);
     // Everything of the script refused: not archived either, though the other parts are merged.
     await run('c12', (b) => (edited(b), void (b.meta.title = 'Jiný název')));
     pickRadio('main');

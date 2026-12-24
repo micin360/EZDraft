@@ -22,6 +22,8 @@ import {
   MERGED_BASE_MAX,
   nextBase,
   recordMergedBranch,
+  rememberMergedParts,
+  staleBase,
   rememberPlaces,
   setBranchState,
   withMovedBase,
@@ -104,6 +106,14 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   recordMergedBranch(t, { id: 'b3', name: 'Novější', at: 2000 }, true, 8700, false, true);
   eq('#580: …its other parts merged: the merge time too, still „archived“', [t.branches!.find((x) => x.id === 'b3')!.state, t.branches!.find((x) => x.id === 'b3')!.m], ['archived', 8700]);
   eq('#580: …a branch not known: active, no merge time', q.branches!.find((x) => x.id === 'by'), { id: 'by', name: 'Cizí', at: 20, state: 'active', st: 8600 });
+  // #580: whether the base is older than a merge that already brought the other parts.
+  {
+    const st = (mt: number | undefined, m: number | undefined) => staleBase({ id: 'bs', name: 'S', of: 'F', at: 1, base: '', ...(mt ? { mt } : {}) }, m ? { m } : {});
+    eq('#580: base in step with the record – not stale', [await st(undefined, undefined), await st(100, 100)], [null, null]);
+    eq('#580: the file not written / the merge undone', [await st(undefined, 100), await st(100, 200), await st(200, 100), await st(100, undefined)], ['unwritten', 'unwritten', 'undone', 'undone']);
+    await rememberMergedParts('bs', 150);
+    eq('#580: not written and undone: known from this device', [await st(undefined, undefined), await st(100, 100), await st(100, 150), await st(150, 150), await st(200, 200)], ['undone', 'undone', 'unwritten', null, null]);
+  }
   // #507: the first merge of a branch, then its record through the shared document (fields sorted, the id last).
   const first = recordMergedBranch(p, { id: 'b1', name: 'Varianta konce', at: 1000 }, true, 9000);
   const docOrder = (r: BranchRecord) => ({ ...Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'id').sort(([a], [b]) => a.localeCompare(b))), id: r.id }) as unknown as BranchRecord;
