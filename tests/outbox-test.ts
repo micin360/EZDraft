@@ -1072,7 +1072,7 @@ let accountNow = false;
   eq('#672 another target: its own reason', [st!.waiting, why()], [3, [['p645', 'project', 2], ['d672', 'merge', 1]]]);
   reason = 'window';
   await V.q.flush();
-  await until(() => st?.waitingFor.some((w) => w.why === 'window'));
+  await until(() => !!st?.waitingFor.some((w) => w.why === 'window'));
   eq('#672 … told as it is after the next attempt', why(), [['p645', 'project', 2], ['d672', 'window', 1]]);
   off();
   await db.sync_queue.clear();

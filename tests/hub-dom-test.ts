@@ -707,6 +707,19 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     await settle(30);
     eq(`#672 ${name}: the link and its focus stay too – a late answer, the backups read again, all read again`, [!!l, one, two, c().querySelector('a[download]') === l, document.activeElement === l], [true, true, true, true, true]);
   }
+  {
+    const c = () => cards()[0];
+    const l = c().querySelector('a[download]');
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    await hub['reload']();
+    await settle(30);
+    const asked = !!c().querySelector('.hub-backup-confirm');
+    c().querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+    await settle(30);
+    const back = c().querySelector('a[download]') === l;
+    hub['renderLists']();
+    eq('#672 „Zahodit“ asked in „Pokračovat“ while all is read again, „Zpět“: the link is there and stays', [!!l, asked, back, c().querySelector('a[download]') === l], [true, true, true, true]);
+  }
   host.downloadBackup = wasDownload;
   host.backups = async () => [];
   C.user = wasUser;

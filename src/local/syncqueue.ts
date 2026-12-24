@@ -686,10 +686,11 @@ export class SyncQueue {
   }
 
   private emit() {
-    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list.flatMap((w) => {
-      const by = this.waitingBy.get(`${w.kind}\u0000${w.key}`);
-      return by ? [{ ...w, ...by }] : [];
-    }) : [];
+    const names = this.waitingNames.uid === currentAccount() ? this.waitingNames.list : [];
+    this.status.waitingFor = [...this.waitingBy].map(([t, by]) => {
+      const [kind, key] = t.split('\u0000') as [QueueKind, string];
+      return { kind, key, title: names.find((w) => w.kind === kind && w.key === key)?.title ?? null, ...by };
+    });
     for (const fn of this.listeners) fn({ ...this.status });
   }
 }

@@ -791,6 +791,7 @@ export class ProjectsHub {
     const was = this.body.querySelector<HTMLElement>('.hub-again');
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const link = this.focusedDownload();
+    this.downloads = this.downloads.filter((d) => d.dl.held() || d.say.isConnected);
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
@@ -1444,8 +1445,8 @@ export class ProjectsHub {
     ]);
   }
 
-  /** The downloads of the cards by their content (`arm`), with the line that tells of each. */
-  private downloads = new Map<string, { dl: ArmedDownload; say: HTMLElement }>();
+  /** The cards' downloads (`arm`): the content of each and the line that tells of it. */
+  private downloads: { key: string; dl: ArmedDownload; say: HTMLElement }[] = [];
 
   /**
    * „Stáhnout“ in two steps (Safari allows a download only in the click itself): the file is prepared, then saved by a
@@ -1453,25 +1454,23 @@ export class ProjectsHub {
    * changed one never gets the file of the earlier one. Returns what belongs among the card's buttons.
    */
   private arm(card: HTMLElement, key: string, b: HTMLButtonElement, prepare: () => Promise<Prepared | string>): HTMLElement {
-    const was = this.downloads.get(key);
-    const held = was?.dl.held();
-    // (Behind a question open in its card it stays there: „Zpět“ shows it again.)
-    if (was && held?.closest('.hub-backup')) {
-      card.append(was.say);
+    for (const d of this.downloads) {
+      const held = d.key === key ? d.dl.held() : null;
+      if (!held?.closest('.hub-backup')) continue; // (behind a question open in its card it stays there: „Zpět“ shows it again)
+      card.append(d.say);
       return held;
     }
     const say = h('p', 'small hub-dl-msg');
     say.setAttribute('role', 'status');
     card.append(say);
-    for (const [k, d] of this.downloads) if (!d.dl.held()) this.downloads.delete(k);
-    this.downloads.set(key, { dl: armDownload(b, prepare, (m) => (say.textContent = m)), say });
+    this.downloads.push({ key, dl: armDownload(b, prepare, (m) => (say.textContent = m)), say });
     return b;
   }
 
   /** The link „Uložit soubor“ with the focus: moved into a card drawn again it loses it. */
   private focusedDownload(): HTMLElement | null {
     const f = document.activeElement;
-    return f instanceof HTMLElement && [...this.downloads.values()].some((d) => d.dl.held() === f) ? f : null;
+    return f instanceof HTMLElement && this.downloads.some((d) => d.dl.held() === f) ? f : null;
   }
 
   private deviceSection(): HTMLElement {

@@ -531,7 +531,7 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   const w = await started();
   await noted('aidraft.settings');
   await noted(); // (a sign-out: the note is gone)
-  eq('#672 nobody signed in anywhere: Firebase isn’t asked', [asked, w.user, label()], [0, null, 'Přihlásit se']);
+  eq('#672 nobody signed in anywhere: Firebase isn’t asked', [asked, w.user, label()], [0, null, '☁ Přihlásit se']);
   // Firebase can't be loaded: quietly as before, the next note tries again.
   localStorage.setItem(KEY, '1');
   current = B;
@@ -547,7 +547,7 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   mine((current = user('c')));
   eq('#672 … another account then: followed', w.user?.uid, 'u-c');
   mine((current = null));
-  eq('#672 … signed out: followed', [w.user, label()], [null, 'Přihlásit se']);
+  eq('#672 … signed out: followed', [w.user, label()], [null, '☁ Přihlásit se']);
   mine((current = B));
   eq('#672 … and signed in again', w.user?.uid, 'u-b');
   mine((current = null));
