@@ -190,6 +190,16 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   await ctrl.startSharing();
   eq('#581: the lock not held any more – not shared, no live copy left', [projects() - before, shares.length - set, open.share ?? null], [0, 0, null]);
   delete hs.holdsShared;
+  // „Ukončit sdílení“ confirmed after another window took the editing over: refused, that window shares it on
+  open = projectOf('pPrevzate581', 'Převzaté');
+  store.set('projects/pPrevzate581', { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Převzaté', stateVersion: 'v0' });
+  priv.info = { pid: 'pPrevzate581', title: 'Převzaté', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+  may = false;
+  await priv.stopSharing();
+  eq('#581: not ended once the editing was handed over', [store.has('projects/pPrevzate581'), open.share?.pid], [true, 'pPrevzate581']);
+  may = true;
+  store.delete('projects/pPrevzate581');
+  priv.info = null;
   // „Sdílet“ while the end of the previous sharing still deletes: waits for it, no second live copy
   open = projectOf('pKonec581', 'Končí sdílení');
   store.set('projects/pKonec581', { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Končí sdílení', stateVersion: 'v0' });
