@@ -460,6 +460,14 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
 }
 
 
+/** The same in a project shared live (#624): said on the device where the colour / dual mark was set. */
+export function notCarriedNotice(what: readonly { id: string; field: 'color' | 'dual' }[]): string {
+  const has = (f: string) => what.some((x) => x.field === f);
+  const name = has('color') && has('dual') ? 'barvu nebo dvojitý dialog' : has('dual') ? 'dvojitý dialog' : 'barvu';
+  const n = new Set(what.map((x) => x.id)).size;
+  return `Změnili jste ${name} u ${n} ${n === 1 ? 'řádku, který ale kolega mezitím spojil s jiným řádkem nebo smazal' : 'řádků, které ale kolega mezitím spojil s jinými řádky nebo smazal'} – změna se nepřenesla, najdete ji v seznamu konfliktů.`;
+}
+
 /** A part's revision marks on one side: the marks of the elements its text comes from (#32). */
 function partMarks(p: Project, src: Src[], id: string): BlockRevision | undefined {
   const m: [number, number, string][] = [];

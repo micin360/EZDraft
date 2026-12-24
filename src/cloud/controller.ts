@@ -79,6 +79,8 @@ export interface CloudHost {
    * script's Zpět / Znovu stay, #248); otherwise another history of the document is shown (cleared).
    */
   applyRemote(p: Project, live?: boolean): void;
+  /** … whose plot line / dual mark set here did not go on: a collaborator joined or deleted the line meanwhile (#624). */
+  notCarried?(what: readonly { id: string; field: 'color' | 'dual' }[]): void;
   setReadOnly(ro: boolean): void;
   /** Account / session changed – window title, status bar, Hub. */
   stateChanged(): void;
@@ -1030,10 +1032,17 @@ export class CloudController {
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
     }
+    if (this.loaded) this.sayNotCarried();
     if (!save) return;
     // Saved only once the opening succeeded (the own version may still have to be kept as a conflict copy).
     if (this.loaded) this.host.fileChanged();
     else this.unsavedRemote = true;
+  }
+
+  /** Plot lines / dual marks set here whose line is gone (#624), found by any read or write of the session: said once. */
+  private sayNotCarried(s = this.session) {
+    const missed = s?.notCarried() ?? [];
+    if (missed.length) this.host.notCarried?.(missed);
   }
 
   caret() {
@@ -1240,6 +1249,7 @@ export class CloudController {
     if (this.canSend) {
       s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
       s.pushData(this.host.project());
+      this.sayNotCarried(s);
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
       // – never when a colleague's change arrived that isn't shown here yet.
       if (this.info?.pid && this.info.role === 'owner') {
@@ -1512,6 +1522,7 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {
         this.canvasShownAt = this.loads;

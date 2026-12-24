@@ -6,11 +6,13 @@ let recordCopies = false;
 import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
 import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { withWriteLevel, writeLevelOf } from '../src/caps';
+import { notCarriedNotice } from '../src/local/merge';
 import { layout, moveCards } from '../src/canvas';
 import { deleteBeats, setCardTypes } from '../src/story';
 import { addLink } from '../src/links';
@@ -167,6 +169,7 @@ let editorBlocks: Block[] = [];
 let failApply = false;
 let breakBase = false;
 let failLoad = false;
+const notCarried: string[] = [];
 let readOnly = false;
 const conflictCopies: Project[] = [];
 /** The account each conflict copy was kept under (#115). */
@@ -259,6 +262,7 @@ const host = {
     }
     editorBlocks = clone(local.blocks);
   },
+  notCarried: (what: readonly { id: string; field: string }[]) => void notCarried.push(...what.map((x) => `${x.field} ${x.id}`)),
   setReadOnly: (ro: boolean) => {
     readOnly = ro;
   },
@@ -387,6 +391,22 @@ const project = () => {
   eq('controller: failed showing never reports "synchronised"', [/synchronizováno/.test(statusEl().textContent), statusEl().textContent.includes(REMOTE_APPLY_FAILED)], [false, true]);
   eq('controller: the showing error is thrown on (not swallowed)', uncaught.some((e) => e instanceof Error && e.message === 'vykreslení selhalo'), true);
   failApply = false;
+  await ctrl.leave();
+}
+
+// 6a (#624). A plot line set here on a line a colleague deleted meanwhile: said, and in the list.
+{
+  const o = await open('editor', project());
+  editorBlocks.find((b) => b.id === 'a1')!.color = 'a';
+  await o.colleagueEdits((cp) => (cp.blocks = cp.blocks.filter((b) => b.id !== 'a1')));
+  const rec = local.mergeConflicts?.find((c) => c.state === 'open');
+  eq('controller: a plot line of a line deleted meanwhile is said and told', [notCarried, rec?.place?.field, rec?.other], [['color a1'], 'color', 'a']);
+  eq('controller: … in words', [notCarriedNotice([{ id: 'a', field: 'color' }]), notCarriedNotice([{ id: 'a', field: 'dual' }, { id: 'b', field: 'dual' }])], [
+    'Změnili jste barvu u 1 řádku, který ale kolega mezitím spojil s jiným řádkem nebo smazal – změna se nepřenesla, najdete ji v seznamu konfliktů.',
+    'Změnili jste dvojitý dialog u 2 řádků, které ale kolega mezitím spojil s jinými řádky nebo smazal – změna se nepřenesla, najdete ji v seznamu konfliktů.',
+  ]);
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy'));
+  eq('controller: … once', notCarried.length, 1);
   await ctrl.leave();
 }
 
@@ -707,6 +727,35 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   eq('E: the edit is in the shared document and queued in sync_queue', [(doc.getArray('blocks').get(1) as Y.Map<unknown>).get('text')?.toString(), (await outbox(pid)) > queuedBefore], ['Jana čeká na vlak, který nepřijede.', true]);
   await ctrl.leave();
   eq('E: leave() kept it in the stored copy and reset the state', [(await stored(pid))?.includes('který nepřijede'), ...leftSafely()], [true, ...LEFT]);
+}
+
+// E2 (#624). A colleague's deletion that comes right before the project is closed: said then; one found while a
+// project is being opened: said once it is shown.
+{
+  const pid = 'pE2';
+  const S = seeded(sharedProject());
+  watchOverwrites(S, [REMOTE_ORIGIN], { put: () => undefined, del: () => undefined }); // (a deletion says what it knew)
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, 'editor');
+  showOtherProject();
+  await ctrl.openCloud(pid);
+  editorBlocks = editorBlocks.map((b) => (b.id === 'x2' ? { ...b, color: 'a' } : b));
+  ctrl.localEdit();
+  const cut = S.read(sharedProject());
+  S.pushBlocks(cut.blocks.filter((b) => b.id !== 'x2'));
+  notCarried.length = 0;
+  Y.applyUpdate(priv.session!.engine.doc, Y.encodeStateAsUpdate(S.doc), REMOTE_ORIGIN);
+  await ctrl.leave();
+  eq('E2: a plot line of a line deleted right before closing is said', notCarried, ['color x2']);
+  notCarried.length = 0;
+  const proto = CollabSession.prototype;
+  const orig = proto.notCarried;
+  const found = [{ id: 'x2', field: 'dual' as const }];
+  proto.notCarried = () => found.splice(0);
+  await ctrl.openCloud(pid);
+  proto.notCarried = orig;
+  eq('E2: one found by the opening is said once it is shown', [notCarried, priv.loaded], [['dual x2'], true]);
+  await ctrl.leave();
 }
 
 // K2. Canvas offline: opening writes nothing; moving 50 cards = exactly 1 queued update with those positions

@@ -1246,8 +1246,11 @@ export class SyncEngine {
             this.shadowText.set(b.id, b.text);
           }
           const meta = this.shadowMeta.get(b.id);
-          if (paras && meta !== undefined && b.synopsis && meta.split('\u0000')[1] !== b.synopsis) {
-            paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+          if (paras && meta !== undefined && meta !== metaOf(b)) {
+            const [, synopsis, color, dual] = meta.split('\u0000');
+            if (b.synopsis && synopsis !== b.synopsis) paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+            if (b.color && color !== b.color) paras.droppedSetting(null, b.id, b.type, scene, b.text, 'color', b.color);
+            if (b.dual === 1 && dual !== '1') paras.droppedSetting(null, b.id, b.type, scene, b.text, 'dual', '1');
             this.shadowMeta.set(b.id, metaOf(b));
           }
           const fmt = this.shadowFmt.get(b.id);
@@ -1480,6 +1483,10 @@ export class SyncEngine {
         if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
         const synopsis = String(m.get('synopsis') ?? '');
         if (synopsis !== (this.shadowMeta.get(id)?.split('\u0000')[1] ?? synopsis)) paras.dropped(m, id, String(m.get('type') ?? ''), scene, synopsis, 'synopsis');
+        const [, , color, dual] = this.shadowMeta.get(id)?.split('\u0000') ?? [];
+        const [c, d] = [String(m.get('color') ?? ''), m.get('dual') === 1 ? '1' : ''];
+        if (color !== undefined && c !== color) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'color', c);
+        if (dual !== undefined && d !== dual) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'dual', d);
       }
       for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
       arr.delete(i, 1);
