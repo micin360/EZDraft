@@ -144,13 +144,24 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   );
 }
 
-// ---- a workspace never goes over the status bar (#583): its height is 100 % of its frame, a padding counts into it
+// ---- a workspace never goes over the status bar (#583): its height is 100 % of its frame, so a padding or a
+// border above or below counts into it (border-box) – also one added only in a narrow window or the split
 {
-  const surface = (sel: string) => styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1 && r.path[0] === sel)).map((r) => declMap(r.body)).reduce((all, d) => new Map([...all, ...d]), new Map<string, string>());
-  for (const sel of ['.translation', '#export-view', '#board-view']) {
-    const d = surface(sel);
-    eq(`${sel}: padded and border-box`, [d.has('padding'), d.get('box-sizing')], [true, 'border-box']);
+  const surfaces = ['#editor-view', '#board-view', '#beat-view', '#bible-view', '#schedule-view', '#budget-view', '#shots-view', '#research-view', '#translation-view', '#export-view'];
+  const roots = ['.bb', '.bible', '.sched', '.budget', '.shots', '.research', '.translation'];
+  const all = styleFiles().filter((f) => f !== 'print.css').flatMap((f) => rules(readStyle(f)));
+  const padded: string[] = [];
+  const wrong: string[] = [];
+  for (const sel of [...surfaces, ...roots]) {
+    // The last compound of any selector of the rule („.views.split #beat-view“ too).
+    const own = all.filter((r) => r.path[r.path.length - 1].split(',').some((s) => s.trim().split(/\s+/).pop() === sel)).map((r) => declMap(r.body));
+    if (!own.some((d) => ['padding', 'padding-top', 'padding-bottom', 'border', 'border-top', 'border-bottom'].some((k) => d.has(k) && !/^0(px)?$/.test(d.get(k)!)))) continue;
+    padded.push(sel);
+    const boxes = own.map((d) => d.get('box-sizing')).filter(Boolean);
+    if (!boxes.length || boxes.some((b) => b !== 'border-box')) wrong.push(sel);
   }
+  eq('the padded workspaces are found', ['#board-view', '#beat-view', '#export-view', '.translation'].filter((s) => !padded.includes(s)), []);
+  eq('a padded or bordered workspace is border-box (never over the status bar)', wrong, []);
 }
 
 // ---- nothing the build targets (chrome105 / safari15) would drop

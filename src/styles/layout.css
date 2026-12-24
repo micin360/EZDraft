@@ -452,6 +452,8 @@ body.sidebar-hidden #sidebar {
   grid-row: 1;
 }
 #beat-view {
+  /* its border next to the script counts into the height (narrow.css, #583) */
+  box-sizing: border-box;
   height: 100%;
   min-height: 0;
 }
