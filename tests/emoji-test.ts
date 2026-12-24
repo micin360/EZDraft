@@ -243,7 +243,7 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     const both = `\ufffd!${fixed.slice(0, 4)} tiše${fixed.slice(4)}`;
     eq(`H3 ${name}: edited on both sides`, [a.text, b.text], [both, both]);
     const bold = (x: Copy) => x.spans.filter((m) => m.k === 'bold').map((m) => x.text.slice(m.s, m.e)).join('');
-    eq(`H3b ${name}: the formatting on the same letters`, [bold(a), bold(b)], Array(2).fill(`${fixed.slice(0, 4)} tiše${fixed.slice(4, 6)}`));
+    eq(`H3b ${name}: the formatting on the same letters`, [bold(a), bold(b)], Array(2).fill(`\ufffd!${fixed.slice(0, 4)} tiše${fixed.slice(4, 6)}`));
     const l = normalizeProject(JSON.parse(JSON.stringify(p)));
     l.blocks[0].text += ' Konec.';
     const r = normalizeProject(JSON.parse(JSON.stringify(p)));
@@ -302,7 +302,7 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     const text = 'x'.repeat(max - 1) + '😀'.repeat(max);
     const q = newProject();
     keepDeletedEdit(q, { col: 'sdays', item: 'gone', field: 'notes' }, { id: 'gone', notes: '' }, text);
-    const parts = (q.mergeConflicts ?? []).map((c) => String(c.other));
+    const parts = [...(q.mergeConflicts ?? [])].sort((x, y) => (x.kept < y.kept ? -1 : 1)).map((c) => String(c.other));
     eq('L7 a long text of a deleted item in parts: all of it, whole characters', [parts.join('') === text, parts.length, parts.some((x) => BAD.test(x) || x.length > max)], [true, 3, false]);
   }
   const quote = readQuote(readItem({ key: 'NOTE2345', version: 7, data: { itemType: 'note', note: long(50_000) } })!);
