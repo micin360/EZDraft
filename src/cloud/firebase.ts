@@ -97,5 +97,7 @@ export function firebase(): Promise<FirebaseBundle> {
     }
     return { auth, db, A, F };
   })();
+  // Not downloaded (the web version offline): tried again next time.
+  pending.catch(() => (pending = null));
   return pending;
 }

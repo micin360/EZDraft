@@ -9,6 +9,10 @@ g.localStorage = {
   getItem: (k: string) => mem.get(k) ?? null,
   setItem: (k: string, v: string) => void mem.set(k, String(v)),
   removeItem: (k: string) => void mem.delete(k),
+  key: (i: number) => [...mem.keys()][i] ?? null,
+  get length() {
+    return mem.size;
+  },
 };
 try {
   Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
