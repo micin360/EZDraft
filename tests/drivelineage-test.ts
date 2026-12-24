@@ -15,7 +15,7 @@ const L = await import('../src/local/drivelineage');
 const H = await import('../src/local/drivehistory');
 const { DriveError } = await import('../src/cloud/drive');
 const { connectivity } = await import('../src/local/connectivity');
-const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE } = await import('../src/conflicts');
+const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
 void viewConflict;
 
 let fails = 0;
@@ -286,6 +286,9 @@ async function scenario(n: number, order: number[], o: { rounds?: number; same?:
 const missing = (words: string[], content: string | undefined) => words.filter((w) => !textOf(content).includes(w));
 const twice = (words: string[], content: string) => words.filter((w) => textOf(content).split(w).length > 2);
 
+/** … not counting the conflict markers: three versions of one sentence (or edited again at once) may name one in two of them (D-063). */
+const twicePrinted = (words: string[], content: string) => words.filter((w) => stripMarkers(textOf(content)).split(w).length > 2);
+
 // ------------------------------------------------------------------ all orders of two devices
 
 /** Every order of `a` steps of the first and `b` of the second device. */
@@ -323,8 +326,7 @@ function* orders(a: number, b: number): Generator<number[]> {
     const left = await db.sync_queue.where('key').equals(devices[0].id).count();
     if (missing(words, drive.content).length || twice(words, drive.content).length || left) bad.push(`${o.join('')}: ${missing(words, drive.content)} / ${twice(words, drive.content)} / ${left}`);
     await nextLook(devices);
-    // (Edited again in the same sentence at once: a second marker of D-063 may repeat it – never missing.)
-    for (const d of devices) if (missing(words, d.cur).length) bad.push(`${o.join('')} ${d.uid}`);
+    for (const d of devices) if (missing(words, d.cur).length || twicePrinted(words, d.cur).length) bad.push(`${o.join('')} ${d.uid}`);
   }
   eq('two devices, the same paragraph: both texts stay in every order, each once (a usual conflict)', [bad.slice(0, 5), marks > 0], [[], true]);
 }
@@ -398,10 +400,11 @@ for (const after of ['upload', 'answer', 'revision']) {
     const r = rnd(s + 500);
     const o = Array.from({ length: 30 }, () => Math.floor(r() * 3));
     const { drive, devices, words } = await scenario(3, o, { same: s % 2 === 0, crash: { device: s % 3, after: s % 4 < 2 ? 'upload' : 'answer' } });
+    const again = s % 2 ? twice : twicePrinted;
     await restart(devices);
-    if (missing(words, drive.content).length || twice(words, drive.content).length) bad.push(`seed ${s} started: ${missing(words, drive.content)} / ${twice(words, drive.content)}`);
+    if (missing(words, drive.content).length || again(words, drive.content).length) bad.push(`seed ${s} started: ${missing(words, drive.content)} / ${again(words, drive.content)}`);
     await nextLook(devices);
-    for (const d of devices) if (missing(words, d.cur).length || (s % 2 && twice(words, d.cur).length)) bad.push(`seed ${s} ${d.uid}: ${missing(words, d.cur)} / ${twice(words, d.cur)}`);
+    for (const d of devices) if (missing(words, d.cur).length || again(words, d.cur).length) bad.push(`seed ${s} ${d.uid}: ${missing(words, d.cur)} / ${again(words, d.cur)}`);
   }
   eq('three devices, one of them ended, also all in the same paragraph: nothing lost, nothing twice', bad.slice(0, 5), []);
 }
