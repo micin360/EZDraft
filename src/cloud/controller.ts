@@ -1547,6 +1547,11 @@ export class CloudController {
   private sharingStarts = -1;
   private sharingEnds = -1;
 
+  /** The live copy of the open project is being deleted now: its editing isn't handed over until that is done (D-203). */
+  get endingSharing(): boolean {
+    return this.sharingEnds === this.loads;
+  }
+
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
@@ -1611,6 +1616,8 @@ export class CloudController {
       'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
     );
     if (!ok) return;
+    // Being handed over to another window right now (D-203): that one shares it from now on.
+    if (this.host.mayOpenOwn?.() === false) return void notify('Úpravy projektu mezitím převzalo jiné okno – ukončete sdílení tam.');
     const loads = this.loads;
     this.sharingEnds = loads;
     try {

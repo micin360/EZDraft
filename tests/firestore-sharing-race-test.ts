@@ -173,7 +173,7 @@ function openWindow(id: string) {
       lockChanged() {},
       afterHandOver: () => cloud.leave(),
       editingBack: () => void cloud.reconnect(),
-      prepareHandOver: () => null,
+      prepareHandOver: () => (cloud.endingSharing ? 'ukončuje se sdílení' : null),
       saveConflictCopy: async () => (w.copies++, { name: 'kopie', content: '' }),
     },
     undefined,
@@ -282,12 +282,12 @@ const TABLE: [Event, Event, End[], string][] = [
   ['on', 'net', ['A', 'none'], 'the live copy not made = not shared, the lock given up'],
   ['off', 'on', ['A', 'none'], 'refused while the end runs; after it a new live copy'],
   ['off', 'off', ['none'], 'ended once'],
-  ['off', 'take', ['none', 'B'], 'ended in A, or handed over before it: then the file is still shared by B'],
+  ['off', 'take', ['none', 'B'], 'refused to B while the end runs, or handed over before it: then B shares it on'],
   ['off', 'rename', ['none'], 'ended, no lock at either path'],
   ['off', 'close', ['none', 'free'], 'closed before the end was saved: the file still says shared'],
   ['off', 'net', ['none', 'A'], 'not deleted = still shared and live again'],
   ['take', 'on', ['B'], 'A is read-only: refused there'],
-  ['take', 'off', ['B', 'none'], 'ended in A before it was handed over, or B goes on live'],
+  ['take', 'off', ['B', 'none'], 'refused in A once it is being handed over; else as above'],
   ['take', 'take', ['B'], 'taken over once'],
   ['take', 'rename', ['A', 'B'], 'one lock, at the path where the file is; asked again when it moved meanwhile'],
   ['take', 'close', ['B', 'free'], 'B gets it with what A saved'],
@@ -306,7 +306,7 @@ const TABLE: [Event, Event, End[], string][] = [
   ['net', 'close', ['free'], 'the lock gone with the window'],
   ['net', 'net', ['A'], 'live again'],
 ];
-const DELAYS = [0, 12, 45, 90, 180, 330, 400, 430, 470, 540];
+const DELAYS = [0, 12, 30, 45, 60, 90, 180, 330, 400, 430, 470, 540];
 
 const pathOf = (name: string) => `/Projekty/${name}/${name}.aidraft.json`;
 const times = (p: Project | null, t: string) => p?.blocks.filter((b) => b.text === t).length ?? 0;
@@ -395,12 +395,14 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     if (live.length > 1) bad.add('živě ve dvou oknech');
     for (const x of live) if (!x.holds()) bad.add(`živě bez zámku (${x.id[0]}: ${x.st.lockState})`);
   }, 3);
-  const running = [act(first, 0)];
+  const doing = new Set<string>();
+  const start = (e: Event, nth: number) => (doing.add(`${nth + 1}. ${e}`), act(e, nth).finally(() => doing.delete(`${nth + 1}. ${e}`)));
+  const running = [start(first, 0)];
   if (first !== 'close') type(A, 'Napsáno v A během.');
   await wait(delay);
-  running.push(act(second, 1));
+  running.push(start(second, 1));
   type(B, 'Napsáno v B během.');
-  await Promise.race([Promise.all(running), wait(8000).then(() => bad.add('děj neskončil'))]);
+  await Promise.race([Promise.all(running), wait(8000).then(() => bad.add(`neskončilo: ${[...doing].join(', ')}`))]);
 
   // Settled: nothing unsaved, no waiting lock, the same end twice in a row
   const fileNow = () => [again, later, name].map(pathOf).find((f) => files.has(f))!;
@@ -425,6 +427,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     return now !== '?' && Date.now() - since > 500;
   }, 6000);
   const got = end();
+  if (got !== 'free' && A.w.copies + B.w.copies) bad.add(`text jen v konfliktní kopii (A ${A.w.copies}, B ${B.w.copies})`);
   if (got === '?') bad.add(`stav: soubor ${content().share ? 'sdílený' : 'nesdílený'}, zámek ${holder(fileNow()) ?? '–'}, A ${A.w.closed ? 'zavřené' : `${A.st.lockState}${A.live() ? ' živě' : ''}${A.st.pending ? ' neuloženo' : ''}`}, B ${B.st.lockState}${B.live() ? ' živě' : ''}${B.st.pending ? ' neuloženo' : ''}`);
 
   // Whoever may edit goes on typing; what was typed is in the file and in the live copy once
@@ -444,7 +447,8 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   if (pid) {
     if (got !== 'free') await once('živá kopie', () => cloudContent(pid));
     else for (const t of typed) if (times(cloudContent(pid), t) > 1) bad.add(`živá kopie: víckrát „${t}“`);
-    if (!mine().includes(pid)) bad.add('soubor je sdílený, živá kopie není');
+    // (Closed while its live copy was being deleted: the next opening finds it gone and drops the sharing, #60.)
+    if (!mine().includes(pid) && !(A.w.closed && first === 'off')) bad.add('soubor je sdílený, živá kopie není');
   }
   // A closed window can't clean after itself (an unfinished copy is removed later by the account's list).
   // (The same for one whose making and removing both failed without the network: marked `creating`.)

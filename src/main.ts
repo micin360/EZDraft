@@ -2251,6 +2251,7 @@ const store: ProjectStore = new ProjectStore({
   editingBack: () => void cloud.reconnect(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
+    if (cloud.endingSharing) return 'V druhém okně se právě ukončuje sdílení projektu – chvíli počkejte.';
     refresh(); // what was typed into the project before it is saved
     return null;
   },
