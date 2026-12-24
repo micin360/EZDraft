@@ -100,6 +100,8 @@ export interface ResearchViewHost {
   openBeat?(beatId: string): void;
   /** Which project this is on the device (what the workspace remembers there – D-176); none = nothing kept. */
   projectKey?(): string | null;
+  /** The project is shared, also a colleague's (that one has no `share` of its own – #591): others' notes are never rewritten. */
+  shared?(): boolean;
   /** Shows the Rešerše workspace (the README's „Otevřít v Rešerši“). */
   showWorkspace?(): void | Promise<void>;
   /** The project's pictures by address (#352 part B – one map with the script's, D-177). */
@@ -350,6 +352,10 @@ export class ResearchView {
   /** The device memory of this project is read (README and visits wait for it). */
   private memoReady = false;
 
+  private shared(): boolean {
+    return !!this.host.project().share || !!this.host.shared?.();
+  }
+
   private memoKey(): string | null {
     return this.host.projectKey?.() ?? null;
   }
@@ -508,7 +514,7 @@ export class ResearchView {
     this.edit((p) => {
       made = addFromTemplate(p, seed);
       // The README template makes the project's README – when it has none yet (one step).
-      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, !!p.share);
+      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, this.shared());
     });
     if (!made) return;
     const n: ResearchNote = made;
@@ -597,7 +603,7 @@ export class ResearchView {
   }
 
   private setReadmeOf(id: string, on: boolean) {
-    this.edit((p) => setReadme(p, id, on, !!p.share));
+    this.edit((p) => setReadme(p, id, on, this.shared()));
     if (on) this.host.say('Poznámka je README projektu – otevře se každému, kdo projekt otevře, když je nová nebo změněná.');
     this.render();
   }
@@ -1591,7 +1597,7 @@ export class ResearchView {
     const now = r ? noteById(this.host.project(), r.id) : undefined;
     if (!r || !now || now.tpl || now.title === r.from) return;
     const p = this.host.project();
-    if (p.share) {
+    if (this.shared()) {
       // A shared project (D-176): other notes are never rewritten – the note keeps its former title.
       const old = fold(r.from.trim());
       const linking = researchOf(p).notes.filter((x) => x.id !== r.id && textLinks(x.text).some((l) => fold(l.name.trim()) === old)).length;

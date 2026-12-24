@@ -138,6 +138,14 @@ const tellDoc = (l: { path: string; fn: (s: unknown) => void; err?: (e: unknown)
   docListeners.delete(l);
   l.err?.(fail('permission-denied', 'Missing or insufficient permissions.'));
 };
+/** Tells every document listener again (after `cache`, `denyRead` or the store was changed by hand). */
+export const tellDocs = () => [...docListeners].forEach(tellDoc);
+/** Transactions fail with this code (offline: `unavailable`) – never queued, as in the SDK. */
+export const txFail: { code: string | null } = { code: null };
+/** A transaction's next attempt waits for this (a slow network); then its function runs. */
+export const txGate: { p: Promise<void> | null } = { p: null };
+/** Runs once between a transaction's reads and its commit (another writer). */
+export const txBetween: { fn: (() => void) | null } = { fn: null };
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -271,14 +279,25 @@ const F = {
     };
   },
   /** Reads see the store; writes are applied together when the function returned (as committed). */
-  runTransaction: async <T>(_db: unknown, fn: (tx: unknown) => Promise<T>): Promise<T> => {
+  runTransaction: async <T>(_db: unknown, fn: (tx: unknown) => Promise<T>, attempt = 1): Promise<T> => {
+    if (txFail.code) throw fail(txFail.code, 'Failed to get document because the client is offline.');
+    await txGate.p;
     const ops: Op[] = [];
+    // A document read here and changed before the commit: refused, the function runs again (at most 5 times).
+    const seen = new Map<string, Data | undefined>();
     const r = await fn({
-      get: async (x: Ref) => snap(x.path),
+      get: async (x: Ref) => (seen.set(x.path, store.get(x.path)), snap(x.path)),
       update: (x: Ref, d: Data) => void ops.push({ op: 'update', ref: x, d }),
       set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
       delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
     });
+    const between = txBetween.fn;
+    txBetween.fn = null;
+    between?.();
+    if ([...seen].some(([k, d]) => store.get(k) !== d)) {
+      if (attempt >= 5) throw fail('aborted', 'The transaction was aborted.');
+      return F.runTransaction(_db, fn, attempt + 1);
+    }
     apply(ops);
     return r;
   },

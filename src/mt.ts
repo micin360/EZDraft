@@ -292,3 +292,12 @@ export function setConsent(project: string | null, provider: MtProvider, on: boo
     /* storage blocked: asked again next time */
   }
 }
+/** The project moved (renamed): its consent goes with it – a new project at the old place is asked anew (#591); `to` null = where it is now isn't known: asked anew too. */
+export function moveConsent(from: string, to: string | null, s: Store | null = local()) {
+  if (from === to) return;
+  for (const { id } of MT_PROVIDERS) {
+    if (!hasConsent(from, id, s)) continue;
+    setConsent(from, id, false, s);
+    setConsent(to, id, true, s);
+  }
+}
