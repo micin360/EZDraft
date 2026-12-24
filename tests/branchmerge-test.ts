@@ -3,7 +3,7 @@
 // as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, otherChanges, planMerge, type Choice, type MergePlan } from '../src/branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, notMerged, otherChanges, outcomeOf, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -314,6 +314,35 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('no marker; the branch’s words kept (script or alternate)', [noMarkers(out), all.includes('Prosím')], [true, true]);
 }
 
+// ---- #580: what a choice does, and whether the project has it after the merge
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 'd1', 'Je tu vůbec někdo? Haló, ozvěte se.');
+  set(br, 'd1', 'Je tu snad někdo? Haló, ozvěte se.');
+  br.blocks = br.blocks.filter((x) => x.id !== 'a3');
+  const pl = plan(b0, main, br);
+  const missing = (c: Record<string, Choice>, change: (p: Project) => void = () => undefined) => {
+    const ch = new Map(Object.entries(c));
+    const merged = applyMerge(pl, ch, 1000, () => 'alt-new');
+    const now = clone(merged);
+    change(now);
+    return notMerged(pl, ch, merged, now).map((x) => x.key);
+  };
+  const cf = pl.items[0];
+  eq('#580: outcomes of a conflict', (['both', 'main', 'branch'] as Choice[]).map((c) => outcomeOf(cf, c)), ['alt', 'main', 'script']);
+  eq('#580: a paragraph the branch deleted has no alternate', outcomeOf({ ...cf, conflict: 'branchDeleted' }, 'both'), 'main');
+  eq('#580: accepted / rejected', [outcomeOf(pl.items[1], 'accept'), outcomeOf(pl.items[1], 'reject')], ['script', 'main']);
+  eq('#580: merged as chosen – nothing missing', [missing({}), missing({ 'conflict:d1': 'branch' }), missing({ 'conflict:d1': 'main', 'del:a3': 'reject' })], [[], [], []]);
+  eq('#580: only spaces differ – nothing missing', missing({ 'conflict:d1': 'branch' }, (p) => set(p, 'd1', 'Je tu snad  někdo?\u00a0Haló, ozvěte se. ')), []);
+  eq('#580: the script without the chosen text', missing({ 'conflict:d1': 'branch' }, (p) => set(p, 'd1', text(main, 'd1')!)), ['conflict:d1']);
+  eq('#580: another type', missing({ 'conflict:d1': 'branch' }, (p) => void (p.blocks.find((x) => x.id === 'd1')!.type = 'action')), ['conflict:d1']);
+  eq('#580: the alternate missing', missing({}, (p) => void (p.alts = [])), ['conflict:d1']);
+  eq('#580: a deleted paragraph still there', missing({}, (p) => void p.blocks.push(B('a3', 'action', 'Prší.'))), ['del:a3']);
+  eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
+}
+
 // ---- a paragraph split / joined in the branch: its changes decided together (never text twice or lost)
 {
   const b0 = base();
@@ -325,6 +354,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('…all accepted: the branch’s', pick(pl, {}).blocks, br.blocks);
   eq('…only the new part rejected: the whole paragraph back, once', pick(pl, { 'add:d9': 'reject' }).blocks, b0.blocks);
   eq('…only the shortened part rejected: the same', pick(pl, { 'chg:d1': 'reject' }).blocks, b0.blocks);
+  eq('#580: the choice used is one for the whole group', [...usedChoices(pl, new Map<string, Choice>([['add:d9', 'reject']]))], [['chg:d1', 'reject'], ['add:d9', 'reject']]);
 
   const bj = clone(b0);
   set(bj, 'd1', 'Je tu někdo? Haló, ozvěte se. Nikdo neodpovídá.');

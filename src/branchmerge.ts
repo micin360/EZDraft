@@ -320,6 +320,42 @@ export const defaultChoice = (it: MergeItem): Choice => (it.kind === 'conflict' 
 export const choicesOf = (it: MergeItem): Choice[] => (it.kind === 'conflict' ? ['both', 'main', 'branch'] : ['accept', 'reject']);
 
 /**
+ * The choice of every item as the merge uses it (absent = the default): a group – the parts of one split / joined
+ * paragraph – is rejected as a whole when any of its changes is.
+ */
+export function usedChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<string, Choice>): Map<string, Choice> {
+  const own = (it: MergeItem): Choice => choices.get(it.key) ?? defaultChoice(it);
+  const rejected = new Set(plan.items.filter((it) => it.group && own(it) === 'reject').map((it) => it.group!));
+  return new Map(plan.items.map((it) => [it.key, it.group && rejected.has(it.group) ? 'reject' : own(it)]));
+}
+
+/** What becomes of an item's change (#580): it is in the script, its text is only an alternate, or the main version stays. */
+export type Outcome = 'script' | 'alt' | 'main';
+export function outcomeOf(it: MergeItem, c: Choice): Outcome {
+  if (c === 'accept' || c === 'branch') return 'script';
+  // „Obojí“ of a paragraph the branch deleted has no text of the branch: the main version's stays.
+  return c === 'both' && it.conflict !== 'branchDeleted' ? 'alt' : 'main';
+}
+
+const plain = (t: string) => t.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, ' ').trim();
+
+/**
+ * The items whose paragraph (or the alternate of „Obojí“) is not in `now` as the merge `merged` made it (#580):
+ * a merge is said to be done, and its branch archived, only when there are none.
+ */
+export function notMerged(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<string, Choice>, merged: Project, now: Project): MergeItem[] {
+  const used = usedChoices(plan, choices);
+  const want = new Map(merged.blocks.map((b) => [b.id, b]));
+  const have = new Map(now.blocks.map((b) => [b.id, b]));
+  return plan.items.filter((it) => {
+    const w = want.get(it.id);
+    const x = have.get(it.id);
+    if (!w !== !x || (w && x && (w.type !== x.type || plain(w.text) !== plain(x.text)))) return true;
+    return outcomeOf(it, used.get(it.key)!) === 'alt' && !now.alts?.some((a) => a.b === it.id && plain(a.text) === plain(it.branch?.text ?? ''));
+  });
+}
+
+/**
  * The main version after the merge with the user's choices (absent = the default). Rejected changes keep the
  * main version's paragraph (at its place); a conflict kept „both“ leaves the main version's paragraph and adds
  * the branch's as its alternate (a paragraph the main version deleted: an alternate without a paragraph, to be
@@ -332,9 +368,7 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   const mainOrder = plan.main.blocks.map((x) => x.id);
   const branchOrder = plan.branch.blocks.map((x) => x.id);
   const alts: Alt[] = p.alts ? p.alts : [];
-  // A group: rejected as a whole when any of its changes is rejected.
-  const rejected = new Set(plan.items.filter((it) => it.group && (choices.get(it.key) ?? defaultChoice(it)) === 'reject').map((it) => it.group!));
-  const choice = (it: MergeItem): Choice => (it.group && rejected.has(it.group) ? 'reject' : (choices.get(it.key) ?? defaultChoice(it)));
+  const used = usedChoices(plan, choices);
   // Paragraphs whose text now comes from the main version / the branch: their formatting follows (#353).
   const fromMain = new Set<string>();
   const fromBranch = new Set<string>();
@@ -368,7 +402,7 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   const insertMain: Block[] = [];
   const insertBranch: Block[] = [];
   for (const it of plan.items) {
-    const c = choice(it);
+    const c = used.get(it.key)!;
     if (it.kind === 'add' && c === 'reject') remove(it.id);
     else if (it.kind === 'chg' && c === 'reject' && it.main) {
       replace(it.main);
