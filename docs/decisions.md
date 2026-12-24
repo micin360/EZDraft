@@ -899,3 +899,9 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 **Zmizelý řádek:** dějová linka nebo dvojitý dialog nastavené na řádku, který druhá verze spojila s jiným nebo smazala, mají záznam druhu „deleted“ (D-199) s popisem řádku v `kept`; id zůstává jako u dřívějšího záznamu hodnoty, takže stejný konflikt nemá dva záznamy. Formát se nemění. Starší záznamy ukážou hodnotu slovy, řádek už ne.
 
 **Alternativa z „Obojí“:** když se u téhož konfliktu později zvolí „Z větve“, odebere se jen alternativa z větve stejného názvu se stejným typem, textem i formátováním, jaké má odstavec ve scénáři. Upravená, z jiné větve nebo při dvou větvích stejného názvu zůstane. Zpět vrátí obojí.
+
+**D-221 – Titulní strana ve FDX: polohu drží prázdné odstavce podle tištěné strany, výška podle Letteru** · 2026-12-24 · platí (issue #622, samostatný režim; **upřesňuje D-162**) · `src/fdxtitle.ts`, `src/fdx.ts` · issue #622
+
+**Rozložení:** Final Draft nemá pro titulní stranu polohu ani pole. Export proto píše prázdné odstavce tak, aby údaje stály jako na tištěné straně (`titlepage.css`): 14 řádků nad názvem (chybějící název nechá svůj řádek prázdný), mezi údaji 1 řádek, před titulkem 4, kontakty dole. Pravý kontakt a datum jsou nad levým kontaktem; vedle sebe by šly jen tabulátorem v jednom odstavci a zpětný import by je spojil.
+**Papír:** soubor papír neuvádí, proto se i u A4 počítá s kratším Letterem (54 řádků, 2 volné). Strana se tak nerozlije v žádném programu; na A4 stojí kontakty asi o 1″ výš než v PDF.
+**Dlouhé údaje:** nejdřív se zmenší mezera nad kontakty, pak se posune název nahoru, pak zmizí prázdné řádky mezi údaji. Text se nevynechá nikdy. **Import** prázdné odstavce přeskakuje jako dřív. **Formát:** ne.
