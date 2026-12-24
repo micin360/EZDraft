@@ -1825,7 +1825,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const nowhere = !!e?.a && !!e.n && !each(e.r).some((_, p) => alive(...nowAt(s.m, e, p)));
     const same = !!e && !s.told && ((!nowhere && valueHash(text) === e.h && valueHash(s.run.map((p) => p.s).join('')) === e.h)
       || (s.over === undefined && written.length > 0 && written.every((p) => Array.from(p.s).length > 0 && [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || had(e, p.c, p.k + j)))));
-    const own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
+    let own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
     const wait = () => {
       marked = true;
       return wrote;
@@ -2166,6 +2166,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         marked = true; // (the alternate comes right after the text)
         return wrote;
       }
+    }
+    // (Typed again as it was, but the alternate has it no more: a part of the paragraph split and joined again meanwhile.)
+    if (same && e?.a === 1 && home) {
+      const places = [...engine.blocks.toArray().map((x) => String((x as Y.Map<unknown>).get('text') ?? '')), ...['alt', 'sblk'].flatMap((col) => [...doc.getMap<string>(col).values()].map((x) => wellFormed(str(obj(x)?.text))))];
+      own = written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim())));
     }
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.
