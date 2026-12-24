@@ -1036,6 +1036,7 @@ async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null)
 
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
+  twinOf: (id) => cloud.altTwin(id),
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
@@ -2644,6 +2645,7 @@ const cloud = new CloudController({
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
+  putAway: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {
