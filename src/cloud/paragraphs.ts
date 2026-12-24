@@ -658,7 +658,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (let k = from; k < from + len; k++) {
         const p = placeIn(e.r, c, k);
         const to = p < 0 ? [] : trails(s.m, e, c, k);
-        const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length));
+        // (Neither here any more, its paragraph is gone, nor there: written like any other, it would be lost.)
+        const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length) && (!!alive(a, b) || !e.n || !!alive(...nowAt(s.m, e, p))));
         for (const x of here) same.set(x.join(':'), p);
         if (here.length || (to.length && to.every((x) => !within(s.x!, ...x) && !spot(...x) && !goneWith(...x).length))) stay.add(p);
       }

@@ -2154,6 +2154,21 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n('… and the same when both are here'), [blk(b.e.read(base()), 'a2').text, all(a.e) === all(b.e)], ['Usne.', true]);
   }
+  // Split by both; read, its first part moved; there it was joined again meanwhile: the end stays.
+  {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    cutAt(b.e, 11, 'n2');
+    send(a.e, b.e);
+    change(b.e, (p) => void p.blocks.splice(4, 0, p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => {
+      drop(p, 'n1');
+      blk(p, 'a1').text = S;
+    });
+    converge(a.e, b.e);
+    const now = texts(a.e.read(base())).join(' ');
+    eq(n('split by both, joined again there, its first part moved here'), [now.split('postele').length - 1, now.split('vstane').length - 1, all(a.e) === all(b.e)], [1, 1, true]);
+  }
   // Two entries of another device that say text of others was taken elsewhere: none of it goes.
   {
     const { a, b } = pair(ca, cb);
@@ -2162,7 +2177,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const [m, o, q] = ['a1', 'a2', 'a3'].map((id) => a.e.blocks.toArray().find((x) => x.get('id') === id)!);
     const first = (x: typeof m) => (x.get('text') as Y.Text)._start!.id;
     const [r, x, y] = [m, o, q].map((z) => [[first(z).client, first(z).clock, 5]]);
-    [x, y].forEach((to, i) => evil.e.doc.getMap<string>('pd').set(`${m._item!.id.client}:${m._item!.id.clock}|666|${i}`, JSON.stringify({ i: 'a1', d: Math.floor(Date.now() / 60_000), r, h: 'x', k: {}, v: {}, a: 2, n: to })));
+    [x, y].forEach((to, i) => evil.e.doc.getMap<string>('pd').set(`${m._item!.id.client}:${m._item!.id.clock}|666|${i}`, JSON.stringify({ i: 'a1', d: Math.floor(Date.now() / 60_000), r, h: 'x', k: { [r[0][0]]: 1e9 }, v: {}, a: 2, n: to })));
     const was = texts(b.e.read(base()));
     send(evil.e, b.e);
     b.e.read(base());
