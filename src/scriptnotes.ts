@@ -534,7 +534,10 @@ export class ScriptNotes {
           if (text.value !== was.text) now.text = stripInvisible(text.value).trim(); // D-120
           if (tag !== was.tag) now.tag = tag;
           this.active = note.id;
-        } else this.host.lost?.('notes', { ...note, text: was.text }, 'text', text.value); // deleted meanwhile (#571)
+        } else {
+          const old = { ...note, text: was.text };
+          this.host.lost?.('notes', old, 'text', text.value); // deleted meanwhile (#571)
+        }
       } else if (anchor) {
         const n: ScriptNote = {
           id: uid(),
