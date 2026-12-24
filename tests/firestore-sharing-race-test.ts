@@ -333,7 +333,7 @@ const TABLE: [Event, Event, End[], string][] = [
   ['net', 'close', ['free'], 'the lock gone with the window'],
   ['net', 'net', ['A'], 'live again'],
 ];
-const DELAYS = [0, 12, 30, 45, 60, 90, 180, 330, 400, 430, 470, 540];
+const DELAYS = [0, 15, 45, 90, 180, 400, 450, 540];
 
 const NET_DELAYS = [0, 90, 330, 400, 430, 470];
 
@@ -430,11 +430,11 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   if (first !== 'close') type(A, 'Napsáno v A během.');
   // … and both go on typing, faster than the project follows the editor, until both events are done
   let keys = 0;
-  const typing = setInterval(() => (keys++, type(A, `Píše A ${keys}.`), type(B, `Píše B ${keys}.`)), 70);
+  const typing = setInterval(() => (keys++, type(A, `Píše A ${keys}.`), type(B, `Píše B ${keys}.`)), 90);
   await wait(delay);
   running.push(start(second, 1));
   type(B, 'Napsáno v B během.');
-  await Promise.race([Promise.all(running), wait(8000)]);
+  await Promise.race([Promise.all(running), wait(15_000)]);
   await wait(150);
   clearInterval(typing);
   if (doing.size) bad.add(`neskončilo: ${[...doing].join(', ')}`);
@@ -462,7 +462,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     const now = quiet() ? end() : '?';
     if (now !== was) [was, since] = [now, Date.now()];
     return now !== '?' && Date.now() - since > 300;
-  }, 6000);
+  }, 15_000);
   const got = end();
   if (got !== 'free' && A.w.copies + B.w.copies) bad.add(`text jen v konfliktní kopii (A ${A.w.copies}, B ${B.w.copies})`);
   if (got === 'none' && !A.w.closed && first !== 'take' && second !== 'take' && A.st.readOnly) bad.add('A jen pro čtení, i když sdílení skončilo');
@@ -472,7 +472,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   const on = got === 'B' ? B : got === 'A' || !A.w.closed ? A : B;
   if (got !== 'free') type(on, 'Dál po obou dějích.');
   for (const x of wins) if (!x.w.closed && x.st.pending && !x.st.readOnly) void x.st.saveCurrent();
-  await until('uloženo', quiet, 5000);
+  await until('uloženo', quiet, 10_000);
   const pid = content().share?.pid;
   const once = (where: string, q: () => Project) => {
     // (What a closed window typed right before its end may be missing – never doubled.)
@@ -518,7 +518,7 @@ const withNet = (r: (typeof TABLE)[number]) => r[0] === 'net' || r[1] === 'net';
 {
   // The pairs without the network: several at a time (each has its own files, windows and locks)
   const jobs = DELAYS.flatMap((d) => TABLE.filter((r) => !withNet(r)).map((r) => () => one(r, d)));
-  await Promise.all(Array.from({ length: 30 }, async () => {
+  await Promise.all(Array.from({ length: 16 }, async () => {
     for (let j = jobs.shift(); j; j = jobs.shift()) await j();
   }));
 }

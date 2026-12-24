@@ -359,7 +359,7 @@ export class CloudController {
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
-  private loadedPrint: string | null = null;
+  private loadedPrint: { pid: string; print: string } | null = null;
 
   /** Its own live copy again, unless something is being opened already. */
   reconnectIdle() {
@@ -968,9 +968,9 @@ export class CloudController {
       s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       s.pushData(this.host.project());
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203).
-      if (this.info?.role === 'owner' && !this.info.local) {
+      if (this.info?.pid && this.info.role === 'owner') {
         try {
-          this.loadedPrint = workPrint(s.peek(this.host.project()));
+          this.loadedPrint = { pid: this.info.pid, print: workPrint(s.peek(this.host.project())) };
         } catch {
           this.loadedPrint = null;
         }
@@ -1128,7 +1128,7 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint };
+      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null };
       if (persisted) {
         // Instant, works offline.
         s.markReady();
@@ -1278,7 +1278,7 @@ export class CloudController {
       void this.leave();
     }
     const pid = p.share?.pid;
-    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? workPrint(p) : null;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p) } : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -1637,7 +1637,7 @@ export class CloudController {
         return;
       }
       shared = true;
-      this.loadedPrint = seeded;
+      this.loadedPrint = { pid, print: seeded };
       this.host.setShare({ pid, owner: user.uid });
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {

@@ -5341,9 +5341,16 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.opener.openPath(path);
     A.type('Před předáním.');
     failWrites.add(path);
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (_p, t) => t.includes('Před předáním.'), reached, release: new Promise<void>((r) => (release = r)) };
     const asking = B.st.takeOver();
-    await until('A hands over', () => A.st.lockState === 'handing');
-    await A.share(false);
+    await atWrite;
+    eq('#581 S5: A hands over', A.st.lockState, 'handing');
+    const ending = A.share(false);
+    release();
+    await ending;
     const r = await asking;
     failWrites.delete(path);
     eq('#581 S5: hand-over refused – still held', [r.ok, A.st.lockState], [false, 'own']);
