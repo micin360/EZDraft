@@ -917,15 +917,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     get(a, b);
     Y.applyUpdate(c.e.doc, da, REMOTE_ORIGIN);
     c.e.read(base());
-    const dbg = (w: string) => { if (ca === 1) for (const [l, x] of Object.entries({ a, b, c, d })) console.log('FAIL dbg', w, l, JSON.stringify([x.e.blocks.toArray().filter((m) => m.get('id') === 'a1').map((m) => [m._item!.id.client, m._item!.id.clock, String(m.get('text'))]), [...x.rows.keys()].filter((k) => k.startsWith('s')), Object.entries(x.e.doc.getMap('pd').toJSON())])); };
-    dbg('0');
     get(c, b);
     get(b, c);
-    dbg('1');
     change(d.e, (p) => p.blocks.splice(2, 0, p.blocks.shift()!));
-    dbg('2');
     converge(b.e, c.e, d.e);
-    dbg('3');
     converge(a.e, b.e, c.e, d.e);
     eq(n('put into both copies, one moved on unaware'), [places(a.e.read(base()), 'rychle').length > 0, all(a.e) === all(d.e)], [true, true]);
   }

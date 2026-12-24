@@ -1113,9 +1113,10 @@ export class SyncEngine {
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) {
         const copy = arr.get(i) as Y.Map<unknown>;
-        const g = this.concurrent?.paras.gone(copy, blockId(copy));
+        const id = blockId(copy); // (read before it goes)
+        const g = this.concurrent?.paras.gone(copy, id);
         arr.delete(i, 1);
-        if (g) this.concurrent!.paras.placed(g, first.get(blockId(copy))?.get('text'));
+        if (g) this.concurrent!.paras.placed(g, first.get(id)?.get('text'));
       }
     }, LOCAL_ORIGIN);
   }
