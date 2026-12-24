@@ -47,6 +47,8 @@ import { HISTORY_KEY } from './sprintview';
 import { parseHistory } from './sprint';
 
 export interface ChatAppHost {
+  /** This build has no cloud (#668). */
+  noCloud?: boolean;
   project(): Project;
   /** Why nothing may be changed now (read-only, a reader of a shared project …), else null. */
   readOnly(): string | null;
@@ -133,6 +135,7 @@ export class ChatApp {
       closed: () => this.paintBadges(),
     });
     this.center = new NotifyView({
+      noCloud: host.noCloud,
       list: () => this.list,
       unread: (n) => isUnread(n, this.state(), this.store.opened),
       mute: () => this.state()?.m ?? 'all',

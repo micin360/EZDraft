@@ -1,5 +1,6 @@
 /** Lazily loaded Firebase (the SDK is only downloaded/parsed once the cloud is actually used). */
 import { cloudConfig } from './config';
+import { NO_CLOUD } from './nocloud';
 import { AUTH_EMULATOR, emulatorOn, FIRESTORE_EMULATOR } from './emulator';
 
 type AppMod = typeof import('firebase/app');
@@ -64,7 +65,7 @@ export function requestCacheClear() {
 }
 
 export function firebase(): Promise<FirebaseBundle> {
-  if (!cloudConfig) return Promise.reject(new Error('Cloud není nastavený (chybí .env.local s konfigurací Firebase).'));
+  if (!cloudConfig) return Promise.reject(new Error(NO_CLOUD));
   pending ??= (async () => {
     const [appMod, A, F]: [AppMod, AuthMod, FsMod] = await Promise.all([
       import('firebase/app'),

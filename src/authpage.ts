@@ -12,6 +12,7 @@ import './styles/dialogs.css';
 import './styles/cloud.css';
 import './styles/authpage.css';
 import { cloudConfig } from './cloud/config';
+import { NO_CLOUD } from './cloud/nocloud';
 import { AUTH_EMULATOR, emulatorOn } from './cloud/emulator';
 import { renderAction, type ActionCalls } from './cloud/authaction';
 import { passwordStrength } from './cloud/password';
@@ -21,7 +22,7 @@ const search = location.search;
 history.replaceState(null, '', location.pathname);
 
 if (!cloudConfig) {
-  root.textContent = 'Stránka není nastavená (chybí konfigurace Firebase v buildu).';
+  root.textContent = import.meta.env.DEV ? 'Stránka není nastavená (chybí konfigurace Firebase v buildu).' : NO_CLOUD;
 } else {
   const config = cloudConfig;
   // Set up once: the password page calls Firebase twice (check the code, then set the password).

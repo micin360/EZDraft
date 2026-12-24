@@ -17,6 +17,7 @@ import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
+import { NO_CLOUD } from './nocloud';
 import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { OtherAccountError } from './autherrors';
 import * as account from './account';
@@ -448,7 +449,8 @@ export class CloudController {
     }
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
-    else claimLegacy(null);
+    // (A build without the cloud decides nothing for an account signed in here before, #668.)
+    else if (!wasSignedIn()) claimLegacy(null);
   }
 
   /**
@@ -768,7 +770,7 @@ export class CloudController {
   /** „Přihlásit se“: Google, or e-mail and password (D-183). */
   signInInteractive(): Promise<void> {
     if (!cloudConfig) {
-      this.showNotConfigured();
+      this.explainNoCloud();
       return Promise.resolve();
     }
     signInDialog(this.accountHost(), accountCalls);
@@ -1341,7 +1343,8 @@ export class CloudController {
 
   private async openLive(pid: string, own: boolean): Promise<boolean> {
     if (!this.user) {
-      void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
+      if (cloudConfig) void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
+      else this.explainNoCloud();
       return false;
     }
     // A shared project's id (Firestore auto id) – never anything else, e.g. from a project file: it is
@@ -1914,6 +1917,7 @@ export class CloudController {
 
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
+    if (!cloudConfig && !this.user) return this.explainNoCloud();
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
     // Saved by a newer EZDraft (#144): not shared from an app that can't write it.
     const blocked = this.host.shareBlocked?.();
@@ -2152,16 +2156,16 @@ export class CloudController {
     el.dataset.state = this.status === 'online' && this.limitHere ? 'offline' : this.status; // (its warning colour)
   }
 
-  /** Items for the "Soubor" menu. */
+  /** Items for the "Soubor" menu. Without the cloud they stay and say why (#668) – a grey item would not. */
   shareMenuItems(): MenuItem[] {
     const owner = this.info?.role === 'owner' && !this.info.local;
     const items: MenuItem[] = [];
     // A Správce manages the people and the link like the owner (D-183, #560).
-    if (this.isGuest && this.info?.member === 'admin' && !this.session?.noAccess) items.push({ label: 'Sdílení…', disabled: !this.configured, action: () => this.openShare() });
+    if (this.isGuest && this.info?.member === 'admin' && !this.session?.noAccess) items.push({ label: 'Sdílení…', action: () => this.openShare() });
     if (this.isGuest) items.push({ label: 'Odpojit se od sdíleného projektu', action: () => void this.leave() });
-    else items.push({ label: owner ? 'Sdílení…' : 'Sdílet s kolegy…', disabled: !this.configured, action: () => void this.startSharing() });
+    else items.push({ label: owner ? 'Sdílení…' : 'Sdílet s kolegy…', action: () => void this.startSharing() });
     if (owner) items.push({ label: 'Ukončit sdílení', danger: true, action: () => void this.stopSharing() });
-    items.push({ label: 'Otevřít sdílený odkaz…', disabled: !this.configured, action: () => this.openSharedPrompt() });
+    items.push({ label: 'Otevřít sdílený odkaz…', action: () => this.openSharedPrompt() });
     return items;
   }
 
@@ -2171,8 +2175,8 @@ export class CloudController {
     el.replaceChildren();
     if (!cloudConfig && !this.info?.local) {
       const b = btn('btn', '☁ Cloud');
-      b.title = 'Přihlášení přes Google, Google Disk a spolupráce v reálném čase';
-      b.addEventListener('click', () => this.showNotConfigured());
+      b.title = NO_CLOUD;
+      b.addEventListener('click', () => this.explainNoCloud());
       el.append(b);
       return;
     }
@@ -2304,12 +2308,15 @@ export class CloudController {
     if (!this.dlg.open) this.dlg.showModal();
   }
 
-  private showNotConfigured() {
+  /** A build without the cloud (#668): what it can't do and that nothing is lost. */
+  explainNoCloud() {
     this.open((f) => {
       f.append(
-        h('h2', '', 'Cloud zatím není nastavený'),
-        h('p', '', 'Pro přihlášení přes Google, Google Disk a spolupráci v reálném čase potřebuje AIDraft vlastní projekt Firebase. Postup je v README v části „Cloud a spolupráce“.'),
+        h('h2', '', 'Verze bez cloudu'),
+        h('p', '', NO_CLOUD),
       );
+      // For developers only: gone from a build.
+      if (import.meta.env.DEV) f.append(h('p', 'muted small', 'Vývojový server: cloud se zapne doplněním Firebase a Google OAuth do .env.local. Postup je v README v části „Cloud a spolupráce“.'));
       const actions = h('div', 'dlg-actions');
       const ok = h('button', 'btn primary', 'Rozumím');
       ok.value = 'close';
@@ -2319,6 +2326,7 @@ export class CloudController {
   }
 
   openSharedPrompt() {
+    if (!cloudConfig && !this.user) return this.explainNoCloud();
     if (!this.user) return void notify('Pro otevření sdíleného projektu se nejdřív přihlaste (tlačítko vpravo nahoře).');
     this.open((f) => {
       f.append(h('h2', '', 'Otevřít sdílený projekt'));

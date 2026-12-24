@@ -6,6 +6,7 @@
 import type { LostEdit } from './goneedit';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import type { StepSide } from './editor';
+import { NO_CLOUD } from './cloud/nocloud';
 import { authorSlot, getAuthor, giveAuthor } from './identity';
 import { getSetting, setSetting } from './settings';
 import { personSlot } from './accountkeys';
@@ -18,6 +19,8 @@ import { assignItems, markChips, markWords, statusItems, type WorkUi } from './w
 import { WorkView } from './workview';
 
 export interface WorkAppHost {
+  /** This build has no cloud (#668). */
+  noCloud?: boolean;
   project(): Project;
   scenes(): SceneInfo[];
   /** Why nothing may be changed now (read-only project), else null. */
@@ -102,7 +105,7 @@ export class WorkApp {
     const ro = this.host.readOnly();
     if (ro) return ro;
     const p = this.host.project();
-    if (p.share && !p.work) return 'Úkoly a stavy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav (připojení k internetu a přihlášení).';
+    if (p.share && !p.work) return `Úkoly a stavy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav${this.host.noCloud ? `. ${NO_CLOUD}` : ' (připojení k internetu a přihlášení).'}`;
     return null;
   }
 

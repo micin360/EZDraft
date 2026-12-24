@@ -392,7 +392,7 @@ export class SeasonView {
     const p0 = this.host.project();
     if (!p0.season) return this.host.say('„Vytvořit scénáře epizod“ je v souboru série.');
     const near = this.host.locKey();
-    if (!near) return this.report('Nejdřív sérii uložte jako soubor (na disk nebo na Google Disk) – scénáře epizod vzniknou vedle ní.');
+    if (!near) return this.report('Nejdřív sérii uložte jako soubor (Soubor → Uložit jako) – scénáře epizod vzniknou vedle ní.');
     if (this.host.refused()) return this.report('Série je teď jen pro čtení.');
     const todo = columnsToMake(p0);
     if (!todo.length) return this.report('Všechny epizody už scénář mají.');
