@@ -1,6 +1,6 @@
 // The first click (Tab) into another field takes (#636): a browser sends `change` and `blur` of the field being left
 // while nothing has the focus. A view drawn in them replaced the field the focus was on its way to – what was typed
-// next went nowhere. Rešerše, Úkoly a stavy, Odkladiště, Revize; in one browser tab and with a collaborator's edit.
+// next went nowhere. Rešerše, Úkoly a stavy, Odkladiště, Revize, Beat Board, Natáčení; in one browser tab and with a collaborator's edit.
 import { settle } from './dom-setup';
 import type { Project } from '../src/types';
 const { ResearchView } = await import('../src/researchview');
@@ -13,6 +13,10 @@ const { addNote, addRef, researchOf } = await import('../src/research');
 const { addTask, addStatus, editWork } = await import('../src/work');
 const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
+const { BeatBoard } = await import('../src/beatboard');
+const { newBeat } = await import('../src/story');
+const { addLink } = await import('../src/links');
+const { Stripboard } = await import('../src/stripboard');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -95,8 +99,9 @@ for (const colleague of [false, true]) {
   const count = researchOf(p).notes.length;
   await move(write(), bar.querySelector<HTMLElement>('.rs-add-note')!, { press: true });
   eq(`… title -> the first click on „+ Poznámka“ (${who})`, researchOf(p).notes.length, count + 1);
-  const style = bar.querySelector<HTMLElement>('.rs-style select, select.rs-style')!;
-  await move(write(), style, { press: true });
+  const titled = write();
+  const style = bar.querySelector<HTMLElement>('.rs-style')!;
+  await move(titled, style, { press: true });
   eq(`… title -> a list of the bar stays open under the click (${who})`, [style.isConnected, document.activeElement === style], [true, true]);
   await move(style, null, { changed: false });
   eq('… and all is drawn after it', style.isConnected, false);
@@ -220,6 +225,71 @@ for (const colleague of [false, true]) {
   }
   eq('… the names saved', p.revisions.list.map((r) => r.name), ['rn-r1 Tab rc-r2', 'Druhá']);
   dlg.close();
+}
+
+// ---- Beat Board: the numbers and the labels of the links
+{
+  const p: Project = newProject();
+  const host = div();
+  const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null } as never, div());
+  const [a, b, c] = [10, 30, 50].map((at) => newBeat(p.beatBoard, 'lane1', at, { title: `K${at}`, length: 3 }).id);
+  addLink(p.beatBoard, a, b, 'cause');
+  addLink(p.beatBoard, a, c, 'cause');
+  board.load(p.beatBoard);
+  board.setVisible(true);
+  board.revealBeat(a);
+  await settle();
+  const card = () => p.beatBoard.beats.find((x) => x.id === a)!;
+  const nums = () => [...host.querySelectorAll<HTMLInputElement>('.bb-inspector input[type="number"]')];
+  const labels = () => [...host.querySelectorAll<HTMLInputElement>('.bb-link-label')];
+  for (const press of [true, false]) {
+    const how = press ? 'click' : 'Tab';
+    for (const [list, i, what] of [[nums, 0, 'a number'], [labels, 0, 'a link']] as const) {
+      const [from, to] = [list()[i], list()[i + 1]];
+      from.focus();
+      type(from, press ? '4' : '5');
+      await move(from, to, { press });
+      eq(`Beat Board: ${what} -> the next one (${how})`, [to.isConnected, document.activeElement === to, list()[i].value], [true, true, press ? '4' : '5']);
+    }
+    eq('… saved', [card().start, Object.values(p.beatBoard.canvas.links!).map((l) => l.l ?? '').sort()], [press ? 4 : 5, ['', press ? '4' : '5']]);
+    const last = nums()[1];
+    last.focus();
+    type(last, press ? '7' : '8');
+    await move(last, null);
+    eq('… left: the inspector drawn again', [last.isConnected, nums()[1].value, card().length], [false, press ? '7' : '8', press ? 7 : 8]);
+  }
+  host.remove();
+}
+
+// ---- Natáčení: the length of a strip
+{
+  const p: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p.schedule.days = [{ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'st1', sceneId: 's1' }] }] as Project['schedule']['days'];
+  const root = div();
+  const v = new Stripboard(root, { project: () => p, scenes: () => getScenes(p.blocks), change: () => {}, openScene: () => {}, readOnly: () => false, exportPdf: () => {} });
+  v.setVisible(true);
+  const pages = () => root.querySelector<HTMLElement>('.sched-day .strip-pages')!;
+  const edit = async (text: string) => {
+    root.querySelector('.sched-day .strip')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes('Nastavit délku'))!.click();
+    await settle();
+    const input = root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+    input.focus();
+    type(input, text);
+    return input;
+  };
+  for (const [press, text] of [[true, '1 3/8'], [false, '2']] as const) {
+    const from = await edit(text);
+    const title = root.querySelector<HTMLInputElement>('.sched-day-title')!;
+    await move(from, title, { press });
+    eq(`Natáčení: a length -> the day's title (${press ? 'click' : 'Tab'})`, [title.isConnected, document.activeElement === title, pages().textContent, p.schedule.days[0].items[0].pageCountEighths], [true, true, text, press ? 11 : 16]);
+    await move(title, null, { changed: false });
+    eq('… left: drawn again', [title.isConnected, pages().textContent], [false, text]);
+  }
+  const enter = await edit('3');
+  enter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  eq('… Enter: drawn at once', [enter.isConnected, pages().textContent], [false, '3']);
+  root.remove();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
