@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
-import type { Span } from '../src/textmarks';
+import { groupMarks, type Span } from '../src/textmarks';
 import { cycleAlt, saveAsAlt } from '../src/alts';
 import { omitScene } from '../src/stash';
 import { deleteConflicts, placeLabel, resolveConflict } from '../src/conflicts';
@@ -2017,6 +2017,51 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
     eq(n(`split by two, the first part ${name}`), [now.split('postele').length - 1, now.split('vstane').length - 1, all(a.e) === all(b.e)], [1, 1, true]);
+  }
+  // Cleared by both, both know it, taken back by both at once.
+  {
+    const { a, b } = pair(ca, cb);
+    set(a.e, '');
+    set(b.e, '');
+    converge(a.e, b.e);
+    set(a.e, T);
+    set(b.e, T);
+    converge(a.e, b.e);
+    eq(n('cleared by both, read, taken back by both'), [blk(a.e.read(base()), 'a2').text, all(a.e) === all(b.e)], [T, true]);
+  }
+  // The longer end put into the stash, back and shortened there: the other one is never taken away, also after a start.
+  {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    change(a.e, (p) => stash(p, 'n1'));
+    cutAt(b.e, 11, 'n2');
+    converge(a.e, b.e);
+    change(a.e, (p) => {
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: p.stash!.paras[0].text });
+      p.stash = { items: [], paras: [] } as never;
+    });
+    change(a.e, (p) => (blk(p, 'n1').text = 'vstane'));
+    converge(a.e, b.e);
+    const c = dev(3);
+    send(a.e, c.e);
+    converge(a.e, b.e, c.e);
+    change(c.e, (p) => (blk(p, 'a3').text = 'Venku leje.'));
+    converge(a.e, b.e, c.e);
+    eq(n('the last copy of the end stays'), [texts(c.e.read(base())).join(' ').split('postele').length - 1, all(a.e) === all(c.e)], [1, true]);
+  }
+  // A word deleted in one end, a footnote on it in the other one: both stay.
+  {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    change(a.e, (p) => (blk(p, 'n1').text = 'vstane z.'));
+    cutAt(b.e, 11, 'n2');
+    const p = clone(b.e.read(base()));
+    p.textMarks = [{ blockId: 'n2', start: 8, end: 9, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+    b.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
+    b.e.pushData(p);
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n('a footnote in the other end'), [q.textMarks?.map((m) => m.note?.text), all(a.e) === all(b.e)], [['Dubové.'], true]);
   }
   // Written, deleted there by a third one: in whatever order the two splits come.
   const ends = ([[0, 1], [1, 0]] as const).map((order) => {

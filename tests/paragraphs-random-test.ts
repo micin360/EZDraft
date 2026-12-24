@@ -132,7 +132,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       forget(b.text);
       b.text = words(3);
       did(`přepíše ${b.id}`);
-    } else if (op < 0.97) {
+    } else if (op < 0.97 && !once) {
       forget(b.text);
       blocks.splice(n, 1);
       did(`smaže ${b.id}`);

@@ -291,9 +291,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const had = splits.get(m);
     if (had) return had;
     const out: Split[] = [];
-    for (const key of byMap.get(m) ?? []) {
+    let size = 0;
+    for (const key of [...(byMap.get(m) ?? [])].sort()) {
       const e = known.get(key)!.e!;
-      if (!e.a || !e.n || total(e.r) > RAW) continue;
+      // (Another device's word: only of characters there are, and not endlessly many.)
+      if (!e.a || !e.n || [...e.r, ...e.n].some(([c, from, len]) => from + len > Y.getState(doc.store, c)) || (size += total(e.r)) > RAW) continue;
       const [r, n] = [each(e.r), each(e.n)];
       const went = new Map<string, [number, number]>();
       r.forEach(([c, k], p) => (n[p][0] !== c || n[p][1] !== k) && went.set(`${c}:${k}`, n[p]));
@@ -473,7 +475,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Joined to a neighbour and taken back at once: the characters are still there now – not in this paragraph.)
       const to = e?.n && spot(...idAt(e.n, 0)!)?.yt;
       if (!e || e.h !== h || total(e.r) !== text.length || (to && str(paraOf(to)?.get('id')) === id)) continue;
-      placed({ key, text }, yt);
+      // (Cleared by two people: each of them says it of their own.)
+      const r = JSON.stringify(e.r);
+      const own = [...byId.get(id)!].find((x) => x.split('|')[1] === String(doc.clientID) && known.get(x)?.e?.h === h && !known.get(x)!.e!.n && JSON.stringify(known.get(x)!.e!.r) === r);
+      placed({ key: own ?? key, text }, yt);
       return;
     }
   };
@@ -621,10 +626,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0) };
   };
 
-  /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries say: the ends. */
-  const trails = (m: string, c: number, k: number): [number, number][] => {
+  /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries (but one) say: the ends. */
+  const trails = (m: string, but: Entry, c: number, k: number): [number, number][] => {
     const on = (list: Entry[], x: number, y: number) => list.flatMap((e) => (e.n && placeIn(e.r, x, y) >= 0 ? [idAt(e.n, placeIn(e.r, x, y))!] : [])).filter(([a, b]) => a !== x || b !== y);
-    return on([...entriesOf(m), ...goneWith(c, k)], c, k).map((from) => {
+    return on([...entriesOf(m), ...goneWith(c, k)].filter((e) => e !== but), c, k).map((from) => {
       let at = from;
       for (let n = 0; n < 100; n++) {
         const to = on(goneWith(...at), ...at)[0];
@@ -643,7 +648,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (const [c, from, len] of s.x ?? []) {
       for (let k = from; k < from + len; k++) {
         const p = placeIn(e.r, c, k);
-        const to = p < 0 ? [] : trails(s.m, c, k);
+        const to = p < 0 ? [] : trails(s.m, e, c, k);
         const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length));
         for (const x of here) same.set(x.join(':'), p);
         if (here.length || (to.length && to.every((x) => !alive(...x) && !goneWith(...x).length))) stay.add(p);
@@ -1158,8 +1163,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const [stays, ...rest] = at.values();
       for (const x of rest) twice.set(x.join(':'), { at: x, stays });
     }
-    // The same characters taken elsewhere by two people at once (`splitsOf`): they stay in the first place.
-    const also: [number, number][] = [];
+    // The same characters taken elsewhere by two people at once (`splitsOf`): they stay in the first place
+    // where they still are. (Only a second one goes, never the last: who deleted the first is not known.)
     for (const m of crossed) {
       const list = splitsOf(m);
       if (list.length < 2) continue;
@@ -1173,15 +1178,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         }
         const [stays, ...rest] = at.values();
         for (const x of rest) twice.set(x.join(':'), { at: x, stays });
-        if (!stays || rest.length || alive(...to[0])) continue;
-        // (Deleted there, the text around it stands: deleted.)
-        const yt = spot(...to[0])?.yt;
-        const first = yt && list.find((x) => x.went.has(id))!;
-        if (first && [...first.went.values()].some((c) => alive(...c)?.yt === yt)) also.push(stays);
       }
     }
     crossed.clear();
-    if (also.length && erase(also)) wrote = true;
     if (twice.size) {
       // (A footnote on one that goes stands on the one that stays.)
       for (const n of notesAt(doc, (c) => twice.has(c.join(':')))) {
