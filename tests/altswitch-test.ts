@@ -173,14 +173,14 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       }
       {
         // Formatting, a footnote and the source („Obojí“ of a merged branch) of the one that lost.
-        const fm: Span[] = [{ s: 0, e: 4, k: 'bold' }, { s: 4, e: 5, k: 'footnote', n: { id: 'n1', text: 'Usíná v křesle po dědovi' } }] as Span[];
+        const fm: Span[] = [{ s: 0, e: 4, k: 'bold' }, { s: 3, e: 4, k: 'footnote', n: { id: 'n1', text: 'Usíná v křesle po dědovi' } }] as Span[];
         const src = { k: 'branch', l: 'Zkouška' };
         const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1, { fm, src })], [take('v0')], [take('v1')]);
         const won = blk(p).text === V[1];
         const v = altsFor(p, 'a2').find((a) => a.text === V[1]);
-        eq(n('a footnote, formatting and the branch it came from: once'), [count(p, 'po dědovi'), won ? [] : [v?.src?.l, ...(v?.fm ?? []).map((x) => `${x.k} ${x.s}-${x.e} ${x.n?.text ?? ''}`).sort()], recs(p)], [1, won ? [] : ['Zkouška', 'bold 0-4 ', 'footnote 4-5 Usíná v křesle po dědovi'], []]);
+        eq(n('a footnote, formatting and the branch it came from: once'), [count(p, 'po dědovi'), won ? [] : [v?.src?.l, ...(v?.fm ?? []).map((x) => `${x.k} ${x.s}-${x.e} ${x.n?.text ?? ''}`).sort()], recs(p)], [1, won ? [] : ['Zkouška', 'bold 0-4 ', 'footnote 3-4 Usíná v křesle po dědovi'], []]);
         const both = two([alt('v1', V[1], 1, { fm, src })], [next], [next]).p;
-        eq(n('… taken in by both'), [count(both, 'po dědovi'), both.textMarks?.map((m) => [m.kind, m.start, m.end]).sort(), alts(both), recs(both)], [1, [['bold', 0, 4], ['footnote', 4, 5]], [O], []]);
+        eq(n('… taken in by both'), [count(both, 'po dědovi'), both.textMarks?.map((m) => [m.kind, m.start, m.end]).sort(), alts(both), recs(both)], [1, [['bold', 0, 4], ['footnote', 3, 4]], [O], []]);
       }
       {
         // A footnote on the text put away, written there meanwhile.
@@ -307,10 +307,22 @@ const rnd = (n: number) => {
   return Math.floor((seed / 0x7fffffff) * n) % n;
 };
 const versions = [O, ...V];
+let traced = 0;
 const random = (s: number, devices: number, words: boolean) => {
   seed = s * 7919 + devices;
   const list = start(seedOf(V.map((t, i) => alt(`v${i}`, t, i))), ...[[1, 2, 3], [3, 1, 2], [2, 3, 1]][s % 3].slice(0, devices));
   const log: string[] = [];
+  // (Told when it fails: what each device shows after its step and while they meet.)
+  const trace: string[] = [];
+  const failed = fails;
+  const now = (d: Dev, what: string) => {
+    const m = d.e.blocks.toArray().find((x) => (x as Y.Map<unknown>).get('id') === 'a2') as Y.Map<unknown>;
+    const pd = [...d.e.doc.getMap('pd').entries()].map(([k, v]) => {
+      const x = JSON.parse(v as string) as Record<string, any>;
+      return `${k} ${x.s ? `o=${x.o} y=${x.s.y} p=${x.s.p} n=${JSON.stringify(x.n)} r=${JSON.stringify(x.r)} k=${JSON.stringify(x.k)}` : String(v).slice(0, 200)}`;
+    });
+    trace.push(`${what} | ${String(m?.get('text'))} | ${[...d.e.doc.getMap('alt').entries()].map(([k, v]) => `${k}:${(JSON.parse(v as string) as Alt).text}`).join(' ; ')}`, `      pd ${pd.join('\n         ')}`, `      kept ${[...d.rows.values()].filter((x) => x.id.startsWith('s')).map((x) => JSON.stringify(x).slice(0, 700)).join('\n         ')}`);
+  };
   const typed: string[] = [];
   for (let step = 0; step < 14; step++) {
     const i = rnd(devices);
@@ -337,6 +349,14 @@ const random = (s: number, devices: number, words: boolean) => {
       change(d, (p) => type(front ? `${word} ${blk(p).text}` : `${blk(p).text} ${word}`)(p));
       log.push(`${i} writes ${word}`);
     }
+    now(d, `${i}: ${log.at(-1)}`);
+  }
+  for (let round = 0; round < 2; round++) {
+    for (const x of list) for (const y of list) if (x !== y) send(x, y);
+    for (const d of list) {
+      read(d);
+      now(d, `meet ${round} ${list.indexOf(d)}`);
+    }
   }
   settle(...list);
   const p = read(list[0]);
@@ -348,6 +368,7 @@ const random = (s: number, devices: number, words: boolean) => {
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p)].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
+  if (fails > failed && traced++ < 3) console.log(trace.join('\n'));
 };
 for (const devices of [2, 3]) {
   const before = fails;
