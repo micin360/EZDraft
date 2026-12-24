@@ -375,8 +375,9 @@ export class TranslationView {
     if (this.busy) return this.host.say('Strojový překlad už běží.');
     // The project this run is for: any wait (the key, the dialog, the service) may see another one opened.
     const gen = this.gen;
-    const key = this.host.projectKey();
-    const same = () => gen === this.gen && key === this.host.projectKey();
+    // (Its key may change meanwhile – saved, renamed, shared: still the same project, #591.)
+    const project = this.host.project();
+    const same = () => gen === this.gen && project === this.host.project();
     const l = this.language;
     const src = this.host.sourceLang();
     if (l.split('-')[0] === src.split('-')[0]) return this.host.say(`Jazyk překladu je stejný jako jazyk scénáře (${langLabel(src)}).`);
@@ -400,6 +401,7 @@ export class TranslationView {
       const all = sceneWork(p0, range0, l, true);
       const todo = sceneWork(p0, range0, l, false);
       if (!all.items.length) return this.host.say(all.tooLong ? `V části „${scene.label}“ jsou jen odstavce příliš dlouhé pro jeden požadavek (přes 30 000 znaků) – přeložte je ručně.` : `V části „${scene.label}“ není text k překladu.`);
+      const key = this.host.projectKey();
       const choice = await mtConfirm({ provider, scene: scene.label, from: langLabel(src), to: langLabel(l), todo, all, consent: hasConsent(key, provider), remember: !!key });
       if (!choice) return;
       if (!same()) return this.host.say('Mezitím se otevřel jiný projekt – nic se neodeslalo.');
@@ -411,7 +413,7 @@ export class TranslationView {
       const items = range ? sceneWork(this.host.project(), range, l, choice.overwrite).items.filter((x) => allowed.has(x.id)) : [];
       if (!items.length) return this.host.say(`V části „${scene.label}“ už není co přeložit.`);
       if (items.reduce((n, x) => n + [...x.text].length, 0) > shown.chars) return this.host.say('Scéna se mezitím změnila – zkuste to znovu, dialog ukáže, co odejde.');
-      if (choice.consent) setConsent(key, provider, true);
+      if (choice.consent) setConsent(this.host.projectKey(), provider, true);
       // The translations as sent: one changed while waiting (by hand, a collaborator) is kept.
       const sent = sentState(this.host.project(), l, items);
       this.root.classList.add('tr-busy');

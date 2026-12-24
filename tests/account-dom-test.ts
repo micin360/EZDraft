@@ -5,6 +5,7 @@
 import { settle } from './dom-setup';
 import type { CloudUser } from '../src/cloud/auth';
 import type { Person } from '../src/cloud/people';
+import type { PeopleSink } from '../src/cloud/peopleview';
 const { signInDialog, changePasswordDialog } = await import('../src/cloud/accountview');
 const { peopleSection } = await import('../src/cloud/peopleview');
 
@@ -308,16 +309,13 @@ host.close();
     { email: 'b@example.com', role: 'editor', status: 'joined' },
     { email: 'c@example.com', role: 'viewer', status: 'declined' },
   ];
-  let resolve!: (l: Person[]) => void;
-  const fresh = new Promise<Person[]>((r) => (resolve = r));
-  const changed: Person[][] = [];
+  let sink!: PeopleSink;
   const box = peopleSection({
     people: opened,
     manage: true,
     ownEmails: ['me@example.com'],
     calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
-    changed: (l) => void changed.push(l),
-    fresh,
+    live: (s) => void (sink = s),
   });
   document.body.append(box);
   const row = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
@@ -326,11 +324,10 @@ host.close();
   eq('#560 1/2: before the fresh read – the list the project was opened with', [status('b@example.com'), status('c@example.com')], ['Čeká na přijetí', 'Čeká na přijetí']);
   // The owner focuses c's role meanwhile: the focus stays on it when the rows are drawn again.
   row('c@example.com').querySelector('select')!.focus();
-  resolve(server.map((p) => ({ ...p })));
+  sink.show(server.map((p) => ({ ...p })));
   await settle(20);
   eq('#560 2: accepted – no „Čeká na přijetí“, only „Odebrat“', [status('b@example.com'), buttons('b@example.com')], ['', ['Odebrat']]);
   eq('#560 1: declined – „Odmítl(a) pozvánku“ and „Pozvat znovu“', [status('c@example.com'), buttons('c@example.com')], ['Odmítl(a) pozvánku', ['Pozvat znovu', 'Odebrat']]);
-  eq('#560 1/2: the fresh list is passed on (the dialog keeps it)', changed.length, 1);
   eq('#560: the focus stays on the same control', document.activeElement?.getAttribute('aria-label'), 'Role – c@example.com');
   box.remove();
 }
@@ -366,7 +363,7 @@ host.close();
     manage: true,
     ownEmails: [],
     calls: { update: async () => [], otherProjects: async () => [] },
-    fresh: Promise.resolve<Person[]>([{ email: 'c@example.com', role: 'editor', status: 'joined' }]),
+    live: (s) => s.show([{ email: 'c@example.com', role: 'editor', status: 'joined' }]),
   });
   document.body.append(box);
   await settle(20);
@@ -374,24 +371,244 @@ host.close();
   eq('#566 1: the person who left is gone from „Lidé“', [emails, box.textContent!.includes('Lidé (1)')], [['c@example.com'], true]);
   box.remove();
 }
-// A fresh read that arrives after a write is older than the written list: ignored.
+// #588: a list that comes while a write runs may be older than it: not shown at once, replaced by a newer one.
 {
   let server: Person[] = [{ email: 'b@example.com', role: 'editor', status: 'pending' }];
-  let resolve!: (l: Person[]) => void;
+  let sink!: PeopleSink;
+  let written!: () => void;
+  let failNext = false;
   const box = peopleSection({
     people: server,
     manage: true,
     ownEmails: [],
-    calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
-    fresh: new Promise<Person[]>((r) => (resolve = r)),
+    calls: { update: async (change) => {
+        await new Promise<void>((r) => (written = r));
+        if (failNext) throw new Error('x');
+        return (server = change(server));
+      }, otherProjects: async () => [] },
+    live: (s) => void (sink = s),
   });
   document.body.append(box);
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
+  await settle();
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'pending' }]);
+  written();
   await settle(20);
-  resolve([{ email: 'b@example.com', role: 'editor', status: 'pending' }]);
-  await settle(20);
-  eq('#560: a fresh read older than a write is not shown', box.querySelectorAll('.people-row').length, 0);
+  eq('#560: a list older than a write is not shown', box.querySelectorAll('.people-row').length, 0);
+  sink.show([]);
+  await settle(250);
+  eq('#588: … nor later, when a newer one came', box.querySelectorAll('.people-row').length, 0);
+  // Somebody else's change that came during the write is not lost: shown a moment after it.
+  server = [{ email: 'b@example.com', role: 'editor', status: 'pending' }];
+  sink.show(server);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
+  await settle();
+  sink.show([{ email: 'z@example.com', role: 'viewer', status: 'pending' }]);
+  written();
+  await settle(250);
+  eq('#588: a list that came during a write is shown a moment after it', [...box.querySelectorAll('.people-email')].map((e) => e.textContent), ['z@example.com']);
+  // A write that fails right after it doesn't lose somebody else's change either.
+  server = [];
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'pending' }]);
+  const revoke = () => [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
+  revoke();
+  await settle();
+  sink.show([{ email: 'x@example.com', role: 'viewer', status: 'pending' }]);
+  server = [{ email: 'q@example.com', role: 'viewer', status: 'pending' }];
+  written();
+  await settle();
+  failNext = true;
+  revoke();
+  await settle();
+  written();
+  await settle(250);
+  eq('#588: a held list survives a write that failed', [...box.querySelectorAll('.people-email')].map((e) => e.textContent), ['x@example.com']);
   box.remove();
+}
+// #588: until the list is known nothing is claimed and nothing is written; what is typed stays.
+{
+  let sink!: PeopleSink;
+  let writes = 0;
+  const read: string[] = [];
+  const box = peopleSection({
+    people: null,
+    manage: true,
+    ownEmails: [],
+    calls: {
+      update: async (change) => (writes++, change([{ email: 'b@example.com', role: 'editor', status: 'joined' }])),
+      otherProjects: async () => [{ id: 'p2', title: 'Jiný', people: [{ email: 'old@example.com', role: 'viewer' }] }],
+      peopleOf: async (id) => (read.push(id), [{ email: 'new@example.com', role: 'viewer', status: 'joined' }]),
+    },
+    live: (s) => void (sink = s),
+  });
+  document.body.append(box);
+  sink.unknown('loading');
+  const input = box.querySelector<HTMLInputElement>('.people-input')!;
+  const role = box.querySelector<HTMLSelectElement>('.people-add select')!;
+  const state = () => box.querySelector<HTMLElement>('[role="status"].muted')!;
+  input.value = 'rozepsany@exa';
+  role.value = 'viewer';
+  input.focus();
+  box.querySelector<HTMLButtonElement>('.people-add button')!.click();
+  await settle();
+  eq('#588 people not known: no count, not „Zatím s nikým“, nothing written', [box.querySelector('h3')!.textContent, box.textContent!.includes('Zatím s nikým'), writes, !state().textContent, state().textContent], ['Lidé', false, 0, false, 'Zjišťuji, s kým je projekt sdílený…']);
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
+  eq('#588 people known: listed, what was typed and the focus stay', [box.querySelector('h3')!.textContent, !state().textContent, input.value, role.value, document.activeElement === input], ['Lidé (1)', true, 'rozepsany@exa', 'viewer', true]);
+  sink.show([]);
+  eq('#588 people: nobody any more – now it is said', box.textContent!.includes('Zatím s nikým'), true);
+  eq('#588 people known: „ještě nenačetl“ taken back', box.querySelector('.acc-error')!.textContent, '');
+  // The focused person is gone: the focus goes to the heading, never lost.
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }, { email: 'c@example.com', role: 'viewer', status: 'pending' }]);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.focus();
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }, { email: 'c@example.com', role: 'viewer', status: 'joined' }]);
+  eq('#588 people: the focused button changed – the focus stays in the row', document.activeElement?.getAttribute('aria-label'), 'Role – c@example.com');
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
+  eq('#588 people: the focused row went away – the focus on the heading', document.activeElement === box.querySelector('h3'), true);
+  sink.unknown('offline');
+  eq('#588 people offline: said, the last list stays', [!state().textContent, box.querySelectorAll('.people-row').length], [false, 1]);
+  const before = writes;
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
+  await settle();
+  eq('#588 people offline: nothing is changed, said', [writes - before, box.querySelector('.acc-error')!.textContent!.includes('není načtený')], [0, true]);
+  // A list held during a write, then the connection lost: it doesn't unlock the list again.
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
+  sink.show([{ email: 'b@example.com', role: 'viewer', status: 'joined' }]);
+  sink.unknown('offline');
+  await settle(250);
+  eq('#588 people: a held list doesn’t hide a lost connection', state().textContent!.includes('nejde ověřit'), true);
+  sink.unknown('denied');
+  eq('#588 people refused: the last list isn’t left there', [box.querySelectorAll('.people-row').length, box.querySelector('h3')!.textContent], [0, 'Lidé']);
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Přidat lidi z jiného projektu…')!.click();
+  await settle();
+  box.querySelector<HTMLButtonElement>('.people-from button')!.click();
+  await settle();
+  eq('#588 people of another project: as they are when added', [read, [...box.querySelectorAll('.people-email')].map((e) => e.textContent)], [['p2'], ['b@example.com', 'new@example.com']]);
+  box.remove();
+}
+
+// #588 „Kdo má odkaz, může“: nothing chosen until known, „Nikdo“ always written, races with the server's state.
+{
+  const { linkSection } = await import('../src/cloud/linkview');
+  const saves: string[] = [];
+  let hold: Promise<void> | null = null;
+  let failWith: unknown = null;
+  let failFor = '';
+  /** The choice a newer one replaced: not written. */
+  let replaced = '';
+  const v = linkSection((x) => async (expected) => {
+    allowed.push(expected);
+    saves.push(x);
+    await hold;
+    if (failWith && (!failFor || x === failFor)) throw failWith;
+    return x !== replaced;
+  });
+  document.body.append(v.el);
+  const radio = (x: string) => v.el.querySelector<HTMLInputElement>(`input[value="${x}"]`)!;
+  const now = () => [...v.el.querySelectorAll('input')].map((r) => (r.disabled ? '-' : r.checked ? r.value : '')).join('');
+  const err = () => v.el.querySelector('.acc-error')!.textContent!;
+  const allowed: string[][] = [];
+  eq('#588 link not known: nothing checked, nothing to choose, said', [now(), v.el.querySelector('input:checked') === null, v.el.textContent!.includes('Zjišťuji')], ['---', true, true]);
+  radio('off').click();
+  await settle();
+  eq('#588 link not known: a click writes nothing', saves, []);
+  v.show('off');
+  radio('off').click();
+  await settle();
+  eq('#588 „Nikdo“ chosen already: clicked again it is still written', [saves.splice(0), now()], [['off'], 'off']);
+  v.show('view');
+  radio('off').focus();
+  radio('off').click();
+  await settle();
+  eq('#588 „Nikdo“: written once', [saves.splice(0), now()], [['off'], 'off']);
+  // The connection lost and back: the focus returns to the option.
+  v.unknown('offline');
+  eq('#588 link offline: nothing checked, said', [now(), v.el.textContent!.includes('offline')], ['---', true]);
+  // As in a browser, where a disabled option loses the focus to the page.
+  const elsewhere = document.body.appendChild(document.createElement('button'));
+  elsewhere.focus();
+  elsewhere.blur();
+  elsewhere.remove();
+  eq('#588 link offline: the focus is on no option', document.activeElement === radio('off'), false);
+  v.show('edit');
+  eq('#588 link known again: shown, the focus is back', [now(), document.activeElement === radio('off')], ['edit', true]);
+  // An older state that comes during the write isn't shown; the choice made meanwhile is written after it.
+  let release!: () => void;
+  hold = new Promise((r) => (release = r));
+  saves.length = 0;
+  radio('off').click();
+  await settle();
+  v.show('view');
+  eq('#588 link during a write: the choice stays shown', now(), 'off');
+  radio('view').click();
+  radio('edit').click();
+  release();
+  hold = null;
+  await settle();
+  eq('#588 link: the last choice is what was written last', [saves, now()], [['off', 'edit'], 'edit']);
+  v.show('off');
+  // Another's change that came during the write and nothing newer: shown a moment after it.
+  hold = new Promise((r) => (release = r));
+  radio('edit').click();
+  await settle();
+  v.show('view');
+  release();
+  hold = null;
+  await settle(250);
+  eq('#588 link: a state that came during the write is shown a moment later', now(), 'view');
+  failWith = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
+  radio('off').click();
+  await settle();
+  eq('#588 link: a refused write – the server’s state again, said in Czech', [now(), err().includes('nepodařilo uložit'), /Missing/.test(err())], ['view', true, false]);
+  v.show('off');
+  eq('#588 link: the server has it after all – the failure is taken back', err(), '');
+  // What the link may be when a choice is written: what the user saw at the click, never a state that came since.
+  failWith = null;
+  hold = new Promise((r) => (release = r));
+  radio('view').click();
+  await settle();
+  v.show('view');
+  v.show('off'); // somebody else switched it off right after
+  release();
+  hold = null;
+  await settle();
+  allowed.length = 0;
+  radio('edit').click();
+  await settle();
+  eq('#588 link: chosen while the own choice is still shown – the new state isn’t taken as seen', allowed, [['view']]);
+  v.show('view');
+  allowed.length = 0;
+  hold = new Promise((r) => (release = r));
+  radio('edit').click();
+  await settle();
+  radio('view').click();
+  release();
+  hold = null;
+  await settle();
+  eq('#588 link: a waiting choice expects only what was written before it', allowed, [['view'], ['edit']]);
+  v.show('edit'); // changed elsewhere since: what was written here before it counts no more
+  allowed.length = 0;
+  radio('view').click();
+  await settle();
+  eq('#588 link: the state seen since is the only one expected', allowed, [['edit']]);
+  // The first choice replaced (never written), the second failed: tried again, only the state shown is expected.
+  v.show('view');
+  hold = new Promise((r) => (release = r));
+  replaced = 'off';
+  failFor = 'edit';
+  failWith = new Error('x');
+  radio('off').click();
+  await settle();
+  radio('edit').click();
+  release();
+  hold = null;
+  await settle();
+  allowed.length = 0;
+  radio('edit').click();
+  await settle();
+  eq('#588 link: a replaced choice is never taken for written', allowed, [['view']]);
+  v.el.remove();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

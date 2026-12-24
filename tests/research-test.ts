@@ -515,7 +515,7 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   eq('…shared: a colleague or Rešerše', researchSkippedMsg(true, 'script').includes('kolega'), true);
   eq('Rešerše’s own skipped step: a colleague only when shared', [researchSkippedMsg(false, 'research').includes('kolega'), researchSkippedMsg(true, 'research').includes('kolega')], [false, true]);
   const main = readFileSync('src/main.ts', 'utf8');
-  eq('the app says these (the script’s citation step and the Rešerše workspace)', [main.includes("researchSkippedMsg(!!state.project.share, 'script')"), main.includes("researchSkippedMsg(!!state.project.share, 'research')")], [true, true]);
+  eq('the app says these (the script’s citation step and the Rešerše workspace)', [main.includes("researchSkippedMsg(!!openIds().share, 'script')"), main.includes("researchSkippedMsg(!!openIds().share, 'research')")], [true, true]);
 }
 
 // ---- Zpět in the script with nothing there after a cited source was deleted in Rešerše (#520): said where it is

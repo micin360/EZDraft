@@ -18,6 +18,7 @@ import {
   MtError,
   sceneWork,
   sentState,
+  moveConsent,
   setConsent,
   setMtProvider,
   translateItems,
@@ -199,6 +200,12 @@ class Mem {
     eq('consent per project and service', [hasConsent('p1', 'deepl', s), hasConsent('p1', 'google', s), hasConsent('p2', 'deepl', s)], [true, false, false]);
     setConsent(null, 'deepl', true, s);
     eq('a project without a key (never saved): never remembered', hasConsent(null, 'deepl', s), false);
+    moveConsent('p1', 'p2', s);
+    eq('renamed (#591): the consent goes along, none left at the old place', [hasConsent('p1', 'deepl', s), hasConsent('p2', 'deepl', s), hasConsent('p2', 'google', s)], [false, true, false]);
+    moveConsent('p2', 'p1', s);
+    setConsent('p3', 'google', true, s);
+    moveConsent('p3', null, s);
+    eq('renamed, its new place not known: asked anew', hasConsent('p3', 'google', s), false);
     setConsent('p1', 'deepl', false, s);
     eq('withdrawn', hasConsent('p1', 'deepl', s), false);
     s.setItem(MT_CONSENT_KEY, '{bad');

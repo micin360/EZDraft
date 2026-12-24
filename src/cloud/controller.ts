@@ -20,8 +20,10 @@ import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutU
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
 import { passwordStrength } from './password';
-import { peopleSection } from './peopleview';
-import { inviteMail, readPeople, verifiedEmail, type Person, type PersonRole } from './people';
+import { peopleSection, type PeopleSink } from './peopleview';
+import { linkSection, type LiveView } from './linkview';
+import { firestoreErrText } from './firestoreerrors';
+import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, iso } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
@@ -38,10 +40,11 @@ import {
   listCloudProjects,
   parseShareLink,
   Role,
-  setLinkAccess,
+  chooseLink,
   shareLink,
   updatePeople,
   readTeam,
+  watchSharing,
   renameCloudProject,
   answerInvite,
   leaveProject,
@@ -151,11 +154,12 @@ export interface SessionInfo {
   pid: string | null;
   title: string;
   role: Role;
-  link: LinkAccess;
   local: boolean;
   ownerName: string;
-  /** People it is shared with by e-mail and the account's own role among them (D-183). */
-  people?: Person[];
+  /**
+   * The account's own role among the people (D-183), kept by the session. The link and the people themselves are
+   * never kept here (#588): another Správce changes them – the sharing dialog follows the server while open.
+   */
   member?: PersonRole | null;
 }
 
@@ -182,7 +186,17 @@ function btn(cls: string, text: string): HTMLButtonElement {
   return b;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** What went wrong, in Czech (#588: never Firestore's own English text). */
+const errMsg = (e: unknown): string => firestoreErrText(e instanceof StopSharingError ? e.reason : e) ?? (e instanceof Error ? e.message : String(e));
+
+/** Firestore's error thrown on with its Czech text; the app's own as it is. */
+const inCzech = (e: unknown): never => {
+  const text = firestoreErrText(e);
+  throw text ? new Error(text) : e;
+};
+
+/** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
+const SHARE_WAIT_MS = 10_000;
 
 export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
 
@@ -347,6 +361,8 @@ export class CloudController {
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
     // A password never stays in the closed dialog (the account dialogs, D-183).
     this.dlg.addEventListener('close', () => this.dlg.querySelectorAll<HTMLInputElement>('.acc-form input:not([type="checkbox"])').forEach((i) => i.name !== 'email' && i.name !== 'name' && (i.value = '')));
+    // (Closed and opened again before the event came: the new content keeps its listeners.)
+    this.dlg.addEventListener('close', () => !this.dlg.open && this.stopShareWatch());
     document.body.append(this.dlg);
     this.renderAccount();
     this.renderStatus();
@@ -675,7 +691,9 @@ export class CloudController {
   async answerInvite(pid: string, answer: 'joined' | 'declined'): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.online) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
-    await answerInvite(this.user, pid, answer);
+    await answerInvite(this.user, pid, answer).catch(inCzech);
+    // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
+    if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
 
   /** Changes of a colleague's project not sent yet from this device (asked before leaving it, D-191). */
@@ -695,7 +713,7 @@ export class CloudController {
     if (!connectivity.online) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
     const uid = this.user.uid;
     if (this.isGuest && this.info?.pid === pid) await this.leave();
-    await leaveProject(this.user, pid);
+    await leaveProject(this.user, pid).catch(inCzech);
     // Not listed offline any more (the device's copy of the content stays, like after sharing ended).
     await deleteDocs(shareKey(uid, pid));
   }
@@ -880,7 +898,7 @@ export class CloudController {
         }
       },
       // Made a Správce or no longer one while open (#560): „Sdílení…“ in the menu follows.
-      member: (m: PersonRole) => {
+      member: (m: PersonRole | null) => {
         if (current() && this.info && !this.info.local) this.info.member = m;
       },
       roleChanged: (role: Role) => {
@@ -983,6 +1001,7 @@ export class CloudController {
     this.sessionLoads = -1;
     this.unsavedRemote = false;
     this.info = null;
+    this.closeShare(); // the dialog is about the session that ends
     this.loaded = false;
     this.remoteReadError = null;
     this.remoteApplyFailed = false;
@@ -1031,7 +1050,7 @@ export class CloudController {
       void notify(`V místnosti „${room}“ zatím nikdo není. Otevřete ji nejdřív v okně s parametrem &host.`);
       return;
     }
-    this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', link: 'edit', local: true, ownerName: '' };
+    this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', local: true, ownerName: '' };
     try {
       this.loadSharedOwn(s.read(this.host.project()), this.info.title); // the room's project is the open one now
     } catch (e) {
@@ -1117,7 +1136,7 @@ export class CloudController {
       s.setView(this.view);
       this.sessionLoads = loads;
       this.loaded = false;
-      this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName, people: info.people ?? [], member: info.member ?? null };
+      this.info = { pid, title: info.title, role, local: false, ownerName: info.ownerName, member: info.member ?? null };
       this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
@@ -1797,7 +1816,7 @@ export class CloudController {
     const owner = this.info?.role === 'owner' && !this.info.local;
     const items: MenuItem[] = [];
     // A Správce manages the people and the link like the owner (D-183, #560).
-    if (this.isGuest && this.info?.member === 'admin') items.push({ label: 'Sdílení…', disabled: !this.configured, action: () => this.openShare() });
+    if (this.isGuest && this.info?.member === 'admin' && !this.session?.noAccess) items.push({ label: 'Sdílení…', disabled: !this.configured, action: () => this.openShare() });
     if (this.isGuest) items.push({ label: 'Odpojit se od sdíleného projektu', action: () => void this.leave() });
     else items.push({ label: owner ? 'Sdílení…' : 'Sdílet s kolegy…', disabled: !this.configured, action: () => void this.startSharing() });
     if (owner) items.push({ label: 'Ukončit sdílení', danger: true, action: () => void this.stopSharing() });
@@ -1876,6 +1895,7 @@ export class CloudController {
   }
 
   private open(build: (form: HTMLFormElement) => void) {
+    this.stopShareWatch(); // whatever the dialog showed is replaced
     const form = h('form');
     form.method = 'dialog';
     build(form);
@@ -1931,11 +1951,108 @@ export class CloudController {
     });
   }
 
-  openShare() {
+  /** Ends following the server's sharing state – while the sharing dialog is open (#588). */
+  private shareWatch: (() => void) | null = null;
+
+  private stopShareWatch() {
+    const stop = this.shareWatch;
+    this.shareWatch = null;
+    stop?.();
+  }
+
+  /** The sharing dialog, if open, is closed. */
+  private closeShare() {
+    if (!this.shareWatch) return;
+    this.stopShareWatch();
+    if (this.dlg.open) this.dlg.close();
+  }
+
+  /**
+   * The open dialog follows the link and the people on the server (#588). Not known: still loading, offline
+   * (said at once when the device knows it, or when the server didn't answer in time), refused. Back online
+   * without an answer since: asked again. `manage` = what the dialog was built for: made a Správce or no longer
+   * one, it is built anew.
+   */
+  private followShare(info: SessionInfo, manage: boolean, link: LiveView<LinkAccess> | null, people: PeopleSink) {
+    const pid = info.pid!;
+    const known = { link: !link, team: false };
+    let stop = () => {};
+    let slow = 0;
+    const unknown = (part: 'link' | 'team', why: 'loading' | 'offline' | 'denied' | 'gone' | 'error') => {
+      known[part] = false;
+      if (part === 'team') people.unknown(why);
+      else link?.unknown(why);
+    };
+    const missing = (why: 'loading' | 'offline') => {
+      if (!known.link) unknown('link', why);
+      if (!known.team) unknown('team', why);
+    };
+    const start = () => {
+      stop();
+      clearTimeout(slow);
+      missing(connectivity.online ? 'loading' : 'offline');
+      const refused = new Set<string>();
+      stop = watchSharing(pid, {
+        link: link
+          ? (v) => {
+              known.link = true;
+              link.show(v);
+            }
+          : undefined,
+        team: (t) => {
+          if (info.role !== 'owner') {
+            info.member = memberRole(t, this.user ?? {});
+            if (!info.member) {
+              refused.add('link').add('team');
+              if (link) unknown('link', 'denied');
+              return unknown('team', 'denied');
+            }
+            if ((info.member === 'admin') !== manage)
+              return this.openShare(manage ? 'Už nejste správce projektu – sdílení teď jen vidíte.' : 'Jste správce projektu – sdílení teď můžete měnit.');
+          }
+          known.team = true;
+          people.show(readPeople(t));
+        },
+        unread: (part, why) => {
+          if (why !== 'offline') refused.add(part);
+          unknown(part, why);
+        },
+      });
+      slow = window.setTimeout(() => {
+        for (const part of ['link', 'team'] as const) if (!known[part] && !refused.has(part)) unknown(part, 'offline');
+      }, SHARE_WAIT_MS);
+    };
+    const off = connectivity.onChange((on) => {
+      if (on) {
+        if (!known.link || !known.team) start();
+      } else {
+        if (link) unknown('link', 'offline');
+        unknown('team', 'offline');
+      }
+    });
+    this.shareWatch = () => {
+      off();
+      clearTimeout(slow);
+      stop();
+    };
+    start();
+  }
+
+  /** `note`: why the open dialog was built anew (said, the focus on its heading). */
+  openShare(note = '') {
     const info = this.info;
     if (!info || !info.pid) return;
+    // Built first, followed once shown (`open` ends what the dialog followed before).
+    let follow = () => {};
     this.open((f) => {
-      f.append(h('h2', '', `Sdílet „${info.title}“`));
+      const head = h('h2', '', `Sdílet „${info.title}“`);
+      f.append(head);
+      if (note) {
+        f.append(h('p', 'muted small', note));
+        head.tabIndex = -1;
+        head.setAttribute('aria-label', `Sdílet „${info.title}“. ${note}`);
+        follow = () => head.focus();
+      }
       const link = h('input', 'share-link');
       link.readOnly = true;
       link.value = shareLink(info.pid!);
@@ -1955,33 +2072,9 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
-      if (manage) {
-        const fs = h('fieldset');
-        fs.append(h('legend', '', 'Kdo má odkaz, může'));
-        const opts: [LinkAccess, string][] = [
-          ['off', 'Nikdo – odkaz je dočasně vypnutý'],
-          ['view', 'Pouze číst (a vidět ostatní)'],
-          ['edit', 'Upravovat'],
-        ];
-        for (const [v, label] of opts) {
-          const l = h('label', 'check');
-          const r = h('input');
-          r.type = 'radio';
-          r.name = 'link';
-          r.value = v;
-          r.checked = info.link === v;
-          r.addEventListener('change', async () => {
-            try {
-              await setLinkAccess(info.pid!, v);
-              info.link = v;
-            } catch (e) {
-              void notify(`Nastavení se nepodařilo uložit.\n${errMsg(e)}`);
-            }
-          });
-          l.append(r, document.createTextNode(' ' + label));
-          fs.append(l);
-        }
-        f.append(fs);
+      const linkView = manage ? linkSection((v) => chooseLink(info.pid!, v), (m) => void notify(m)) : null;
+      if (linkView) {
+        f.append(linkView.el);
         if (info.role === 'owner') f.append(
           h(
             'p',
@@ -1993,12 +2086,12 @@ export class CloudController {
         f.append(h('p', 'muted', `Máte právo: ${info.role === 'viewer' ? 'pouze číst' : 'upravovat'}.`));
       }
       // People by e-mail (D-183): managed by the owner and a Správce, seen by the others.
-      if (manage || info.people?.length) {
+      if (manage || info.member) {
         const pid = info.pid!;
         const user = this.user;
         f.append(
           peopleSection({
-            people: info.people ?? [],
+            people: null,
             manage,
             ownEmails: user?.email ? [user.email] : [],
             calls: {
@@ -2008,14 +2101,17 @@ export class CloudController {
                 if (!user) return [];
                 const all = (await listCloudProjects(user)).filter((p) => p.id !== pid && (p.owner === user.uid || p.member === 'admin'));
                 // The owner's own teams are not in the list (it reads only the teams with the account's e-mail).
-                return Promise.all(all.map(async (p) => (p.owner === user.uid ? { ...p, people: readPeople(await readTeam(p.id).catch(() => ({}))) } : p)));
+                return Promise.all(all.map(async (p) => (p.owner === user.uid ? { ...p, people: readPeople(await readTeam(p.id, true)) } : p)));
               },
+              peopleOf: (id) => readTeam(id, true, true).then(readPeople),
             },
-            changed: (list) => {
-              if (this.info === info) info.people = list;
+            live: (sink) => {
+              const focus = follow;
+              follow = () => {
+                focus();
+                this.followShare(info, manage, linkView, sink);
+              };
             },
-            // As the server has it now (#560): accepted or declined since the project was opened.
-            fresh: connectivity.online ? readTeam(pid, true, true).then(readPeople) : undefined,
           }),
         );
       }
@@ -2036,5 +2132,6 @@ export class CloudController {
       actions.append(close);
       f.append(actions);
     });
+    follow();
   }
 }
