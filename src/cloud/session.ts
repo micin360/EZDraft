@@ -178,7 +178,7 @@ export interface SessionEvents {
    */
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
-  member?(m: 'admin' | 'editor' | 'viewer'): void;
+  member?(m: 'admin' | 'editor' | 'viewer' | null): void;
 }
 
 export class CollabSession {
@@ -499,7 +499,7 @@ export class CollabSession {
    * rarely. Reported while still connecting: handled once connected (start).
    */
   /** The transport's listeners ended, the access unchanged (#566 b): connected again (as after a lost connection). */
-  private async listenAgain() {
+  async listenAgain() {
     if (this.stopped || !this.connected) return;
     this.connected = false;
     await this.transport.stop().catch(() => undefined);

@@ -280,7 +280,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     e instanceof RoleChangedError ? `role:${e.role}` : e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? `noAccess:${e.message}` : String(e);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
-    const members: string[] = [];
+    const members: (string | null)[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
     await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
     await wait(10);
@@ -303,9 +303,21 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     // Made a Správce (the same role to the rules as an editor): told as the place among the people, no read.
     await F.updateDoc(team('p559a'), { roles: { [b]: 'admin', 'c@example.com': 'editor' } });
     await wait(20);
-    eq('#560 4: the place among the people is told as it changes (Čtenář, then Správce)', members, ['viewer', 'admin']);
+    eq('#560 4: the place among the people is told as it changes (when connected, then Čtenář, then Správce)', members, ['editor', 'viewer', 'admin']);
     await t.stop();
     eq('#559 a: stopped – no listener left', docListening(), listening);
+  }
+
+  // #588: the link gave „Upravovat“ when connecting and was switched off since; then the person is made a Čtenář –
+  // reported, never hidden by the link as it was.
+  shared('p588a');
+  store.set('projects/p588a', { ...store.get('projects/p588a')!, link: 'edit', visitors: ['u1'] });
+  {
+    const { t, got } = await watch('p588a');
+    await F.updateDoc(F.doc(db, 'projects', 'p588a'), { link: 'off' });
+    await F.updateDoc(team('p588a'), { roles: { [b]: 'viewer' } });
+    eq('#588: a new role is not hidden by the link as it was when connecting', await until(() => got.length > 0, 1_000) && got, ['role:viewer']);
+    await t.stop();
   }
 
   // b) Removed: no access now, said as the people (never „the link was switched off“, #560).

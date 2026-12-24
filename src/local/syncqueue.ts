@@ -12,6 +12,7 @@
  */
 import { currentAccount, db, itemForAccount, QueueItem, QueueKind } from './db';
 import { connectivity, isNetworkError } from './connectivity';
+import { firestoreErrText } from '../cloud/firestoreerrors';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
 /**
@@ -546,7 +547,7 @@ export class SyncQueue {
         return 'refused';
       }
       const msg = e instanceof Error ? e.message : String(e);
-      this.status.lastError = msg;
+      this.status.lastError = firestoreErrText(e) ?? msg; // shown in the status bar's tooltip: never the SDK's English (#588)
       if (isNetworkError(e)) {
         this.netFailAt = Date.now();
         connectivity.report(false);
