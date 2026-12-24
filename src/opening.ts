@@ -1220,7 +1220,7 @@ export class ProjectOpener {
       const p = newProject(r.blocks.length ? r.blocks : undefined);
       p.meta = { ...p.meta, ...r.meta };
       if (r.sceneLock) p.sceneLock = r.sceneLock;
-      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: r.numbersNote };
+      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: [r.numbersNote, r.headersNote].filter(Boolean).join(' ') || null };
     }
     const { meta, blocks, notes, textMarks } = parseFountain(f.content, { notes: true });
     const p = newProject(blocks);

@@ -10,6 +10,7 @@
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { CONTD_RE } from './paginate';
+import { pluralForm } from './plural';
 import { SCENE_RE } from './scenes';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
@@ -50,6 +51,9 @@ export interface LayoutScript {
   dropped: number;
   /** What to say about the scene numbers (some missing or repeated), else null. */
   numbersNote: string | null;
+  /** Page headers and footers among `dropped` (without lone page numbers) and what to say about them, else null. */
+  headers: number;
+  headersNote: string | null;
 }
 
 const hasLetter = (s: string) => /\p{L}/u.test(s);
@@ -136,8 +140,11 @@ const EDGE = 4;
 /** „5  CONTINUED: (2)  5“ in front of a header on the same line. */
 const CONTINUED_LEAD = new RegExp(`^(?:${NO}\\.?\\s+)?\\(?CONTINUED\\)?:?(?:\\s*\\(\\d+\\))?(?:\\s+${NO}(?=\\s+\\S))?\\s+`, 'u');
 const COLOURS = /(?:^|[^\p{L}])(?:white|blue|pink|yellow|green|golden(?:rod)?|gold|buff|salmon|cherry|tan|ivory|bíl\p{L}|modr\p{L}|růžov\p{L}|žlut\p{L}|zelen\p{L}|zlat\p{L})(?=[^\p{L}]|$)/giu;
-/** A whole date (three numbers): a header's date changes with its revision. */
-const FULL_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}/gu;
+const MONTH = '(?:ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince|january|february|march|april|may|june|july|august|september|october|november|december)';
+/** A whole date (three numbers, or a month's name and a year): a header's date changes with its revision. */
+const FULL_DATE = new RegExp(`\\d{1,4}\\s?[./-]\\s?\\d{1,2}\\s?[./-]\\s?\\d{1,4}|\\d{1,2}\\.?\\s${MONTH},?\\s\\d{4}|${MONTH}\\s\\d{1,2},?\\s\\d{4}`, 'giu');
+/** A numbered day of the story, never a header: "DEN 1", "3. TÝDEN", "1. září". */
+const DAY = new RegExp(`^(?:(?:den|day|noc|night|týden|week|měsíc|month|rok|year|hodina|hour)\\s\\d+|\\d+\\.?\\s(?:den|day|noc|night|týden|week|měsíc|month|rok|year|hodina|hour|${MONTH})|${MONTH}\\s\\d{1,2})[.:]?$`, 'iu');
 /** A numbered part of the script, never a header: "SCÉNA 5", "12. OBRAZ", "ACT 2". */
 const PART = /^(?:\d+[A-Z]?\.?\s*)?(?:scéna|scene|obraz|act|akt|dějství|jednání|část|part|kapitola|chapter|epizoda|episode|díl)(?:\s*\d+[A-Z]?)?[.:]?$/iu;
 const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
@@ -147,6 +154,7 @@ const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
  * before the line). A header is a text that repeats at the edge of most pages – numbers and colours of revisions
  * aside – or names a revision; it may stand under „(CONTINUED)“ or beside it. Taken from the edge inwards only as
  * far as the page's own lines go, so a line of the script behind the first other one is never touched.
+ * In doubt a line stays: a header left in the script is easily deleted, a lost text is not found by anyone.
  */
 export function pageFurniture(pages: readonly (readonly { text: string; gap: boolean }[])[]): Set<number>[] {
   const own = (t: string) => {
@@ -158,13 +166,25 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const isNumber = (t: string) => (PAGE_NUMBER.test(t) || PAGE_LETTER.test(t)) && (used >= 1000 || !/\d{4}/.test(t));
   const heading = (t: string) => SCENE_RE.test(splitSceneNumber(t).text) || !!numberPair(t);
   const noise = (t: string) => PAGE_NOISE.test(pageCore(t));
-  /** What repeats: the text without its numbers and colours; '' = never a header. */
-  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || t.search(FULL_DATE) >= 0) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || 'DATE');
+  const plainOf = (t: string) => t.toUpperCase().replace(COLOURS, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+  const dated = (t: string) => t.search(FULL_DATE) >= 0;
+  /** What repeats: the text without its numbers, dates and colours; '' = never a header. */
+  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || dated(t)) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || DAY.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || (dated(t) ? 'DATE' : ''));
   const count = new Map<string, number>();
   const zone = pages.map((p) => p.map((l, i) => (i < EDGE || i >= p.length - EDGE ? own(l.text) : '')));
   for (const z of zone) for (const k of new Set(z.map((t) => t && keyOf(t)))) if (k) count.set(k, (count.get(k) ?? 0) + 1);
-  /** The page number a header line carries (its last word, else its first). */
-  const pageOf = (t: string): number | null => {
+  /** The same with its numbers and dates: „24. 12. 1942“ is not the header „8/26/98“, „VOJÁK 1“ is not „VOJÁK 2“. */
+  const exactOf = (t: string) => (t && keyOf(t) ? plainOf(t) : '');
+  const exact = new Map<string, number>();
+  // … and on how many pages a lone number stands right behind it (inwards from the edge).
+  const beforeNumber = new Map<string, number>();
+  for (const z of zone) {
+    for (const k of new Set(z.map(exactOf))) if (k) exact.set(k, (exact.get(k) ?? 0) + 1);
+    for (const step of [1, -1]) for (const k of new Set(z.map((t, i) => (isNumber(z[i + step] ?? '') ? exactOf(t) : '')))) if (k) beforeNumber.set(`${step} ${k}`, (beforeNumber.get(`${step} ${k}`) ?? 0) + 1);
+  }
+  /** The page number a header line carries (its last word, else its first) – never a day of a date. */
+  const pageOf = (line: string): number | null => {
+    const t = line.replace(FULL_DATE, ' ').trim();
     const w = [t.slice(t.lastIndexOf(' ') + 1), t.split(' ', 1)[0]].find(isNumber);
     const n = w === undefined ? null : /\d+/.exec(w);
     return n ? Number(n[0]) : null;
@@ -191,14 +211,19 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const [a, z] = [at[0], at[at.length - 1]];
     if (at.length >= 3 && on >= (at.length - 1) * 0.8 && z.no - a.no >= (z.page - a.page) * 0.7) running.add(key);
   }
-  const common = (key: string) => !!key && count.get(key)! >= 4 && count.get(key)! >= used * 0.5;
-  /** Whether a line stands apart from the script: a gap between them, at most one other repeated line or page number before it. */
+  const most = (n: number | undefined) => n !== undefined && n >= 4 && n >= used * 0.5;
+  /** A text that is the same on most pages; a revised page may have another date with its colour. */
+  const revisedDate = (t: string) => dated(t) && t.replace(COLOURS, '') !== t;
+  const common = (t: string) => most(exact.get(exactOf(t))) || (revisedDate(t) && most(count.get(keyOf(t))));
+  /** Whether a line stands apart from the script: a gap between them, at most one other repeated line or its page number before it. */
   const apart = (p: number, i: number, step: 1 | -1): boolean => {
     const ls = pages[p];
     for (let j = i; ; j += step) {
       const next = j + step;
       if (next < 0 || next >= ls.length || (step === 1 ? ls[next] : ls[j]).gap) return true;
-      if (Math.abs(next - i) > 1 || !(common(keyOf(zone[p][next])) || isNumber(zone[p][next]))) return false;
+      // A number behind it on most pages is the page's – „OLGA“ and her line „12.“ are not.
+      const number = isNumber(zone[p][next]) && most(beforeNumber.get(`${step} ${exactOf(zone[p][i])}`));
+      if (Math.abs(next - i) > 1 || !(number || common(zone[p][next]))) return false;
     }
   };
   // Pages numbered at both edges (the printed number and the file's own).
@@ -206,6 +231,9 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   // The edge that carries the page numbers is read first: a lone number at the other one is the script's.
   const numbers = (at: (z: string[]) => string | undefined) => zone.filter((z) => isNumber(at(z) ?? '')).length;
   const below = numbers((z) => z[z.length - 1]) > numbers((z) => z[0]);
+  // A lone number is a page's where at least half of the pages have one at that edge (page 1 often has none).
+  const numberedEdge = (step: 1 | -1) => zone.filter((z) => (step === 1 ? z.slice(0, EDGE) : z.slice(-EDGE)).some(isNumber)).length >= (used - 1) * 0.5;
+  const edges = { 1: numberedEdge(1), [-1]: numberedEdge(-1) } as Record<1 | -1, boolean>;
   const twoNumbers = doubled >= 3 && doubled >= used * 0.5;
   /** Said once is enough for a revision: a date, or a colour or page number and no other words. */
   const isRevision = (t: string, n: number): boolean => {
@@ -220,9 +248,9 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     if (!key) return false;
     const n = count.get(key)!;
     if (isRevision(t, n)) return true;
-    if (running.has(key)) return !numbered && n >= used * 0.3;
+    if (running.has(key)) return !numbered && (most(n) || (revisedDate(t) && n >= used * 0.3));
     // Without a page number: on at least half of the pages and apart from the script.
-    return common(key) && apart(p, i, step);
+    return common(t) && apart(p, i, step);
   };
   return pages.map((p, pi) => {
     const out = new Set<number>();
@@ -239,7 +267,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
         if (isNumber(t)) {
           // One page number: another one is the script's, unless the page says the same at both edges.
           const no = t.replace(/\.$/, '');
-          if (here || (number !== null && number !== no && !twoNumbers)) return;
+          if (!edges[step] || here || (number !== null && number !== no && !twoNumbers)) return;
           number = no;
           here = true;
           out.add(i);
@@ -325,6 +353,12 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
   return 'action';
 }
 
+/** What the import says about the page headers it left out. */
+function headersText(n: number, sample: string): string {
+  const text = sample.length > 80 ? `${sample.slice(0, 80).trimEnd()}…` : sample;
+  return `${pluralForm(n, 'Vynechán', 'Vynechány', 'Vynecháno')} ${n} ${pluralForm(n, 'řádek hlavičky nebo patičky', 'řádky hlaviček a patiček', 'řádků hlaviček a patiček')} stran${n > 1 ? ', nejčastěji' : ':'} „${text}“.`;
+}
+
 /**
  * Laid-out lines → script elements. Wrapped lines of one element are joined (a space between, as the page
  * wrapped them); a Word paragraph is always one element. Page numbers and headers, (MORE) and CONTINUED are left out;
@@ -332,6 +366,8 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
  */
 export function layoutToScript(input: LayoutLine[]): LayoutScript {
   let dropped = 0;
+  // Headers left out by their wording (numbers aside): the preview shows the most frequent one.
+  const headers = new Map<string, { n: number; text: string }>();
   const pages = new Map<number, LayoutLine[]>();
   for (const l of input) {
     const p = l.page ?? 0;
@@ -351,6 +387,12 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       const core = pageCore(t);
       if (PAGE_NOISE.test(core) || l.drop || furniture.get(ls)?.has(i) || (!l.para && /^\*+$/.test(t))) {
         dropped++;
+        if (!PAGE_NOISE.test(core) && !PAGE_NUMBER.test(t) && !PAGE_LETTER.test(t) && !/^\*+$/.test(t)) {
+          const key = t.replace(/\d+/g, '#');
+          const h = headers.get(key);
+          if (h) h.n++;
+          else headers.set(key, { n: 1, text: t });
+        }
         if (/^\((?:MORE|VÍCE)\)$/iu.test(core)) more = true;
         // The gap the dropped line left stays a gap.
         if (l.blank && ls[i + 1]) ls[i + 1] = { ...ls[i + 1], blank: true };
@@ -492,5 +534,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   }
   if (flushDual.length) dualOut();
   const { sceneLock, note } = lockFromNumbers(blocks, numbers);
-  return { meta, blocks, sceneLock, dropped, numbersNote: note };
+  const left = [...headers.values()];
+  const count = left.reduce((n, h) => n + h.n, 0);
+  return { meta, blocks, sceneLock, dropped, numbersNote: note, headers: count, headersNote: count ? headersText(count, left.reduce((a, b) => (b.n > a.n ? b : a)).text) : null };
 }

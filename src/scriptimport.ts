@@ -11,7 +11,7 @@
 import { readDocx } from './docx';
 import { FdxError, importNote, looksLikeFdx, parseFdx, type ImportedNote } from './fdx';
 import { parseFountain } from './fountain';
-import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
+import { layoutToScript, looksLaidOut, textLines, type LayoutScript } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
 import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, STANDARD_GEOMETRY, type StoredFormat, type TitleMeta } from './types';
@@ -232,6 +232,15 @@ export function countTypes(blocks: Block[]): Record<ElementType, number> {
 
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
+/** Lines of the pages left out of the script: numbers and (MORE) / CONTINUED, then headers with their wording. */
+const pageNotes = (r: LayoutScript): string[] => {
+  const n = r.dropped - r.headers;
+  return [
+    ...(n ? [`${plural(n, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`] : []),
+    ...(r.headersNote ? [r.headersNote] : []),
+  ];
+};
+
 /**
  * Reads a script file. `mode` applies to plain text and Word documents without screenplay styles.
  * Throws ImportError with a message for the user (nothing is opened then).
@@ -264,7 +273,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const r = layoutToScript(pdfLines(pages));
       if (r.numbersNote) notes.push(r.numbersNote);
       if (!r.blocks.length) throw new ImportError('V PDF není žádný text – je to nejspíš sken (obrázky stránek). Text ze skenu import nerozpozná.');
-      if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`);
+      notes.push(...pageNotes(r));
       return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout: true, modes: false, revisions: null, scriptNotes: [] };
     }
     if (format === 'docx') {
@@ -273,6 +282,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       if (layout) {
         const r = layoutToScript(d.lines);
         if (r.numbersNote) notes.push(r.numbersNote);
+        notes.push(...pageNotes(r));
         return { format, meta: r.meta, ...finishMarked(r.blocks, undefined, d.runs), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
       // Word's own formatting only (D-175): asterisks in its text stay text.
@@ -291,7 +301,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       if (layout) {
         const r = layoutToScript(lines);
         if (r.numbersNote) notes.push(r.numbersNote);
-        if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky vynechán', 'řádky stránek vynechány', 'řádků stránek vynecháno')} (čísla stran, MORE, CONTINUED).`);
+        notes.push(...pageNotes(r));
         return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
     }

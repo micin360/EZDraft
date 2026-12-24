@@ -186,7 +186,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   // Every word of the pages is in the script, but the header's, the numbers and the marks.
   const words = (t: string) => t.split(/\s+/).filter(Boolean).sort();
   eq('PDF: no word of the script lost', words(r.blocks.map((b) => b.text).join(' ')), words(COL.map((_, n) => `INT. MLÝN ${'ABCDEF'[n]} - DEN Olga nese pytel cislo ${n}. OLGA Tady je ${n}. Ticho.`).join(' ')));
-  eq('PDF: header and (CONTINUED) counted as left out', r.dropped, 12);
+  eq('PDF: header and (CONTINUED) counted as left out, the headers told with their wording', [r.dropped, r.headers, r.headersNote], [12, 6, 'Vynecháno 6 řádků hlaviček a patiček stran, nejčastěji „"MLÝN" 8/26/98 Revisions 2.“.']);
   const pink = COL.map((_, i) => page([...line(740, [10, `${i}`], [15, 'CONTINUED:'], [55, 'PINK REVISIONS'], [72, `${i + 2}A.`]), ...body(i)]));
   eq('PDF: a header beside „5 CONTINUED:“ is no transition', shape(layoutToScript(pdfLines(pink)).blocks), shape(r.blocks));
   // Without the word revision: the same text on most pages, another page number.
@@ -226,6 +226,18 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a year alone on a page without a number stays', rows((n) => [...(n === 3 ? ['1989'] : []), 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
   eq('a header beside „5 CONTINUED:“ on one page is the same header', rows((n) => [`${n === 5 ? '5 CONTINUED: (2) ' : ''}Starý mlýn ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
   eq('a header of two lines, one of a date and a number', [rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n), `${n + 1}`], [2]), rows((n) => [`8/26/98 ${n + 1}.`, 'INT. MLÝN', ...w(n)])], [Array(8).fill([0, 1, 8]), Array(8).fill([0])]);
+  // In doubt a line stays: captions with a date, days going on, a cue whose line is a number.
+  const DATED = ['24. 12. 1942', '1. září 1939', '1989'];
+  eq('a caption with another date than the header stays', rows((n) => [`${n + 1}.`, '8/26/98 (BLUE)', ...(n === 4 ? [DATED[0]] : n === 5 ? [DATED[1]] : n === 6 ? [DATED[2]] : []), 'INT. MLÝN', ...w(n)], [2, 3]), Array(8).fill([0, 1]));
+  eq('… with the header at the bottom too', rows((n) => [...(n === 4 ? [DATED[0]] : []), 'INT. MLÝN', ...w(n), '8/26/98'], [1, 6, 7]), Array.from({ length: 8 }, (_, n) => [n === 4 ? 7 : 6]));
+  const days: ((n: number) => string)[] = [(n) => `${n + 1}. 9. 1939`, (n) => `${n + 1}. září 1939`, (n) => `${n + 1}. září`, (n) => `Praha, ${n + 1}. 9. 1939`, (n) => `${n + 1}. 9. 1939 Praha`, (n) => `DEN ${n + 1}`, (n) => `Praha ${1939 + n}`, (n) => `24.12.${1942 - n}`];
+  eq('a diary: a date on top of every page stays, with a page number above it, below or none', days.map((d) => [rows((n) => [d(n), 'INT. MLÝN', ...w(n)]), rows((n) => [`${n + 1}.`, d(n), 'INT. MLÝN', ...w(n)], [1, 2]), rows((n) => [d(n), 'INT. MLÝN', ...w(n), `${n + 1}`], [1, 7])]), days.map(() => [Array(8).fill([]), Array(8).fill([0]), Array(8).fill([7])]));
+  eq('… in a script of three pages', rows((n) => [`${n + 1}. 9. 1939`, 'INT. MLÝN', ...w(n)], [1], 3), Array(3).fill([]));
+  eq('a header of another date with a colour goes, one without a colour stays', rows((n) => [n === 5 ? 'MLÝN 9/1/98 (PINK)' : n === 6 ? 'MLÝN 9/1/98' : 'MLÝN 8/26/98', 'INT. MLÝN', ...w(n)]), [0, 1, 2, 3, 4, 5, 6, 7].map((n) => (n === 6 ? [] : [0])));
+  eq('a cue whose line is only a number stays', rows((n) => (n === 5 ? ['6.', 'OLGA', '12.', 'PETR', 'Cože?', ...w(n)] : [`${n + 1}.`, 'OLGA', `Ano ${w(n)[0]}.`, 'PETR', ...w(n)]), [1, 3]), Array(8).fill([0]));
+  eq('… and its number on a page without numbers', rows((n) => (n === 5 ? ['OLGA', '12.', 'PETR', 'Cože?', ...w(n)] : n === 6 ? ['12.', 'PETR', ...w(n)] : ['OLGA', `Ano ${w(n)[0]}.`, 'PETR', ...w(n)]), [2]), Array(8).fill([]));
+  eq('a colour alone is no date', rows((n) => [`${n + 1}.`, ...(n === 4 ? ['MODRÁ'] : ['8/26/98']), 'INT. MLÝN', ...w(n)], [1, 2]), Array.from({ length: 8 }, (_, n) => (n === 4 ? [0] : [0, 1])));
+  eq('a text with a number that does not go on with the pages stays', rows((n) => [`Mlýn ${[3, 1, 9, 2, 8, 1, 7, 4][n]}`, 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
 }
 {
