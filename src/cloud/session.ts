@@ -12,7 +12,7 @@ import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
+import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';

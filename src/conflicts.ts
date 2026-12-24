@@ -298,7 +298,6 @@ const FIELD_NAMES: Record<string, string> = {
   tag: 'štítek',
   aliases: 'přezdívky',
   dayRate: 'denní sazba',
-  pageCountEighths: 'délka v osminách strany',
   // The scene breakdown (D-171)
   bd: 'kategorie rozpisu',
   kind: 'druh položky',
@@ -348,7 +347,7 @@ const FIELD_NAMES: Record<string, string> = {
   due: 'termín',
   done: 'hotovo',
   image: 'obrázek',
-  pageCountEighths: 'délka',
+  pageCountEighths: 'délka v osminách strany',
   rate: 'sazba',
   quantity: 'množství',
   size: 'velikost',

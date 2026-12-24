@@ -196,7 +196,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
     const undone = did.some((x) => x.undone.has(name));
     return { s, now, sides, said, gone, alive, undone, returned, between };
   };
-  const values = (name: string, col: string, id: string, t: ReturnType<typeof thing>, fields: string[]) => {
+  const values = (name: string, col: string, id: string, t: ReturnType<typeof thing>, fields: string[], moved = false) => {
     for (const f of fields) {
       const wrote = t.sides.filter((x) => x.ch.includes(f));
       const all = new Set(wrote.map((x) => x.v![f]));
@@ -210,7 +210,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
         about.add(c.id);
         if (c.kind === 'deleted') {
           if (!t.gone && !(!t.s && !t.now)) bad.push(`${name}.${f}: told as deleted, nobody deleted it`);
-          else if (!t.sides.some((x) => x.there && x.ch.includes(f) && x.v![f] === c.other) && !(back && t.between(f).has(c.other))) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
+          else if (!t.sides.some((x) => x.there && (moved || x.ch.includes(f)) && x.v![f] === c.other) && !(back && t.between(f).has(c.other))) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
         } else if (back && t.between(f).has(c.kept) && t.between(f).has(c.other)) continue;
         else if (all.size < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
         else if (![c.kept, c.other].every((v) => all.has(v))) bad.push(`${name}.${f}: a conflict of values nobody left (${c.kept} | ${c.other})`);
@@ -269,7 +269,8 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
     // (Its whole gone is a deletion of the strip too, as far as a record of its text goes.)
     const wholes = did.some((x) => !day(x.end) || !day(x.end, 'd2'));
     if (wholes) t.gone = true;
-    values(id, 'strips', id, t, ['label']);
+    // (Moved into a whole that is gone: its text is told too.)
+    values(id, 'strips', id, t, ['label'], did.some((x) => where(x.end, id) && where(x.end, id) !== home));
     if (t.now) {
       const cut = did.some((x) => x.cut.has(id));
       const moved = did.some((x) => where(x.end, id) && where(x.end, id) !== home);
@@ -292,7 +293,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
   const twice = new Set<string>();
   for (const r of recs) {
     const k = `${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field}`;
-    if (did.length === 2 && twice.has(k)) bad.push(`${k} told twice`);
+    if (twice.has(k)) bad.push(`${k} told twice`);
     twice.add(k);
   }
   for (const r of recs) if (!about.has(r.id)) bad.push(`a record of nothing done: ${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field} (${r.kept} | ${r.other})`);

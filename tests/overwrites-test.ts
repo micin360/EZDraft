@@ -1780,7 +1780,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   const p = full();
   const text = Array.from({ length: 5_000 }, (_, i) => `slovo${i}`).join(' ');
   eq('a long text kept', keepDeletedEdit(p, { col: 'sdays', item: 'x', field: 'notes' }, { title: 'Den', notes: '' }, text), true);
-  eq('… whole', [open(p).map((c) => c.other).join(''), open(p).every((c) => !c.cut), open(p).length > 1], [text, true, true]);
+  eq('… whole', [open(p).sort((x, y) => (x.kept! < y.kept! ? -1 : 1)).map((c) => c.other).join(''), open(p).every((c) => !c.cut), open(p).length > 1], [text, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

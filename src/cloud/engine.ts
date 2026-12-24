@@ -75,8 +75,11 @@ export interface ConcurrentHooks {
   moved(col: string, seen: string, there: string): boolean;
   /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
-  /** Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction). */
-  marks(tr: Y.Transaction): void;
+  /**
+   * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
+   * `returned` = the items (`<collection>/<id>`) deleted here since the last read and written again now.
+   */
+  marks(tr: Y.Transaction, returned?: ReadonlySet<string>): void;
 }
 export const REMOTE_ORIGIN = { remote: true };
 
@@ -1357,6 +1360,8 @@ export class SyncEngine {
     const dropped = new Set<string>();
     /** Research notes whose records this push writes (their pictures go with them – #352 part B). */
     const notesWritten = new Set<string>();
+    /** Items deleted here since the last read and back now. */
+    const returned = new Set<string>();
     this.doc.transact((tr) => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
@@ -1400,6 +1405,7 @@ export class SyncEngine {
         const tell = () => {
           if (back) this.addRecords(this.concurrent!.deletedEdits(col, key, had, v));
         };
+        if (!this.docSeen.has(k) && this.goneSeen.has(k)) returned.add(k);
         this.wrote.add(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {
           this.shadowKV.set(k, v);
@@ -1514,7 +1520,7 @@ export class SyncEngine {
       // having the document open writes nothing and raises nothing. A project of a higher level (a newer
       // app's state – in tests, a newer client) carries its level as before.
       if (tr.changed.size || writeLevelOf(p) > APP_LEVEL) this.raiseWriteLevel(p);
-      this.concurrent?.marks(tr);
+      this.concurrent?.marks(tr, returned);
       // The owner's first real write says its version reads the split layout (never a write of its own:
       // opening a project writes nothing). Conversion starts with the next push.
       if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);

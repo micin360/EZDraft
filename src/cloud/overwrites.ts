@@ -919,7 +919,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const shown = valueOf(cur);
       if (shown === undefined) continue;
       let value: unknown = shown;
+      /** What a device discarded by deleting the item after its own edit: known, never taken over from it. */
+      const own = itemOf(where);
+      const thrown = own ? closure(marksOf('g', own).filter((g) => !takenBack(own, g.v[0])).flatMap((g) => g.v)).set : new Set<string>();
+      let cast = false;
       for (const id of others) {
+        if (thrown.has(id)) {
+          got.push(id);
+          cast = true;
+          continue;
+        }
         const other = r.others.get(id);
         const base = baseOf(r, got, id);
         const m = inWhole(where, base ? mergeVersions(where, base.value, value, other) : null, value, other);
@@ -965,7 +974,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         fresh = true;
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
-      if (value !== shown || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1), item: itemOf(where) });
+      if (value !== shown || cast || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1), item: itemOf(where) });
       else {
         const rest = got.slice(1).filter((id) => r.others.get(id) !== shown);
         // An item with a record: the shown version's writer has not seen the conflict – a version of its own says so.
@@ -1117,6 +1126,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
     }
 
+    // One edit told twice (by its own device and by the one that merged it, each naming the version it knew): once.
+    const told = new Map<string, string>();
+    const same = (rec: RecordLike | undefined) => (rec?.kind === 'deleted' && rec.place && typeof rec.other === 'string' ? JSON.stringify([rec.place.col, rec.place.item, rec.place.field, rec.other]) : '');
+    for (const [id, raw] of recs.entries()) {
+      if (goneMap.has(id) || resolved.has(id) || out.gone.has(id) || !(arrived.size || out.records.size)) continue;
+      const k = same(recordOf(raw));
+      const had = told.get(k);
+      if (k && had) out.gone.add(had < id ? id : had);
+      if (k) told.set(k, had && had < id ? had : id);
+    }
+    for (const [id, x] of [...out.records]) {
+      const k = same(recordOf(x.rec));
+      if (k && told.has(k) && told.get(k) !== id) out.records.delete(id);
+      else if (k) told.set(k, id);
+    }
+
     // What the marks say since: a record of an edit whose own device then deleted the item, or of a deletion taken back.
     for (const [id, x] of [...out.records]) if (x.about && reasonGone(parse(x.rec) as RecordLike, x.about)) out.records.delete(id);
     if (marked) {
@@ -1136,10 +1161,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const tip = map.has(key) ? versionId(map, key) : null;
         const mine = tip && marksOf('a', item).find((m) => m.v[0] === tip && m.v[1] !== 'p');
         if (!tip || !mine || out.writes.some((w) => w.map === map && w.key === key) || out.deletes.some((d) => d.map === map && d.key === key)) continue;
-        const gone = discarded(item);
+        // (A deletion taken back counts no more.)
+        const dels = marksOf('g', item).filter((g) => !takenBack(item, g.v[0]));
+        const gone = closure(dels.flatMap((g) => g.v)).set;
         const silent = (x: string): boolean => {
           const v = parse(anc.get(x));
-          return v !== undefined && marksOf('g', item).some((g) => {
+          return v !== undefined && dels.some((g) => {
             const base = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key, where: { col, item: key, json: true } }, [x], g.v[0])?.value);
             return base !== undefined && !editedFields(col, key, base, v).length && !movedPart(col, base, v);
           });
@@ -1308,7 +1335,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const whole = WHOLE[col];
       return !!whole && w !== undefined && n !== undefined && movedPart(col, w, n) && doc.getMap(whole.col).has(String((n as Record<string, unknown>)[whole.field]));
     },
-    marks: (tr) => {
+    marks: (tr, returned) => {
       const isNew = (id: Y.ID) => id.clock >= (tr.beforeState.get(id.client) ?? 0);
       /** The version deleted before this step (not by it: an ordinary edit) that `cur` is written over. */
       const overDeleted = (cur: Y.Item): Y.ID | null => {
@@ -1337,8 +1364,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             if (r && !r.others.size) pending.delete(k);
             continue;
           }
+          // (Taken back over a collaborator's edit that came meanwhile: the deletion is taken back all the same.)
+          const item = `${col}/${key}`;
           const o = overDeleted(cur);
-          if (o) setMark('b', `${col}/${key}`, `${idKey(verId(cur))} ${idKey(o)}`);
+          const over = o ? idKey(o) : returned?.has(item) ? marksOf('g', item).find((m) => m.client === String(doc.clientID))?.v[0] : undefined;
+          if (over) setMark('b', item, `${idKey(verId(cur))} ${over}`);
         }
       }
       // A value typed again where it was cleared (a metadata field, a setting, a synopsis): a new one, not the old one kept.
@@ -1506,8 +1536,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             over = had;
             here = anc.deletedHere(had);
             const last = anc.get(had);
-            const [w, n] = [parse(was), parse(valueOf(cur))];
-            if (last !== undefined && (editedFields(where.col, where.item, w, n).length || movedPart(where.col, w, n))) deletedVersion = [had, last];
+            if (last !== undefined) deletedVersion = [had, last];
           }
           // (Deleted by the other device and back again before a read: what counts is the deletion here.)
           const before = revived.get(`${where.col}/${where.item}`);
