@@ -17,7 +17,8 @@ import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, new
 import { ChatView, CHAT_KEYS } from './chatview';
 import { badgeCount, baseline, isUnread, kindText, notificationsOf, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
-import { firestoreBackend, NotifyStore, STATE_KEY } from './cloud/notifysync';
+import { firestoreBackend, NOTIFY_PREFIX, NotifyStore } from './cloud/notifysync';
+import { onAccountChange } from './local/db';
 import {
   DAILY_KEY,
   measureDaily,
@@ -105,6 +106,8 @@ export class ChatApp {
   readonly center: NotifyView;
   readonly progress: ProgressView;
   readonly store: NotifyStore;
+  /** Whose marks are shown (`store.turn`). */
+  private shownFor = 0;
   readonly history = new ChatHistory();
   private list: Notif[] = [];
   private known = new Set<string>();
@@ -121,7 +124,7 @@ export class ChatApp {
 
   constructor(private host: ChatAppHost) {
     this.daily = parseDaily(readJson(DAILY_KEY));
-    this.store = new NotifyStore(firestoreBackend(() => host.user()), () => this.update(true));
+    this.store = new NotifyStore(firestoreBackend(() => host.user()), () => (this.accountChanged() ? undefined : this.update(true)));
     this.chat = new ChatView({
       messages: () => chatOf(host.project()),
       writeBlocked: () => this.blocked(),
@@ -169,8 +172,9 @@ export class ChatApp {
     const bell = document.getElementById('btn-notify');
     if (bell) bell.addEventListener('click', () => this.center.toggle(bell));
     window.addEventListener('storage', (e) => {
-      if (e.key === STATE_KEY) this.store.reloadLocal();
+      if (e.key?.startsWith(NOTIFY_PREFIX)) this.store.reloadLocal(e.key);
     });
+    onAccountChange(() => void this.accountChanged());
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') void this.store.flush();
       else void this.store.tick();
@@ -345,6 +349,22 @@ export class ChatApp {
     if (old.startsWith('l:') && !notifyKeys(this.host.ids()).includes(old)) this.store.drop(old);
   }
 
+  /**
+   * Another account's marks apply now (#594): the counts at once, „Vrátit“ of the previous account's reading goes,
+   * and nothing pops up as new (it only wasn't theirs until now). false = the same account's as shown.
+   */
+  private accountChanged(): boolean {
+    const now = this.store.turn;
+    if (now === this.shownFor) return false;
+    this.shownFor = now;
+    this.center.forgetUndo();
+    this.listFor = null;
+    this.paintBadges();
+    this.center.refresh();
+    this.refresh();
+    return true;
+  }
+
   private state(): ProjState | undefined {
     const k = this.key();
     return k ? this.store.get(k) : undefined;
@@ -365,6 +385,7 @@ export class ChatApp {
     const p = this.host.project();
     const k = this.settledKey();
     if (!k) return null;
+    const turn = this.store.turn;
     const before = this.store.get(k);
     const guest = !!this.host.guest?.();
     if (!this.list.some((n) => isUnread(n, before, this.store.opened))) return null;
@@ -376,6 +397,8 @@ export class ChatApp {
     this.store.hold(UNDO_READ_MS);
     this.update(false);
     return () => {
+      // Another account signed in meanwhile: not its reading to take back (#594).
+      if (this.store.turn !== turn) return this.update(false);
       // The own project may have got another key meanwhile (it was just shared): the marks went there. Never from
       // or into a colleague's project (left meanwhile: its marks stay under its own key).
       const own = this.host.project() === p && !guest && !this.host.guest?.();

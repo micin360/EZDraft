@@ -9,19 +9,31 @@
  * synchronised part really changed. An upload reads the document from the server first and merges (another
  * device's marks are never overwritten): 1 read + 1 write. Without an account, offline, or before the owner
  * publishes the rules (permission-denied – then off for the rest of the run, nothing is said to the user) the
- * state is the device's only; it is merged when it can be. The device's marks belong to one account
- * (ACCOUNT_KEY): another account signing in on the same device starts from its own marks, never the previous one's.
+ * state is the device's only; it is merged when it can be.
+ *
+ * Whose the marks are (#594, D-210): every account has its own on the device (`<key>:<uid>`), so accounts taking
+ * turns – also in two windows, also offline – never see, change or upload each other's, and what was not uploaded
+ * waits for its account. Signed out, the last account's apply (ACCOUNT_KEY); before any account they are kept under
+ * NOBODY and go to the first one. Only what no account has is common to the device (STATE_KEY): files of this
+ * device (`l:`) and the baselines (since when the device knows a project – where a new account's reading starts).
  */
 import { cleanState, mergeProj, mergeStates, sameSync, syncable, syncPart, type NotifyState, type ProjState } from '../notify';
 
+/** The start of all keys here. */
+export const NOTIFY_PREFIX = 'aidraft.notify.';
+/** The device's own part; with `:<uid>` an account's marks (`keyOf`). */
 export const STATE_KEY = 'aidraft.notify.state';
-/** Notifications opened one by one on this device (never synchronised – only the read marks are). */
+/** `:<uid>` – notifications opened one by one on this device (never synchronised – only the read marks are). */
 export const OPENED_KEY = 'aidraft.notify.opened';
-/** '1' = changes not uploaded yet (the app was closed before): uploaded at the next start. */
+/** `:<uid>` – '1' = changes not uploaded yet (the app was closed before): uploaded at the next start. */
 export const PENDING_KEY = 'aidraft.notify.pending';
 export const OPENED_MAX = 1000;
-/** The account whose marks the device's state holds ('' / none = no account yet – merged into the first one). */
+/** The account signed in here last (none = no account yet). */
 export const ACCOUNT_KEY = 'aidraft.notify.uid';
+/** In place of the account: marks made before any was signed in here. */
+export const NOBODY = '~';
+/** Which account marked a file of this device (`l:` key → uid): its mark never goes into another account's document. */
+export const MADE_BY_KEY = 'aidraft.notify.madeBy';
 /** After a failed read or upload (offline, the session renewing) the next try waits this long. */
 export const RETRY_MS = 5 * 60_000;
 export const PUSH_DELAY_MS = 60_000;
@@ -70,12 +82,39 @@ function parse(raw: string | null): unknown {
 
 const errCode = (e: unknown): string => (e && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'string' ? (e as { code: string }).code : '');
 
+/** A key of the marks of one account (or NOBODY). */
+export const keyOf = (base: string, who: string): string => `${base}:${who}`;
+
+const readIds = (key: string): string[] => {
+  const o = parse(readKey(key));
+  return Array.isArray(o) ? o.filter((x): x is string => typeof x === 'string' && x.length <= 300).slice(-OPENED_MAX) : [];
+};
+/** What of a state is the device's, not an account's. */
+const deviceOf = (s: NotifyState): NotifyState => Object.fromEntries(Object.entries(s).filter(([k, v]) => !syncable(k, v)));
+const readDevice = (): NotifyState => deviceOf(cleanState(parse(readKey(STATE_KEY))));
+
+function readMadeBy(): Record<string, string> {
+  const o = parse(readKey(MADE_BY_KEY));
+  return o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).filter((x): x is [string, string] => typeof x[1] === 'string')) : {};
+}
+/** `who` marked this device's file `key` last (kept only for files the device still knows). */
+function writeMadeBy(key: string, who: string, device: NotifyState) {
+  const all = Object.entries({ ...readMadeBy(), [key]: who }).filter(([k]) => device[k]);
+  writeKey(MADE_BY_KEY, JSON.stringify(Object.fromEntries(all)));
+}
+
 export class NotifyStore {
-  state: NotifyState;
-  readonly opened: Set<string>;
-  /** Off for the rest of the run: the rules are not published yet (or the account may not use them). */
+  /** Off for the rest of the run (or until another account): the rules are not published yet (or the account may not use them). */
   disabled = false;
-  private pending: boolean;
+  /** Whose marks apply here: the account signed in, signed out the last one that was; NOBODY = none has ever been. */
+  private who: string;
+  private turns = 0;
+  /** What belongs to the device: files of this device (`l:`) and the baselines of all projects. */
+  private device: NotifyState;
+  /** The marks of `who`, and what they opened one by one. */
+  private mine: NotifyState = {};
+  private own = new Set<string>();
+  private pending = false;
   private timer: unknown = null;
   private lastPush = 0;
   private pulledUid: string | null = null;
@@ -94,88 +133,213 @@ export class NotifyStore {
     private clock: Clock = browserClock,
     private shown: () => boolean = browserShown,
   ) {
-    this.state = cleanState(parse(readKey(STATE_KEY)));
-    const o = parse(readKey(OPENED_KEY));
-    this.opened = new Set(Array.isArray(o) ? o.filter((x): x is string => typeof x === 'string' && x.length <= 300).slice(-OPENED_MAX) : []);
-    this.pending = readKey(PENDING_KEY) === '1';
+    this.who = readKey(ACCOUNT_KEY) || NOBODY;
+    this.splitOlder();
+    this.device = readDevice();
+    this.load();
+  }
+
+  /** Another number = somebody else's marks apply since (the first account taking over NOBODY's is the same reader). */
+  get turn(): number {
+    this.settle();
+    return this.turns;
+  }
+
+  /** Every project's state that applies now. */
+  get state(): NotifyState {
+    this.settle();
+    return mergeStates(this.device, this.mine);
+  }
+
+  get opened(): ReadonlySet<string> {
+    this.settle();
+    return this.own;
   }
 
   get(key: string): ProjState | undefined {
-    return this.state[key];
+    this.settle();
+    return mergeProj(this.device[key], this.mine[key]);
   }
 
-  /** The first time this device sees a project: a baseline (never uploaded). */
+  /**
+   * Another account is signed in than the one whose marks apply: from now on its own ones do – also without the
+   * network (#594). The previous account's stay kept under it, with what was not uploaded yet. Before every use,
+   * so nothing ever reads or writes another account's marks.
+   */
+  settle() {
+    const u = this.backend.user();
+    if (u && u.uid !== this.who) this.enter(u.uid);
+  }
+
+  private enter(uid: string) {
+    const holder = readKey(ACCOUNT_KEY);
+    // Marks made before any account was signed in here go to the first one.
+    const first = this.who === NOBODY && (!holder || holder === uid);
+    if (first) this.reread();
+    const { mine, own, pending } = this;
+    this.who = uid;
+    if (this.timer !== null) this.clock.cancel(this.timer);
+    this.timer = null;
+    this.busy = null; // (one still running finds out by itself – `still`)
+    this.pulledUid = null;
+    this.lastPull = 0;
+    this.failedAt = -Infinity;
+    this.disabled = false;
+    if (!first) {
+      this.turns++;
+      this.lastPush = this.lastChange = this.holdUntil = 0;
+    }
+    this.load();
+    if (first) {
+      this.mine = mergeStates(this.mine, mine);
+      this.storeMine();
+      this.storeOpened(own);
+      if (pending) this.setPending(true);
+      for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY]) writeKey(keyOf(k, NOBODY), null);
+    }
+    writeKey(ACCOUNT_KEY, uid);
+    if (this.pending) this.schedule();
+  }
+
+  /** The marks kept for `who` on this device (none = nothing yet: the baselines apply). */
+  private load() {
+    this.mine = syncPart(cleanState(parse(readKey(keyOf(STATE_KEY, this.who)))));
+    this.own = new Set(readIds(keyOf(OPENED_KEY, this.who)));
+    this.pending = readKey(keyOf(PENDING_KEY, this.who)) === '1';
+  }
+
+  /** Until #594 the marks of the account (ACCOUNT_KEY) were kept with the device's: moved under it, once. */
+  private splitOlder() {
+    const all = cleanState(parse(readKey(STATE_KEY)));
+    const marks = syncPart(all);
+    const opened = readIds(OPENED_KEY);
+    const pending = readKey(PENDING_KEY) === '1';
+    if (!Object.keys(marks).length && !opened.length && !pending) return;
+    this.load();
+    this.mine = mergeStates(this.mine, marks);
+    this.storeMine();
+    this.storeOpened(opened);
+    if (pending) this.setPending(true);
+    for (const [k, v] of Object.entries(all)) if (this.who !== NOBODY && k.startsWith('l:') && v.t > 0) writeMadeBy(k, this.who, all);
+    writeKey(STATE_KEY, JSON.stringify(deviceOf(all)));
+    writeKey(OPENED_KEY, null);
+    writeKey(PENDING_KEY, null);
+  }
+
+  /** The first time this device sees a project: a baseline (never uploaded) – the device's, for every account on it. */
   ensure(key: string, s: ProjState) {
-    if (this.state[key]) return;
-    this.state = { ...this.state, [key]: s };
-    this.storeLocal();
+    if (this.get(key)) return;
+    this.device = { ...this.device, [key]: s };
+    this.storeDevice();
   }
 
   /**
    * The state kept under another key of the same project goes to `to` (it was shared, it got an id, its file
    * moved – #591); `from` keeps its own. `same`: it was that project's state until now – merged; else only a
-   * project without a real state yet takes it.
+   * project without a real state yet takes it. What another account marked at a file of this device stays there:
+   * it never goes under a key that is uploaded to this account (#594).
    */
   carry(from: string, to: string, same: boolean) {
-    const a = this.state[from];
-    const b = this.state[to];
+    const a = this.get(from);
+    const b = this.get(to);
     if (!a || from === to || (!same && b && (b.t > 0 || a.t === 0))) return;
+    const by = this.othersMark(from);
+    if (by && !to.startsWith('l:')) return;
     const next = same ? mergeProj(b, a)! : a;
     if (b && next.r === b.r && next.m === b.m && next.t === b.t) return;
-    if (next.t > 0) return this.set(to, next);
-    this.state = { ...this.state, [to]: next };
-    this.storeLocal();
+    if (next.t > 0) return this.put(to, next, by ?? this.othersMark(to) ?? this.who);
+    this.device = { ...this.device, [to]: next };
+    this.storeDevice();
+  }
+
+  /** The other account that marked this device's file last, null = this one, nobody, or no mark. */
+  private othersMark(key: string): string | null {
+    const by = key.startsWith('l:') && this.device[key]?.t ? readMadeBy()[key] : undefined;
+    return by && by !== this.who && by !== NOBODY ? by : null;
   }
 
   /** Forgets a key of this device's file (nothing is there any more). */
   drop(key: string) {
-    if (!this.state[key]) return;
-    const { [key]: _gone, ...rest } = this.state;
-    this.state = rest;
-    this.storeLocal();
+    if (!this.device[key]) return;
+    const { [key]: _gone, ...rest } = this.device;
+    this.device = rest;
+    this.storeDevice();
   }
 
   /** A change by the user: kept, and uploaded later. */
   set(key: string, s: ProjState) {
-    this.state = cleanState({ ...this.state, [key]: s });
-    this.storeLocal();
-    if (!syncPart({ [key]: s })[key]) return;
+    this.settle();
+    this.put(key, s, this.who);
+  }
+
+  private put(key: string, s: ProjState, by: string) {
+    if (!syncable(key, s)) {
+      this.device = cleanState({ ...this.device, [key]: s });
+      this.storeDevice();
+      if (key.startsWith('l:')) writeMadeBy(key, by, this.device);
+      return;
+    }
+    this.mine = cleanState({ ...this.mine, [key]: s });
+    this.storeMine();
     this.changes++;
     this.lastChange = this.clock.now();
-    this.pending = true;
-    writeKey(PENDING_KEY, '1');
+    this.setPending(true);
     this.schedule();
   }
 
   /** Nothing uploaded for `ms` (the window of a Zpět that lowers the read mark – a merge never lowers it). */
   hold(ms: number) {
+    this.settle();
     this.holdUntil = this.clock.now() + ms;
   }
 
   /** Replaces a project's state, also lowering the mark (Zpět within the hold) – uploaded later as a change. */
   undoTo(key: string, s: ProjState) {
+    this.settle();
     this.holdUntil = 0;
     this.set(key, s);
   }
 
   markOpened(id: string) {
     if (this.opened.has(id)) return;
-    this.opened.add(id);
-    const list = [...this.opened].slice(-OPENED_MAX);
-    if (list.length < this.opened.size) {
-      this.opened.clear();
-      for (const x of list) this.opened.add(x);
-    }
-    writeKey(OPENED_KEY, JSON.stringify(list));
+    this.storeOpened([id]);
   }
 
-  private storeLocal() {
-    writeKey(STATE_KEY, JSON.stringify(this.state));
+  /** More opened ones, with those another window of the account stored meanwhile. */
+  private storeOpened(more: Iterable<string>) {
+    const key = keyOf(OPENED_KEY, this.who);
+    this.own = new Set([...new Set([...readIds(key), ...this.own, ...more])].slice(-OPENED_MAX));
+    writeKey(key, JSON.stringify([...this.own]));
   }
 
-  /** Another window of the app changed the device's state (the `storage` event): taken over. */
-  reloadLocal() {
-    this.state = mergeStates(this.state, cleanState(parse(readKey(STATE_KEY))));
+  private storeMine() {
+    writeKey(keyOf(STATE_KEY, this.who), JSON.stringify(this.mine));
+  }
+
+  private storeDevice() {
+    writeKey(STATE_KEY, JSON.stringify(this.device));
+  }
+
+  private setPending(on: boolean) {
+    this.pending = on;
+    writeKey(keyOf(PENDING_KEY, this.who), on ? '1' : null);
+  }
+
+  /** What other windows stored since, added to what this one knows. */
+  private reread() {
+    this.device = mergeStates(this.device, readDevice());
+    this.mine = mergeStates(this.mine, syncPart(cleanState(parse(readKey(keyOf(STATE_KEY, this.who))))));
+    this.own = new Set([...new Set([...readIds(keyOf(OPENED_KEY, this.who)), ...this.own])].slice(-OPENED_MAX));
+  }
+
+  /** Another window of the app changed `key` (the `storage` event): taken over – never another account's marks. */
+  reloadLocal(key: string = STATE_KEY) {
+    this.settle();
+    // Signed out here: an account signed in in another window is the last one now.
+    const holder = key === ACCOUNT_KEY && !this.backend.user() ? readKey(ACCOUNT_KEY) : null;
+    if (holder && holder !== this.who) this.enter(holder);
+    else if (key === STATE_KEY || key === keyOf(STATE_KEY, this.who) || key === keyOf(OPENED_KEY, this.who)) this.reread();
+    else return;
     this.onChange();
   }
 
@@ -184,6 +348,7 @@ export class NotifyStore {
    * account is new here or after PULL_AGAIN_MS, uploads waiting changes when due.
    */
   tick(force = false): Promise<void> {
+    this.settle();
     if (this.busy) return this.busy;
     const user = this.backend.user();
     if (!user || this.disabled) return Promise.resolve();
@@ -192,16 +357,22 @@ export class NotifyStore {
     const pull = user.uid !== this.pulledUid || ((force || now - this.lastPull >= PULL_AGAIN_MS) && this.shown());
     const due = this.pending && now >= this.holdUntil && now - this.lastPush >= PUSH_DELAY_MS && now - this.lastChange >= PUSH_DELAY_MS;
     if (!pull && !due) return Promise.resolve();
-    this.busy = (pull ? this.pull(user.uid) : this.push(user.uid)).finally(() => (this.busy = null));
-    return this.busy;
+    return this.run(pull ? this.pull(user.uid) : this.push(user.uid));
   }
 
   /** The window is hidden or closed: waiting changes uploaded now (as far as the network lets them). */
   flush(): Promise<void> {
+    this.settle();
     const user = this.backend.user();
     if (!user || this.disabled || !this.pending || this.busy || this.clock.now() < this.holdUntil) return this.busy ?? Promise.resolve();
-    this.busy = this.push(user.uid).finally(() => (this.busy = null));
-    return this.busy;
+    return this.run(this.push(user.uid));
+  }
+
+  private run(work: Promise<void>): Promise<void> {
+    const p: Promise<void> = work.finally(() => {
+      if (this.busy === p) this.busy = null;
+    });
+    return (this.busy = p);
   }
 
   private schedule() {
@@ -228,65 +399,52 @@ export class NotifyStore {
     return false;
   }
 
-  /** The device's marks of another account (it signed in here before): dropped – only this device's own stay. */
-  private adopt(uid: string) {
-    const was = readKey(ACCOUNT_KEY);
-    if (was === uid) return;
-    if (was) {
-      const own: NotifyState = {};
-      for (const [k, v] of Object.entries(this.state)) if (!syncable(k, v)) own[k] = v;
-      this.state = own;
-      this.pending = false;
-      writeKey(PENDING_KEY, null);
-      this.storeLocal();
-    }
-    writeKey(ACCOUNT_KEY, uid);
+  /** Whether `uid` is still signed in and its marks apply (asked after every wait for the server). */
+  private still(uid: string): boolean {
+    return this.who === uid && this.backend.user()?.uid === uid;
   }
 
   private async pull(uid: string): Promise<void> {
     const at = this.changes;
     try {
       const remote = cleanState(await this.backend.load(uid));
-      this.adopt(uid);
+      if (!this.still(uid)) return;
       this.pulledUid = uid;
       this.lastPull = this.clock.now();
-      const merged = mergeStates(this.state, remote);
-      const changed = JSON.stringify(merged) !== JSON.stringify(this.state);
-      this.state = merged;
-      this.storeLocal();
+      const merged = mergeStates(this.mine, syncPart(remote));
+      const changed = JSON.stringify(merged) !== JSON.stringify(this.mine);
+      this.mine = merged;
+      this.storeMine();
       if (changed) this.onChange();
       // This device has what the account lacks: uploaded (later, as any change).
       if (!sameSync(merged, remote)) {
-        this.pending = true;
-        writeKey(PENDING_KEY, '1');
+        this.setPending(true);
         this.schedule();
-      } else if (this.changes === at) {
-        this.pending = false;
-        writeKey(PENDING_KEY, null);
-      }
+      } else if (this.changes === at) this.setPending(false);
     } catch (e) {
-      this.failed(e); // offline etc.: tried again at the next tick
+      if (this.still(uid)) this.failed(e); // offline etc.: tried again at the next tick
     }
   }
 
   private async push(uid: string): Promise<void> {
-    // Another account than the one read: its marks first (never this device's previous account's).
+    // Another account than the one read: its marks first.
     if (uid !== this.pulledUid) return this.pull(uid);
     const at = this.changes;
     try {
       const remote = cleanState(await this.backend.load(uid));
-      const merged = mergeStates(this.state, remote);
-      this.state = merged;
-      this.storeLocal();
-      if (!sameSync(merged, remote)) await this.backend.save(uid, syncPart(merged));
+      // Signed out or another account meanwhile: the change waits for this one, kept under it.
+      if (!this.still(uid)) return;
+      const merged = mergeStates(this.mine, syncPart(remote));
+      this.mine = merged;
+      this.storeMine();
+      if (!sameSync(merged, remote)) await this.backend.save(uid, merged);
+      if (!this.still(uid)) return;
       this.lastPush = this.clock.now();
-      if (this.changes === at) {
-        this.pending = false;
-        writeKey(PENDING_KEY, null);
-      } else this.schedule();
+      if (this.changes === at) this.setPending(false);
+      else this.schedule();
     } catch (e) {
       // Offline: the change waits (the next tick or start uploads it).
-      if (!this.failed(e)) this.schedule();
+      if (this.still(uid) && !this.failed(e)) this.schedule();
     }
   }
 }
