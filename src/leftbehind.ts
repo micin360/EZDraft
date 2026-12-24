@@ -1,4 +1,5 @@
 import { announce } from './announce';
+import { afterMenu } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import type { Project } from './types';
 
@@ -71,8 +72,14 @@ if (typeof document !== 'undefined') {
 /** The focus is on its way from a field of `root` to another place: nothing in it is drawn now (`focusout` follows). */
 export const leavingField = (root: Element): boolean => !!leaving && nowhere() && root.contains(leaving);
 
+/** Runs `draw` now, or after the click in progress and the menu it opened: neither loses its button (#486, #636). */
+export function afterClick(draw: () => void): void {
+  if (pressed) after.push(() => afterClick(draw));
+  else afterMenu(draw);
+}
+
 const waiting = new WeakSet<Element>();
-/** As `leavingField`; `draw` runs once the focus has arrived (after the click, when the mouse moved it). */
+/** As `leavingField`; `draw` runs once the focus has arrived (`afterClick`, when the mouse moved it). */
 export function onceLeft(root: Element, draw: () => void): boolean {
   if (!leavingField(root)) return false;
   if (waiting.has(root)) return true;
@@ -81,7 +88,7 @@ export function onceLeft(root: Element, draw: () => void): boolean {
     waiting.delete(root);
     draw();
   };
-  setTimeout(() => (pressed ? void after.push(now) : now()), 0);
+  setTimeout(() => afterClick(now), 0);
   return true;
 }
 

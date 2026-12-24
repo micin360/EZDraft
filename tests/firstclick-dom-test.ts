@@ -1,6 +1,6 @@
 // The first click (Tab) into another field takes (#636): a browser sends `change` and `blur` of the field being left
 // while nothing has the focus. A view drawn in them replaced the field the focus was on its way to – what was typed
-// next went nowhere. Rešerše, Úkoly a stavy, Odkladiště, Revize, Beat Board, Natáčení; in one browser tab and with a collaborator's edit.
+// next went nowhere. Rešerše, Úkoly a stavy, Odkladiště, Revize, Beat Board, Natáčení (and Rozpočet, Záběry, Překlad: a click with a drawing waiting); in one browser tab and with a collaborator's edit.
 import { settle } from './dom-setup';
 import type { Project } from '../src/types';
 // happy-dom has no `Option` constructor.
@@ -113,6 +113,14 @@ for (const colleague of [false, true]) {
   eq(`… title -> a list of the bar stays open under the click (${who})`, [style.isConnected, document.activeElement === style], [true, true]);
   await move(style, null, { changed: false });
   eq('… and all is drawn after it', style.isConnected, false);
+  // A field elsewhere being left: nothing in the view waits for it.
+  const outside = div().appendChild(document.createElement('input'));
+  outside.addEventListener('change', () => v.refresh());
+  outside.focus();
+  const shown = field('title');
+  await move(outside, null);
+  eq('… a field elsewhere left: drawn at once', shown.isConnected, false);
+  outside.parentElement!.remove();
   // A source.
   v.focusRef(ref.id);
   const t2 = field('title');
@@ -121,6 +129,27 @@ for (const colleague of [false, true]) {
   const authors = field('authors');
   await move(t2, authors, { press: true });
   eq(`Zdroj: title -> authors (${who})`, [document.activeElement === authors, researchOf(p).refs[0].title], [true, 'Kniha 2']);
+  root.remove();
+  bar.remove();
+}
+
+// ---- Rešerše: two notes side by side – the rename rewrites the link in the text the focus goes to
+{
+  const p: Project = newProject();
+  const a = addNote(p, { title: 'První' })!;
+  const b = addNote(p, { title: 'Druhá', text: 'Viz [[První]].' })!;
+  const [root, bar] = [div(), div()];
+  const v: InstanceType<typeof ResearchView> = new ResearchView(root, { project: () => p, scenes: () => [], change: () => v.refresh(), readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {}, shared: () => false }, bar);
+  v.setVisible(true);
+  v.focusNote(a.id);
+  v.openBeside(b.id);
+  const title = root.querySelector<HTMLInputElement>('[data-pane="left"] [data-field="title"]')!;
+  const text = root.querySelector<HTMLElement>('[data-pane="right"] [data-field="text"]')!;
+  title.focus();
+  type(title, 'Nový');
+  await move(title, text, { press: true });
+  editorOf(text)!.replaceRange(0, 0, 'zz', undefined, false);
+  eq('Rešerše beside: what is typed there keeps the new link', [document.activeElement === text, researchOf(p).notes.find((x) => x.id === b.id)!.text], [true, 'zzViz [[Nový]].']);
   root.remove();
   bar.remove();
 }
@@ -231,6 +260,18 @@ for (const colleague of [false, true]) {
       eq('… left: drawn again', to.isConnected, false);
     }
   }
+  // Renamed and back again before the dialog is drawn.
+  const first = key('pn0').value;
+  for (const name of ['Jiná', first]) {
+    key('pn0').focus();
+    type(key('pn0'), name);
+    await move(key('pn0'), key('pn1'));
+  }
+  eq('Revize: a colour renamed and back', [document.activeElement === key('pn1'), p.revisions.palette?.[0]?.name], [true, first]);
+  key('rn-r1').focus();
+  type(key('rn-r1'), 'rn-r1 Tab rc-r2');
+  await move(key('rn-r1'), key('clear'));
+  eq('… a name -> a button: the focus stays', (document.activeElement as HTMLElement).dataset.key, 'clear');
   eq('… the names saved', p.revisions.list.map((r) => r.name), ['rn-r1 Tab rc-r2', 'Druhá']);
   dlg.close();
 }
@@ -290,14 +331,69 @@ for (const colleague of [false, true]) {
     const from = await edit(text);
     const title = root.querySelector<HTMLInputElement>('.sched-day-title')!;
     await move(from, title, { press });
+    eq('… the total of the day at once', root.querySelector('.sched-day-stats b')!.textContent, text);
     eq(`Natáčení: a length -> the day's title (${press ? 'click' : 'Tab'})`, [title.isConnected, document.activeElement === title, pages().textContent, p.schedule.days[0].items[0].pageCountEighths], [true, true, text, press ? 11 : 16]);
     await move(title, null, { changed: false });
     eq('… left: drawn again', [title.isConnected, pages().textContent], [false, text]);
   }
+  // The first click opens a menu: its button is not drawn again under it, the focus comes back to it.
+  const more = () => root.querySelector<HTMLElement>('.sched-day [aria-haspopup="menu"]')!;
+  const opener = more();
+  await move(await edit('4'), opener, { press: true });
+  eq('… -> a menu: open, drawn after it', [!!document.querySelector('[role="menu"]'), opener.isConnected, root.querySelector('.sched-day-stats b')!.textContent], [true, true, '2']);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  eq('… closed: the focus on its button, the total drawn', [document.activeElement === more(), root.querySelector('.sched-day-stats b')!.textContent], [true, '4']);
+  // Nothing typed: only `blur` comes (no `change`).
+  root.querySelector<HTMLElement>('.sched-day-title')!.blur();
+  await edit('4').then(async (from) => {
+    const title = root.querySelector<HTMLInputElement>('.sched-day-title')!;
+    await move(from, title, { press: true, changed: false });
+    eq('… opened and left as it was', [title.isConnected, document.activeElement === title, from.isConnected], [true, true, false]);
+    title.blur();
+    await settle();
+  });
   const enter = await edit('3');
   enter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   eq('… Enter: drawn at once', [enter.isConnected, pages().textContent], [false, '3']);
   root.remove();
+}
+
+// ---- A drawing waiting for the field being left: never under the button being pressed
+{
+  const { BudgetView } = await import('../src/budgetview');
+  const { ShotView } = await import('../src/shotview');
+  const { TranslationView } = await import('../src/translationview');
+  const { addShot } = await import('../src/shots');
+  const { newItem } = await import('../src/budget');
+  localStorage.setItem('aidraft.trLang', 'en');
+  const p: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p.schedule.days = [{ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [] }] as Project['schedule']['days'];
+  p.budget.items.push(newItem('crew', { unit: 'day', rate: 10, quantity: 1, description: 'Řádek' }));
+  addShot(p, 's1', undefined, { name: 'Z1', description: '', move: '' });
+  const host = { project: () => p, scenes: () => getScenes(p.blocks), change: () => {}, readOnly: () => false, openScene: () => {}, exportPdf: () => {}, openInBible: () => {}, openSchedule: () => {}, skipped: () => {}, say: () => {}, status: () => {}, sourceLang: () => 'cs', openBlock: () => {}, exportTranslation: () => {}, projectKey: () => 'local:t' } as never;
+  for (const [name, View, from] of [
+    ['Natáčení', Stripboard, '.sched-day-title'],
+    ['Rozpočet', BudgetView, '.budget-desc'],
+    ['Záběry', ShotView, '[data-field="description"]'],
+    ['Překlad', TranslationView, 'textarea'],
+  ] as const) {
+    const [root, bar] = [div(), div()];
+    const v = new (View as new (r: HTMLElement, h: never, b: HTMLElement) => { setVisible(on: boolean): void; refresh(): void })(root, host, bar);
+    v.setVisible(true);
+    const f = root.querySelector<HTMLElement>(from)!;
+    f.focus();
+    v.refresh();
+    const b = [...bar.querySelectorAll<HTMLButtonElement>('button')].find((x) => !x.disabled)!;
+    let clicks = 0;
+    b.addEventListener('click', (e) => (clicks++, e.stopImmediatePropagation()), true);
+    await move(f, b, { press: true, changed: false });
+    eq(`${name}: the first click on a button of the bar`, clicks, 1);
+    eq('… drawn after it', f.isConnected, false);
+    v.setVisible(false);
+    root.remove();
+    bar.remove();
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

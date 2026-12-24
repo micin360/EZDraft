@@ -155,6 +155,8 @@ export class RevisionsView {
     const at = c ? this.placeOf(c, i, drawn) : i;
     if (at < 0) return this.draw();
     this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
+    // Not drawn again yet (#636): the control stands for the colour as it is now.
+    if (c && this.pending) Object.assign(c, paletteOf(this.rs)[at]);
   }
 
   private render() {
@@ -183,6 +185,7 @@ export class RevisionsView {
     const toggle = h('label', 'rev-toggle');
     const cb = h('input');
     cb.type = 'checkbox';
+    cb.dataset.key = 'active';
     cb.checked = rs.active;
     cb.disabled = ro;
     toggle.append(cb, h('span', '', cur ? `Revizní režim – píšete do revize: ${revisionLook(rs, cur).name}` : `Revizní režim (začne revize ${next.name})`));
@@ -248,6 +251,7 @@ export class RevisionsView {
     lock.addEventListener('click', () => this.change(() => (cur ? rev.lockAndNext() : rev.setActive(true))));
     const clear = btn('Vymazat revize', 'btn danger');
     clear.disabled = ro || !rs.list.length;
+    clear.dataset.key = 'clear';
     clear.addEventListener('click', async () => {
       if (await rev.confirmClear()) this.change(() => rev.clearAll());
     });
@@ -257,10 +261,13 @@ export class RevisionsView {
     // The colour list.
     const palBox = h('details', 'rev-palette');
     palBox.open = palBox.open || !!this.dlg.querySelector('.rev-palette[open]');
-    palBox.append(h('summary', '', `Pořadí barev (${pal.length})`));
+    const sum = h('summary', '', `Pořadí barev (${pal.length})`);
+    sum.dataset.key = 'palette';
+    palBox.append(sum);
     palBox.append(h('p', 'muted small', 'Barvy dalších revizí v tomto pořadí; první je původní verze. Už začaté revize si barvu nechají.'));
     const plist = h('ol', 'rev-pal-list');
-    pal.forEach((c, i) => {
+    pal.forEach((x, i) => {
+      const c = { ...x };
       const li = h('li', 'rev-pal-item');
       const col = h('input', 'rev-color');
       col.type = 'color';
@@ -278,8 +285,9 @@ export class RevisionsView {
       nm.setAttribute('aria-label', `Název ${i + 1}. barvy`);
       nm.addEventListener('change', () => {
         const v = nm.value.trim();
-        if (v && v !== c.name) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i, pal.length);
-        else nm.value = c.name;
+        const now = paletteOf(this.rs)[this.placeOf(c, i, pal.length)]?.name ?? c.name;
+        if (v && v !== now) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i, pal.length);
+        else nm.value = now;
       });
       followProject(nm, () => paletteOf(this.rs)[this.placeOf(c, i, pal.length)]?.name);
       const up = btn('↑', 'btn small', `Posunout ${c.name} výš`);
@@ -305,6 +313,7 @@ export class RevisionsView {
     add.addEventListener('click', () => this.editPalette((l) => paletteEdits.add(l, makeColor(`Barva ${l.length + 1}`, '#e0e0e0'))));
     const reset = btn('Obnovit průmyslové pořadí');
     reset.disabled = ro || isDefaultPalette(pal);
+    reset.dataset.key = 'reset';
     reset.title = REVISION_COLORS.map((c) => c.name).join(' → ');
     reset.addEventListener('click', () => this.editPalette(() => REVISION_COLORS.map((c) => ({ ...c }))));
     palActions.append(add, h('span', 'spacer'), reset);
@@ -339,6 +348,7 @@ export class RevisionsView {
     const end = h('div', 'dlg-actions');
     const close = h('button', 'btn primary', 'Hotovo');
     close.value = 'close';
+    close.dataset.key = 'close';
     end.append(h('span', 'spacer'), close);
     form.append(end);
     this.dlg.replaceChildren(form);

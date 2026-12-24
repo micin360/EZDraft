@@ -28,8 +28,8 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
-import { followProject, syncActive } from './livefield';
-import { focusView, LeftBehind, onceLeft } from './leftbehind';
+import { followProject, redrawAround, syncActive } from './livefield';
+import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
@@ -119,7 +119,8 @@ export class Stripboard {
     // Re-render postponed while someone typed in a field of the board.
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(typingTarget())) this.render();
+        const draw = () => this.pending && !this.root.contains(typingTarget()) && this.render();
+        if (this.pending) afterClick(draw);
       }, 0),
     );
   }
@@ -222,7 +223,8 @@ export class Stripboard {
 
   // ------------------------------------------------------------------ render
 
-  private render() {
+  /** `keep` = the element with the focus: it stays, all around it is drawn again (when it can't be, later). */
+  private render(keep: Element | null = null) {
     this.pending = false;
     const ro = this.host.readOnly();
     const scenes = this.host.scenes();
@@ -298,8 +300,15 @@ export class Stripboard {
     body.append(bankZone, this.daysEl);
     if (this.bar) {
       this.bar.replaceChildren(...Array.from(top.childNodes));
-      this.root.replaceChildren(body);
-    } else this.root.replaceChildren(top, body);
+    }
+    const fresh = h('div');
+    fresh.append(...(this.bar ? [body] : [top, body]));
+    if (!keep) this.root.replaceChildren(...fresh.childNodes);
+    else {
+      this.pending = !redrawAround(this.root, fresh, keep);
+      this.bankEl = this.root.querySelector<HTMLElement>('.sched-bank-list')!;
+      this.daysEl = this.root.querySelector<HTMLElement>('.sched-days')!;
+    }
     this.root.classList.toggle('read-only', ro);
     this.bankEl.scrollTop = bankScroll;
     this.daysEl.scrollTop = daysScroll;
@@ -630,7 +639,10 @@ export class Stripboard {
       // Left by a click or Tab: the focus is still on its way to another field (#636).
       const later = () => {
         cell.textContent = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
-        this.refresh();
+        const a = typingTarget();
+        // The totals of the day at once, not only when the focus leaves the board.
+        if (this.visible && a && a !== this.root && this.root.contains(a) && !this.dnd.isDragging()) this.render(a);
+        else this.refresh();
       };
       if (onceLeft(this.root, later)) return;
       input.blur();
