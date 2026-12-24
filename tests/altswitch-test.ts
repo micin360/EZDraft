@@ -307,12 +307,12 @@ const rnd = (n: number) => {
   return Math.floor((seed / 0x7fffffff) * n) % n;
 };
 const versions = [O, ...V];
-let traced = 0;
+/** The failed ones: what each device showed after each step and while they met – the shortest are told. */
+const lost: { kind: string; steps: number; trace: string[] }[] = [];
 const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
   const list = start(seedOf(V.map((t, i) => alt(`v${i}`, t, i))), ...[[1, 2, 3], [3, 1, 2], [2, 3, 1]][s % 3].slice(0, devices));
   const log: string[] = [];
-  // (Told when it fails: what each device shows after its step and while they meet.)
   const trace: string[] = [];
   const failed = fails;
   const now = (d: Dev, what: string) => {
@@ -324,7 +324,8 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
     trace.push(`${what} | ${String(m?.get('text'))} | ${[...d.e.doc.getMap('alt').entries()].map(([k, v]) => `${k}:${(JSON.parse(v as string) as Alt).text}`).join(' ; ')}`, `      pd ${pd.join('\n         ')}`, `      kept ${[...d.rows.values()].filter((x) => x.id.startsWith('s')).map((x) => JSON.stringify(x).slice(0, 700)).join('\n         ')}`);
   };
   const typed: string[] = [];
-  for (let step = 0; step < 14; step++) {
+  const steps = 3 + rnd(12);
+  for (let step = 0; step < steps; step++) {
     const i = rnd(devices);
     const d = list[i];
     const what = rnd(moves ? 9 : words ? 8 : 6);
@@ -377,7 +378,7 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p)].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
-  if (fails > failed && traced++ < 3) console.log(trace.map((x) => `     ${x}`).join('\n'));
+  if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
 };
 for (const devices of [2, 3]) {
   const before = fails;
@@ -387,6 +388,9 @@ for (const devices of [2, 3]) {
   console.log(`${fails === before ? 'OK  ' : 'FAIL'} random switches of ${devices} devices: 300 runs`);
 }
 
+for (const kind of new Set(lost.map((x) => x.kind))) {
+  for (const x of lost.filter((x) => x.kind === kind).sort((a, b) => a.steps - b.steps).slice(0, 4)) console.log(`FAIL how it went: ${x.trace.join('\n     ')}`);
+}
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
