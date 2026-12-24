@@ -53,7 +53,7 @@ const nowhere = () => !document.activeElement || document.activeElement === docu
 if (typeof document !== 'undefined') {
   document.addEventListener('pointerdown', () => (pointer = true), true);
   const released = () => {
-    if (pressed()) return;
+    // (What finds the other one still pressed waits again.)
     const list = after;
     after = [];
     // The click is dispatched right after the release, before any timer.

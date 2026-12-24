@@ -316,6 +316,39 @@ function setup() {
     t.root.remove();
   }
   {
+    // The kind changed while the caret only stood in the field, written then, and the detail drawn by itself.
+    const t = await writing('HANA');
+    t.q.bible.entities[0].kind = 'prop';
+    t.bv.refresh();
+    t.name.value = 'HANA P';
+    t.name.dispatchEvent(new Event('input', { bubbles: true }));
+    (t.bv as unknown as { renderDetail(): void }).renderDetail();
+    eq('#655 another kind, written after it: the edits stay', [t.input('Jméno')?.value, t.bv.isDirty(), t.selected()], ['HANA P', true, 'e1']);
+    t.root.remove();
+  }
+  {
+    // The same while the Bible is hidden.
+    const t = await writing();
+    t.bv.setVisible(false);
+    t.q.bible.entities[0].kind = 'prop';
+    t.bv.refresh();
+    t.bv.setVisible(true);
+    eq('#655 another kind while hidden: the edits stay', [t.input('Jméno')?.value, t.bv.isDirty(), t.selected()], ['HANA B', true, 'e1']);
+    t.root.remove();
+  }
+  {
+    // An edit put back by hand after a collaborator's change of the field: entered again, it shows theirs.
+    const t = await writing();
+    t.q.bible.entities[0].name = 'OD KOLEGY';
+    t.bv.refresh();
+    t.name.value = 'HANA';
+    t.name.dispatchEvent(new Event('input', { bubbles: true }));
+    t.input('Popis').focus();
+    t.name.focus();
+    eq('#655 an edit put back: the collaborator’s text is shown on entry', [t.name.isConnected, t.name.value, t.bv.isDirty()], [true, 'OD KOLEGY', false]);
+    t.root.remove();
+  }
+  {
     // A rate that is no number: the focus in it, not in the field written in last.
     const t = await writing();
     const rate = t.detail().querySelector<HTMLInputElement>('input[name="dayRate"]')!;

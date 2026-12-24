@@ -251,9 +251,7 @@ export class BibleView {
     if (!this.visible) return;
     // Under the question about the edits (#655) nothing is drawn: they stay as they are, drawn after the answer.
     if (this.asking && this.draft === this.asking && this.draftOf === this.host.project()) return;
-    // A collaborator gave the entry being edited another kind: its tab follows, the edits stay (#655).
-    const e = this.entityOf(this.draft);
-    if (e && e.id === this.selected && this.isDirty()) this.tab = e.kind;
+    this.followKind();
     const drawn = this.left.mark(); // before the list is drawn: the neighbours are in it
     this.renderTabs();
     this.renderCategories();
@@ -270,7 +268,16 @@ export class BibleView {
     else syncActive(this.detailEl);
   }
 
+  /** The entry being edited was given another kind (a collaborator, the breakdown): its tab follows, the edits stay (#655). */
+  private followKind(): boolean {
+    const e = this.entityOf(this.draft);
+    if (!e || e.id !== this.selected || e.kind === this.tab || !this.isDirty()) return false;
+    this.tab = e.kind;
+    return true;
+  }
+
   private render() {
+    this.followKind();
     this.renderTabs();
     this.renderCategories();
     this.renderSuggestions();
@@ -594,6 +601,13 @@ export class BibleView {
   }
 
   private renderDetail() {
+    // (Edited only after the kind had changed, then drawn by itself – a picture added.)
+    if (this.followKind()) {
+      this.renderTabs();
+      this.renderCategories();
+      this.renderSuggestions();
+      this.renderList();
+    }
     const d = this.detailEl;
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;

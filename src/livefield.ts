@@ -40,7 +40,8 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     el.addEventListener(type, () => {
       typed = true;
       const n = now();
-      if (n === undefined || (n === before && el.value.trim() !== n.trim())) return; // nothing was saved by it
+      // (`before` unknown: the field was edited and put back – its text is still not the project's, #655.)
+      if (n === undefined || ((before === undefined || n === before) && el.value.trim() !== n.trim())) return; // nothing was saved by it
       base = n;
       clean = el.value;
     });
