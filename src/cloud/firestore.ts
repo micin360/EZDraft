@@ -29,7 +29,7 @@ import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommit
 import { stripInvisible } from '../shorttext';
 import { ACCESS_LOST, firestoreErrText } from './firestoreerrors';
 import { abandon, abandoned, goneFromServer } from './abandoned';
-import { answered, askLists, LIST_WAIT_MS, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
+import { answered, askLists, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -111,7 +111,9 @@ async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => 
     );
   } catch (e) {
     // Sent again by the SDK after a lost answer: a refusal then may only mean the first one was written.
-    if (runs > 1 && (errCode(e) === 'permission-denied' || errCode(e) === 'not-found')) throw new Error('network timeout – maybe written already');
+    // (Lost again and again: the same.)
+    const code = errCode(e);
+    if (runs > 1 && ['permission-denied', 'not-found', 'unavailable', 'deadline-exceeded'].includes(code as string)) throw Object.assign(new Error('network timeout – maybe written already'), { last: code });
     throw e;
   } finally {
     over = true;
@@ -257,13 +259,16 @@ export async function listCloudProjects(user: CloudUser, ear?: ListEar<CloudProj
       // Other rules refuse this query: then only these are missing (the rest as before).
       ...(email ? [{ q: F.query(F.collection(db, 'teams'), F.where('joined', 'array-contains', email)), deniedIsNone: true }] : []),
     ],
-    (docs, fresh) => projectList(user, docs, fresh),
+    (docs, fresh) => projectList(user, docs, fresh, !!ear),
     ear,
   );
 }
 
-/** `fresh`: the documents are the server's – otherwise nothing more is asked of it, and nothing removed. */
-async function projectList(user: CloudUser, [own, shared, teams = []]: Docs[], fresh: boolean): Promise<CloudProjectInfo[]> {
+/**
+ * `fresh`: the documents are the server's – otherwise nothing more is asked of it, and nothing removed. `patient`:
+ * the caller shows what is known meanwhile (askLists), so the rest of the answer has no time limit.
+ */
+async function projectList(user: CloudUser, [own, shared, teams = []]: Docs[], fresh: boolean, patient: boolean): Promise<CloudProjectInfo[]> {
   const { db, F } = await firebase();
   const team = new Map(teams.map((t) => [t.id, t.data() as Record<string, unknown>]));
   const docs = new Map([...own, ...shared].map((d) => [d.id, d.data() as Record<string, unknown>]));
@@ -272,7 +277,7 @@ async function projectList(user: CloudUser, [own, shared, teams = []]: Docs[], f
   await Promise.all(
     [...team.keys()].filter((id) => !docs.has(id)).map(async (id) => {
       const ref = F.doc(db, 'projects', id);
-      const d = await (fresh ? answered(F.getDoc(ref), LIST_WAIT_MS) : F.getDocFromCache(ref)).catch((e: unknown) => {
+      const d = await (!fresh ? F.getDocFromCache(ref) : patient ? F.getDoc(ref) : answered(F.getDoc(ref))).catch((e: unknown) => {
         if (fresh && errCode(e) !== 'permission-denied') throw e; // the list would silently lack it
         return null;
       });
@@ -736,12 +741,12 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
   // First out of the visited projects (an accepted person who opened it was added there): if the rest fails,
   // nothing is left half done that keeps access – it is in „Sdíleno se mnou“ through the team only.
   await writeNow((tx) => tx.update(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) })).catch((e: unknown) => {
-    if (errCode(e) !== 'not-found' && errCode(e) !== 'permission-denied') throw e;
+    // (`last`: refused when sent again – either way there is nothing more to do there.)
+    const code = errCode(e) ?? (e as { last?: unknown } | null)?.last;
+    if (code !== 'not-found' && code !== 'permission-denied') throw e;
   });
-  let over = false;
-  const done = F.runTransaction(db, async (tx) => {
+  await writeNow(async (tx) => {
     const snap = await tx.get(ref);
-    if (over) throw new Error('network timeout – given up');
     if (!snap.exists()) return;
     const list = readPeople(snap.data() ?? {});
     if (!list.some((p) => p.email === email && statusOf(p) === 'joined')) return;
@@ -749,7 +754,6 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
     // Only the own e-mail goes (the rules check it): people, roles and joined – `declined` untouched.
     tx.update(ref, { people: f.people, roles: f.roles, joined: f.joined, updatedAt: F.serverTimestamp() });
   });
-  await answered(done).finally(() => (over = true));
 }
 
 export async function renameCloudProject(pid: string, title: string) {

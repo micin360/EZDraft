@@ -200,6 +200,8 @@ export class ProjectsHub {
   private refreshing = false;
   private driveError: string | null = null;
   private loading = false;
+  /** A pointer is pressed on the page. */
+  private pressed = false;
   private template: TemplateId = 'film';
   /** The new project's name as typed: kept when the page is drawn again (its lists loaded – #544). */
   private newTitle = '';
@@ -220,9 +222,18 @@ export class ProjectsHub {
         this.host.continueCurrent();
       }
     });
+    const redraw = () => this.redrawDue && this.visible && !this.loading && this.redrawLists();
     this.root.addEventListener('focusout', () => {
-      if (this.redrawDue) setTimeout(() => this.redrawDue && this.visible && !this.loading && this.redrawLists(), 0);
+      if (this.redrawDue) setTimeout(redraw, 0);
     });
+    // Never drawn again between a press and its click: the click would be lost.
+    this.root.addEventListener('pointerdown', () => (this.pressed = true));
+    for (const up of ['pointerup', 'pointercancel']) {
+      window.addEventListener(up, () => {
+        this.pressed = false;
+        if (this.redrawDue) setTimeout(redraw, 0);
+      });
+    }
     host.cloud.subscribe(() => {
       if (this.visible) void this.reload();
     });
@@ -381,7 +392,7 @@ export class ProjectsHub {
     const label = inLists ? f!.getAttribute('aria-label') : null;
     this.paintNote(); // true at once, whatever keeps the lists
     // A control without a name would lose the focus, a question open in a card its answer: drawn once it is left.
-    this.redrawDue = (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
+    this.redrawDue = this.pressed || (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
     if (this.redrawDue) return false;
     // More of them may have the same name („Další akce“): the one in the same place.
     const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label);
@@ -899,7 +910,8 @@ export class ProjectsHub {
       );
     }
 
-    if (showCloud && this.cloudUnread()) out.push(this.cloudNote());
+    // Always there (hidden when there is nothing to say): it can be said also while the lists wait to be drawn.
+    if (showCloud && c.user) out.push(this.cloudNote());
 
     // Invitations (D-191): only the title and the inviter's verified e-mail – nothing opens before „Přijmout“.
     // Never hidden by the search (#566): a waiting invitation never disappears because of a forgotten text.

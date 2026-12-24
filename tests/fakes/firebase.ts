@@ -164,6 +164,8 @@ const server = async (code = 'unavailable') => {
   while (net.how === 'silent') await new Promise<void>((r) => unanswered.push(r));
 };
 const remembered = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => memory.get(path) ?? {}, exists: () => memory.has(path), metadata: { fromCache: true } });
+/** Single documents (getDoc) are answered only after this. */
+export const docGate: { p: Promise<void> | null } = { p: null };
 /** Queries followed until the server answers them (the account's lists). */
 export const asking = new Set<object>();
 /** How many times such a list was asked for (answered or not). */
@@ -255,6 +257,7 @@ const F = {
   getDoc: async (r: Ref) => {
     if (net.how === 'refuse' && memory.has(r.path)) return remembered(r.path);
     await server();
+    await docGate.p;
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');

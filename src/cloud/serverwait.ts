@@ -51,6 +51,7 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
     const fresh = asks.map(() => false);
     const unsubs: (() => void)[] = [];
     let ended = false;
+    let complete = false;
     let timer = 0;
     let turn = 0;
     let last: T[] = [];
@@ -67,9 +68,16 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
         list = await build([...docs], !why);
       } catch (e) {
         // The rest of the server's answer could not be read: not the whole list.
-        if (!why && n === turn) return tell(whyOf(e), e);
+        if (!why && n === turn) {
+          clearTimeout(timer);
+          return tell(whyOf(e), e);
+        }
       }
       if (n !== turn || ear?.signal.aborted) return;
+      if (!why) {
+        complete = true;
+        clearTimeout(timer);
+      }
       last = list;
       ear?.told(list, why);
       resolve(list);
@@ -92,7 +100,10 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
       fresh[i] ||= server;
       // Said already without it (the SDK was busy): shown as soon as the device remembers it.
       if (!fresh.every(Boolean)) return void (said && tell('silent'));
-      stop();
+      ended = true;
+      for (const u of unsubs) u();
+      // With `ear` the timer runs on: `build` may still read something of the server.
+      if (!ear) clearTimeout(timer);
       void tell(null);
     };
     if (ear?.signal.aborted) return resolve([]);
@@ -102,6 +113,17 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
     });
     timer = window.setTimeout(() => {
       if (!ear) stop();
+      else if (ended) {
+        // The lists are here, a document of them isn't yet: what is known is shown, the same answer waited for.
+        const n = turn;
+        void build([...docs], false).then((list) => {
+          if (n !== turn || complete || ear.signal.aborted) return;
+          last = list;
+          ear.told(list, 'silent');
+          resolve(list);
+        }, () => undefined);
+        return;
+      }
       said = true;
       void tell('silent', new Error('network timeout – the server did not answer'));
     }, ear ? LIST_WAIT_MS : SERVER_WAIT_MS);

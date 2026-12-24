@@ -4,7 +4,7 @@
 import './dom-setup';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { afterTxGet, answer, asked, asking, auth, bytes, commitHook, held, memory, net, reads, rules, store, unavailable } from './fakes/firebase';
+import { afterTxGet, answer, asked, asking, docGate, auth, bytes, commitHook, held, memory, net, reads, rules, store, unavailable } from './fakes/firebase';
 import type { Project } from '../src/types';
 import type { HubHost } from '../src/hub';
 
@@ -86,13 +86,14 @@ for (const id of ['account', 'presence', 'cloud-status']) {
   document.body.append(e);
 }
 let open: Project = newProject();
+let locked = false;
 const host = {
   editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
   paperWrap: document.createElement('div'),
   project: () => open,
   loadShared: (p: Project) => void (open = p),
   applyRemote() {},
-  setReadOnly() {},
+  setReadOnly: (on: boolean) => void (locked = on),
   stateChanged() {},
   setShare: (s: Project['share'] | null) => {
     if (s) open.share = s;
@@ -118,7 +119,7 @@ const hub = new ProjectsHub({
   readDeviceCopy: none, openDeviceCopy: none, deleteDeviceCopy: none,
 } as unknown as HubHost);
 const cards = () => [...document.querySelectorAll('.hub-card.shared .hub-title, .hub-invite .hub-title')].map((e) => e.textContent).sort();
-const note = () => document.querySelector('.hub-cloud-note p')?.textContent ?? '';
+const note = () => document.querySelector('.hub-cloud-note:not([hidden]) p')?.textContent ?? '';
 const again = () => document.querySelector<HTMLButtonElement>('.hub-cloud-note button');
 const says = () => document.querySelector('.cloud-wait')?.textContent ?? '';
 const LIMIT = /denní limit/;
@@ -158,6 +159,7 @@ for (const full of [false, true]) {
   net.how = 'ok';
   again()!.click();
   await secs(1);
+  await until(() => !note());
   eq(`page, refused, ${mem}: „Zkusit znovu“ once it answers – everything, the note gone`, [cards(), note(), reads.list - n], [ALL, '', 4]);
   hub.hide();
   // Silent: said after 4 s, filled by itself when the answer comes (after 15 s), read only once.
@@ -471,7 +473,93 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   const r = await run('refuse', () => ctrl.leaveShared(BY_MAIL));
   answer();
   eq('project not left: connected again', [LIMIT.test(r.said), await until(() => ctrl.info?.pid === BY_MAIL && ctrl.active)], [true, true]);
+  // Nothing can be typed into it until it is connected again: it would be replaced then.
+  await until(() => !locked);
+  net.how = 'silent';
+  let end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
+  const seen: boolean[] = [];
+  await secs(3);
+  seen.push(locked);
+  await end;
+  await secs(1);
+  seen.push(locked, ctrl.active);
+  answer();
+  eq('project being left: read-only until it is connected again', [seen, await until(() => ctrl.active && !locked)], [[true, true, false], true]);
+  // Something else opened meanwhile: that stays, never the one that was being left.
+  net.how = 'silent';
+  end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
+  await secs(3);
+  void ctrl.openCloud(LINKED);
+  await end;
+  await secs(1);
+  answer();
+  eq('project not left, another one being opened meanwhile: that one opens', [await until(() => ctrl.active), ctrl.info?.pid], [true, LINKED]);
+  await secs(10);
+  eq('… and stays, not locked by the leaving', [ctrl.info?.pid, locked], [LINKED, false]);
   await ctrl.leave();
+  // Left: what is shown can be edited (and saved as an own copy).
+  reset();
+  await db.docs.clear();
+  await ctrl.openCloud(BY_MAIL);
+  await ctrl.leaveShared(BY_MAIL);
+  eq('project left: not locked', [locked, ctrl.active], [false, false]);
+  // The connection lost after each of its two writes: refused when sent again.
+  for (const at of [1, 2]) {
+    reset();
+    let k = 0;
+    commitHook.fn = () => (++k === at ? 'again' : k === at + 1 ? 'denied' : 'ok');
+    const p = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
+    await secs(1);
+    held.release();
+    const said = await p;
+    commitHook.fn = null;
+    if (at === 1) eq('leaving, the first write sent twice: goes on, left', [said, (store.get(`teams/${BY_MAIL}`)!.joined as string[]).includes(ME.email)], ['', false]);
+    else eq('leaving, the second write sent twice: not confirmed, never „no access“', /včas nepotvrdil/.test(said), true);
+  }
+}
+{
+  // The lists answered, a project shared by e-mail (read one by one) only much later: the rest shown, then filled.
+  reset();
+  let go!: () => void;
+  docGate.p = new Promise((r) => (go = r));
+  const n = asked.n;
+  void hub.show();
+  await secs(8);
+  const first = [cards(), /zatím neodpověděl.*Doplní se/.test(note())];
+  await secs(20);
+  go();
+  docGate.p = null;
+  await until(() => !note());
+  eq('page: a document of the list answered after 25 s – said, filled by itself, not asked again', [first, cards(), note(), asked.n - n], [[['Pozvání', 'Přes odkaz'], true], ALL, '', 4]);
+  hub.hide();
+  // The focus in a card before the server is given up on: said all the same.
+  reset();
+  net.how = 'silent';
+  void hub.show();
+  await secs(1);
+  const b = document.createElement('button');
+  document.querySelector('.hub-lists')!.append(b);
+  b.focus();
+  await secs(6);
+  eq('page: silent with the focus on a card – said at once', [/zatím neodpověděl/.test(note()), document.activeElement === b], [true, true]);
+  answer();
+  hub.hide();
+  // Pressed when the answer comes: the card stays under the pointer until it is released.
+  reset();
+  remember();
+  memory.delete(`invites/${INVITED}~${ME.email}`);
+  net.how = 'silent';
+  void hub.show();
+  await secs(6);
+  const pressed = card('Přes odkaz');
+  pressed.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  answer();
+  await secs(1);
+  const kept = pressed.isConnected;
+  window.dispatchEvent(new Event('pointerup'));
+  await secs(1);
+  eq('page: answered during a press – drawn after it', [kept, cards()], [true, ALL]);
+  hub.hide();
 }
 {
   // The device's storage full: the unfinished copy is removed all the same.

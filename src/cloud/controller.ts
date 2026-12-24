@@ -746,15 +746,25 @@ export class CloudController {
     const uid = this.user.uid;
     const done = waiting('Opouštím projekt – čekám na server…');
     const wasOpen = this.isGuest && this.info?.pid === pid;
+    const { loads, requests } = this;
+    // Not connected until the server answers: nothing can be typed that would go nowhere, or be replaced
+    // when it is connected again.
+    const free = () => {
+      if (!this.leaving) return;
+      this.leaving = false;
+      if (!this.session) this.host.setReadOnly(this.holdReadOnly);
+    };
     try {
-      if (wasOpen) await this.leave();
-      const loads = this.loads;
-      await leaveProject(this.user, pid).catch((e: unknown) => {
-        // Still shown and editable: connected again, or what is typed would go nowhere.
-        if (wasOpen && this.loads === loads && !this.session) {
+      if (wasOpen) {
+        this.leaving = true;
+        await this.leave();
+      }
+      await leaveProject(this.user, pid).then(free, (e: unknown) => {
+        // Still shown: connected again – unless something else was opened (or is being opened) meanwhile.
+        if (wasOpen && this.loads === loads && this.requests === requests && !this.openings && !this.session) {
           this.pendingShared = pid;
-          void this.reconnect();
-        }
+          void this.reconnect().finally(free);
+        } else free();
         return notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.')(e);
       });
     } finally {
@@ -991,6 +1001,8 @@ export class CloudController {
 
   /** Kept read-only while a session is reopened with another role (nothing typed in between is lost). */
   private holdReadOnly = false;
+  /** „Opustit projekt“ of the project open now waits for the server (leaveShared). */
+  private leaving = false;
   /** Reopenings because of a changed role (pid -> times): never a loop. */
   private roleReopens = new Map<string, number[]>();
 
@@ -1083,7 +1095,7 @@ export class CloudController {
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
-    this.host.setReadOnly(this.holdReadOnly);
+    this.host.setReadOnly(this.holdReadOnly || this.leaving);
     this.host.stateChanged();
     this.renderStatus();
     this.renderAccount();
@@ -1383,6 +1395,11 @@ export class CloudController {
     // before a restart is not reopened over it (D-033).
     this.loads++;
     this.pendingShared = null;
+    // Another project than the one being left (leaveShared): it can be edited.
+    if (this.leaving && !this.ownLoad) {
+      this.leaving = false;
+      this.host.setReadOnly(this.holdReadOnly);
+    }
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
