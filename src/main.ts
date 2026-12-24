@@ -1949,6 +1949,8 @@ function goToConflict(c: MergeConflict) {
   const pl = c.place;
   if (!pl) return;
   if (pl.col === 'blocks') {
+    // (A deleted paragraph: only the record has its text – nowhere to go, the view stays.)
+    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice('Tenhle odstavec už ve scénáři není. Jeho text je v seznamu konfliktů.', 0);
     showView('editor');
     const b = editor.getBlocks().find((x) => x.id === pl.item);
     if (!b) return;

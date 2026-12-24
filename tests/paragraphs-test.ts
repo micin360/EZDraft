@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
-import { applyIncoming } from '../src/cloud/paragraphs';
+import type { Span } from '../src/textmarks';
 import { cycleAlt, saveAsAlt } from '../src/alts';
 import { placeLabel } from '../src/conflicts';
 import { newProject, type Project } from '../src/types';
@@ -27,15 +27,18 @@ const base = (): Project =>
   ]);
 interface Dev {
   e: SyncEngine;
+  out: Uint8Array[];
   rows: Map<string, AncestorRow>;
 }
 const dev = (client: number, rows = new Map<string, AncestorRow>()): Dev & { load(): void } => {
   const e = new SyncEngine();
   e.doc.clientID = client;
   const h = watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
-  return { e, rows, load: () => h.ancestors.load([...rows.values()]) };
+  const out: Uint8Array[] = [];
+  e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && out.push(u)));
+  return { e, rows, out, load: () => h.ancestors.load([...rows.values()]) };
 };
-const send = (from: SyncEngine, to: SyncEngine) => applyIncoming(to.doc, Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(to.doc)), REMOTE_ORIGIN);
+const send = (from: SyncEngine, to: SyncEngine) => Y.applyUpdate(to.doc, Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(to.doc)), REMOTE_ORIGIN);
 const pair = (ca: number, cb: number) => {
   const [a, b] = [dev(ca), dev(cb)];
   a.e.seed(base());
@@ -72,7 +75,7 @@ for (const [ca, cb] of [
         if (restarted) {
           const n = dev(cb + 10, b.rows);
           n.load();
-          applyIncoming(n.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+          Y.applyUpdate(n.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
           n.e.read(base());
           w = n;
         }
@@ -80,8 +83,8 @@ for (const [ca, cb] of [
         const [x, y] = first === 'a' ? [a.e, w.e] : [w.e, a.e];
         // (Each device's update as it was made before it got the other's.)
         const [ux, uy] = [Y.encodeStateAsUpdate(x.doc), Y.encodeStateAsUpdate(y.doc)];
-        applyIncoming(y.doc, ux, REMOTE_ORIGIN);
-        applyIncoming(x.doc, uy, REMOTE_ORIGIN);
+        Y.applyUpdate(y.doc, ux, REMOTE_ORIGIN);
+        Y.applyUpdate(x.doc, uy, REMOTE_ORIGIN);
         for (let i = 0; i < 4; i++) {
           a.e.read(base());
           w.e.read(base());
@@ -180,6 +183,188 @@ for (const [ca, cb] of [
     send(a.e, b.e);
     eq(`clients ${ca}/${cb}: deleted over an unread edit`, recs(b.e.read(base())), [['deleted', 'a2', 'text', 'Jde pomalu k oknu.']]);
   }
+}
+
+const converge = (...es: SyncEngine[]) => {
+  for (let i = 0; i < 6; i++) {
+    for (const x of es) for (const y of es) if (x !== y) send(x, y);
+    for (const e of es) e.read(base());
+  }
+};
+const all = (e: SyncEngine) => JSON.stringify([e.blocks.toJSON(), ...['sblk', 'alt', 'conflicts', 'cgone', 'pd'].map((c) => Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)))]);
+const marksOf = (e: SyncEngine, id: string) => (e.read(base()).textMarks ?? []).filter((m) => m.blockId === id).map((m) => [m.kind, m.start, m.end]);
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
+  const down = (p: Project) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]); // a1 under a3
+  const stashed = (p: Project, id: string) => {
+    const x = blk(p, id);
+    drop(p, id);
+    p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0 }] } as never;
+  };
+  // The stash is written after the script: read between the two, the record gives way to the edit in the stash.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    a.out.length = 0;
+    change(a.e, (p) => stashed(p, 'a2'));
+    let told = 0;
+    for (const u of a.out) {
+      Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+      told = Math.max(told, recs(b.e.read(base())).length);
+    }
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('put into the stash, one update at a time'), [told, a.out.length > 1, p.stash?.paras.map((x) => x.text), recs(p)], [1, true, ['Jde pomalu k oknu.'], []]);
+    eq(n('… the same document'), all(a.e) === all(b.e), true);
+  }
+  // Deleted, told, the deletion taken back: the edit is in the paragraph, the record goes.
+  {
+    const { a, b } = pair(ca, cb);
+    const was = clone(a.e.read(base()));
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('deleted: told'), recs(a.e.read(base())).length, 1);
+    push(a.e, { ...was, mergeConflicts: a.e.read(base()).mergeConflicts });
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('… and taken back: the edit is there, no record'), [blk(p, 'a2')?.text, recs(p)], ['Jde pomalu k oknu.', []]);
+  }
+  // Two writers, a third one moved the paragraph.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    change(c.e, (p) => (blk(p, 'a1').text = 'Petr vstane z postele a jde.'));
+    change(a.e, down);
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('two writers × moved'), [blk(p, 'a1').text, recs(p)], ['Petr rychle vstane z postele a jde.', []]);
+    eq(n('… the same document'), [all(b.e) === all(a.e), all(c.e) === all(a.e)], [true, true]);
+  }
+  // Exactly what was written, where the texts themselves say nothing: the same words around, one letter, an emoji.
+  for (const [what, from, to] of [
+    ['the same words', 'ne ne ne ne', 'ne ne ano ne ne'],
+    ['a short line', 'Ne.', 'Ano. Ne.'],
+    ['an emoji', 'Haha 😀', 'Haha 😀😀 no'],
+    ['all of it', 'Jde k oknu.', 'Zůstane sedět.'],
+  ]) {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 'a1').text = from));
+    converge(a.e, b.e);
+    change(b.e, (p) => (blk(p, 'a1').text = to));
+    change(a.e, down);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(`${what} × moved`), [blk(p, 'a1').text, recs(p), all(a.e) === all(b.e)], [to, [], true]);
+  }
+  // An edit the mover had seen (and undone) does not come back.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (blk(p, 'a1').text = 'Petr vstane z postele.'));
+    change(a.e, down);
+    converge(a.e, b.e);
+    eq(n('a seen edit taken back, moved: stays taken back'), blk(b.e.read(base()), 'a1').text, 'Petr vstane z postele.');
+  }
+  // Formatting written there goes with it, the mover's stays.
+  {
+    const { a, b } = pair(ca, cb);
+    const fmt = (e: SyncEngine, f: (p: Project) => void, id: string, spans: Span[]) => {
+      const p = clone(e.read(base()));
+      f(p);
+      e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, x.id === id ? spans : []])));
+      e.pushData(p);
+    };
+    fmt(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'), 'a1', [{ s: 5, e: 11, k: 'bold' }]);
+    change(a.e, down);
+    converge(a.e, b.e);
+    eq(n('bold text × moved'), [blk(a.e.read(base()), 'a1').text, marksOf(a.e, 'a1')], ['Petr rychle vstane z postele.', [['bold', 5, 11]]]);
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(b.e.read(base()));
+    b.e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, x.id === 'a1' ? [{ s: 0, e: 4, k: 'italic' }] : []])));
+    change(a.e, down);
+    converge(a.e, b.e);
+    eq(n('only formatted × moved'), [blk(a.e.read(base()), 'a1').text, marksOf(a.e, 'a1')], ['Petr vstane z postele.', [['italic', 0, 4]]]);
+  }
+  // Both moved it, one edited it too: the text is there or told.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
+    change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, blk(p, 'a1').text.includes('rychle') || recs(p).some((r) => String(r[3]).includes('rychle')), all(a.e) === all(b.e)], [1, true, true]);
+  }
+  // Values beside the text.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => ((blk(p, 'a1').type = 'character'), (blk(p, 'a1').color = 'red'), (blk(p, 's1').synopsis = 'Ráno')));
+    converge(a.e, b.e);
+    change(b.e, (p) => ((blk(p, 'a1').dual = 1), delete blk(p, 'a1').color, (blk(p, 's1').synopsis = 'Večer')));
+    change(a.e, (p) => ((blk(p, 's1').synopsis = 'Poledne'), p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('dual, colour and synopsis × moved'), [blk(p, 'a1').dual, blk(p, 'a1').color ?? '', ['Večer', 'Poledne'].every((v) => blk(p, 's1').synopsis === v || (p.mergeConflicts ?? []).some((c) => c.kept === v || c.other === v)), all(a.e) === all(b.e)], [1, '', true, true]);
+  }
+  // Only words taken away from a deleted paragraph: nothing to keep.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde.'));
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('words taken away × deleted: no record'), recs(a.e.read(base())), []);
+  }
+  // Joined, and the joined one moved on.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    change(a.e, (p) => ((blk(p, 'a1').text += ' Jde k oknu.'), drop(p, 'a2')));
+    change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('joined, then moved'), [blk(p, 'a1').text, recs(p)], ['Petr vstane z postele. Jde pomalu k oknu.', []]);
+  }
+  // Written on into a paragraph whose deletion is not read yet: one record, the last text.
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(b.e.read(base()));
+    change(a.e, (q) => drop(q, 'a2'));
+    send(a.e, b.e);
+    for (const t of ['Jde p', 'Jde po', 'Jde pomalu']) {
+      blk(p, 'a2').text = t;
+      push(b.e, p);
+    }
+    converge(a.e, b.e);
+    eq(n('written on over an unread deletion: one record'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Jde pomalu']]);
+  }
+}
+// The map of deletions stays small; what another device wrote there never throws and changes nothing.
+{
+  const { a, b } = pair(1, 2);
+  for (let i = 0; i < 400; i++) change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
+  eq('400 moves: at most 300 deletions kept', a.e.doc.getMap('pd').size, 300);
+  converge(a.e, b.e);
+  const m = a.e.blocks.toArray().find((x) => x.get('id') === 'a1')!._item!.id;
+  const good = JSON.parse(a.e.doc.getMap<string>('pd').values().next().value!) as Record<string, unknown>;
+  const was = texts(a.e.read(base()));
+  const evil = dev(666);
+  send(a.e, evil.e);
+  [7, null, '', '{', '[]', 'null', '{}', { a: 1 }, ...[{ i: 5 }, { t: 5 }, { r: 'x' }, { r: [[1, 2]] }, { r: [[1, -2, 5]] }, { k: 5 }, { k: { x: 'y' } }, { k: { 1: -1 } }, { d: 'x' }, { f: 'x' }, { m: 7 }, { j: 'a1' }, { a: 1 }].map((x) => JSON.stringify({ ...good, ...x }))].forEach((v, i) => {
+    for (const key of [`${m.client}:${m.clock}|666`, '1:99999999999|666', 'x|666', `99999999999999999999:1|666`, `${m.client}:${m.clock}|666|${i}`]) evil.e.doc.getMap<unknown>('pd').set(key, v);
+    send(evil.e, b.e);
+    b.e.read(base());
+  });
+  eq('invalid entries change nothing', [texts(b.e.read(base())), recs(b.e.read(base()))], [was, []]);
+  change(a.e, (p) => drop(p, 'a3'));
+  send(b.e, a.e);
+  converge(a.e, b.e);
+  eq('… and do not stop the next ones', [a.e.read(base()).blocks.length, all(a.e) === all(b.e)], [5, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

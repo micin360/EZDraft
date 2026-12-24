@@ -6,10 +6,10 @@
 // started here deletes what it wrote itself (#573).
 import * as Y from 'yjs';
 import { COLLECTIONS, REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { Ancestors, watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { Ancestors, conflictRecord, watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { overwrittenFields } from '../src/local/merge';
 import { addSequence, renameSequence } from '../src/sequences';
-import { resolveConflict } from '../src/conflicts';
+import { keepDeletedEdit, placeLabel, resolveConflict, viewConflict } from '../src/conflicts';
 import { altsFor, cycleAlt, saveAsAlt, updateAltText } from '../src/alts';
 import { addItem, removeItem } from '../src/stash';
 import { APP_LEVEL } from '../src/caps';
@@ -1064,7 +1064,7 @@ for (const [ca, cb] of [
     const p0 = full();
     p0.schedule.days[0].items.push({ id: 'b2', isBanner: true, bannerKind: 'note', label: 'Přesun' } as never);
     const { a, b } = pairDev(ca, cb, p0);
-    change(a.e, (p) => day1(p)!.items.forEach((x, i) => ((x as { rank?: number }).rank = 9 - i)));
+    change(a.e, (p) => day1(p)!.items.reverse());
     change(b.e, (p) => (day1(p)!.items = []));
     ends(n('reordered × removed'), converge(a.e, b.e));
     eq(n('reordered × removed: stays removed'), day1(a.e.read(base()))!.items.length, 0);
@@ -1365,6 +1365,422 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
   ends('a long session', converge(a.e, b.e));
   const p = a.e.read(base());
   eq('… and the other device\'s edit is merged with it', [p.beatBoard.beats[0].title, p.beatBoard.beats[0].text, values(p)], ['T4299', 'B', []]);
+}
+
+// The marks of the map `mv` (deleted knowingly, taken back, written by a merge): one key per item and session, written
+// over – no growth with the number of steps.
+{
+  const { a, b } = pairDev(1, 2);
+  const card = clone(a.e.read(base()).beatBoard.beats[0]);
+  const keys = () => a.e.doc.getMap('mv').size;
+  let first = 0;
+  for (let n = 0; n < 1_000; n++) {
+    // (Every hundredth step the other device does it.)
+    const e = n % 100 === 99 ? b.e : a.e;
+    change(e, (p) => (p.beatBoard.beats = []));
+    change(e, (p) => p.beatBoard.beats.push({ ...card, title: `T${n}` }));
+    if (n % 100 >= 98) converge(a.e, b.e);
+    if (n === 199) first = keys();
+  }
+  converge(a.e, b.e);
+  eq('1000× deleted, taken back, edited: the map does not grow', [keys() <= first, keys() <= 4], [true, true]);
+  eq('… and nothing told, the card there', [open(a.e.read(base())).length, a.e.read(base()).beatBoard.beats[0]?.title], [0, 'T999']);
+}
+{
+  // What 10 000 deleted items add to the document: with the marks and without them.
+  const size = (withMarks: boolean) => {
+    const d = dev(1);
+    const p = base();
+    for (let i = 0; i < 10_000; i++) p.notes.push({ id: `n${String(i).padStart(12, '0')}`, blockId: 'a1', start: 0, end: 0, quote: '', tag: '', text: 'x', author: '', created: '', draft: '', resolved: false } as never);
+    d.e.seed(p);
+    d.e.pushData(p);
+    if (!withMarks) d.e.concurrent = null;
+    const before = Y.encodeStateAsUpdate(d.e.doc).length;
+    d.e.pushData({ ...clone(p), notes: [] });
+    return [Y.encodeStateAsUpdate(d.e.doc).length - before, d.e.doc.getMap('mv').size, d.e.doc.getMap('notes').size];
+  };
+  const [w, n] = [size(true), size(false)];
+  eq(`10 000 items deleted: one mark each, ${w[0] - n[0]} bytes of marks (document ${w[0]} / ${n[0]})`, [w[1], w[2], w[0] - n[0] < 1_000_000], [10_000, 0, true]);
+}
+// A mark is another device's word: one not valid changes nothing, throws nothing, withdraws no record.
+for (const [ca, cb] of [[1, 2], [2, 1]]) {
+  const { a, b } = pairDev(ca, cb);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Úprava'));
+  change(b.e, (p) => (p.beatBoard.beats = []));
+  converge(a.e, b.e);
+  const told = () => values(a.e.read(base()));
+  const was = told();
+  eq('a record of the deleted card', was.length, 1);
+  const cur = (() => {
+    const it = a.e.doc.getMap('beats')._map.get('k1')!;
+    return `${it.id.client}:${it.id.clock}`;
+  })();
+  const evil = dev(666);
+  send(a.e, evil.e);
+  const bad = ['', ' ', 'x', '-1:-5', '1:-1', '1:99999999999999999999', '9007199254740993:1', '1:9007199254740991', 'NaN:NaN', '1e9:2', cur + ' ' + cur + ' x', '1:0', '2:0', 'a'.repeat(5_000), '1:0 '.repeat(500), '__proto__'];
+  const map = evil.e.doc.getMap<unknown>('mv');
+  const rec = [...a.e.doc.getMap('conflicts').keys()][0];
+  evil.e.doc.transact(() => {
+    bad.forEach((v, i) => {
+      for (const kind of ['g', 'b', 'a']) {
+        map.set(`${kind}:beats/k1|${i % 2 ? 666 : ca}`, v);
+        map.set(`${kind}:${v}|666`, v);
+        map.set(`${kind}:beats/k1|${v}`, `${cur} ${cur}`);
+        map.set(`${kind}:${v}`, v);
+      }
+      map.set(`${v}>${cur}`, '1');
+      map.set(`${cur}>${v}`, '1');
+      map.set(`${v}>${v}`, '1');
+    });
+    // Someone else's version, another item's version, another session's name, not a text.
+    map.set(`g:beats/k1|${ca}`, cur);
+    map.set(`g:beats/k1|${cb}`, cur);
+    map.set('g:beats/k1|666', 7);
+    map.set('b:beats/k1|666', { a: 1 });
+    map.set('a:beats/nic|666', `${cur} ${cur}`);
+    map.set('g:__proto__/x|666', cur);
+    map.set('g:meta/title|666', cur);
+  });
+  for (const v of ['', 'x', '1:1', '-1:0 -1:0 beats/k1', `${cur} ${cur} nic`, `${cur} ${cur} beats/`, '1:99999999999999999999 1:1 beats/k1']) {
+    evil.e.doc.getMap('mv').set(`t:${rec}`, v);
+    send(evil.e, a.e);
+    send(evil.e, b.e);
+    ends(`invalid marks „${v}“, clients ${ca}/${cb}`, converge(a.e, b.e));
+    eq(`invalid marks „${v}“, clients ${ca}/${cb}: the card and its record stay`, [a.e.read(base()).beatBoard.beats.length, told()], [1, was]);
+  }
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Dál'));
+  ends('an edit after invalid marks', converge(a.e, b.e));
+  eq('an edit after invalid marks: there', a.e.read(base()).beatBoard.beats[0].text, 'Dál');
+}
+// Someone who may only read writes nothing: a look (`peek`) leaves the document as it is.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Úprava'));
+  change(b.e, (p) => (p.beatBoard.beats = []));
+  const reader = dev(3);
+  send(b.e, reader.e);
+  reader.e.read(base(), false);
+  send(a.e, reader.e);
+  let wrote = 0;
+  reader.e.doc.on('update', () => wrote++);
+  reader.e.read(base(), false);
+  eq('a reader writes nothing', wrote, 0);
+}
+
+// ------------------------------------------------------------------ the second independent check (G4)
+
+for (const [ca, cb] of [[1, 2], [2, 1]]) {
+  const n = (s: string) => `${s}, clients ${ca}/${cb}`;
+  const card = (p: Project) => p.beatBoard.beats.find((x) => x.id === 'k1');
+  const said = { id: 'c1', author: 'Jana', text: 'Nový komentář', created: '2027-01-01T00:00:00.000Z' };
+  const noted = (p = full()) => {
+    p.notes.push({ id: 'n1', blockId: 'a1', start: 0, end: 0, quote: '', tag: '', text: 'Poznámka', author: '', created: '', draft: '', resolved: false, replies: [] } as never);
+    return p;
+  };
+  // A comment / a reply added to an item the other side deleted: three ways it can meet the deletion.
+  const kinds: [string, string, (p: Project) => void, (p: Project) => void, (p: Project) => unknown][] = [
+    ['a comment', 'beats/comments[c1].text', (p) => card(p)!.comments.push(said), (p) => (p.beatBoard.beats = []), (p) => card(p)?.comments.map((x) => x.text)],
+    ['a reply', 'notes/replies[c1].text', (p) => p.notes[0].replies.push(said), (p) => (p.notes = []), (p) => p.notes[0]?.replies.map((x) => x.text)],
+  ];
+  for (const [what, place, add, del, get] of kinds) {
+    const expected = [['Nový komentář'], [['deleted', place, 'Nový komentář']]];
+    const other = (p: Project) => open(p).map((c) => [c.kind, `${c.place?.col}/${c.place?.field}`, c.other]);
+    const check = (how: string, a: Dev, b: Dev) => {
+      ends(n(`${what} ${how}`), converge(a.e, b.e));
+      const p = a.e.read(base());
+      eq(n(`${what} ${how}: there, told`), [get(p), other(p)], expected);
+      same(n(`${what} ${how}`), a.e, b.e);
+    };
+    {
+      const { a, b } = pairDev(ca, cb, noted());
+      change(a.e, add);
+      change(b.e, del);
+      check('offline', a, b);
+    }
+    {
+      const { a, b } = pairDev(ca, cb, noted());
+      const p = clone(a.e.read(base()));
+      change(b.e, del);
+      send(b.e, a.e); // the deletion is there, not read yet
+      add(p);
+      a.e.pushData(p);
+      check('over an unread deletion', a, b);
+    }
+    {
+      const { a, b } = pairDev(ca, cb, noted());
+      const p = clone(b.e.read(base()));
+      change(a.e, add);
+      send(a.e, b.e);
+      del(p);
+      b.e.pushData(p);
+      check('unread at the deletion', a, b);
+    }
+  }
+  // An alternate edited on both sides, taken into the script on one.
+  {
+    const p0 = full();
+    p0.alts = [{ id: 'al1', b: 'a1', type: 'action', text: 'Verze', at: 1, o: 0 }];
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => (p.alts![0].text = 'Verze A'));
+    change(a.e, (p) => (p.alts = []));
+    change(b.e, (p) => (p.alts![0].text = 'Verze B'));
+    ends(n('an alternate'), converge(a.e, b.e));
+    eq(n('an alternate edited there, taken here: it stays, no record'), [(a.e.read(base()).alts ?? []).map((x) => x.text), values(a.e.read(base()))], [['Verze B'], []]);
+    same(n('an alternate'), a.e, b.e);
+    change(b.e, (p) => (p.alts = []));
+    ends(n('an alternate thrown away'), converge(a.e, b.e));
+    eq(n('… and thrown away knowingly: gone'), (a.e.read(base()).alts ?? []).length, 0);
+  }
+  // A scene's number / a setting changed and taken back on one side, changed on the other.
+  {
+    const p0 = full();
+    p0.sceneLock = { ...p0.sceneLock, locked: true, numbers: { s1: '5' } } as never;
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => (p.sceneLock.numbers.s1 = '6'));
+    change(a.e, (p) => delete p.sceneLock.numbers.s1);
+    change(b.e, (p) => (p.sceneLock.numbers.s1 = '7'));
+    ends(n('a scene number'), converge(a.e, b.e));
+    const p = a.e.read(base());
+    eq(n('a scene number cleared here, changed there: shown or told'), p.sceneLock.numbers.s1 === '7' || open(p).some((c) => c.place?.col === 'scenenums' && c.other === '7'), true);
+    same(n('a scene number'), a.e, b.e);
+  }
+  // Who wrote what is known however long a device was offline.
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (card(p)!.title = 'A'));
+    change(b.e, (p) => (card(p)!.title = 'B'));
+    for (const d of [a, b]) for (const r of d.rows.values()) r.t -= 91 * 86_400_000;
+    const [a2, b2] = [restart(a, 10 + ca), restart(b, 10 + cb)];
+    ends(n('91 days offline'), converge(a2.e, b2.e));
+    eq(n('91 days offline: the other title told'), values(a2.e.read(base())), [['value', 'beats/title', 'A | B']]);
+  }
+  // … and the first start after an earlier version (no rows): nothing taken for certain.
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (card(p)!.title = 'A'));
+    change(b.e, (p) => (card(p)!.title = 'B'));
+    const old = (d: Dev, client: number) => {
+      const x = dev(client);
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(d.e.doc), REMOTE_ORIGIN);
+      x.anc.opened(true, []);
+      x.e.read(base());
+      return x;
+    };
+    const [a2, b2] = [old(a, 10 + ca), old(b, 10 + cb)];
+    eq(n('no rows of an earlier version: not known'), [a2.anc.unknown, dev(9).anc.unknown], [true, false]);
+    ends(n('after an earlier version'), converge(a2.e, b2.e));
+    eq(n('after an earlier version: told'), values(a2.e.read(base())), [['value', 'beats/title', 'A | B']]);
+    // The next start has its rows.
+    const x = dev(30, a2.rows);
+    x.anc.load([...a2.rows.values()]);
+    x.anc.opened(true, [77]);
+    eq(n('… the next start: known, with the clients of the queue'), [x.anc.unknown, x.anc.isMine('77:1')], [false, true]);
+  }
+  // A strip / a sequence moved by a collaborator (not read yet) out of what is deleted here.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => q.schedule.days[1].items.push(q.schedule.days[0].items.pop()!));
+    send(b.e, a.e);
+    p.schedule.days.splice(0, 1);
+    a.e.pushData(p);
+    ends(n('a strip moved away, unread'), converge(a.e, b.e));
+    const end = a.e.read(base());
+    eq(n('a strip moved away, unread at the deletion of its day'), [end.schedule.days.map((d) => [d.id, d.items.map((x) => x.id)]), values(end)], [[['d2', ['b1']]], []]);
+  }
+  // A scene put into a day deleted meanwhile goes back where it was; its length set by hand is told.
+  {
+    const p0 = full();
+    p0.schedule.days[1].items.push({ id: 'x1', sceneId: 's1' } as never);
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => p.schedule.days[0].items.push(p.schedule.days[1].items.pop()!));
+    change(b.e, (p) => (p.schedule.days = p.schedule.days.filter((d) => d.id !== 'd1')));
+    ends(n('a scene into a deleted day'), converge(a.e, b.e));
+    const end = b.e.read(base());
+    eq(n('a scene into a deleted day: back in the one it was in'), [end.schedule.days.map((d) => [d.id, d.items.map((x) => x.id)]), values(end)], [[['d2', ['x1']]], []]);
+    same(n('a scene into a deleted day'), a.e, b.e);
+  }
+  {
+    const p0 = full();
+    p0.schedule.days[0].items.push({ id: 'x1', sceneId: 's1' } as never);
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => ((p.schedule.days[0].items[1] as { pageCountEighths?: number }).pageCountEighths = 12));
+    change(b.e, (p) => (p.schedule.days = p.schedule.days.filter((d) => d.id !== 'd1')));
+    ends(n('a length in a deleted day'), converge(a.e, b.e));
+    const end = b.e.read(base());
+    eq(n('a length in a deleted day: told'), open(end).map((c) => [c.kind, `${c.place?.col}/${c.place?.field}`, c.other]), [['deleted', 'strips/pageCountEighths', '12']]);
+    ends(n('a length in a deleted day, again'), converge(a.e, b.e));
+  }
+  // A value cleared (both have it), then the same text typed again: an edit as any other.
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => ((p.meta.contactR = 'Ráno'), (p.blocks[0].synopsis = 'Ráno')));
+    converge(a.e, b.e);
+    change(b.e, (p) => (delete p.meta.contactR, delete p.blocks[0].synopsis));
+    converge(a.e, b.e);
+    change(a.e, (p) => ((p.meta.contactR = 'Ráno'), (p.blocks[0].synopsis = 'Ráno')));
+    change(b.e, (p) => ((p.meta.contactR = 'Večer'), (p.blocks[0].synopsis = 'Večer')));
+    ends(n('typed again after a clearing'), converge(a.e, b.e));
+    eq(n('typed again after a clearing: told'), values(a.e.read(base())), [['value', 'blocks/synopsis', 'Ráno | Večer'], ['value', 'f/contactR', 'Ráno | Večer']]);
+    same(n('typed again after a clearing'), a.e, b.e);
+    const size = a.e.doc.getMap('mv').size;
+    for (let i = 0; i < 50; i++) {
+      change(a.e, (p) => delete p.meta.contactR);
+      change(a.e, (p) => (p.meta.contactR = `Text ${i}`));
+    }
+    eq(n('… 50×: the map does not grow'), a.e.doc.getMap('mv').size - size <= 1, true);
+  }
+  // The same two values again, after their record was resolved: a new conflict.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const time = (e: SyncEngine, v: string) => change(e, (p) => (p.schedule.days[0].callTime = v));
+    time(a.e, '08:00');
+    time(b.e, '09:00');
+    converge(a.e, b.e);
+    eq(n('two times: a record'), values(a.e.read(base())), [['value', 'sdays/callTime', '08:00 | 09:00']]);
+    change(a.e, (p) => (p.mergeConflicts = p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' }))));
+    ends(n('two times resolved'), converge(a.e, b.e));
+    eq(n('two times resolved: none open'), values(b.e.read(base())), []);
+    time(b.e, '07:00');
+    converge(a.e, b.e);
+    time(a.e, '08:00');
+    time(b.e, '09:00');
+    ends(n('two times again'), converge(a.e, b.e));
+    eq(n('two times again: told again'), values(a.e.read(base())), [['value', 'sdays/callTime', '08:00 | 09:00']]);
+    same(n('two times again'), a.e, b.e);
+  }
+  // Two windows of one device, both offline: their edits meet in the stored copy, found when it is opened.
+  {
+    const { a } = pairDev(ca, cb);
+    const w = dev(cb, a.rows);
+    send(a.e, w.e);
+    w.e.read(base());
+    change(a.e, (p) => (card(p)!.title = 'Okno 1'));
+    change(w.e, (p) => (card(p)!.text = 'Okno 2'));
+    const stored = Y.mergeUpdates([Y.encodeStateAsUpdate(a.e.doc), Y.diffUpdate(Y.encodeStateAsUpdate(w.e.doc), Y.encodeStateVector(a.e.doc))]);
+    const x = dev(20, a.rows);
+    x.anc.load([...a.rows.values()]);
+    Y.applyUpdate(x.e.doc, stored, REMOTE_ORIGIN);
+    const p = x.e.read(base());
+    eq(n('two windows offline: both edits'), [card(p)!.title, card(p)!.text, values(p)], ['Okno 1', 'Okno 2', []]);
+  }
+  // Deleted and taken back between two reads, a collaborator's edit arriving in between: theirs, no record.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const p = clone(a.e.read(base()));
+    a.e.pushData({ ...clone(p), beatBoard: { ...clone(p.beatBoard), beats: [] } });
+    change(b.e, (q) => (card(q)!.title = 'B'));
+    send(b.e, a.e);
+    a.e.pushData(p);
+    ends(n('deleted and back before a read'), converge(a.e, b.e));
+    eq(n('deleted and back before a read'), [card(a.e.read(base()))?.title, values(a.e.read(base()))], ['B', []]);
+  }
+  // Deleted while the own edit waits to be merged with a mere move: gone, nothing told.
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (card(p)!.title = 'A'));
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (card(q)!.start = 40));
+    send(b.e, a.e);
+    a.e.pushData({ ...p, beatBoard: { ...p.beatBoard, beats: [] } });
+    ends(n('deleted with the own edit waiting'), converge(a.e, b.e));
+    eq(n('deleted with the own edit waiting: gone'), [card(a.e.read(base()))?.title ?? '', values(a.e.read(base()))], ['', []]);
+  }
+}
+// A record of versions one of which was written over the other goes only once the item has the later value.
+{
+  const { a, b } = pairDev(1, 2);
+  const id = (e: SyncEngine) => {
+    const it = e.doc.getMap('beats')._map.get('k1')!;
+    return `${it.id.client}:${it.id.clock}`;
+  };
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'X'));
+  const kv = id(a.e);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Y'));
+  const ov = id(a.e);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Z'));
+  converge(a.e, b.e);
+  const [rid, rec] = conflictRecord({ kind: 'value', place: { col: 'beats', item: 'k1', field: 'title' }, kept: 'X', other: 'Y' }, '2027-01-01T00:00:00.000Z');
+  b.e.doc.transact(() => {
+    b.e.doc.getMap('mv').set(`r:${rid}`, `${kv} ${ov} ?`);
+    b.e.doc.getMap('conflicts').set(rid, rec);
+  });
+  ends('a record made without the common version', converge(a.e, b.e));
+  eq('a record made without the common version: stays while neither value is shown', open(a.e.read(base())).length, 1);
+  change(b.e, (p) => (p.beatBoard.beats[0].title = 'Y'));
+  ends('… its later value shown', converge(a.e, b.e));
+  eq('… its later value shown: withdrawn', open(a.e.read(base())).length, 0);
+}
+// What another device wrote never stops reading: `r:` of any shape, records at places nobody compares.
+{
+  const { a, b } = pairDev(1, 2);
+  const time = (e: SyncEngine, v: string) => change(e, (p) => (p.schedule.days[0].callTime = v));
+  time(a.e, '08:00');
+  time(b.e, '09:00');
+  converge(a.e, b.e);
+  const rid = open(a.e.read(base()))[0].id;
+  const evil = dev(666);
+  send(a.e, evil.e);
+  const cur = [...evil.e.doc.getMap('mv').keys()].find((k) => k.includes('>'))?.split('>') ?? ['1:0', '1:0'];
+  let errors = 0;
+  const error = console.error;
+  console.error = () => void errors++;
+  [7, { a: 1 }, null, true, '', 'x', ['1:1'], `${cur[0]} ${cur[1]} ? x`, 'a '.repeat(3_000)].forEach((v, i) => {
+    evil.e.doc.transact(() => {
+      evil.e.doc.getMap<unknown>('mv').set(`r:${rid}`, v);
+      ([['blocks', 'a1', 'text'], ['blocks', 'a1', 'type'], ['conflicts', 'x', 'y'], ['__proto__', 'x', 'y'], ['beats', 'k1', 5], ['beats', 7, 'title'], [null, null, null], ['mv', 'x', '']] as unknown[][]).forEach(([col, item, field], j) => {
+        const x = `mcevil${i}x${j}`;
+        evil.e.doc.getMap<unknown>('mv').set(`r:${x}`, `${cur[0]} ${cur[1]} ?`);
+        evil.e.doc.getMap<unknown>('mv').set(`t:${x}`, `${cur[0]} ${cur[1]} ${String(col)}/${String(item)}`);
+        evil.e.doc.getMap<unknown>('conflicts').set(x, JSON.stringify({ kind: j % 2 ? 'deleted' : 'value', place: { col, item, field }, kept: 'a', other: 'b', at: '2027-01-01T00:00:00.000Z' }));
+      });
+      evil.e.doc.getMap<unknown>('conflicts').set(`mcbad${i}`, i % 2 ? 'null' : JSON.stringify({ kind: 'deleted', place: 5 }));
+    });
+    send(evil.e, a.e);
+    send(evil.e, b.e);
+    time(b.e, `10:0${i}`);
+    send(b.e, a.e);
+    eq(`a foreign r: ${JSON.stringify(v)?.slice(0, 30)}: read on`, a.e.read(base()).schedule.days[0].callTime, `10:0${i}`);
+  });
+  console.error = error;
+  eq('… without an error', errors, 0);
+}
+// An error in merging itself ends the merging, never the reading.
+{
+  const { a, b } = pairDev(1, 2);
+  const error = console.error;
+  let errors = 0;
+  console.error = () => void errors++;
+  a.e.concurrent!.settle = () => {
+    throw new Error('unexpected');
+  };
+  change(b.e, (p) => (p.beatBoard.beats[0].title = 'B'));
+  send(b.e, a.e);
+  eq('an error in merging: the collaborator\'s edit is read', [a.e.read(base()).beatBoard.beats[0].title, errors], ['B', 1]);
+  console.error = error;
+}
+// The record of a cleared title-page field: named, its other version can be used.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (q) => (q.meta.contactR = 'Agentura'));
+  converge(a.e, b.e);
+  const p = clone(a.e.read(base()));
+  change(b.e, (q) => (q.meta.contactR = 'Agentura B'));
+  send(b.e, a.e);
+  delete p.meta.contactR;
+  a.e.pushData(p);
+  converge(a.e, b.e);
+  const q = clone(a.e.read(base()));
+  const c = open(q)[0];
+  const v = viewConflict(q, c);
+  eq('a cleared field: its record', [placeLabel(q, c).includes('kontakt vpravo'), v.status, v.canUseOther], [true, 'value', true]);
+}
+// A text longer than one record written into an item that is gone: all of it, in several.
+{
+  const p = full();
+  const text = Array.from({ length: 5_000 }, (_, i) => `slovo${i}`).join(' ');
+  eq('a long text kept', keepDeletedEdit(p, { col: 'sdays', item: 'x', field: 'notes' }, { title: 'Den', notes: '' }, text), true);
+  eq('… whole', [open(p).sort((x, y) => (x.kept! < y.kept! ? -1 : 1)).map((c) => c.other).join(''), open(p).every((c) => !c.cut), open(p).length > 1], [text, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
