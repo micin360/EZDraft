@@ -267,7 +267,7 @@ export class CollabSession {
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
-          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u, false, this.uid);
+          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => void (this.unqueued ||= !ok));
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
@@ -398,6 +398,9 @@ export class CollabSession {
     this.persistTimer = window.setTimeout(() => void this.persist(), 400);
   }
 
+  /** An edit of this session could not be put into the queue: only the local copy may keep it. */
+  private unqueued = false;
+
   private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
     // an empty document and would overwrite the stored copy – with unsent offline edits – with it.
@@ -407,7 +410,7 @@ export class CollabSession {
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
-    const ok = await updateDoc(copyKey(this.uid, this.pid), (old) => {
+    const write = (beside: boolean) => updateDoc(copyKey(this.uid, this.pid!), (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
@@ -416,12 +419,13 @@ export class CollabSession {
         merged = true;
         // (This window's own state beside: opened, the two are compared as two devices' edits – `loadPersisted`. No room
         // for both: nothing is written – merged alone, one of the two would be hidden without a word. The copy stored
-        // stays and this window's edits come from the queue, compared then, #600.)
-        return { state, version: tag, info: { own: mine } };
+        // stays and this window's edits come from the queue, compared then, #600. Not in the queue: merged alone after all.)
+        return { state, version: tag, ...(beside ? { info: { own: mine } } : {}) };
       } catch {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }
     });
+    const ok = (await write(true)) || (merged && this.unqueued && (await write(false)));
     if (ok) this.rowTag = merged ? null : tag;
     return ok;
   }

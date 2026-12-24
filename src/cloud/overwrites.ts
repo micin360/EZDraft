@@ -1314,7 +1314,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     clash: (m, id, field, local, there) => {
       const k = `blocks/${id}/${field}`;
-      const [own, over] = [ownTip(k), versionId(m, field)];
+      const [tip, over] = [ownTip(k), versionId(m, field)];
+      // (Only what this very session wrote was seen by the one writing: another window's version still waits, #600.)
+      const own = tip?.startsWith(`${doc.clientID}:`) ? tip : null;
       return () => written(k, own, [{ kind: 'value', place: { col: 'blocks', item: id, field }, kept: local, other: there }], m, field, over);
     },
     deletedEdits: (col, key, was, now) => {

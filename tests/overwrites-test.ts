@@ -1734,6 +1734,25 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
     eq(n('deleted over an unread edit of a closed window: not lost'), JSON.stringify([card(q)?.text, (q.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kept, c.other])]).includes('Zavřené okno'), true);
     same(n('deleted over an unread edit of a closed window'), w.e, b.e);
   }
+  // A synopsis written over two unread ones, a collaborator's and one of a window closed since (#600): each is somewhere.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const w = dev(cb + 10);
+    send(a.e, w.e);
+    const p = clone(w.e.read(base()));
+    change(a.e, (q) => (q.blocks[0].synopsis = 'Zavřené okno'));
+    change(b.e, (q) => (q.blocks[0].synopsis = 'Kolega'));
+    w.anc.wroteAs(ca);
+    send(a.e, w.e);
+    send(b.e, w.e);
+    p.blocks[0].synopsis = 'Toto okno';
+    w.e.pushBlocks(p.blocks);
+    w.e.pushData(p);
+    ends(n('a synopsis over two unread ones'), converge(w.e, b.e));
+    const q = w.e.read(base());
+    const texts = [q.blocks[0].synopsis, ...open(q).flatMap((c) => [c.kept, c.other])];
+    eq(n('a synopsis over two unread ones: none lost'), ['Zavřené okno', 'Kolega', 'Toto okno'].filter((x) => !texts.includes(x)), []);
+  }
   // A version too long to be kept, edited and deleted in a window closed since; here the long part was taken away – back
   // to what the version before it was (#600): the card stays.
   {
