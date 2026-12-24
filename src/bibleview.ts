@@ -113,6 +113,9 @@ export function avatar(e: BibleEntity, cls = 'bible-avatar'): HTMLElement {
   return a;
 }
 
+/** Edits that can't be saved now: they stay in the entry, shown (#655). */
+const READ_ONLY_EDITS = 'Projekt je teď jen pro čtení – změny nejde uložit. Text si zkopírujte, nebo změny zahoďte.';
+
 export class BibleView {
   private tab: BibleKind = 'character';
   private query = '';
@@ -297,6 +300,11 @@ export class BibleView {
 
   /** Writes the changed fields into the project. Fields a colleague changed meanwhile and we didn't touch stay theirs. */
   save() {
+    if (this.host.readOnly() && this.entityOf(this.draft) && this.isDirty()) return void notify(READ_ONLY_EDITS);
+    this.write();
+  }
+
+  private write() {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
@@ -347,7 +355,7 @@ export class BibleView {
     // What can't be saved (an empty name, a rate that isn't a number) goes back; the rest is kept.
     if (d && o && !stripInvisible(d.name).trim()) d.name = o.name;
     if (d && o && parseAmount(d.dayRate) === null) d.dayRate = o.dayRate;
-    this.save();
+    this.write();
     this.draft = this.orig = null;
   }
 
@@ -361,7 +369,10 @@ export class BibleView {
     // (The entry stays shown when what follows is given up: its fields go on writing into this draft.)
     if (!this.isDirty()) return true;
     // Deleted meanwhile: nothing to ask, its texts are kept in the conflicts (#620).
-    if (this.keepGoneDraft(true)) return true;
+    if (this.keepGoneDraft(true)) {
+      if (this.visible && !this.left.go()) this.render(); // (what follows may be given up: its fields write nowhere)
+      return true;
+    }
     const d = this.draft;
     this.asking = d;
     let answer: string | null;
@@ -386,12 +397,9 @@ export class BibleView {
     const from = document.activeElement;
     let refused = false;
     if (answer === 'save') {
-      if (this.host.readOnly()) void notify('Projekt je teď jen pro čtení – změny nejde uložit. Text si zkopírujte, nebo změny zahoďte.');
-      else {
-        this.save();
-        if (!this.isDirty()) return true;
-        refused = true; // (said why, the focus is in the field)
-      }
+      this.save();
+      if (!this.isDirty()) return true;
+      refused = !this.host.readOnly(); // (said why, the focus is in the wrong field)
     }
     // Under the Projects page the focus stays there.
     if (document.body.classList.contains('hub-open')) {
@@ -584,7 +592,8 @@ export class BibleView {
     const ro = this.host.readOnly();
     if (this.draft?.id !== e.id) this.keepGoneDraft();
     // (Not edited, of a project closed meanwhile: the entry of this one.)
-    if (ro || this.draft?.id !== e.id || (this.draftOf !== this.host.project() && !this.isDirty())) this.draft = this.orig = null;
+    // (Read-only now: edits not saved stay to be copied, never dropped quietly – #655.)
+    if ((ro && !this.isDirty()) || this.draft?.id !== e.id || (this.draftOf !== this.host.project() && !this.isDirty())) this.draft = this.orig = null;
     if (!this.draft) {
       this.draftOf = this.host.project();
       this.draft = toDraft(e, this.bible);
@@ -791,12 +800,15 @@ export class BibleView {
     field(e.kind === 'character' ? 'Obrázky (první = avatar)' : 'Obrázky', gal);
 
     // Save bar: nothing above changes the project until „Uložit“ (Enter in a field / Ctrl+S).
-    if (!ro) {
+    const kept = ro && this.isDirty();
+    if (kept) for (const el of d.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[data-field], textarea[data-field]')) [el.disabled, el.readOnly] = [false, true];
+    if (!ro || kept) {
       const bar = h('div', 'bible-savebar');
       const status = h('span', 'bible-save-status', 'Neuložené změny');
       const cancel = btn('btn', 'Zrušit změny');
       cancel.addEventListener('click', () => this.discard());
       const save = btn('btn primary', 'Uložit');
+      save.disabled = kept;
       save.addEventListener('click', () => this.save());
       bar.append(status, h('span', 'spacer'), cancel, save);
       d.append(bar);

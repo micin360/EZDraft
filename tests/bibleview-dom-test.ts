@@ -232,9 +232,15 @@ function setup() {
     await press('Zrušit');
     eq('#655 a collaborator’s change meanwhile: the text and the caret stay', [t.input('Jméno').value, t.at(), t.bv.isDirty()], ['HANA B', [true, 2, 3], true]);
     await t.leave();
+    t.q.bible.entities[1].name = 'HANKA OD KOLEGY';
+    t.bv.refresh();
+    await press('Zrušit');
+    eq('… what came is drawn after „Zrušit“', t.other().textContent?.includes('HANKA OD KOLEGY'), true);
+    await t.leave();
     t.q.bible.entities[0].category = 'Hlavní';
     t.bv.refresh();
     await press('Uložit');
+    eq('… the list shows it', t.root.querySelector('.bible-item[data-id="e1"]')?.textContent?.includes('Hlavní'), true);
     eq('… saved with it: both there', [t.saved(), t.q.bible.entities[0].description, t.q.bible.entities[0].category], ['HANA B', 'Od kolegy.', 'Hlavní']);
     t.root.remove();
   }
@@ -261,7 +267,30 @@ function setup() {
     ro = true;
     await press('Uložit');
     eq('#655 read-only meanwhile: nothing written, said why, the text stays', [t.selected(), t.saved(), alerts.splice(0).length, t.input('Jméno').value, t.bv.isDirty()], ['e1', 'HANA', 1, 'HANA F', true]);
+    // The field left: the edits stay to be copied, never dropped; then thrown away, or saved once it may be.
+    t.other().focus();
+    t.bv.refresh();
+    const f = t.input('Jméno') as HTMLInputElement;
+    const bar = () => [...t.detail().querySelectorAll<HTMLButtonElement>('.bible-savebar button')].map((b) => [b.textContent, b.disabled]);
+    eq('#655 read-only, the field left: the text is there to be copied', [f.value, f.disabled, f.readOnly, bar()], ['HANA F', false, true, [['Zrušit změny', false], ['Uložit', true]]]);
+    t.bv.save();
+    eq('#655 read-only: Ctrl+S writes nothing, says why', [t.saved(), alerts.splice(0).length, t.bv.isDirty()], ['HANA', 1, true]);
     ro = false;
+    t.bv.refresh();
+    eq('… editable again: still there', [t.input('Jméno').value, (t.input('Jméno') as HTMLInputElement).readOnly, bar()[1]], ['HANA F', false, ['Uložit', false]]);
+    t.bv.save();
+    eq('… saved', t.saved(), 'HANA F');
+    t.root.remove();
+  }
+  {
+    // A rate that is no number: the focus in it, not in the field written in last.
+    const t = await writing();
+    const rate = t.detail().querySelector<HTMLInputElement>('input[name="dayRate"]')!;
+    rate.value = 'moc';
+    rate.dispatchEvent(new Event('input', { bubbles: true }));
+    await t.leave();
+    await press('Uložit');
+    eq('#655 a wrong rate: stays, the focus in it', [t.selected(), alerts.splice(0).length, (document.activeElement as HTMLInputElement).name], ['e1', 1, 'dayRate']);
     t.root.remove();
   }
   {
@@ -295,6 +324,16 @@ function setup() {
     dlgs()[0].close();
     t.bv.finish();
     eq('#655 the project closed while asked: its text saved, that way out ends', [await p, t.saved(), dlgs().length], [false, 'HANA B', 0]);
+    t.name.value = 'HANA G';
+    await t.bv.focus('e1');
+    t.input('Jméno').value = 'HANA G';
+    t.input('Jméno').dispatchEvent(new Event('input', { bubbles: true }));
+    const p2 = t.bv.confirmLeave();
+    const d = dlgs()[0];
+    d.querySelector('form')!.requestSubmit(d.querySelector<HTMLButtonElement>('.primary')!);
+    if (d.open) d.close();
+    t.bv.finish();
+    eq('… also just after „Uložit“: saved, that way out ends', [await p2, t.saved()], [false, 'HANA G']);
     t.root.remove();
   }
   {

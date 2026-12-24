@@ -5089,7 +5089,8 @@ async function revealIn(t: RevealTarget, place: View) {
 
 /** An entry of the Bible shown; unsaved edits of another one are asked about before the workspace changes (#655). */
 async function openBibleEntry(id: string) {
-  if (!(await bibleView.mayShow(id))) return;
+  // (Deleted meanwhile: only the Bible is shown, nothing is left for it.)
+  if (state.project.bible.entities.some((e) => e.id === id) && !(await bibleView.mayShow(id))) return;
   if (state.view !== 'bible') showView('bible');
   void bibleView.focus(id);
 }

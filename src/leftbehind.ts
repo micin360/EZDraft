@@ -58,6 +58,10 @@ if (typeof document !== 'undefined') {
   };
   document.addEventListener('pointerup', released, true);
   document.addEventListener('pointercancel', released, true);
+  // The space bar presses a button too: its click comes when the key is released (#653).
+  document.addEventListener('keydown', (e) => e.key === ' ' && e.target instanceof HTMLButtonElement && (pressed = true), true);
+  document.addEventListener('keyup', (e) => e.key === ' ' && released(), true);
+  window.addEventListener('blur', () => pressed && released());
   const leave = (e: Event) => {
     const el = e.target;
     if (!(el instanceof HTMLElement) || !el.matches(FIELD) || !nowhere()) return;

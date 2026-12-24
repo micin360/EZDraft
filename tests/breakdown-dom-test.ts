@@ -263,7 +263,24 @@ eq('the sheet: PDF and CSV of the scene and of the script', exported, [['pdf', '
   input.value = 'Rozeps';
   set('EXT. LES - NOC');
   eq('#653 … a name being written: not drawn', [input.isConnected, input.value, document.activeElement === input, heading()], [true, 'Rozeps', true, 'EXT. DVŮR - NOC']);
-  input.blur();
+  // Left into a button of the panel: drawn, the name written stays; the place in the panel too.
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  panel.querySelector('.bd-body')!.scrollTop = 40;
+  btnOf('Přidat').focus();
+  await settle();
+  const again = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  eq('#653 … left: drawn, the name written stays', [heading(), again === input, again.value, document.activeElement?.textContent], ['EXT. LES - NOC', false, 'Rozeps', 'Přidat']);
+  eq('… scrolled where it was', panel.querySelector('.bd-body')!.scrollTop, 40);
+  again.value = '';
+  again.dispatchEvent(new Event('input', { bubbles: true }));
+  // Its own „×“: the focus stays in the panel (Esc closes it).
+  p.bible.links.push({ sceneId: 's1', entityId: auto.id } as never);
+  bd.refresh(true);
+  const x = panel.querySelector<HTMLButtonElement>('[aria-label="Odebrat Auto ze scény"]')!;
+  x.focus();
+  x.click();
+  eq('#653 „×“ of an item: gone, the focus on the panel', [panel.querySelector('[aria-label="Odebrat Auto ze scény"]'), document.activeElement === panel], [null, true]);
+  (document.activeElement as HTMLElement).blur();
   set(was!);
   eq('(as before)', heading(), was);
 }

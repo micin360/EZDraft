@@ -350,6 +350,56 @@ const before = texts();
     await settle();
     eq(`#653 ${what} left: what came is drawn`, [panel.querySelectorAll('.stash-item').length, document.activeElement === outside], [n + 1, true]);
   }
+  // A title only focused shows what a collaborator wrote.
+  {
+    const title = li(third)?.querySelector<HTMLInputElement>('.stash-title') ?? panel.querySelector<HTMLInputElement>('.stash-title')!;
+    title.focus();
+    const id = title.closest<HTMLElement>('.stash-item')!.dataset.id;
+    stashItems(p).find((x) => x.id === id)!.title = 'Název od kolegy';
+    view.refresh();
+    eq('#653 a title only focused: the same field, with the collaborator’s text', [title.isConnected, title.value], [true, 'Název od kolegy']);
+    outside.focus();
+    await settle();
+  }
+  // The palette open over a button: it comes back to it.
+  {
+    const btn = act(second, 'back');
+    btn.focus();
+    const held = captureFocus();
+    const pal = document.createElement('dialog');
+    const input = pal.appendChild(document.createElement('input'));
+    document.body.append(pal);
+    pal.setAttribute('open', '');
+    input.focus();
+    add('Pod paletou');
+    view.refresh();
+    pal.removeAttribute('open');
+    eq('#653 the palette over a button: not drawn under it, the focus back', [restoreFocus(held), document.activeElement === btn], [true, true]);
+    pal.remove();
+    outside.focus();
+    await settle();
+  }
+  // A held key goes on to no other button.
+  {
+    const key = (repeat: boolean) => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+      act(second, 'toggle').dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    eq('#653 Enter held: only its first press counts', [key(false), key(true)], [false, true]);
+  }
+  // The space bar down on a button: its click comes with the release.
+  {
+    const btn = act(second, 'back');
+    btn.focus();
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    add('Při mezerníku');
+    view.refresh();
+    const still = btn.isConnected;
+    btn.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }));
+    await settle();
+    eq('#653 the space bar held: drawn after its release', [still, btn.isConnected], [true, false]);
+  }
   // Never under a press: the button would be another one and its click lost.
   const b = act(second, 'del');
   b.dispatchEvent(new Event('pointerdown', { bubbles: true }));

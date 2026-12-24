@@ -128,6 +128,10 @@ export class StashView {
       this.open(false);
       this.host.restoreCaret();
     });
+    // A key held on „Smazat“ never goes on to the button that got the focus after it (#653).
+    panel.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLButtonElement) e.preventDefault();
+    });
     // What waited for a field: drawn once it is left (#653), never under the click that left it.
     panel.addEventListener('focusout', () => setTimeout(() => this.pending && afterClick(() => this.drawPending()), 0));
     // An item dragged onto the script goes back where it is dropped.
@@ -459,7 +463,7 @@ export class StashView {
       const same = id === undefined ? this.panel : item(id);
       const to = act && same?.querySelector<HTMLButtonElement>(`[data-act="${act}"]`);
       if (to && !to.disabled) return to.focus({ preventScroll: true });
-      // „Upravit“ of the neighbour: a key held on „Smazat“ never deletes the next one, Ctrl+Z is the script's.
+      // „Upravit“ of the neighbour: a second press of „Smazat“ never deletes the next one, Ctrl+Z is the script's.
       const next = same && id !== undefined ? same : id === undefined ? undefined : near.map(item).find(Boolean);
       const edit = next?.querySelector<HTMLElement>('[data-act="toggle"]');
       if (edit) edit.focus();
