@@ -9,6 +9,7 @@
  *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
+import { OnceSaid } from '../announce';
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
 import { groupMarks } from '../textmarks';
@@ -271,6 +272,8 @@ export class CloudController {
   private dataTimer = 0;
   private status: 'online' | 'offline' | 'error' = 'online';
   private statusMsg = '';
+  /** The error said last to screen readers. */
+  private readonly errorSaid = new OnceSaid({ urgent: true });
   /** Technical detail of the status (shown as a tooltip). */
   private statusDetail = '';
   /** Why the last read of collaborators' changes failed; null when it succeeded (cleared by the next successful read). */
@@ -1030,6 +1033,7 @@ export class CloudController {
         if (!s) return;
         this.host.setReadOnly(s.role === 'viewer' || !!s.noAccess || this.holdReadOnly || this.remoteApplyFailed || this.docTooNew);
         if (message) {
+          this.errorSaid.reset(message); // the dialog below says it (#598)
           this.setStatus('error', message);
           const title = this.info?.title ? ` „${iso(cleanShortText(this.info.title, 120))}“` : '';
           const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí. Svou verzi si můžete uložit přes Soubor → Uložit jako.';
@@ -1167,6 +1171,7 @@ export class CloudController {
     this.status = 'online';
     this.statusMsg = '';
     this.statusDetail = '';
+    this.errorSaid.reset();
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
@@ -1251,16 +1256,24 @@ export class CloudController {
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
     // A colleague's project open now: joined again if the link's question is declined (D-191).
     const wasGuest = this.isGuest && this.info?.pid && this.info.pid !== pid ? this.info.pid : null;
-    await this.leave();
-    if (this.requests !== req) return false; // a later click is being opened – never take its turn
+    // Before leave(): it waits for the server too (the presence), and what is waited for is said on time (#597).
+    const WAITS = 'Otevírám sdílený projekt – čekám na server…';
+    let done = waiting(WAITS);
+    const stale = () => {
+      done();
+      return false;
+    };
+    await this.leave().catch((e: unknown) => {
+      done();
+      throw e;
+    });
+    if (this.requests !== req) return stale(); // a later click is being opened – never take its turn
     const op = ++this.openSeq;
     // Still the opening the user wants: no newer opening / leave, no other project loaded (D-033).
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     this.pendingShared = null;
-    if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
+    if (!live() || (own && this.host.project().share?.pid !== pid)) return stale();
     let s: CollabSession | null = null;
-    const WAITS = 'Otevírám sdílený projekt – čekám na server…';
-    let done = waiting(WAITS);
     this.openWait = () => done();
     let dropCopy = false;
     let copied = false;
@@ -1899,12 +1912,16 @@ export class CloudController {
     // The live copy is deleted first: only then are the project's share and the local copy dropped –
     // a failure leaves everything as it was (#60).
     if (!connectivity.browser) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
-    await this.leave();
+    const WAITS = 'Ukončuji sdílení – čekám na server…';
+    let done = waiting(WAITS); // leaving waits for the server too (#597)
+    await this.leave().catch((e: unknown) => {
+      done();
+      throw e;
+    });
     // Run again on request after a part failed (D-191): it finishes what is left. Once the access ended, it
     // stays ended whatever a later attempt reports.
     let ended = false;
     for (;;) {
-      const done = waiting('Ukončuji sdílení – čekám na server…');
       try {
         await deleteCloudProject(pid);
         done();
@@ -1926,6 +1943,7 @@ export class CloudController {
           void this.reconnect();
           return;
         }
+        done = waiting(WAITS);
       }
     }
     // Only the project whose sharing ended – another one may have been opened during the deletion (D-033).
@@ -1947,6 +1965,9 @@ export class CloudController {
     this.statusMsg = message ?? '';
     this.statusDetail = detail ?? '';
     this.renderStatus();
+    // An error of the shared project: said once, until it is online again (#598).
+    if (s === 'online') this.errorSaid.reset();
+    else if (s === 'error' && this.info) this.errorSaid.tell(this.statusMsg, `Sdílený projekt – chyba: ${this.statusMsg}`);
   }
 
   /** Edits of the open shared project this device has not sent yet (this account's, #559). */
