@@ -652,6 +652,12 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await slow;
   store.listLocal = listLocal;
   eq('#668 … the lists read: the focus stays on it', [early, (document.activeElement as HTMLElement).className], ['small hub-nocloud', 'small hub-nocloud']);
+  // Back in the window, another backup in the list: the sentence keeps the focus
+  host.backups = async () => [{ id: 'n1', at: AT, title: 'Jiná', kind: 'memory', locKey: null, fileName: '', unsaved: true, guest: false, owner: null, elsewhere: false, here: false, recent: false }];
+  await hub['refreshBackups']();
+  eq('#668 … a backup appeared: the focus stays on it', [document.querySelectorAll('.hub-recovery .hub-backup').length, (document.activeElement as HTMLElement).className], [1, 'small hub-nocloud']);
+  host.backups = backups;
+  await hub['refreshBackups']();
   const seg = [...document.querySelectorAll<HTMLButtonElement>('.hub-new .hub-seg-btn')].find((b) => b.textContent === 'Cloud')!;
   calls.length = 0;
   seg.click();
