@@ -107,6 +107,14 @@ function readKey(key: string): string | null {
     return null;
   }
 }
+/** Where the record of an ended sprint is: in the history of the person now, or of the account that began it (#645). */
+const savedText = (ok: boolean, own: boolean) =>
+  own
+    ? `${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`
+    : ok
+      ? ' Spustil ho jiný účet, zapsal se do jeho historie.'
+      : ' Spustil ho jiný účet, do jeho historie ho ale nešlo v zařízení uložit (plné úložiště?).';
+
 /** The ids of all sprints ended on this device, of every account (#606). */
 function endedIds(): Set<string> {
   const out = new Set<string>();
@@ -564,7 +572,7 @@ export class SprintView {
       this.held = false;
       this.result = r;
       this.host.say(
-        `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`,
+        `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${savedText(ok, key === mine)}`,
         true,
       );
     } finally {

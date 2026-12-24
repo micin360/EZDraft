@@ -32,6 +32,9 @@ const host = {
     if (!dlg.open) dlg.showModal();
   },
   close: () => dlg.close(),
+  say: (text: string) => void log.push(`said ${text}`),
+  account: () => null,
+  watch: () => undefined,
   google: () => void log.push('google'),
   signedIn: (u: CloudUser) => {
     signed = u;
@@ -46,7 +49,7 @@ const calls = {
   },
   signUpEmail: async (e: string, p: string, n: string) => void log.push(`signup ${e} ${p} ${n}`),
   resetPassword: async (e: string) => void log.push(`reset ${e}`),
-  resendVerification: async (e: string, p: string) => void log.push(`resend ${e} ${p}`),
+  resendVerification: async (e: string, p: string) => (log.push(`resend ${e} ${p}`), true),
   changePassword: async (c: string, n: string) => {
     log.push(`change ${c} ${n}`);
     if (c !== 'stare-heslo') throw { code: 'auth/wrong-password' };
@@ -109,6 +112,16 @@ await settle(200);
 eq('meter: very weak with advice', [q('.pw-meter').dataset.score, q('.pw-text').textContent], ['0', 'Síla hesla: velmi slabé. Heslo musí mít aspoň 8 znaků.']);
 await submit();
 eq('create: under 8 characters refused', [error(), log.some((l) => l.startsWith('signup'))], ['Heslo musí mít aspoň 8 znaků.', false]);
+{
+  const works = calls.signUpEmail;
+  calls.signUpEmail = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  type('password', 'dlouhe-heslo');
+  await submit();
+  calls.signUpEmail = works;
+  eq('create: the connection lost – not known whether it was created, never a failure', [error().startsWith('Server neodpověděl, takže nevíme, jestli účet vznikl.'), title()], [true, 'Vytvořit účet']);
+}
 type('password', 'slabeheslo');
 type('name', 'Nový Kolega');
 await settle(200);
@@ -127,6 +140,47 @@ await submit();
 eq('unverified: refused, said, nothing taken, the link offered again', [error().startsWith('E-mail ještě není ověřený.'), signed === before, dlg.open, !!dlg.querySelector('.acc-error button')], [true, true, true, true]);
 await clickText('Poslat odkaz znovu');
 eq('unverified: the link sent again (with the typed password), said', [log.at(-1), error().startsWith('Odkaz jsme poslali znovu na neovereny@example.com.')], ['resend neovereny@example.com spravne-heslo', true]);
+{
+  const works = calls.resendVerification;
+  signInDialog(host, calls, 'signin', 'neovereny@example.com');
+  type('password', 'spravne-heslo');
+  await submit();
+  calls.resendVerification = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  await clickText('Poslat odkaz znovu');
+  eq('the link again, the connection lost: not known whether it was sent', error().startsWith('Server neodpověděl, takže nevíme, jestli odkaz odešel.'), true);
+  const away = async () => {
+    signInDialog(host, calls, 'signin', 'neovereny@example.com');
+    type('password', 'spravne-heslo');
+    await submit();
+    [...dlg.querySelectorAll('button')].find((x) => x.textContent === 'Poslat odkaz znovu')!.click();
+    host.close();
+    await settle(20);
+    return log.at(-1);
+  };
+  const lost = await away();
+  calls.resendVerification = works;
+  eq('… the dialog closed meanwhile: said all the same, both ways', [lost?.startsWith('said Server neodpověděl'), (await away())?.startsWith('said Odkaz jsme poslali znovu')], [true, true]);
+  calls.resendVerification = async () => {
+    throw { code: 'auth/too-many-requests' };
+  };
+  eq('… refused by the server: said too', await away(), 'said Příliš mnoho pokusů. Počkejte chvíli a zkuste to znovu.');
+  calls.resendVerification = async () => false;
+  eq('… verified meanwhile: nothing was sent, said so', await away(), 'said E-mail už je ověřený. Přihlaste se.');
+  calls.resendVerification = works;
+  const creates = calls.signUpEmail;
+  calls.signUpEmail = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  signInDialog(host, calls, 'signup', 'novy@example.com');
+  type('password', 'dlouhe-heslo');
+  q<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  host.close();
+  await settle(20);
+  calls.signUpEmail = creates;
+  eq('… and an account not known to be created', log.at(-1)?.startsWith('said Server neodpověděl, takže nevíme, jestli účet vznikl.'), true);
+}
 host.close();
 
 // ---- forgotten password
@@ -134,6 +188,15 @@ signInDialog(host, calls, 'signin', 'jana@example.com');
 await clickText('Zapomenuté heslo?');
 eq('reset: e-mail kept, no password field', [title(), input('email').value, !!input('password')], ['Zapomenuté heslo', 'jana@example.com', false]);
 await submit();
+{
+  signInDialog(host, calls, 'reset', 'jana@example.com');
+  q<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  signInDialog(host, calls, 'signup');
+  await settle(20);
+  eq('reset: another dialog shown by then – said, the dialog stays', [title(), log.at(-1)?.startsWith('said Pokud k adrese jana@example.com existuje účet')], ['Vytvořit účet', true]);
+  signInDialog(host, calls, 'reset', 'jana@example.com');
+  await submit();
+}
 eq('reset: sent, and the text never says whether the account exists', [log.at(-1), title(), dlg.textContent?.includes('Pokud k adrese jana@example.com existuje účet')], ['reset jana@example.com', 'Odkaz je na cestě', true]);
 host.close();
 

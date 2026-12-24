@@ -36,6 +36,7 @@ import {
 import { altBlocks, applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { findMarkers } from './conflicts';
 import { errText } from './local/access';
+import { inBrackets } from './neterror';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
 import { sameContent } from './local/merge';
@@ -749,7 +750,7 @@ export class BranchView {
     try {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
-      return stays(`soubor větve se nepodařilo uložit (${errText(e)})`);
+      return stays(`soubor větve se nepodařilo uložit (${inBrackets(errText(e))})`);
     }
     if (r === 'written' || r === 'raced') {
       // The base of the merge before (the file's until now) stays on this device: when this merge is undone in
@@ -758,7 +759,7 @@ export class BranchView {
       if (old.mt !== undefined) await keepMergedBase(old.id, old.mt, old.base);
     }
     if (r === 'written') return null;
-    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
+    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení. Větev teď otevřete, ať EZDraft jeho změny doplní, a zkontrolujte je (předchozí verze souboru najdete v historii verzí na Google Disku).';
     return stays(
       r === 'changed'
         ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'
