@@ -309,7 +309,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
-    change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => p.blocks.push(p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
@@ -791,17 +791,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   values('a synopsis there and back × moved', [syn('Dnes'), syn('Včera')], [sceneDown], s1, ['Včera', []], syn('Včera'));
   values('a synopsis × cleared there and moved', [syn('Ráno')], [(p) => delete blk(p, 's1').synopsis, sceneDown], s1, ['Ráno', []], syn('Včera'));
   values('a synopsis in steps × another one, then moved', [syn('R'), syn('Ráno')], [syn('Večer'), sceneDown], (p) => [blk(p, 's1').synopsis, recs(p)], ['Večer', [['value', 's1', 'synopsis', 'Ráno']]], syn('Včera'));
-  const pic = (w: number) => ({ a: 'a'.repeat(64), w, h: 40, t: 'image/png' });
-  const img = (w: number) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { ...(blk(p, 'a1').img ?? pic(w)), w } as never));
-  {
-    const { a } = pair(ca, cb);
-    change(a.e, img(100));
-    const has = !!blk(a.e.read(base()), 'a1').img;
-    if (has) {
-      const w = (p: Project) => [blk(p, 'a1')?.img?.w ?? (p.stash?.paras[0] as { img?: { w: number } } | undefined)?.img?.w];
-      values('a picture made wider in steps × moved', [img(110), img(120)], [down], w, [120], img(100));
-    } else eq(n('the test picture is a valid one'), has, true);
-  }
+  const img = (size: 25 | 50 | 75) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { src: 'a'.repeat(64), w: 100, h: 40, size }));
+  values('a picture made wider in steps × moved', [img(50), img(75)], [down], (p) => blk(p, 'a1').img?.size, 75, img(25));
+  values('a picture × its size changed there and moved', [syn('Ráno')], [img(50), down], (p) => blk(p, 'a1').img?.size, 50, img(25));
   // The writer's device is gone: another one tells after a while – once, also when the writer comes back.
   for (const how of ['deleted', 'written over'] as const) {
     const { a, b } = pair(ca, cb);
