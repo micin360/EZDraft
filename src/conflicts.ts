@@ -77,11 +77,12 @@ export interface SeenCopies {
 /**
  * Conflict-copy records of a list this device doesn't know yet (#29): not announced or made here, and
  * found after the device started keeping them (older ones were there before – never announced late).
- * A deleted record's trace has no kind: never counted. Resolved ones count – this device never saw them.
+ * A deleted record's trace has no kind: never counted. Resolved ones count – this device never saw them (but not an
+ * overwritten save brought back since: nothing is missing).
  */
 export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies): MergeConflict[] {
   const known = new Set(seen.ids);
-  return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !!c.at && c.at >= seen.since);
+  return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !(c.state === 'resolved' && isOverwritten(c)) && !!c.at && c.at >= seen.since);
 }
 
 /**
@@ -90,6 +91,14 @@ export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies
  */
 export function deviceCopyWhere(src: string | undefined): string {
   return src === 'file' ? 'v zařízení, kde vznikla, ve složce Dokumenty › AIDraft' : 'v zařízení, kde vznikla (v aplikaci ve složce Dokumenty › AIDraft, v prohlížeči na úvodní stránce)';
+}
+
+/** Records of overwritten saves the project contains by now (`hs` = what it was made from): resolved by themselves. */
+export function closeOverwritten(p: Project, fileId: string, hs: string[]): void {
+  const open = (p.mergeConflicts ?? []).filter((c) => c.state === 'open' && isOverwritten(c));
+  if (!open.length) return;
+  const ids = new Set(hs.map((h) => conflictId(['copy', 'over', fileId, h]) + OVERWRITTEN_SUFFIX));
+  for (const c of open) if (ids.has(c.id)) Object.assign(c, { state: 'resolved', res: { how: 'edited', at: new Date().toISOString() } });
 }
 
 /** Where a conflict copy is (as the conflict panel says it). */

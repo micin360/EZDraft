@@ -147,14 +147,15 @@ export function lineageOf(m: Marks, h: string): Lineage {
   return { h, seen: m.seen, anc: [], trusted: false, raw: true, marked };
 }
 
+/** The version is named: it is this content or one of those it says it was made from. */
+export const named = (l: Lineage, h: string): boolean => h === l.h || l.anc.includes(h);
+
 /**
- * The version `x` is one of those `l` was made from (or that one itself); never known for sure = as if it was
- * (`trusted` false). `own` = this device's writer.
+ * The version `x` is one of those `l` was made from (or that one itself). What can't be known counts as
+ * contained: a content the marks don't describe (`trusted` false), a version from before the marks (`raw`). `own` = this device's writer.
  */
 export function contains(l: Lineage, x: Line, own = ''): boolean {
-  if (!l.trusted || x.h === l.h || l.anc.includes(x.h)) return true;
-  // Known by its id only: not among the versions named = not contained, unless older ones are left out there.
-  if (x.raw) return l.anc.length >= MAX_ANC;
+  if (!l.trusted || x.raw || named(l, x.h)) return true;
   // A writer dropped from a full list hasn't written for 16 others: long contained. Never said of this device's
   // own writes, nor of a writer whose mark is still there (a contained one's goes with it).
   const full = Object.keys(l.seen).length >= MAX_WRITERS;
@@ -170,6 +171,13 @@ export function overwritten(m: Marks, have: Seen, made: Iterable<string> = [], l
   const ids = new Set([...made, ...lost]);
   const out = m.slots.filter((s) => !covers(have, s.w, s.n, s.h) && !ids.has(s.h));
   return out.filter((s) => !out.some((o) => o !== s && o.anc.includes(s.h) && !s.anc.includes(o.h)));
+}
+
+/** The marked writes that come with `s`: itself and those it was made from (all brought back by one merge of it). */
+export function comesWith(m: Marks, s: Slot): Seen {
+  const got = [s];
+  for (const x of got) got.push(...m.slots.filter((o) => x.anc.includes(o.h) && !got.includes(o)));
+  return joinSeen(...got.map((x) => ({ [x.w]: { n: x.n, h: x.h } })));
 }
 
 /** The number of a writer's next write: above every one it is known to have started. */

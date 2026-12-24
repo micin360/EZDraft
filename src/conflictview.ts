@@ -399,8 +399,9 @@ export class ConflictPanel {
     li.append(go);
 
     const copyRow = c.kind === 'copy' ? rows.find((d) => d.kind === 'project') : undefined;
-    if (isOverwritten(c)) li.append(h('p', 'cf-note', OVERWRITTEN_WHERE));
-    else if (c.kind === 'copy') {
+    if (isOverwritten(c)) {
+      if (c.state === 'open') li.append(h('p', 'cf-note', OVERWRITTEN_WHERE));
+    } else if (c.kind === 'copy') {
       li.append(
         h(
           'p',

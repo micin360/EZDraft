@@ -14,7 +14,8 @@ import { valueHash } from '../conflicts';
 import { contentId, type Line, readLine } from './drivelineage';
 import { db, keysWithPrefix } from './db';
 
-export const historyKey = (uid: string, fileId: string) => `hist:drive:${uid}:${fileId}`;
+const HIST = 'hist:drive:';
+export const historyKey = (uid: string, fileId: string) => `${HIST}${uid}:${fileId}`;
 const versionKey = (uid: string, fileId: string, h: string) => `hver:drive:${uid}:${fileId}:${h}`;
 export const historyImagesKey = (uid: string, fileId: string) => `himg:drive:${uid}:${fileId}`;
 const HISTORY_MAX = 12;
@@ -81,13 +82,14 @@ export async function pushHistory(uid: string, fileId: string, add: (Line & { co
     const more = e.img.filter((k) => !used.has(k));
     // A picture lost = the version can't be put together again.
     if (more.some((k) => get(k) === undefined)) continue;
-    size += e.size + more.reduce((n, k) => n + get(k)!.length, 0);
-    if (size > maxChars) break;
+    const next = size + e.size + more.reduce((n, k) => n + get(k)!.length, 0);
+    if (next > maxChars) break;
+    size = next;
     for (const k of more) used.add(k);
     kept.push(e);
   }
   const now = Date.now();
-  await db.docs.put({ key: historyKey(uid, fileId), info: { list: kept, size: Math.min(size, maxChars) }, updatedAt: now });
+  await db.docs.put({ key: historyKey(uid, fileId), info: { list: kept, size }, updatedAt: now });
   const stays = new Set(kept.map((e) => e.h));
   for (const [h, body] of bodies) if (stays.has(h)) await db.docs.put({ key: versionKey(uid, fileId, h), content: body, updatedAt: now });
   await db.docs.bulkDelete(old.filter((e) => !stays.has(e.h)).map((e) => versionKey(uid, fileId, e.h)));
@@ -127,16 +129,29 @@ export async function dropHistory(uid: string, fileId: string): Promise<void> {
 
 const SWEEP_MS = 30 * 24 * 3600_000;
 const ALL_MAX_CHARS = 64_000_000;
-/** Versions of projects not saved here for 30 days are dropped (Drive keeps its revisions about as long), and the oldest projects' above the limit for all. */
-export async function sweepHistory(uid: string, now = Date.now(), max = ALL_MAX_CHARS): Promise<void> {
-  const all: { fileId: string; at: number; size: number }[] = [];
-  for (const key of await keysWithPrefix(historyKey(uid, ''))) {
+/** Versions of projects not saved here for 30 days are dropped (Drive keeps its revisions about as long), and the oldest projects' above the limit for all – of every account. */
+export async function sweepHistory(now = Date.now(), max = ALL_MAX_CHARS): Promise<void> {
+  const all: { uid: string; fileId: string; at: number; size: number }[] = [];
+  for (const key of await keysWithPrefix(HIST)) {
     const row = await db.docs.get(key);
-    if (row) all.push({ fileId: key.slice(historyKey(uid, '').length), at: row.updatedAt, size: Number((row.info as { size?: unknown } | undefined)?.size) || 0 });
+    const id = key.slice(HIST.length);
+    const cut = id.lastIndexOf(':');
+    if (row) all.push({ uid: id.slice(0, cut), fileId: id.slice(cut + 1), at: row.updatedAt, size: Number((row.info as { size?: unknown } | undefined)?.size) || 0 });
   }
   let total = 0;
   for (const x of all.sort((a, b) => b.at - a.at)) {
     total += x.size;
-    if (now - x.at > SWEEP_MS || total > max) await db.transaction('rw', db.docs, () => dropHistory(uid, x.fileId));
+    if (now - x.at > SWEEP_MS || total > max) await db.transaction('rw', db.docs, () => dropHistory(x.uid, x.fileId));
+  }
+}
+
+/** The storage is full: every version kept only to help merging goes, the work itself needs the room. False = there was none. */
+export async function freeHistory(): Promise<boolean> {
+  try {
+    const keys = (await Promise.all([HIST, 'hver:drive:', 'himg:drive:'].map(keysWithPrefix))).flat();
+    await db.docs.bulkDelete(keys);
+    return keys.length > 0;
+  } catch {
+    return false;
   }
 }
