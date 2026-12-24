@@ -174,9 +174,11 @@ const STOPPED = 'Přihlášení se zastavilo, aby účet přihlášený mezitím
 }
 offline = true;
 current = B;
+const state = () => (ctrl as unknown as { status: string }).status;
+const stateWas = state();
 await ctrl.signInInteractive();
 await wait();
-eq('who is signed in can’t be found out: the dialog works, no error shown', [title(), ctrl.user, alerts, document.querySelector('#cloud-status')!.textContent], ['Přihlásit se', null, [], '']);
+eq('who is signed in can’t be found out: the dialog works, no error shown', [title(), ctrl.user, alerts, state()], ['Přihlásit se', null, [], stateWas]);
 type('email', 'a@example.com');
 type('password', 'spravne-heslo');
 verified.add('a@example.com');
@@ -461,6 +463,9 @@ const hangs = async () => {
 }
 
 // ---- „Vytvořit účet“
+await begin('signup', '');
+elsewhere(B);
+eq('create, nothing typed yet, another account signs in: the dialog stays, said', [title(), said('acc-who') !== ''], ['Vytvořit účet', true]);
 await begin('signup', 'novy@example.com');
 await submit();
 eq('create: done, nobody signed in', [title(), dlg.textContent!.includes('jako bez přihlášení'), ...who()], ['Zkontrolujte e-mail', true, null, null, ['create novy@example.com', 'link novy@example.com']]);
