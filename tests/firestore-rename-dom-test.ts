@@ -392,6 +392,28 @@ eq('… nor by the one that waited', [title(), alerts.length, await waits(owner)
 eq('… the open dialog says it no more and lets choose', [owner.dlg.querySelector('.share-name')!.textContent!.includes('čeká'), buttons(owner).map((b) => b.textContent)], [false, ['Převzít název', 'Vrátit můj název']]);
 owner.dlg.close();
 
+// ---- the file renamed again while its last name waited (no project connected then)
+clear();
+await net(false);
+owner.ctrl.openShare();
+await settle(5);
+await press(owner, 'Vrátit můj název');
+owner.dlg.close();
+owner.file = 'Třetí volba';
+clear();
+await net(true);
+eq('sent, but the file has another name by now: said once', [title(), owner.said.length, owner.said[0]?.includes('„Druhá volba“') && owner.said[0].includes('„Třetí volba“')], ['Druhá volba', 1, true]);
+
+// ---- an invisible character in the file's name: the own name is known again
+clear();
+owner.file = 'Dru\u200bhý vlak';
+await owner.ctrl.renamed(owner.file, 'Druhá volba');
+eq('sent as everybody reads it', [title(), owner.priv.info?.title], ['Druhý vlak', 'Druhý vlak']);
+await owner.ctrl.renamed('Druhá volba', owner.file);
+owner.file = 'Druhá volba';
+await settle(10);
+eq('… renamed again: not taken for somebody else’s name', [title(), alerts], ['Druhá volba', []]);
+
 // ---- renamed between the two reads of a connection (the project, then its team)
 await owner.ctrl.leave();
 clear();

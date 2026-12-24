@@ -1972,8 +1972,9 @@ export class CloudController {
   }
 
   /** The shared project gets `title` instead of `from`: kept on this device first, then sent – now, or once it can be. */
-  private async setTitle(pid: string, title: string, from: string): Promise<void> {
+  private async setTitle(pid: string, name: string, from: string): Promise<void> {
     const uid = this.user?.uid;
+    const title = stripInvisible(name).trim() || 'Bez názvu'; // as it is read back: known again the next time
     if (!uid) return;
     const id = newId();
     const kept = await updateDoc(titleKey(uid, pid), (row) => {
@@ -2050,6 +2051,7 @@ export class CloudController {
       show(p.title); // first: until then the row tells of the name
       await deleteDocs(titleToldKey(user.uid, pid)); // the owner's name again: told of the next other one, also of the same
       await settled();
+      if (mine() && this.info?.pid === pid) void this.tellRenamed(); // the file may have another name by now
     } catch (e) {
       if (!mine() || accountChanged(e)) return true; // that account's: sent when it is signed in again
       if (e instanceof TitleTakenError) {
