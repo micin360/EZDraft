@@ -1096,6 +1096,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       anc.dropAt(key);
       return wrote;
     };
+    /** A record of the text of a deleted paragraph. */
+    const isDeleted = (raw: unknown): boolean => {
+      const x = obj(raw);
+      return x?.kind === 'deleted' && (x.place as { col?: unknown } | undefined)?.col === 'blocks';
+    };
     // Resolved or deleted by the user: decided.
     if (s.told?.some((id) => doc.getMap('cres').has(id) || !conflicts.has(id))) return end();
     const [mc, mk] = s.m === 'L' ? [-1, -1] : s.m.split(':').map(Number);
@@ -1145,26 +1150,35 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const home = thrown && (there || on || away) ? { col: away ? 'sblk' : 'blocks', text: homeText() } : null;
     // The other way round: written over here, moved there with an edit not seen here. The new text goes there, all of the
     // other one into the list.
-    const dest = e?.n && !thrown ? paraOf(spot(...idAt(e.n, 0)!)?.yt) : null;
-    const over = e && m && !thrown && (dest || doc.getMap('sblk').has(s.id)) ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
+    const over = e && m && !thrown ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
+    const stands = (p: number) => (e?.n ? alive(...idAt(e.n, p)!) : null);
+    const first = over.length && e?.n ? [...Array(total(e.n)).keys()].find(stands) : undefined;
+    const dest = first === undefined ? null : paraOf(stands(first)!.yt);
+    if (over.length && !dest && !doc.getMap('sblk').has(s.id)) over.length = 0;
     const theirs: number[] = [];
-    /** All of the text there, also what was typed into it after the move (joined to a neighbour: only its part). */
+    /** All of the text there, also what was typed into it after the move (joined to a neighbour: its part, from its first to its last character). */
     let whole: [number, number][] = [];
     let was = '';
     if (over.length) {
       let n = 0;
       for (const [c, from, len] of e!.r) for (let k = from; k < from + len; k++, n++) if (over.every((x) => unread(x, c, k)) && !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)) theirs.push(n);
       m!.cut = [...new Set([...m!.cut, ...theirs])].sort((a, b) => a - b);
-      const at = (p: number) => alive(...idAt(e!.n!, p)!);
-      if (dest && str(dest.get('id')) === s.id) {
+      if (dest) {
         const yt = dest.get('text') as Y.Text;
-        const old = [...Array(n).keys()].flatMap((p) => (theirs.includes(p) || at(p)?.yt !== yt ? [] : [keyOf(Y.createID(at(p)!.c, at(p)!.k))]));
+        const added = new Set(theirs);
+        const there = [...Array(n).keys()].map((p) => ({ p, x: stands(p) })).filter(({ x }) => x?.yt === yt);
+        const old = there.filter(({ p }) => !added.has(p));
         // (Its old text still stands there: nobody put the new one in yet.)
         if (old.length) {
           whole = idsOf(yt).flatMap(([c, from, len]) => Array.from({ length: len }, (_, i): [number, number] => [c, from + i]));
+          if (str(dest.get('id')) !== s.id) {
+            const part = new Set(there.map(({ x }) => `${x!.c}:${x!.k}`));
+            const isPart = whole.map((c) => part.has(c.join(':')));
+            whole = whole.slice(isPart.indexOf(true), isPart.lastIndexOf(true) + 1);
+          }
           if (whole.length > old.length) was = yt.toString();
         }
-      } else if (dest && theirs.some(at)) was = String(dest.get('text') ?? '');
+      }
     }
     /** `was` = the text with the edit there, before the new one took its place. */
     const tellOver = (col: string, item: string, was: string, now: string) => {
@@ -1183,7 +1197,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
       return [[id, stableStringify(rec)]];
     };
-    for (const x of e && !(home?.col === 'blocks' && home.text) ? newNotes(s, e) : []) {
+    for (const x of e && !home?.text ? newNotes(s, e) : []) {
       if (!noteNow(doc, x.key, x.text)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
@@ -1199,7 +1213,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c))) ids.push([p.c, p.k + j]);
       if (erase(ids)) wrote = true;
     };
-    const taken = e && !thrown ? newNotes(s, e) : [];
+    const asItWas = !!away && !!e && valueHash(str(away.text)) === e.h;
+    const taken = e && (!thrown || asItWas) ? newNotes(s, e) : [];
     const merges = !!m && (m.put.size > 0 || m.cut.length > 0 || m.fmt.size > 0 || taken.length > 0);
 
     /** The value was written (`done`), and the paragraph it went into is there – or whoever threw that one away knew it. */
@@ -1252,6 +1267,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
 
     // In the script: where its characters are now.
+    // (Said as by anyone who writes a text over: its writer may be writing on.)
+    if (dest && whole.length && str(dest.get('id')) === s.id) gone(dest, s.id, 2);
     if (m && e && apply(s, e, m)) {
       wrote = true;
       if (whole.length) erase(whole);
@@ -1336,11 +1353,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return end();
     }
     // (Taken back and then put into the stash.)
-    if (away && e && valueHash(str(away.text)) === e.h) {
+    if (asItWas) {
       if (!into('sblk', s.id, away)) return wait();
       drop(s.told);
       return end();
     }
+    // (Another device put the edit in there already.)
+    if (away && !s.told && written.length && written.every((p) => pd().has(inText(p)))) return end();
     // (Kept as an alternate before it was written over: the edit belongs there too.)
     if (thrown && e) {
       for (const [id, raw] of doc.getMap<string>('alt').entries()) {
@@ -1369,27 +1388,29 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.
       // (Told as deleted, and it is there – in the stash, written a moment later: told as what it is.)
-      if (s.told && !s.told.some((id) => obj(conflicts.get(id))?.kind === 'deleted')) return wrote;
+      if (s.told && !s.told.some((id) => isDeleted(conflicts.get(id)))) return wrote;
       if (others) return wait();
       if (!own && !notes.length) {
         clear(true); // (typed again as it was: its letters are no part of the new text)
         return end();
       }
       clear(written.every((p) => text.includes(p.s.trim())));
+      const noted = notes.map(([id]) => idNow(id));
       if (!own) {
         set(notes);
-        return end();
+        anc.keepAt(key, { ...s, told: noted });
+        return wrote;
       }
       // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
       const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, key, valueHash(text)])), rec]];
-      drop((s.told ?? []).filter((x) => !recs.some(([y]) => x === y)));
+      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)));
       set([...recs, ...notes]);
-      anc.keepAt(key, { ...s, text, told: recs.map(([x]) => x) });
+      anc.keepAt(key, { ...s, text, told: [...recs.map(([x]) => x), ...noted] });
       return wrote;
     }
     // Deleted: it stays deleted, what was written here is in the list.
-    const recs = own || (thrown && s.told) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
+    const recs = own || (thrown && s.told && written.length) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
     if (!s.told && others) return wait();
     if (e && !thrown) recs.push(...synopsis());
     recs.push(...notes);

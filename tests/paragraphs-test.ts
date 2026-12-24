@@ -1422,6 +1422,26 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n('a record the user deleted stays deleted'), [recs(a.e.read(base())), same(a, b)], [[], true]);
   }
+  // … nor by another window of the writer, which reads only then.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, slowly);
+    change(a.e, (p) => (blk(p, 'a2').text = ''));
+    send(a.e, b.e); // (kept, not read yet)
+    const w = dev(cb + 10, new Map(clone([...b.rows])));
+    w.load();
+    Y.applyUpdate(w.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+    converge(a.e, b.e);
+    const told = recs(a.e.read(base())).length;
+    change(a.e, (p) => {
+      const ids = p.mergeConflicts!.map((c) => c.id);
+      for (const id of ids) resolveConflict(p, id, 'done');
+      deleteConflicts(p, ids);
+    });
+    send(a.e, w.e);
+    converge(a.e, b.e, w.e);
+    eq(n('a record the user deleted × a window that reads late'), [told, recs(a.e.read(base())), same(a, w)], [1, [], true]);
+  }
   // Words taken away between two unread ones: both are there, nothing told.
   {
     const { a, b } = pair(ca, cb);
@@ -1508,6 +1528,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     ['moved, then edited', [(p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1)), slowly], 'Usne.', 'Jde pomalu k oknu.'],
     ['edited, moved, edited', [slowly, (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1)), (p: Project) => void (blk(p, 'a2').text = 'Jde pomalu k oknu a zpět.')], 'Usne.', 'Jde pomalu k oknu a zpět.'],
     ['edited and joined', [slowly, (p: Project) => ((blk(p, 'a1').text += ` ${blk(p, 'a2').text}`), drop(p, 'a2'))], 'Petr vstane z postele. Usne.', 'Petr vstane z postele. Jde pomalu k oknu.'],
+    ['joined, then edited', [(p: Project) => ((blk(p, 'a1').text += ` ${blk(p, 'a2').text}`), drop(p, 'a2')), (p: Project) => void (blk(p, 'a1').text = 'Petr vstane z postele. Jde pomalu k oknu.')], 'Petr vstane z postele. Usne.', 'Petr vstane z postele. Jde pomalu k oknu.'],
+    ['moved, its first word changed, moved on', [(p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1)), (p: Project) => void (blk(p, 'a2').text = 'pomalu k oknu.'), (p: Project) => void p.blocks.splice(1, 0, p.blocks.shift()!)], 'Usne.', 'pomalu k oknu.'],
     ['only moved', [(p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))], 'Usne.', null],
   ] as [string, ((p: Project) => void)[], string, string | null][]) {
     const { a, b } = pair(ca, cb);
@@ -1534,7 +1556,61 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
     change(a.e, (p) => stash(p, 'a2'));
     converge(a.e, b.e);
-    eq(n('only a footnote × written over and put into the stash'), [places(a.e.read(base()), 'dvora'), same(a, b)], [['deleted footnote n1 text'], true]);
+    const p = a.e.read(base());
+    eq(n('only a footnote × written over and put into the stash'), [JSON.stringify([p.stash, p.mergeConflicts]).split('dvora').length - 1, same(a, b)], [1, true]);
+  }
+  // Words and a footnote × cleared, taken back and put into the stash; the footnote's record goes when the line is back.
+  {
+    const { a, b } = pair(ca, cb);
+    write(b.e, { a2: [note(5)] }, slowly);
+    a.out.length = 0;
+    for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = 'Jde k oknu.'), (p: Project) => stash(p, 'a2')]) change(a.e, f);
+    deliver(a, b, 'queued');
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('words with a footnote × cleared, taken back, put into the stash'), [p.stash?.paras?.[0].text, JSON.stringify([p.stash, p.mergeConflicts]).split('dvora').length - 1, recs(p), same(a, b)], ['Jde pomalu k oknu.', 1, [], true]);
+  }
+  for (const words of [false, true]) {
+    const { a, b } = pair(ca, cb);
+    write(b.e, { a2: [note(words ? 5 : 2)] }, words ? slowly : undefined);
+    change(a.e, (p) => (blk(p, 'a2').text = ''));
+    converge(a.e, b.e);
+    eq(n('a footnote of a cleared line: told'), places(a.e.read(base()), 'dvora'), ['deleted footnote n1 text']);
+    change(a.e, (p) => (blk(p, 'a2').text = 'Jde k oknu.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(`… taken back${words ? ' with its words' : ''}: it stands there, no record`), [blk(p, 'a2').text, notes(p).length, recs(p), same(a, b)], [words ? 'Jde pomalu k oknu.' : 'Jde k oknu.', 1, [], true]);
+  }
+  // Cleared, taken back and put into the stash; a third device has merged it there before its writer is back.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(7);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, slowly);
+    send(b.e, c.e);
+    c.e.read(base());
+    a.out.length = 0;
+    for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = 'Jde k oknu.'), (p: Project) => stash(p, 'a2')]) change(a.e, f);
+    for (const u of a.out) Y.applyUpdate(c.e.doc, u, REMOTE_ORIGIN);
+    converge(a.e, c.e);
+    send(a.e, b.e);
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('taken back into the stash, merged by a third one first'), [p.stash?.paras?.map((x) => x.text), recs(p), same(a, b)], [['Jde pomalu k oknu.'], [], true]);
+  }
+  // Written on into the moved one while the other device puts its new text there.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, slowly);
+    change(b.e, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    send(b.e, a.e);
+    a.e.read(base());
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu a zpět.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('written on while the new text was put there'), [blk(p, 'a2').text, recs(p).some((r) => r[3] === 'Jde pomalu k oknu a zpět.'), same(a, b)], ['Usne.', true, true]);
   }
   // Tab to a parenthetical while a collaborator's edit is not read yet; back, with a space after the bracket.
   for (const [was, now, theirs, exp] of [['Jde k oknu.', '(Jde k oknu.)', 'Jde pomalu k oknu.', '(Jde pomalu k oknu.)'], ['(tiše) ', 'tiše', '(velmi tiše) ', 'velmi tiše ']] as const) {
@@ -1549,6 +1625,25 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const q = a.e.read(base());
     eq(n(`the brackets of „${now}“ over an unread edit`), [blk(q, 'a2').text.trim(), recs(q), same(a, b)], [exp.trim(), [], true]);
+  }
+  // The new text put there already and typed on: a third device that reads late leaves it as it is.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(7);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, slowly);
+    change(b.e, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    send(a.e, c.e);
+    c.e.read(base());
+    send(b.e, c.e); // (kept, not read yet)
+    converge(a.e, b.e);
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne. A chrápe.'));
+    send(a.e, c.e);
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('moved with an edit × written over, a third one reads late'), [blk(p, 'a2').text, recs(p).map((r) => r[3]), same(a, c)], ['Usne. A chrápe.', ['Jde pomalu k oknu.'], true]);
   }
   // Put into the stash's text by a third device already: nothing for the one who wrote it to tell.
   {
