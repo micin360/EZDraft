@@ -6,6 +6,9 @@
  *                y:<uid>:<pid>  Yjs state of a shared project (works offline, merges on reconnect);
  *                               version = tag of the window that wrote it last (issue #49)
  *                share:<uid>:<pid>  cached share info + role (open a shared project offline)
+ *                anc:<uid>:<pid>:<version>  a version of an item of a shared project this device's edit wrote over
+ *                               (the common ancestor of a later concurrent edit, #571, D-199; info = AncestorRow –
+ *                               the oldest go first, all with the shared copy's end)
  *                base:<locKey>  last content synchronised with a file / Drive + its version (shared by
  *                               all windows; for a local file each window keeps its own base in memory
  *                               and this row only signals another window's write – F9, D-070)
@@ -151,6 +154,8 @@ export async function deleteDocs(...keys: string[]) {
 export const copyKey = (uid: string, pid: string) => `y:${uid}:${pid}`;
 /** Cached share info + role of a shared project for an account. */
 export const shareKey = (uid: string, pid: string) => `share:${uid}:${pid}`;
+/** The versions this device's edits wrote over in a shared project (#571), for an account: `<prefix><version id>`. */
+export const ancestorPrefix = (uid: string, pid: string) => `anc:${uid}:${pid}:`;
 /** What a guest kept of a project whose sharing ended (#60), for an account. */
 export const goneKey = (uid: string, pid: string) => `gone:${uid}:${pid}`;
 /** Rows of earlier versions (no account in the key). */

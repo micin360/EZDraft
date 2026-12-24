@@ -208,6 +208,26 @@ saveNote();
 reply('Dana');
 eq('… a name given for D never becomes B’s', [getAuthor(), project.notes.at(-1)!.author, comments.at(-1)!.author], ['Bob Druhý', 'Bob Druhý', 'Bob Druhý']);
 
+{
+  // A comment being written is kept over a redraw (#572) – the name filled in only for the same account.
+  const E: User = { uid: 'uE', name: 'Uživatel' };
+  const F: User = { uid: 'uF', name: 'Uživatel' };
+  const draw = () => renderThread(thread, { comments, onChange() {}, draftKey: 'note:x' });
+  const shown = () => [thread.querySelector<HTMLInputElement>('.thread-name')?.value, thread.querySelector('textarea')!.value];
+  signIn(E);
+  draw();
+  const [name, ta] = [thread.querySelector<HTMLInputElement>('.thread-name')!, thread.querySelector('textarea')!];
+  ta.value = 'Rozepsané';
+  name.value = 'Emil';
+  name.dispatchEvent(new Event('input'));
+  draw();
+  eq('a comment being written: its name kept for E', shown(), ['Emil', 'Rozepsané']);
+  signIn(F);
+  draw();
+  eq('… never offered to F', shown(), ['', 'Rozepsané']);
+  signIn(B);
+}
+
 // ---- the settings
 openSettings();
 const field = document.querySelector<HTMLInputElement>('.settings-dialog input[name="author"]')!;

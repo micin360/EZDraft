@@ -25,9 +25,13 @@ import {
 } from './schedule';
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
-import { ask } from './fileio';
+import { notify } from './fileio';
+import { askDelete, goesOn } from './askdelete';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
+import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
 
 export interface StripboardHost {
   project(): Project;
@@ -35,6 +39,8 @@ export interface StripboardHost {
   change(): void;
   openScene(sceneId: string): void;
   readOnly(): boolean;
+  /** A message for the user (#571: what was typed into a day a collaborator deleted). */
+  say?(text: string): void;
   /** Opens the PDF export dialog (optionally with just this day ticked). */
   exportPdf(dayId?: string): void;
 }
@@ -94,14 +100,14 @@ export class Stripboard {
       scrollers: () => [this.daysEl, this.bankEl].filter(Boolean),
       accepts: (item, list) => !this.host.readOnly() && !(item.classList.contains('banner') && list.dataset.list === BANK),
       onDrop: (item, _from, to, index) => {
-        if (moveStrip(this.schedule, item.dataset.id!, to.dataset.list!, index)) this.host.change();
+        if (this.place(item.dataset.id!, item.dataset.scene, to.dataset.list!, index)) this.host.change();
         this.render();
       },
     });
     // Re-render postponed while someone typed in a field of the board.
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+        if (this.pending && !this.root.contains(typingTarget())) this.render();
       }, 0),
     );
   }
@@ -135,8 +141,9 @@ export class Stripboard {
   /** Script / data changed elsewhere. */
   refresh() {
     if (!this.visible) return;
-    if (this.dnd.isDragging() || this.root.contains(document.activeElement)) {
+    if (this.dnd.isDragging() || this.root.contains(typingTarget())) {
       this.pending = true;
+      syncActive(this.root);
       return;
     }
     this.render();
@@ -162,12 +169,31 @@ export class Stripboard {
     return this.schedule.days.find((x) => x.id === id);
   }
 
+  /**
+   * Moves a strip. One a collaborator sent back to the bank meanwhile (#575) is its scene again; a banner they
+   * deleted stays deleted – the id of a strip that is gone is never taken for a scene.
+   */
+  private place(id: string, sceneId: string | undefined, to: string, index: number): boolean {
+    const what = this.stripNow(id) ? id : sceneId;
+    return !!what && moveStrip(this.schedule, what, to, index);
+  }
+
   private stripNow(id: string): StripItem | undefined {
     for (const d of this.schedule.days) {
       const it = d.items.find((x) => x.id === id);
       if (it) return it;
     }
     return undefined;
+  }
+
+  /**
+   * Text written into a day / strip a collaborator deleted meanwhile (#571, D-199): the item stays deleted, the text
+   * goes into „Konflikty sloučení“ and is said. `was` = the item as last shown.
+   */
+  private lost(col: 'sdays' | 'strips', was: { id: string }, field: string, text: string) {
+    if (!keepDeletedEdit(this.host.project(), { col, item: was.id, field }, was, text)) return;
+    this.host.change();
+    this.host.say?.(DELETED_EDIT_MSG);
   }
 
   /** Removes a strip from the day it is in now (#564: a collaborator may have moved it meanwhile). */
@@ -324,21 +350,24 @@ export class Stripboard {
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'date', date.value);
       day.date = date.value;
       wd.textContent = weekday(day.date);
       this.changed(false);
     });
+    // Each field entered after a collaborator's change shows the day as it is now (#572).
+    followProject(date, () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
     const title = h('input', 'bible-input sched-day-title');
     title.value = d.title;
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
     title.disabled = ro;
     title.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'title', stripInvisible(title.value).trim());
       day.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
+    followProject(title, () => this.dayNow(d.id)?.title);
     const call = h('input', 'bible-input sched-call');
     call.type = 'time';
     call.value = d.callTime;
@@ -347,20 +376,22 @@ export class Stripboard {
     call.setAttribute('aria-label', `Sraz štábu – den ${i + 1}`);
     call.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'callTime', call.value);
       day.callTime = call.value;
       this.changed(false);
     });
+    followProject(call, () => this.dayNow(d.id)?.callTime);
     const notes = h('input', 'bible-input sched-day-title');
     notes.value = d.notes;
     notes.placeholder = 'Poznámky / počasí (pro call sheet)';
     notes.disabled = ro;
     notes.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'notes', stripInvisible(notes.value).trim());
       day.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
+    followProject(notes, () => this.dayNow(d.id)?.notes);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
     pdf.addEventListener('click', () => this.host.exportPdf(d.id));
@@ -407,8 +438,27 @@ export class Stripboard {
       });
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
       del.addEventListener('click', async () => {
-        const n = (this.dayNow(d.id) ?? d).items.filter((x) => x.sceneId).length;
-        if (n && !(await ask(`Smazat den ${i + 1}? ${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`))) return;
+        // Read again after the question (#575): what a collaborator wrote into the day meanwhile is never deleted unseen.
+        // Asked about whenever something would go with it (D-201) – Natáčení has no Zpět.
+        const goes = () => {
+          const x = this.dayNow(d.id) ?? d;
+          const n = x.items.filter((it) => it.sceneId).length;
+          const banners = x.items.filter((it) => it.isBanner).length;
+          const lost = [x.notes.trim() ? 'poznámky ke dni' : '', banners ? plural(banners, 'oddělovač', 'oddělovače', 'oddělovačů') : ''].filter(Boolean);
+          return [n ? `${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.` : '', lost.length ? `Smaže se i obsah dne: ${lost.join(' a ')}.` : ''].filter(Boolean).join(' ');
+        };
+        if (goes()) {
+          const answer = await askDelete({
+            now: () => {
+              const x = this.dayNow(d.id);
+              // Its scenes go back to the bank; the rest would be lost.
+              return x && [x.date, x.title, x.callTime, x.notes, x.items.filter((it) => !it.sceneId || it.pageCountEighths)];
+            },
+            text: () => `Smazat den ${this.schedule.days.findIndex((x) => x.id === d.id) + 1}? ${goes()}`,
+            readOnly: () => this.host.readOnly(),
+          });
+          if (!goesOn(answer, notify)) return;
+        }
         removeDay(this.schedule, d.id);
         this.changed();
       });
@@ -508,7 +558,7 @@ export class Stripboard {
         label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
         disabled: !!item && d.items.some((x) => x.id === item.id),
         action: () => {
-          moveStrip(this.schedule, item ? item.id : s.id, d.id, d.items.length);
+          this.place(item ? item.id : s.id, s.id, d.id, d.items.length);
           this.changed();
         },
       }));
@@ -541,7 +591,9 @@ export class Stripboard {
   /** Inline editing of a strip length ("1 3/8", "3/8", "2"). */
   private editPages(cell: HTMLElement, item: StripItem, f: SceneFacts) {
     const input = h('input', 'strip-pages-input');
-    input.value = formatEighths(item.pageCountEighths ?? f.eighths);
+    // The length as it is now (#572); left unchanged, nothing is written over a collaborator's.
+    const shown = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
+    input.value = shown;
     input.setAttribute('aria-label', 'Délka scény ve stránkách (např. 1 3/8)');
     input.title = 'Délka v osminách stránky, např. 1 3/8, 5/8 nebo 2. Prázdné = podle scénáře.';
     cell.replaceChildren(input);
@@ -551,12 +603,13 @@ export class Stripboard {
     const commit = (save: boolean) => {
       if (done) return;
       done = true;
-      if (save) {
+      if (save && input.value !== shown) {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
         const now = this.stripNow(item.id);
         if (!now) {
-          /* deleted meanwhile (#564) */
+          // Deleted meanwhile (#564): a length really changed is kept in the conflict list (#571).
+          if (t && t !== formatEighths(item.pageCountEighths ?? f.eighths)) this.lost('strips', item, 'pageCountEighths', t);
         } else if (!t || v === f.eighths) delete now.pageCountEighths;
         else if (v && v > 0) now.pageCountEighths = v;
         this.host.change();
@@ -590,9 +643,13 @@ export class Stripboard {
     label.setAttribute('aria-label', `Text oddělovače ${BANNER_LABELS[kind]}`);
     label.addEventListener('change', () => {
       const now = this.stripNow(it.id);
-      if (!now) return;
+      if (!now) return this.lost('strips', it, 'label', stripInvisible(label.value).trim());
       now.label = stripInvisible(label.value).trim();
       this.changed(false);
+    });
+    followProject(label, () => {
+      const x = this.stripNow(it.id);
+      return x && (x.label ?? '');
     });
     el.append(label);
     if (!ro) {

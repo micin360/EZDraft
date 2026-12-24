@@ -7,11 +7,13 @@
  * Moving into the stash, returning, omitting / restoring a scene, renaming and deleting an item are steps of
  * the script's Zpět / Znovu (D-140): the script's change (if any) and the stash's change together.
  */
+import type { LostEdit } from './goneedit';
 import { uid, type Project } from './types';
 import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
+import { followProject, syncActive } from './livefield';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
@@ -57,6 +59,8 @@ export interface StashHost {
   /** The stash changed (drawn, saved and sent). */
   changed(): void;
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
   showPanel(open: boolean): void;
   restoreCaret(): void;
   /** The script shown (returning an item needs it). */
@@ -164,7 +168,7 @@ export class StashView {
     const active = typingTarget();
     if (this.doc && !stashOf(this.host.project()).items.some((x) => x.id === this.doc!.id)) this.keepGoneDoc();
     else this.syncDoc();
-    if (active && this.panel.contains(active) && active !== this.panel) return;
+    if (active && this.panel.contains(active) && active !== this.panel) return syncActive(this.panel);
     this.render();
   }
 
@@ -264,6 +268,8 @@ export class StashView {
   }
 
   private rename(id: string, title: string) {
+    // An item gone meanwhile: its title is not lost (#571; its text: keepGoneDoc).
+    if (!stashOf(this.host.project()).items.some((x) => x.id === id)) return this.host.lost?.('stash', { id }, 'title', title);
     this.step((p) => renameItem(p, id, title));
   }
 
@@ -433,6 +439,7 @@ export class StashView {
       title.setAttribute('aria-label', 'Název položky (nepovinný)');
       setSpellcheck(title, systemSpellcheck(scriptLang(p)));
       title.addEventListener('change', () => this.rename(it.id, title.value));
+      followProject(title, () => stashOf(this.host.project()).items.find((x) => x.id === it.id)?.title);
       title.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') title.blur();
       });

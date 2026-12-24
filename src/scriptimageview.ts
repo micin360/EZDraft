@@ -71,9 +71,11 @@ export class ScriptImages {
   /** „Vložit obrázek…“: pictures chosen in a file dialog go under the paragraph with the caret. */
   async pick(): Promise<void> {
     if (this.host.readOnly() || this.busy) return;
+    // The paragraph with the caret, by its id (#575): its place may be another one's when the dialog closes.
+    const at = this.host.editor.caretParagraph();
     const files = await pickFiles(true);
     if (!files) return;
-    await this.insert(files);
+    await this.insert(files, at);
   }
 
   /** Pictures dropped into the script: under the paragraph they were dropped on. */
@@ -102,7 +104,10 @@ export class ScriptImages {
     const pics = await this.fit(files.slice(0, 1), at.id);
     if (!pics.length) return;
     const p = pics[0];
-    this.host.editor.setImage(at.id, { src: imageAddress(p.url), w: p.w, h: p.h, ...(at.img?.size ? { size: at.img.size } : {}) });
+    // The paragraph as it is now (#575): its width may have been changed, or it may be gone, since the dialog opened.
+    const now = this.host.editor.getBlocks().find((b) => b.id === at.id && b.type === 'image');
+    if (!now) return this.host.notify('Obrázek mezitím někdo ze scénáře odstranil – nic se nevyměnilo.');
+    this.host.editor.setImage(at.id, { src: imageAddress(p.url), w: p.w, h: p.h, ...(now.img?.size ? { size: now.img.size } : {}) });
   }
 
   /** „Odstranit obrázek“: the image paragraph at the caret goes (with its caption). */
@@ -196,6 +201,6 @@ export class ScriptImages {
     if (!pics.length) return;
     this.host.showScript();
     const list: BlockImage[] = pics.map((p) => ({ src: imageAddress(p.url), w: p.w, h: p.h }));
-    if (!this.host.editor.insertImages(list, afterId)) this.host.notify('Obrázek sem nejde vložit – scénář je jen pro čtení nebo je tato část zamčená („Jen piš dál“).');
+    if (!this.host.editor.insertImages(list, afterId)) this.host.notify('Obrázek sem nejde vložit – scénář je jen pro čtení, je tato část zamčená („Jen piš dál“), nebo odstavec mezitím někdo smazal.');
   }
 }

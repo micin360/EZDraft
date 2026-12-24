@@ -572,21 +572,29 @@ const check = (name: string, got: unknown, exp: unknown) => {
     states.push([x.st.readOnly, y.st.readOnly]);
   }
   check('shared and ended by both windows in turns – one live copy, then both edit again', [states, [...cloudDocs.values()].filter((d) => d.title === `Stridave ${id}`).length], [[[true, true], [false, false], [true, true], [false, false]], 0]);
-  // Taken over before the live copy was open in the window that turned the sharing on: what both typed goes into it
-  {
-    const path2 = pathOf(`Hned prevzaty ${id}`);
+  // The server unreachable just when the live copy was made: the other window takes the editing over (or continues once
+  // the first one ended with the sharing saved) before the live copy is open: what both typed goes into it
+  for (const ended of [false, true]) {
+    const name = `${ended ? 'Hned zavreny' : 'Hned prevzaty'} ${id}`;
+    const path2 = pathOf(name);
     files.set(path2, JSON.stringify(newProject([{ id: `h${id}`, type: 'action', text: 'Základ.' }])));
     mtimes.set(path2, ++clock);
-    const [C, D] = [openWindow(`C${id}`), openWindow(`D${id}`)];
+    const w = ended ? 'e' : 't'; // (a closed window's name is never used again)
+    const [C, D] = [openWindow(`C${id}${w}`), openWindow(`D${id}${w}`)];
     await C.opener.openPath(path2);
     await D.opener.openPath(path2);
     const on = C.cloud.startSharing();
-    const made = () => [...cloudDocs].find(([k, d]) => /^projects\/[^/]+$/.test(k) && d.title === `Hned prevzaty ${id}`)?.[0];
+    const made = () => [...cloudDocs].find(([k, d]) => /^projects\/[^/]+$/.test(k) && d.title === name)?.[0];
     await until(() => !!made());
     unavailable.add(made()!); // the live copy can't be opened here now
     C.type('Napsáno v C.');
     await on;
     await until(() => D.st.lockState === 'elsewhere');
+    if (ended) {
+      await C.st.saveCurrent();
+      C.close();
+      await until(() => D.st.lockState === 'free'); // „Pokračovat v úpravách“ is offered
+    }
     await D.take();
     D.type('Napsáno v D.');
     await D.st.saveCurrent();
@@ -596,8 +604,8 @@ const check = (name: string, got: unknown, exp: unknown) => {
     await D.st.saveCurrent();
     const got = () => ['Základ.', 'Napsáno v C.', 'Napsáno v D.', 'Dál v D.'].map((t) => times(cloudContent(made()!.slice(9)), t));
     await until(() => got().every((n) => n === 1));
-    check('taken over before the live copy was open – what both typed is in it once, no conflict copy', [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1, 1], true, 0]);
-    C.close();
+    check(`the server unreachable, ${ended ? 'the first window ended' : 'the editing taken over'} – what both typed is in it once, no conflict copy`, [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1, 1], true, 0]);
+    if (!ended) C.close();
     D.close();
   }
   // „Sdílet“ at a shared project whose live copy isn't open, another project opened meanwhile: that one isn't shared

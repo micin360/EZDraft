@@ -332,6 +332,9 @@ const texts = (p: Project) => p.blocks.map((b) => b.text);
 const base = newProject([B_('s1', 'scene', 'INT. BYT - DEN'), B_('a1', 'action', 'jedna'), B_('a2', 'action', 'dva'), B_('a3', 'action', 'tři')]);
 const me = { uid: 'u1', name: 'Eva', photo: null, color: '#000' };
 const ev = { remote() {}, peers() {}, status() {} };
+// Rows of a project not opened any more (#571): cleaned at the first session of the start (checked at the end).
+const OLD_ROWS: [string, number][] = [['1:1', 100], ['1:2', 1], ['c1', 100]];
+for (const [id, days] of OLD_ROWS) await db.docs.put({ key: `anc:u9:old:${id}`, info: { id, t: 1 }, updatedAt: Date.now() - days * 86_400_000 } as never);
 {
   const seed = new SyncEngine();
   seed.seed(base);
@@ -835,6 +838,168 @@ let accountNow = false;
     syncQueue.flushSoon = orig;
     await db.sync_queue.clear();
   }
+}
+
+// ------------------------------------------------------------------ #571: the common versions survive a restart
+// What a device's edit wrote over is stored with the outbox: a restarted device still merges its offline edit with
+// the collaborator's edit of another field; the shared copy's end removes the rows (another project's stay).
+{
+  const rowsOf = (pid: string) => db.docs.where('key').startsWith(`anc:u1:${pid}:`).toArray();
+  const p0 = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p0.schedule.days.push({ id: 'd1', date: '2027-01-01', title: 'Den', callTime: '', notes: '', items: [] });
+  const server = new SyncEngine();
+  server.seed(p0);
+  const seed = Y.encodeStateAsUpdate(server.doc);
+  const s = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571');
+  await s.loadPersisted();
+  Y.applyUpdate(s.engine.doc, seed, REMOTE_ORIGIN);
+  const mine = s.engine.read(p0);
+  mine.schedule.days[0].notes = 'Offline poznámka';
+  s.engine.pushData(mine);
+  const kept = await until(async () => (await rowsOf('p571')).some((r) => (r.info as { k?: string }).k === 'sdays/d1/'));
+  eq('#571 the version written over is stored on the device', kept, true);
+  const local = Y.encodeStateAsUpdate(s.engine.doc);
+  await s.stop();
+  // The collaborator, meanwhile.
+  const theirs = server.read(p0);
+  theirs.schedule.days[0].title = 'Nový název';
+  server.pushData(theirs);
+  // The restarted device: the stored versions, its local copy, then the collaborator's edit.
+  await putDoc({ key: 'y:u1:p571', state: local, updatedAt: Date.now() } as never);
+  const s2 = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571');
+  eq('#571 the local copy is there after a restart', await s2.loadPersisted(), true);
+  s2.engine.read(p0);
+  Y.applyUpdate(s2.engine.doc, Y.encodeStateAsUpdate(server.doc), REMOTE_ORIGIN);
+  const got = s2.engine.read(p0);
+  eq('#571 after a restart: both fields, no record', [got.schedule.days[0].title, got.schedule.days[0].notes, got.mergeConflicts ?? []], ['Nový název', 'Offline poznámka', []]);
+  await s2.stop();
+  await putDoc({ key: 'anc:u1:p571x:1:1', info: { id: '1:1', k: 'x', v: '1', t: 1 }, updatedAt: 1 } as never);
+  await CollabSession.forget('p571', 'u1');
+  eq('#571 the copy forgotten: its rows gone, another project\'s stay', [(await rowsOf('p571')).length, (await rowsOf('p571x')).length], [0, 1]);
+  await deleteDocs('anc:u1:p571x:1:1');
+  eq('#571 rows of a project not opened for 90 days go, who wrote what stays', (await db.docs.where('key').startsWith('anc:u9:old:').primaryKeys()).sort(), ['anc:u9:old:1:2', 'anc:u9:old:c1']);
+  // Edits waiting to be sent say who this device is, though it has no rows of it (an earlier version made them).
+  {
+    const doc = new Y.Doc();
+    doc.clientID = 777;
+    doc.getMap('beats').set('k', '{}');
+    await syncQueue.enqueue('yjs', 'p571q', Y.encodeStateAsUpdate(doc), false, 'u1');
+    const q = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571q');
+    await q.loadPersisted();
+    eq('#571 the clients of the queue are this device', (q as unknown as { ancestors: { isMine(id: string): boolean } }).ancestors.isMine('777:0'), true);
+    await q.stop();
+    await db.sync_queue.clear();
+  }
+  // Two windows, both offline: one deleted a day, the other wrote into it. Opened again: the day with the text, told.
+  for (const last of ['deleting', 'writing']) {
+    const pid = `p571w${last}`;
+    const off = { ...transport(new FakeFS()), sendBatch: undefined } as unknown as Transport;
+    await putDoc({ key: `y:u1:${pid}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
+    const [x, y] = [new CollabSession(off, 'editor', me, ev, pid), new CollabSession(off, 'editor', me, ev, pid)];
+    for (const w of [x, y]) (await w.loadPersisted(), w.markReady());
+    const [px, py] = [x.engine.read(p0), y.engine.read(p0)];
+    px.schedule.days = [];
+    x.engine.pushData(px);
+    py.schedule.days[0].notes = 'Druhé okno';
+    y.engine.pushData(py);
+    for (const w of last === 'deleting' ? [y, x] : [x, y]) await w.persistNow();
+    await until(async () => (await rowsOf(pid)).filter((r) => /^c[1-9]/.test((r.info as { id: string }).id)).length >= 2);
+    await until(async () => (await rowsOf(pid)).some((r) => (r.info as { id: string }).id.startsWith('d')));
+    for (const w of last === 'deleting' ? [y, x] : [x, y]) await w.stop();
+    const z = new CollabSession(off, 'editor', me, ev, pid);
+    await z.loadPersisted();
+    const pz = z.engine.read(p0);
+    eq(`#571 two windows offline, the ${last} one stored last: the day back with the text, told`, [pz.schedule.days.map((d) => d.notes), (pz.mergeConflicts ?? []).map((c) => [c.kind, c.other])], [['Druhé okno'], [['deleted', 'Druhé okno']]]);
+    await z.stop();
+  }
+  // What the queue brings from another window of this device counts as this device's (known before it is applied).
+  {
+    const fs = new FakeFS();
+    const got: [number, number][] = [];
+    const doc = new Y.Doc();
+    const l = new Map<string, LiveSession>([['p571d', { t: transport(fs), doc, canWrite: true, uid: 'u1', wrote: (c) => got.push([c, doc.store.clients.size]) }]]);
+    const other = new Y.Doc();
+    other.clientID = 778;
+    other.getMap('beats').set('k', '{}');
+    await yjsDelivery(l, 'w571')([{ seq: 1, kind: 'yjs', key: 'p571d', uid: 'u1', payload: Y.encodeStateAsUpdate(other), timestamp: 1, attempts: 0 } as never], async () => undefined);
+    eq('#571 the clients of a delivery are this device', [got[0], got.every(([c]) => c === 778), doc.getMap('beats').has('k')], [[778, 0], true, true]);
+    // … also when the delivery is large and goes as what the document holds (#600).
+    const big = new Y.Doc();
+    big.clientID = 779;
+    const ups: Uint8Array[] = [];
+    big.on('update', (u: Uint8Array) => ups.push(u));
+    for (let i = 0; i < 4; i++) big.getMap('beats').set('b', `${i}`.repeat(400_000));
+    got.length = 0;
+    let before: boolean | null = null;
+    l.get('p571d')!.wrote = () => (before ??= doc.getMap('beats').has('b'));
+    await yjsDelivery(l, 'w571')(ups.map((payload, i) => ({ seq: i + 2, kind: 'yjs', key: 'p571d', uid: 'u1', payload, timestamp: 1, attempts: 0 }) as never), async () => undefined);
+    eq('#600 … of a large one too, before it is applied', [before, String(doc.getMap('beats').get('b')).length], [false, 400_000]);
+  }
+  // No room for the window's own state beside the merged one (#600): the copy stored stays, this window's edit comes
+  // from the queue – both fields are there. (The merged copy alone would hide one of them without a word.)
+  {
+    const off = { ...transport(new FakeFS()), sendBatch: undefined } as unknown as Transport;
+    await putDoc({ key: 'y:u1:p571f', state: seed, version: 'x', updatedAt: Date.now() } as never);
+    const w = new CollabSession(off, 'editor', me, ev, 'p571f');
+    await w.loadPersisted();
+    w.markReady();
+    const p = w.engine.read(p0);
+    const sv = Y.encodeStateVector(w.engine.doc);
+    p.schedule.days[0].notes = 'Toto okno';
+    w.engine.pushData(p);
+    const theirs2 = new SyncEngine();
+    Y.applyUpdate(theirs2.doc, seed);
+    const q = theirs2.read(p0);
+    q.schedule.days[0].title = 'Druhé okno';
+    theirs2.pushData(q);
+    await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'y', updatedAt: Date.now() } as never);
+    const put = db.docs.put;
+    (db.docs as { put: unknown }).put = function (this: unknown, row: { info?: { own?: unknown } }) {
+      if (row.info?.own) throw new Error('quota');
+      return (put as (r: unknown) => unknown).call(db.docs, row);
+    };
+    eq('#600 no room for both states: not stored, the copy stays', [await w.persistNow(), (await getDoc('y:u1:p571f'))!.version], [false, 'y']);
+    const queuedEdit = Y.encodeStateAsUpdate(w.engine.doc, sv);
+    await until(async () => (await rowsOf('p571f')).some((r) => (r.info as { id: string }).id === `c${w.engine.doc.clientID}`));
+    await w.stop();
+    // … not even the queue has room: the merged copy alone, nothing is thrown away.
+    const v = new CollabSession(off, 'editor', me, ev, 'p571f');
+    await v.loadPersisted();
+    v.markReady();
+    const add0 = db.sync_queue.add;
+    (db.sync_queue as { add: unknown }).add = () => {
+      throw new Error('quota');
+    };
+    await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'z', updatedAt: Date.now() } as never);
+    const pv = v.engine.read(p0);
+    pv.schedule.days[0].callTime = '05:00';
+    v.engine.pushData(pv);
+    // (Stored right after the edit: whether the queue took it is waited for.)
+    eq('#600 … nor for the queue: the merged copy is stored alone', await v.persistNow(), true);
+    (db.sync_queue as { add: unknown }).add = add0;
+    const alone = new Y.Doc();
+    Y.applyUpdate(alone, (await getDoc('y:u1:p571f'))!.state!);
+    eq('#600 … with the edits of both', [alone.store.clients.has(v.engine.doc.clientID), alone.store.clients.has(theirs2.doc.clientID)], [true, true]);
+    await v.stop();
+    await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'y', updatedAt: Date.now() } as never);
+    (db.docs as { put: unknown }).put = put;
+    const z = new CollabSession(off, 'editor', me, ev, 'p571f');
+    await z.loadPersisted();
+    Y.applyUpdate(z.engine.doc, queuedEdit, REMOTE_ORIGIN);
+    const d = z.engine.read(p0).schedule.days[0];
+    eq('#600 … opened again, the queue delivered: the edits of both windows', [d.title, d.notes], ['Druhé okno', 'Toto okno']);
+    await z.stop();
+  }
+  // The rows cannot be read: who wrote what is not known – every replaced version counts.
+  const where = db.docs.where;
+  (db.docs as { where: unknown }).where = () => {
+    throw new Error('storage');
+  };
+  const s3 = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571y');
+  await s3.loadPersisted().catch(() => false);
+  (db.docs as { where: unknown }).where = where;
+  eq('#571 rows unreadable: nothing is taken for certain', (s3 as unknown as { ancestors: { unknown: boolean } }).ancestors.unknown, true);
+  await s3.stop();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
