@@ -207,6 +207,34 @@ await wait(700); // the constructors' own timers pass with an empty queue
   await A.close();
 }
 
+// P3b. A very slow server: one position on its way at most, none while a text is.
+{
+  const A = await open('p3b');
+  colleague('p3b');
+  await until(() => A.peers().length === 1);
+  pipe.log.length = 0;
+  pipe.ms = 2_000;
+  for (let i = 1; i <= 45; i++) {
+    A.t.presence(me(i));
+    await wait(100);
+  }
+  const places = sentTo(mine('p3b'));
+  eq('P3b one position on its way at most', [places.length > 1, places.every((w, i) => !i || (places[i - 1].done > 0 && w.at >= places[i - 1].done))], [true, true]);
+  await until(() => pipe.log.every((w) => w.done));
+  await wait(1_100);
+  pipe.log.length = 0;
+  A.type();
+  await until(() => pipe.log.length > 0);
+  const text = pipe.log[0];
+  for (let i = 0; !text.done; i++) {
+    A.t.presence(me(100 + i));
+    await wait(100);
+  }
+  eq('P3b nothing sent after a text until it is there', pipe.log.filter((w) => w !== text && w.at < text.done).length, 0);
+  pipe.ms = 0;
+  await A.close();
+}
+
 // P4. A slow line is no limit: other writes of the app before the text, all of them confirmed, just slowly.
 await fast(async () => {
   const A = await open('p4');
@@ -257,6 +285,25 @@ await fast(async () => {
   setTimeout(() => ((pipe.gate = null), free()), 3_000);
   await A.q.flush();
   eq('P5c a wait of one and a half: delivered, no limit told', [landed('p5c'), A.st.some((s) => s.lastError || s.refused || !s.online)], [1, false]);
+  await A.close();
+}, 10);
+
+// P5k. The limit with nothing else in the line is told after one wait (here 2 s), the next try too.
+await fast(async () => {
+  const A = await open('p5k');
+  let free!: () => void;
+  pipe.gate = new Promise((r) => (free = r));
+  A.type();
+  for (const name of ['the first try', 'the next one']) {
+    const from = performance.now();
+    await A.q.flush();
+    within(`P5k ${name}, ms`, A.st.at(-1)!.refused?.code === 'resource-exhausted' ? performance.now() - from : -1, 1_900, 4_000);
+  }
+  // Any confirmed write takes the reason away at once.
+  A.q.limitOver();
+  eq('P5k over: no reason, no error', [A.st.at(-1)!.refused, A.st.at(-1)!.lastError], [null, null]);
+  pipe.gate = null;
+  free();
   await A.close();
 }, 10);
 
@@ -497,7 +544,8 @@ await fast(async () => {
   await A.q.flush();
   eq('P10 the text is there', [landed('p10'), await queued('p10'), refused], [1, 0, 1]);
   colleague('p10');
-  await wait(1_500);
+  eq('P10 the position refused with it comes by itself', await until(() => at('p10') === 1, 5_000), true);
+  await wait(1_200);
   A.type();
   await A.q.flush();
   eq('P10 the next text goes alone', [landed('p10'), refused, commitHook.n], [2, 1, 3]);
