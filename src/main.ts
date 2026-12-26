@@ -26,7 +26,7 @@ import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, CLASH_MSG, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -34,7 +34,7 @@ import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
-import { cleanShortText, iso, stripInvisible } from './shorttext';
+import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
@@ -104,6 +104,8 @@ import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
+import { onClash } from './livefield';
+import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -758,6 +760,31 @@ function lostEdit(...a: Parameters<LostEdit>) {
     ...a,
   );
 }
+
+/** Characters of the other version in a message (these fields are names, much shorter). */
+const OTHER_SHOWN = 500;
+// The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
+onClash({
+  value: (place) => placeValue(state.project, place),
+  keep: ({ place, kept, other, instead }) => {
+    // Read-only since the text was begun: nothing is saved, the project has theirs.
+    if (isReadOnly()) {
+      if (instead) return; // told already; the value itself was saved while written
+      const at = Math.max(0, textDiff(kept, other).p - 100);
+      const from = inPair(kept, at) ? at - 1 : at; // where the two differ, not the start of a long text
+      return showNotice(`Projekt je teď jen pro čtení, váš text se neuložil: „${from ? '…' : ''}${iso(clipText(kept.slice(from), OTHER_SHOWN))}“`, 0, 0, undefined, undefined, true);
+    }
+    if (!place) {
+      // Not an item of the conflict list (a colour's name, a link's label): said with their version.
+      return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
+    }
+    if (!keepOverwritten(state.project, place, kept, other, instead)) return;
+    setDirty(true);
+    scheduleAutosave();
+    conflictPanel.refresh();
+    if (!instead) showNotice(CLASH_MSG, 1);
+  },
+});
 
 /** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();

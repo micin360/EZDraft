@@ -438,6 +438,7 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
     ['shots', 'h1', 'angle', 'eye', 'Úroveň očí (eye level)'],
     ['shots', 'h1', 'sceneId', 's2', 'EXT. ULICE - NOC'],
     ['shots', 'h1', 'sceneId', 'xx', 'smazaná scéna'],
+    ['beats', 'b', 'laneId', 'xx', 'smazaná linka'],
     ['bible', 'e1', 'kind', 'location', 'Lokace'],
     ['bible', 'e1', 'bd', 'cx', 'Zvířata'],
     ['bible', 'e1', 'bd', 'xx', 'smazaná kategorie'],

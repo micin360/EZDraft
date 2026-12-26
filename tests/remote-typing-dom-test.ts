@@ -596,9 +596,10 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   syncActive(box);
   eq('a field stood in, not typed in: follows, the caret with its place', [w.el.value, w.el.selectionStart], ['Popis nové karty', 12]);
   type(w.el, 'Popis nové karty X');
-  w.st.v = 'něco jiného';
+  w.el.setSelectionRange(18, 18);
+  w.st.v = 'Celý popis nové karty X';
   syncActive(box);
-  eq('… typed in: stays', w.el.value, 'Popis nové karty X');
+  eq('… typed in and saved: follows too, the caret with its place (#679)', [w.el.value, w.el.selectionStart], ['Celý popis nové karty X', 23]);
   eq('the caret: before, after and inside the changed part', [movedCaret('abcd', 'abXcd', 1), movedCaret('abcd', 'abXcd', 3), movedCaret('abcdef', 'aZf', 3)], [1, 4, 2]);
   const g = mk('input', 'G');
   g.st.v = undefined;
