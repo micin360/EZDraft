@@ -720,6 +720,70 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     rest(a, b);
     eq(`${name}: told from the stash, edited on`, [where(read(a), 'Okno B'), where(read(a), NEW), same(a, b)], [[], ['list footnote'], true]);
   }
+  // Saved as an alternate too by its writer (that copy is the writer's own to throw away), the paragraph deleted by one who did not read it.
+  const save: Step = (p) => {
+    const fm = groupMarks(p.textMarks).get('a2');
+    p.alts!.push({ id: 'y', b: 'a2', type: 'action', text: blk(p).text, at: 7, o: 9, ...(fm ? { fm: spansRecord(fm, blk(p).text.length) } : {}) } as Alt);
+  };
+  {
+    const [a, b] = devs(ca, cb);
+    change(b, note(9, NEW));
+    change(b, save);
+    change(a, drop, () => send(b, a));
+    read(a);
+    read(a);
+    change(b, (p) => void (p.alts = p.alts!.filter((x) => x.id !== 'y')));
+    rest(a, b);
+    eq(`${name}: saved as an alternate, deleted unread, the saved one thrown away`, [where(read(a), NEW), same(a, b)], [['list footnote'], true]);
+  }
+  // … a new text of it, saved too, the paragraph put away by the other one at the same time.
+  for (const [how, step, at] of [['put into the stash', stash, 'stash a2'], ['an alternate taken in', next, 'alternate a2']] as [string, Step, string][]) {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    change(b, save);
+    change(a, step);
+    rest(a, b);
+    eq(`${name}: a new text saved as an alternate too, ${how}`, [where(read(a), NEW).sort(), where(read(a), 'Staré okno'), same(a, b)], [['alternate a2', at].sort(), [], true]);
+  }
+  // A word and a new text told, both back with the paragraph while their writer is away.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    const had = clone(read(a));
+    change(b, (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)));
+    change(a, drop);
+    settle(a, b);
+    const told = open(read(a)).length;
+    change(a, (p) => {
+      p.blocks = clone(had.blocks);
+      p.textMarks = clone(had.textMarks);
+    });
+    settle(a);
+    clock += 61_000;
+    settle(a);
+    rest(a, b);
+    const p = read(a);
+    eq(`${name}: a word and a new text told, taken back`, [told, blk(p).text, where(p, NEW), open(p).length, same(a, b)], [2, 'Jde pomalu k oknu.', ['script a2'], 0, true]);
+  }
+  // Deleted, taken back and deleted again before anything is read: told once.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    const p = read(a);
+    const push = (blocks: Project['blocks'], marks: Project['textMarks']) => a.e.pushBlocks(blocks, groupMarks(marks ?? []), () => p.alts);
+    send(b, a);
+    const less = p.blocks.filter((x) => x.id !== 'a2');
+    push(less, []);
+    push(p.blocks, p.textMarks);
+    push(less, []);
+    rest(a, b);
+    eq(`${name}: deleted, taken back, deleted without a read`, [where(read(a), NEW), same(a, b)], [['list footnote'], true]);
+  }
   // Told by a third device with an older text; its writer comes with a newer one.
   {
     const [a, b, c] = devs(ca, cb, cc);
