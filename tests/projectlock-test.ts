@@ -307,7 +307,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
     const waiting = y.withIo('local:/left', async () => void ran++, 5000, gone.signal).catch((e) => e);
     await wait(0);
     gone.abort();
-    const ended = (await waiting) instanceof IoBusy;
+    const ended = (await Promise.race([waiting, wait(300)])) instanceof IoBusy; // well before the 5 s
     free();
     await holding;
     const late = new AbortController();

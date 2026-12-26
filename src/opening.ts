@@ -454,7 +454,7 @@ export interface BackupOpenOpts {
    */
   onDiffers?: 'file' | 'unsaved';
   /** Opened by the start of the window (D-242), see StartOpen. */
-  start?: Pick<StartOpen, 'sending' | 'left'>;
+  start?: Pick<StartOpen, 'sending' | 'reading' | 'left'>;
 }
 
 /** The project the start of this window is opening (D-242): „Pokračovat“ on the Projects page until it is open. */
@@ -748,7 +748,7 @@ export class ProjectOpener {
         left();
         release();
       };
-      const o = await this.openBackup(taken, overtakenNow, { force, onDiffers, start: { sending: () => this.startPhase('sending'), left: gone.signal } });
+      const o = await this.openBackup(taken, overtakenNow, { force, onDiffers, start: { sending: () => this.startPhase('sending'), reading: () => this.startPhase('opening'), left: gone.signal } });
       if (o.r === 'stale') left();
       // Told now: the backup says it no more.
       if (o.r === true && o.lost) this.h.writer.schedule();

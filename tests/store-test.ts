@@ -1345,6 +1345,61 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('C6: the check before uploading times out – the merge is still shown, nothing uploaded', [err instanceof Error, !!shown && count(JSON.stringify(shown), 'c6r'), d.uploads.length], [true, 1, 0]);
     await syncQueue.discard('drive-save', 'd82v6');
   }
+
+  // #683: a merge delivered – the snapshot it was made from never stays the newest one alone, not even for a moment
+  {
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'q1r', 'Z druhého zařízení.')), 2);
+    await putDoc({ key: 'base:drive:uT:d683q', content: JSON.stringify(B), version: '1' });
+    const S = JSON.stringify(withBlock(B, 'q1m', 'Moje.'));
+    await syncQueue.enqueue('drive-save', 'd683q', S, true);
+    const gone: { tx: unknown; payload: unknown }[] = [];
+    const deleting = (_k: unknown, row: { key: string; payload: unknown }, tx: unknown) => void (row.key === 'd683q' && gone.push({ tx, payload: row.payload }));
+    db.sync_queue.hook('deleting', deleting as never);
+    await deliverDriveSnapshot('d683q', S, io);
+    db.sync_queue.hook('deleting').unsubscribe(deleting as never);
+    eq('#683 delivered merge: it and the snapshot from before it leave the outbox in one step', [d.uploads.length, count(d.content, 'q1r'), gone.length, new Set(gone.map((x) => x.tx)).size, gone.some((x) => x.payload === S), await outbox('d683q')], [1, 1, 2, 1, true, []]);
+    // A save made during the upload is newer than the merge: it stays
+    const S2 = JSON.stringify(withBlock(JSON.parse(d.content) as Project, 'q1n', 'Novější.'));
+    d.content = JSON.stringify(withBlock(JSON.parse(d.content) as Project, 'q1o', 'Další z druhého.'));
+    d.version++;
+    const up = io.upload;
+    let later = '';
+    await syncQueue.enqueue('drive-save', 'd683q', S2, true);
+    io.upload = async (id, c) => {
+      later = JSON.stringify(withBlock(JSON.parse(c) as Project, 'q1p', 'Během odesílání.'));
+      const { seq: _seq, ...row } = (await db.sync_queue.where('key').equals('d683q').first())!;
+      await db.sync_queue.add({ ...row, payload: later });
+      return up(id, c);
+    };
+    await deliverDriveSnapshot('d683q', S2, io);
+    eq('#683 … a save made during the upload stays in the outbox', [await outbox('d683q'), !!later], [[later], true]);
+    await syncQueue.discard('drive-save', 'd683q');
+  }
+
+  // #683: what the outbox doesn't have is never sent while another window edits the project (it couldn't learn of it)
+  for (const what of ['copy', 'full', 'merge'] as const) {
+    const id = `d683${what}`;
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'w1r', 'Z druhého zařízení.')), 2);
+    // 'copy': no base – Drive's version kept as a conflict copy, its record joins the upload
+    if (what !== 'copy') await putDoc({ key: `base:drive:uT:${id}`, content: JSON.stringify(B), version: '1' });
+    const S = JSON.stringify(withBlock(B, 'w1m', 'Moje.'));
+    await syncQueue.enqueue('drive-save', id, S, true);
+    const full = (_k: unknown, row: { key: string }) => {
+      if (row.key === id) throw new Error('úložiště je plné');
+    };
+    if (what === 'full') db.sync_queue.hook('creating', full as never);
+    let asked = 0;
+    const err = await deliverDriveSnapshot(id, S, io, undefined, undefined, async () => (asked++, true)).catch((e: unknown) => e);
+    const first = [err instanceof NotReady && err.why, asked, d.uploads.length];
+    const noted = (await getDoc(`sent:drive:uT:${id}`))?.content === S;
+    const waits = (await outbox(id)).pop();
+    if (waits) await deliverDriveSnapshot(id, waits, io, undefined, undefined, async () => false);
+    if (what === 'full') db.sync_queue.hook('creating').unsubscribe(full as never);
+    if (what === 'merge') eq('#683 a recorded merge is sent also while another window edits', [first, d.uploads.length > 0], [[false, 0, 1], true]);
+    else
+      eq(`#683 (${what}) not in the outbox: left to the window that edits, else sent`, [first, noted, d.uploads.length, count(d.content, 'w1m'), what === 'copy' ? (JSON.parse(d.content) as Project).mergeConflicts?.length : count(d.content, 'w1r')], [['window', 1, 0], false, 1, 1, 1]);
+    await syncQueue.discard('drive-save', id);
+  }
 }
 
 // K0 local: the file changes again between the failed write and the retry – merged against the new base

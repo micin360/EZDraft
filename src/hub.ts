@@ -237,7 +237,8 @@ export class ProjectsHub {
     this.root.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.host.current()) {
         e.preventDefault();
-        this.host.continueCurrent();
+        // It failed just now (D-242): never the sample instead.
+        if (!this.settling) this.chooseCurrent();
       }
     });
     const redraw = () => this.redrawDue && this.visible && !this.loading && this.redrawLists();
@@ -312,6 +313,19 @@ export class ProjectsHub {
     this.host.continueCurrent();
   }
 
+  /** „Pokračovat v psaní“ (Escape too): of a project still being opened it is said that it will be shown by itself. */
+  private chooseCurrent() {
+    const o = this.host.opening?.();
+    if (o && !o.go) announce('Projekt se ukáže, jakmile bude otevřený.');
+    this.host.continueCurrent();
+  }
+
+  /** The backups as read now – the one the start could not open is among them. */
+  private gotBackups(b: BackupInfo[]) {
+    this.backups = b;
+    this.settling = null;
+  }
+
   /** What the start was opening, until the backups are read again after it failed (never the sample meanwhile, D-242). */
   private settling: StartOpening | null = null;
   /** The last one shown, and the backup whose opening was said. */
@@ -335,16 +349,17 @@ export class ProjectsHub {
       .backups()
       .catch(() => null)
       .then((b) => {
-        if (this.settling === was) this.settling = null;
-        if (b && gen === this.backupsGen) this.backups = b;
+        // Read again by something else meanwhile (the page just shown): that one replaces it when it is there.
+        if (b && (gen === this.backupsGen || this.settling === was)) this.gotBackups(b);
+        else if (this.settling === was) this.settling = null;
         this.paintStart();
       });
   }
 
-  /** „Pokračovat“ as the start left it; nothing moves under a press (its click would be lost). */
+  /** „Pokračovat“ as the start left it; nothing moves under a press (its click would be lost) – only words may change. */
   private paintStart() {
     if (!this.visible) return;
-    if (this.pressed) return void setTimeout(() => this.paintStart(), 100);
+    if (this.pressed && !(this.opening() && this.body.querySelector('.hub-opening'))) return void setTimeout(() => this.paintStart(), 100);
     this.paintAgain();
     // Open (or none): the name and place of the project shown now.
     if (!this.opening()) this.paintCurrent();
@@ -395,7 +410,7 @@ export class ProjectsHub {
     void backupsRead.then((b) => {
       if (stale() || !this.loading || !this.visible || gen !== this.backupsGen) return;
       const before = this.listedBackups();
-      this.backups = b;
+      this.gotBackups(b);
       // Nothing moves under a press; a question open stays: drawn with the lists then.
       if (this.pressed || this.cardInUse(this.body.querySelector('.hub-again'))) return;
       // The others neither (the one left for another project is there at once, D-242).
@@ -423,7 +438,7 @@ export class ProjectsHub {
     this.network = network;
     this.drive = drive;
     // A backup action ended meanwhile: its list is newer than this one (#67).
-    if (gen === this.backupsGen) this.backups = backups;
+    if (gen === this.backupsGen) this.gotBackups(backups);
     this.rescued = rescued;
     // Read after the lists (a Drive listing may take seconds; one local query), the newest read wins (#55).
     const eg = ++this.elsewhereGen;
@@ -940,7 +955,7 @@ export class ProjectsHub {
    */
   private openingCard(o: StartOpening, old: HTMLElement | null): HTMLElement {
     const title = stripInvisible(o.title || (o.id ? 'Bez názvu' : 'Poslední projekt'));
-    if (o.id && this.visible && this.saidOpening !== o.id) {
+    if (o.id && this.visible && this.host.opening?.() && this.saidOpening !== o.id) {
       this.saidOpening = o.id;
       announce(`Otevírá se projekt „${title}“.`);
     }
@@ -953,7 +968,7 @@ export class ProjectsHub {
       const go = btn('btn primary hub-primary', 'Pokračovat v psaní');
       // Over meanwhile: open – that is it; it failed just now – nothing else (the sample) is opened instead.
       go.addEventListener('click', () => {
-        if (this.host.opening?.() || !this.host.sampleShown?.()) this.host.continueCurrent();
+        if (this.host.opening?.() || !this.host.sampleShown?.()) this.chooseCurrent();
       });
       card.append(h('span', 'hub-kicker', 'Pokračovat'), name, h('span', 'muted small hub-path'), h('p', 'small hub-opening-why'), go);
     }
@@ -1887,7 +1902,7 @@ export class ProjectsHub {
     const ids = this.backups.map((b) => b.id);
     // Busy until the list is read again: a read started before the action can't show it any more (#67).
     ++this.backupsGen;
-    this.backups = await this.host.backups().catch(() => [] as BackupInfo[]);
+    this.gotBackups(await this.host.backups().catch(() => [] as BackupInfo[]));
     this.backupBusy = false;
     this.renderLists();
     this.focusBackup(id, act, ids);
@@ -1939,7 +1954,7 @@ export class ProjectsHub {
     const now = next?.find((x) => x.id === b.id);
     if (!next || !now?.recent) {
       // Not recent (or not read: restoring decides under the backup's lock as before).
-      if (next) this.backups = next;
+      if (next) this.gotBackups(next);
       if (next && !now) {
         this.renderLists();
         this.focusBackup(b.id, 'restore', [b.id]);
@@ -1948,7 +1963,7 @@ export class ProjectsHub {
       this.doRestore(now ?? b);
       return;
     }
-    this.backups = next;
+    this.gotBackups(next);
     this.renderLists();
     const card = this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup');
     const actions = card?.querySelector<HTMLElement>('.hub-backup-actions');
@@ -1966,7 +1981,7 @@ export class ProjectsHub {
     ++this.backupsGen;
     const next = await this.host.backups().catch(() => null);
     this.backupBusy = false;
-    if (next) this.backups = next;
+    if (next) this.gotBackups(next);
     if (!this.visible) return;
     const now = this.backups.find((x) => x.id === b.id);
     const block = now ? discardBlock(now) : null;
@@ -1996,10 +2011,12 @@ export class ProjectsHub {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       // The section appears / goes away: not while the focus is elsewhere in the lists (it would move).
       const before = this.backups;
-      this.backups = next;
+      const settling = this.settling;
+      this.gotBackups(next);
       const listed = this.listedBackups();
       if (!sec !== !listed.length && active && lists?.contains(active) && !sec?.contains(active)) {
         this.backups = before;
+        this.settling = settling;
         return;
       }
       const top = this.body.querySelector<HTMLElement>('.hub-again');

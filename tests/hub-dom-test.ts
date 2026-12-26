@@ -838,13 +838,21 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('#683 being opened: its name, place and state', [texts(top(), '.hub-title'), texts(top(), '.hub-path'), why(), cur()!.hidden], [['Na Disku'], ['Google Disk: Na Disku'], ['Otevírá se…'], true]);
   set(o({ phase: 'sending' }));
   eq('#683 another window is sending it: said; the same card and focus', [why(), top() === first, document.activeElement === first.querySelector('.btn')], [['Čeká na odeslání v jiném okně…'], true, true]);
+  // Pressed: the words change at once, the card and its button stay (its click isn't lost)
+  first.querySelector<HTMLElement>('.btn')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
   first.querySelector<HTMLElement>('.btn')!.click();
   set(o({ phase: 'sending', go: true }));
   eq('#683 „Pokračovat v psaní“ pressed: goes on by itself', [clicks, why(), first.querySelector('.btn')!.getAttribute('aria-disabled')], [1, ['Čeká na odeslání v jiném okně… Jakmile to půjde, ukáže se sám.'], 'true']);
+  window.dispatchEvent(new Event('pointerup'));
+  await new Promise((r) => setTimeout(r, 60));
   go();
   await shown;
   eq('#683 the lists read: the card and its focus stay', [texts(top(), '.hub-title'), cur()!.hidden, !!document.activeElement?.closest('.hub-opening')], [['Na Disku'], true, true]);
+  await new Promise((r) => setTimeout(r, 750)); // later than the same words are taken for one event
+  set(o({ go: true }));
+  set(o({ phase: 'sending', go: true }));
   eq('#683 a screen reader hears it once', await spoken(), ['Otevírá se projekt „Na Disku“.']);
+  eq('#683 … and once that it will be shown by itself', [...document.querySelectorAll('.sr-say [data-say] > div')].filter((e) => e.textContent === 'Projekt se ukáže, jakmile bude otevřený.').length, 1);
   // Open now: the project itself
   sampleOn = false;
   currentProject = { name: 'Na Disku', where: 'Google Disk' };
@@ -860,8 +868,9 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   hub.hide();
   sampleOn = true;
   currentProject = { name: 'Ukázkový scénář', where: 'Rozepsáno, zatím neuloženo' };
-  now = o({ id: 'p2' });
+  now = null;
   await hub.show();
+  set(o({ id: 'p2' }));
   await settle();
   const failed: BackupInfo = { id: 'p2', at: AT, title: 'Na Disku', kind: 'drive', locKey: 'drive:p2', fileName: 'Na Disku', unsaved: false, guest: false, owner: null, elsewhere: false, here: false, recent: false, unopened: true };
   let read!: () => void;
@@ -871,10 +880,28 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   btnThen.focus();
   set(null);
   btnThen.click();
+  document.querySelector('.hub')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   eq('#683 it failed: until the backups are read neither the sample nor a click on it', [cur()!.hidden, texts(top(), '.hub-title'), clicks], [true, ['Na Disku'], 1]);
   read();
   await settle();
   eq('#683 … then „Zkusit otevřít znovu“ with the focus', [texts(top(), '.hub-backup-actions .btn')[0], cur()!.hidden, (document.activeElement as HTMLElement).dataset.act, texts(top(), '.hub-badge')], ['Zkusit otevřít znovu', true, 'restore', ['Nepodařilo se otevřít']]);
+  // It failed before the page was shown, the page read its own lists right then: never the sample, nothing said
+  hub.hide();
+  set(o({ id: 'p3', title: 'Skrytý' }));
+  const reads: (() => void)[] = [];
+  host.backups = () => new Promise((r) => reads.push(() => r(list)));
+  list = [{ ...failed, id: 'p3', title: 'Skrytý' }];
+  set(null);
+  const shown3 = hub.show();
+  await settle();
+  const between = [cur()!.hidden, texts(top(), '.hub-title')];
+  reads[0]();
+  await settle();
+  const after = [cur()!.hidden, texts(top(), '.hub-backup-actions .btn')[0]];
+  for (const r of reads.slice(1)) r();
+  await shown3;
+  eq('#683 it failed just before the page was shown: the sample never comes between', [between, after, cur()!.hidden, texts(top(), '.hub-title')], [[true, ['Skrytý']], [true, 'Zkusit otevřít znovu'], true, ['Skrytý']]);
+  eq('#683 … and it isn’t said to be opening', (await spoken()).some((t) => t!.includes('Skrytý')), false);
   // Another project opened meanwhile: the one left is offered before the slow lists
   hub.hide();
   sampleOn = false;

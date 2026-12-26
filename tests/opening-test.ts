@@ -2567,6 +2567,8 @@ eq('no network request was made', network, 0);
     S.w.realMerge = true;
     return { F, S, r, start: { abandoned: false, only: other } };
   };
+  /** The crash came during an upload: what was being uploaded is noted on the device. */
+  const cutUpload = async (file: string) => void (await putDoc({ key: `sent:drive:uT:${file}`, content: (await queued(file)).pop()!.payload as string }));
   /** The first window sends the project's change; `end` lets the upload (or the reading before it) finish. */
   const sending = async (F: Win, file: string, at0: 'upload' | 'read' = 'upload') => {
     let end!: () => void;
@@ -2595,6 +2597,7 @@ eq('no network request was made', network, 0);
   {
     // The first window is sending the change: the second one shows the project from the device at once
     const c = await crashed('memory');
+    await cutUpload(c.file);
     // Another device wrote meanwhile: the delivery merges it
     const other = JSON.parse(drive.get(c.file)!.content) as Project;
     drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
@@ -2631,6 +2634,38 @@ eq('no network request was made', network, 0);
     const left = (await queued(c.file)).map((i) => texts(JSON.parse(i.payload as string)));
     await S.store.deliverQueued(await queued(c.file));
     eq('#683 saved during the sending: waits in the outbox, then reaches Drive', [left, texts(JSON.parse(drive.get(c.file)!.content)), texts(S.w.shown)], [[['původní', 'připsáno', 'uloženo během odesílání']], ['původní', 'připsáno', 'uloženo během odesílání'], ['původní', 'připsáno', 'uloženo během odesílání']]);
+  }
+  {
+    // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins
+    const c = await crashed('memory');
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file, 'read');
+    const p = S.opener.restoreLast(undefined, start);
+    const early = await soon(p, 200);
+    const waits = S.w.phases.slice(-1);
+    goOn(S);
+    let end!: () => void;
+    let began!: () => void;
+    const at = new Promise<void>((r) => (began = r));
+    uploadGate = { began, open: new Promise<void>((r) => (end = r)) };
+    up.end();
+    await at;
+    uploadGate = null;
+    const then = await soon(p);
+    eq('#683 what is sent not sure yet: waited for, then shown once the upload begins – with what was merged', [early, waits, then, texts(S.w.shown), drive.get(c.file)!.uploads.length, (await p).go], [false, [`sending:${c.file}`], true, ['z jiného zařízení', 'původní', 'připsáno'], 0, true]);
+    // A third window with no project left for it: nothing is waited for there
+    const T = awin(`${c.k}t`, undefined, { track: true });
+    const rt = await T.opener.restoreLast(undefined, { abandoned: false });
+    S.type('po odeslání');
+    await S.store.saveCurrent();
+    end();
+    eq('#683 … a third window has nothing to open; the sending ends well', [rt.r, T.opener.starting, await up.done], [false, null, null]);
+    await wait(20);
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#683 … nothing lost', [texts(JSON.parse(drive.get(c.file)!.content)), (await queued(c.file)).length], [['z jiného zařízení', 'původní', 'připsáno', 'po odeslání'], 0]);
   }
   {
     // The sending fails: the change stays queued, the second window sends it
