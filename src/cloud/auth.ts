@@ -457,7 +457,7 @@ interface DesktopTokens {
 
 async function desktopGoogleTokens(): Promise<DesktopTokens> {
   const cfg = cloudConfig!;
-  if (!cfg.desktopClientId) throw new Error('Chybí VITE_GOOGLE_DESKTOP_CLIENT_ID v .env.local (OAuth klient typu „Desktop app“).');
+  if (!cfg.desktopClientId) throw new Error(import.meta.env.DEV ? 'Chybí VITE_GOOGLE_DESKTOP_CLIENT_ID v .env.local (OAuth klient typu „Desktop app“).' : 'Tahle verze EZDraftu neumí přihlášení přes Google.');
   const [{ start, onUrl, cancel }, { openUrl }, { fetch }] = await Promise.all([
     import('@fabianlars/tauri-plugin-oauth'),
     import('@tauri-apps/plugin-opener'),

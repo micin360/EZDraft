@@ -3828,8 +3828,8 @@ export class ProjectStore {
     const run = async () => {
       if (currentAccount() !== uid) return void (this.verifiedFor = null);
       if (!connectivity.online) {
-        const off = connectivity.onChange((on) => {
-          if (!on) return;
+        const off = connectivity.onChange((on, sure) => {
+          if (!on || !sure) return; // a report only taken back is no answer (#675): it would be asked in vain
           off();
           void run();
         });

@@ -112,11 +112,12 @@ signIn(ME);
 let queue!: import('../src/local/syncqueue').QueueStatus;
 syncQueue.subscribe((s) => (queue = s));
 /** What the outbox does with a Drive save. */
-const drive = { how: 'ok' as 'ok' | 'down', sent: [] as string[], tries: 0 };
+const drive = { how: 'ok' as 'ok' | 'down' | 'mixed', sent: [] as string[], tries: 0 };
 syncQueue.register('drive-save', async (items) => {
   if (items[0].uid !== auth.uid) throw new NotReady('Jiný účet');
   drive.tries++;
-  if (drive.how === 'down') throw new Error('error sending request');
+  if (drive.how === 'down' || (drive.how === 'mixed' && drive.tries % 2)) throw new Error('error sending request');
+  if (drive.how === 'mixed') throw new Error('Google Disk: 503');
   drive.sent.push(items[0].key);
 });
 const save = (key: string) => syncQueue.enqueue('drive-save', key, 'x', true, auth.uid);
@@ -145,6 +146,7 @@ const cut = async (word: string) => {
   eq(`${word}: the server doesn't answer – offline, the edit waits`, [connectivity.online, connectivity.browser, queue.pending > 0, has(pid, `${word}-výpadek`)], [false, true, true, false]);
   return pid;
 };
+const statusText = () => document.getElementById('cloud-status')!.textContent!;
 const done = async (word: string) => {
   await another();
   await secs(5);
@@ -190,9 +192,11 @@ await secs(2);
   const pid = await cut('D');
   await another();
   eq('D: opened from the device', [await go(ctrl.openCloud(pid)), open.blocks.some((b) => b.text === 'D-výpadek')], [true, true]);
+  eq('D: … never said to be in step before the server answered', [statusText().includes('synchronizováno'), statusText().includes('offline')], [false, true]);
+  eq('D: … and the edits wait for the connection', await within(() => ctrl.waitsForServer(queue), 6), true);
   await type('D-návrat');
   await secs(120);
-  eq('D: said to wait for the connection, not for the project to be opened', [ctrl.waitsForServer(queue), document.getElementById('cloud-status')!.textContent!.includes('offline')], [true, true]);
+  eq('D: said to wait for the connection, not for the project to be opened', [ctrl.waitsForServer(queue), statusText().includes('offline')], [true, true]);
   const asked = serverAsks.n;
   await secs(600);
   const n = serverAsks.n - asked;
@@ -269,6 +273,84 @@ await secs(2);
   drive.how = 'ok';
   eq('H: Drive back – saved', await within(() => drive.sent.includes('H-disk'), 70), true);
   await done('H');
+}
+
+// ---- the write on its way finds the server down, not the listeners: the outbox reports it
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  let writes = 0;
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? (writes++, 'network') : 'ok');
+  await type('K-výpadek');
+  eq('K: reported down by the outbox, asked again with gaps', await within(() => !connectivity.online, 10), true);
+  await secs(300);
+  eq('K: … about once a minute at the end', writes >= 6 && writes <= 12 ? 'ok' : writes, 'ok');
+  await another();
+  eq('K: the project closed – taken back', await within(() => connectivity.online, 70), true);
+  writes = 0;
+  await secs(300);
+  eq('K: … nothing asked', writes, 0);
+  commitHook.fn = null;
+  await go(ctrl.openCloud(pid));
+  eq('K: returned to – sent at once', await within(() => has(pid, 'K-výpadek'), 10), true);
+  await done('K');
+}
+
+// ---- Drive fails once for the network, once by itself: a report taken back never makes the gaps short again
+{
+  drive.how = 'mixed';
+  drive.tries = 0;
+  await save('L-disk');
+  await secs(600);
+  eq('L: the gaps grow to a minute', drive.tries >= 10 && drive.tries <= 16 ? 'ok' : drive.tries, 'ok');
+  drive.how = 'ok';
+  eq('L: Drive back – saved', await within(() => drive.sent.includes('L-disk'), 70), true);
+  await done('L');
+}
+
+// ---- the outbox can't be read just when it should ask again: it asks a while later
+{
+  drive.how = 'down';
+  await save('M-disk');
+  await secs(1);
+  eq('M: down', connectivity.online, false);
+  const table = db.sync_queue as unknown as { orderBy: unknown };
+  const real = table.orderBy;
+  let failed = 0;
+  table.orderBy = () => {
+    failed++;
+    table.orderBy = real;
+    throw new Error('IndexedDB');
+  };
+  drive.how = 'ok';
+  eq('M: one failed reading – still sent by itself', [await within(() => drive.sent.includes('M-disk'), 20), failed], [true, 1]);
+  await done('M');
+}
+
+// ---- edits of two shared projects wait: the open one waits for the server, the closed one for being opened
+{
+  const first = await cut('N');
+  await another();
+  outage(false);
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  outage(true);
+  await secs(40);
+  eq('N: only the closed one’s wait – it is to be opened', [queue.waiting > 0, ctrl.waitsForServer(queue)], [true, false]);
+  await another();
+  await secs(70);
+  await go(ctrl.openCloud(pid));
+  await type('N-druhý');
+  await secs(20);
+  eq('N: the open one’s too – no connection is what it waits for', [queue.waitingFor.length, ctrl.waitsForServer(queue)], [2, true]);
+  outage(false);
+  eq('N: the open one’s go by themselves', await within(() => has(pid, 'N-druhý'), 90), true);
+  await another();
+  await go(ctrl.openCloud(first));
+  eq('N: the other’s when it is opened', await within(() => has(first, 'N-výpadek'), 10), true);
+  await done('N');
 }
 
 // ---- the device really disconnected: nothing is asked, its return is used at once

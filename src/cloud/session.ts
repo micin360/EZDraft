@@ -686,7 +686,7 @@ export class CollabSession {
       skip = false;
       await new Promise<void>((res) => {
         const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange((on) => on && done());
+        const off = connectivity.onChange((on, sure) => on && sure && done());
         function done() {
           clearTimeout(t);
           off();

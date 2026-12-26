@@ -51,6 +51,8 @@ export interface VersionsHost {
   /** Asks again for a version kept on the device only to go to Drive; `gone` = sent, but its file is not on Drive any more. */
   retry(v: VersionEntry, gone: boolean): Promise<boolean>;
   online(): boolean;
+  /** A build without the cloud (#668): nothing is said about versions on Drive. */
+  noCloud?: boolean;
   /** Shows an element of the current script (the dialog closes). */
   goTo(blockId: string): void;
   /** `ok` = the confirm button's word for this action (Uložit, Přejmenovat, Ponechat). */
@@ -232,7 +234,7 @@ export class VersionsDialog {
     const note = h(
       'p',
       'muted small ver-note',
-      'Verze jsou uložené v tomto zařízení. U projektů na vašem Google Disku se pojmenované verze a jedna automatická denně ukládají i na Disk (složka „AIDraft – verze projektů“). Automatické verze vznikají při otevření projektu, během psaní a před sloučením změn z jiného zařízení; starší se postupně pročišťují. Pojmenované verze zůstávají, dokud je nesmažete.',
+      `Verze jsou uložené v tomto zařízení.${this.host.noCloud ? '' : ' U projektů na vašem Google Disku se pojmenované verze a jedna automatická denně ukládají i na Disk (složka „AIDraft – verze projektů“).'} Automatické verze vznikají při otevření projektu, během psaní a před sloučením změn z jiného zařízení; starší se postupně pročišťují. Pojmenované verze zůstávají, dokud je nesmažete.`,
     );
     d.append(head, tools, this.status, body, this.quota, note);
     this.el = d;

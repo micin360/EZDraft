@@ -153,7 +153,7 @@ export class SyncQueue {
   constructor(opts: { locks?: LockApi | null; busyMs?: () => number } = {}) {
     this.locks = opts.locks ?? null;
     this.busyMs = opts.busyMs ?? (() => 1_000 + Math.random() * 1_000);
-    connectivity.onChange((online) => {
+    connectivity.onChange((online, sure) => {
       this.status.online = online;
       this.emit();
       if (online) {
@@ -162,8 +162,9 @@ export class SyncQueue {
         this.dirty = true;
         // Failed for the connection: tried at once. Refused (the target answered – a full or damaged
         // Drive file, no permission): the connection was never the reason, its retry stands (#185).
+        // A report only taken back says nothing new about the target: its growing gaps stand (#675).
         for (const t of [...this.retryAt.keys()]) {
-          if (this.refusedBy.has(t)) continue;
+          if (!sure || this.refusedBy.has(t)) continue;
           this.retryAt.delete(t);
           this.backoffs.delete(t);
         }
@@ -419,6 +420,7 @@ export class SyncQueue {
     try {
       items = await db.sync_queue.orderBy('seq').toArray();
     } catch {
+      this.schedule(5_000); // looked at again: a report of this queue is never left without anybody asking (#675)
       return started;
     }
     // Chronological groups per target and account (#63), in the order of their oldest item; a target's
