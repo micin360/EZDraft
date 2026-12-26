@@ -88,7 +88,7 @@ const isText = (el: LiveField): el is HTMLInputElement | HTMLTextAreaElement =>
 
 /** What a view knows better about its field than the field itself. */
 export interface FollowOptions {
-  /** Longest text the project keeps there (`maxLength` may allow more). */
+  /** Longest text the project keeps there, in characters (code points, not UTF-16 units); `maxLength` may allow more. */
   max?: number;
   /** The project's content now, when it is at hand already. */
   start?: string;
@@ -144,8 +144,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     if (dirty()) {
       if (!text) return; // a value half written: a later save tells about the collaborator's
       const m = mergeTyped(base ?? '', el.value, n);
-      const max = opts.max ?? (el.maxLength > 0 ? el.maxLength : Infinity);
-      const over = m.text.length > max; // (the project would cut its end off – maybe theirs)
+      const over = opts.max !== undefined ? Array.from(m.text).length > opts.max : el.maxLength > 0 && m.text.length > el.maxLength; // (the project would cut its end off – maybe theirs)
       const lost = over ? n : m.other;
       if (lost !== undefined && !others.includes(lost)) others.push(lost);
       if (!over) put(m.text);

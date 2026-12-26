@@ -105,7 +105,7 @@ import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
-import { textDiff } from './textdiff';
+import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -770,7 +770,8 @@ onClash({
     // Read-only since the text was begun: nothing is saved, the project has theirs.
     if (isReadOnly()) {
       if (instead) return; // told already; the value itself was saved while written
-      const from = Math.max(0, textDiff(kept, other).p - 100); // where the two differ, not the start of a long text
+      const at = Math.max(0, textDiff(kept, other).p - 100);
+      const from = inPair(kept, at) ? at - 1 : at; // where the two differ, not the start of a long text
       return showNotice(`Projekt je teď jen pro čtení, váš text se neuložil: „${from ? '…' : ''}${iso(clipText(kept.slice(from), OTHER_SHOWN))}“`, 0, 0, undefined, undefined, true);
     }
     if (!place) {

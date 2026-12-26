@@ -498,6 +498,19 @@ const clashes: { kept: string; other: string }[] = [];
   remote('description', 'Čeká na režii');
   s.blur();
   eq('mine over the limit already: theirs is among the conflicts, not cut off', others(), ['Čeká na režii']);
+  p.mergeConflicts = [];
+  const at = { col: 'budget', item: 'R1', field: 'rate' };
+  keepOverwritten(p, at, '1500', '20');
+  keepOverwritten(p, at, '150', '20');
+  eq('written on to a pair in the list already: the list changed, one record', [keepOverwritten(p, at, '1500', '20', { kept: '150', other: '20' }), open(p).length], [true, 1]);
+  p.mergeConflicts = [];
+  it().description = 'Čeká na režii';
+  const e = mk('description', 'change', 40);
+  const film = '🎬'.repeat(12);
+  put(e, `Čeká na režii ${film}`);
+  remote('description', 'Brzy Čeká na režii');
+  eq('the limit counts characters as the project does: both texts', e.value, `Brzy Čeká na režii ${film}`);
+  e.blur();
   onClash(null);
   box.remove();
 }
@@ -618,7 +631,7 @@ const clashes: { kept: string; other: string }[] = [];
 {
   // The length of a card and of an act written over the collaborator's: theirs is in the list, in words.
   const { onClash } = await import('../src/livefield');
-  const { keepOverwritten, placeLabel, placeValue } = await import('../src/conflicts');
+  const { keepOverwritten, placeLabel, placeValue, resolveConflict } = await import('../src/conflicts');
   const { BeatBoard } = await import('../src/beatboard');
   const { newBeat } = await import('../src/story');
   const p = base();
@@ -646,6 +659,9 @@ const clashes: { kept: string; other: string }[] = [];
   over({ kind: 'beat', id: card.id }, 1, () => (p.beatBoard.beats[0].length = 5), '8');
   over({ kind: 'act', id: actId }, 0, () => (p.beatBoard.acts[0].length = 40), actMine);
   eq('Beat Board: a length written over the collaborator\'s – theirs among the conflicts', open(p).map((c) => [c.place?.col, c.place?.field, c.kept, c.other, placeLabel(p, c).endsWith('· délka')]).sort(), [['acts', 'length', actMine, '40', true], ['beats', 'length', '8', '5', true]]);
+  const next = newBeat(p.beatBoard, 'lane1', p.beatBoard.acts[0].length + 5, { title: 'K2', length: 3 });
+  resolveConflict(p, open(p).find((c) => c.place?.col === 'acts')!.id, 'other');
+  eq('… theirs used: the cards of the next act stay in it', [p.beatBoard.acts[0].length, p.beatBoard.beats.find((x) => x.id === next.id)!.start], [40, 45]);
   onClash(null);
   host.remove();
 }

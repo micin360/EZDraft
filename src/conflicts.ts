@@ -10,6 +10,7 @@ import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, la
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
 import { inPair, textDiff } from './textdiff';
+import { resizeAct } from './story';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -601,7 +602,7 @@ export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, 
     addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date(now + i).toISOString() }]);
     added = true;
   }
-  return added;
+  return added || !!instead;
 }
 
 /** A footnote by its id: in the script, else with a paragraph put away (an alternate, the stash). */
@@ -1051,7 +1052,10 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
         return { ok: false, why: 'Druhou verzi nejde přečíst.' };
       }
       if (!cur.at.key) return { ok: false, why: 'Hodnotu odtud nejde nastavit.' };
-      cur.at.obj[cur.at.key] = next;
+      // An act's length moves the cards after it, as when it is typed on the board (#679).
+      const act = c.place?.col === 'acts' && cur.at.key === 'length' && typeof next === 'number' ? p.beatBoard.acts.findIndex((a) => a.id === c.place!.item) : -1;
+      if (act >= 0) resizeAct(p.beatBoard, act, next as number);
+      else cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }
     if (c.place?.col === 'rnote') followText(cur.at, cur.raw);
