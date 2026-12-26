@@ -11,7 +11,7 @@ import { connectivity } from '../src/local/connectivity';
 import { currentAccount, db, deleteDocs, getDoc, putDoc, setCurrentAccount, shareKey } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
-import type { Transport } from '../src/cloud/transport';
+import { NoAccessError, type Transport, type TransportHandlers } from '../src/cloud/transport';
 import { FakeLockHub } from './fakes/locks';
 
 let fails = 0;
@@ -989,6 +989,33 @@ let accountNow = false;
     const d = z.engine.read(p0).schedule.days[0];
     eq('#600 … opened again, the queue delivered: the edits of both windows', [d.title, d.notes], ['Druhé okno', 'Toto okno']);
     await z.stop();
+  }
+  // #672: the access lost while listening again: no longer a window that sends (told to the others by its lock).
+  {
+    const told: boolean[] = [];
+    const set = LiveSessions.prototype.set;
+    LiveSessions.prototype.set = function (pid, l) {
+      if (pid === 'p672l') told.push(l.canWrite);
+      return set.call(this, pid, l);
+    };
+    let refuse = false;
+    let h!: TransportHandlers;
+    const t = Object.assign(transport(new FakeFS()), {
+      async start(x: TransportHandlers) {
+        if (refuse) throw new NoAccessError('Bez přístupu.');
+        h = x;
+      },
+    });
+    connectivity.report(true);
+    const s = new CollabSession(t, 'editor', me, ev, 'p672l');
+    await s.start(newProject());
+    const before = [...told];
+    refuse = true;
+    h.reconnect!();
+    await until(() => !!s.noAccess);
+    eq('#672 the access lost while listening again: the window sends no more', [before, told], [[true], [true, false]]);
+    await s.stop();
+    LiveSessions.prototype.set = set;
   }
   // The rows cannot be read: who wrote what is not known – every replaced version counts.
   const where = db.docs.where;

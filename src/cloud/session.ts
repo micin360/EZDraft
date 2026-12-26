@@ -656,6 +656,12 @@ export class CollabSession {
     void this.connectInBackground();
   }
 
+  /** The access is lost: nothing is sent from here, other windows don't wait for this one (#672). */
+  private stopWriting() {
+    const l = this.pid ? live.get(this.pid) : undefined;
+    if (l) live.set(this.pid!, { ...l, canWrite: false });
+  }
+
   private async accessChanged(e: Error) {
     if (this.stopped) return;
     if (!this.connected) {
@@ -669,8 +675,7 @@ export class CollabSession {
     if (e instanceof SharedGoneError) return void this.ev.gone?.();
     this.connected = false;
     this.noAccess = e.message;
-    const l = this.pid ? live.get(this.pid) : undefined;
-    if (l) live.set(this.pid!, { ...l, canWrite: false });
+    this.stopWriting();
     await this.transport.stop().catch(() => undefined);
     if (this.stopped) return;
     this.ev.access?.(e.message);
@@ -707,6 +712,7 @@ export class CollabSession {
             // once, as when lost while connected; afterwards only the status.
             if (!this.noAccess) {
               this.noAccess = e.message;
+              this.stopWriting();
               this.ev.access?.(e.message);
             }
             this.ev.status('error', e.message);
