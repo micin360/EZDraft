@@ -26,7 +26,7 @@ import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, CLASH_MSG, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -105,6 +105,8 @@ import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
+import { SamePlace } from './sameplace';
+import { forgetWritten, writtenAt } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -783,7 +785,23 @@ onClash({
     setDirty(true);
     scheduleAutosave();
     conflictPanel.refresh();
-    if (!instead) showNotice(CLASH_MSG, 1);
+    if (!instead) sameplace.look(place);
+  },
+});
+/** Two people writing at one place at once: said once, when it is over (#695). */
+const sameplace = new SamePlace({
+  project: () => state.project,
+  written: writtenAt,
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    conflictPanel.refresh();
+  },
+  say: (text) => !isReadOnly() && showNotice(text, 1),
+  now: () => Date.now(),
+  later: (f, ms) => {
+    const t = window.setTimeout(f, ms);
+    return () => clearTimeout(t);
   },
 });
 
@@ -3256,6 +3274,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   colorsView.refresh();
   // Conflict list: a union – records not yet in the shared document stay (D-037).
   applySharedConflicts(pr, p);
+  sameplace.look();
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
   state.localEdit = false;
@@ -3653,6 +3672,8 @@ function loadProject(p: Project) {
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
   state.project = p;
+  forgetWritten();
+  sameplace.reset();
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();

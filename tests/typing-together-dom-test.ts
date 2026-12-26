@@ -7,10 +7,12 @@ import * as Y from 'yjs';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
-const { applySharedConflicts, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
+const { applySharedConflicts, CLASH_MSG, CLASH_THEIRS_MSG, dropReplaced, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { fieldPlace, followProject, movedCaret, onClash } = await import('../src/livefield');
+const { samePlace, WRITING_MS } = await import('../src/writingplace');
 const { newItem } = await import('../src/budget');
 const { newNote } = await import('../src/research');
+const { SamePlace } = await import('../src/sameplace');
 const { newProject } = await import('../src/types');
 type Project = import('../src/types').Project;
 type ConflictPlace = import('../src/types').ConflictPlace;
@@ -58,16 +60,27 @@ class Device {
   caret = AT;
   /** The rate's field (the real following of the project, `livefield.ts`). */
   readonly el = document.body.appendChild(document.createElement('input'));
-  /** Where it writes and when it did last. */
-  writing: { place: ConflictPlace; at: number } | null = null;
+  /** Where it writes, when it did last and what the project had there then. */
+  writing: { place: ConflictPlace; at: number; value?: string } | null = null;
   /** Most markers of the other version seen in the note's text. */
   markers = 0;
-  told = 0;
+  /** What it was told, with the value of the place at that moment. */
+  told: [string, string | undefined][] = [];
+  readonly together: InstanceType<typeof SamePlace>;
   private cancel = () => {};
+  private watch: ReturnType<typeof watchOverwrites>;
 
   constructor(private clock: Clock, client: number, private delay: number) {
     this.e.doc.clientID = client;
-    watchOverwrites(this.e, [REMOTE_ORIGIN]);
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing.place : undefined) });
+    this.together = new SamePlace({
+      project: () => this.p,
+      written: (place) => (samePlace(this.writing?.place, place) ? this.writing! : undefined),
+      changed: () => this.changed(),
+      say: (text) => void this.told.push([text, this.writing ? placeValue(this.p, this.writing.place) : undefined]),
+      now: () => clock.now,
+      later: (f, ms) => clock.at(ms, f),
+    });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin !== REMOTE_ORIGIN && this.other) this.clock.at(this.delay, () => this.other!.receive(u));
     });
@@ -94,8 +107,9 @@ class Device {
     onClash({
       value: (place) => placeValue(this.p, place),
       keep: (c) => {
-        if (!c.instead) this.told++;
-        if (keepOverwritten(this.p, c.place!, c.kept, c.other, c.instead)) this.changed();
+        if (!keepOverwritten(this.p, c.place!, c.kept, c.other, c.instead)) return;
+        this.changed();
+        if (!c.instead) this.together.look(c.place);
       },
     });
     f();
@@ -106,6 +120,7 @@ class Device {
     this.note.text = t.slice(0, this.caret) + ch + t.slice(this.caret);
     this.note.updated = this.clock.now;
     this.caret += ch.length;
+    this.writing.value = this.note.text;
     this.changed();
   }
   digits(v: string) {
@@ -113,6 +128,7 @@ class Device {
     this.mine(() => {
       this.el.value = v;
       this.el.dispatchEvent(new Event('input', { bubbles: true }));
+      this.writing!.value = String(this.rate);
     });
   }
   leave() {
@@ -120,11 +136,16 @@ class Device {
   }
   changed() {
     this.cancel();
-    this.cancel = this.clock.at(PUSH_MS, () => this.e.pushData(this.p));
+    this.cancel = this.clock.at(PUSH_MS, () => this.push());
+  }
+  /** As a session does (session.ts). */
+  push() {
+    this.e.pushData(this.p);
+    dropReplaced(this.p, this.watch.replaced());
   }
   receive(u: Uint8Array) {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
-    this.e.pushData(this.p);
+    this.push();
     this.read();
   }
   read() {
@@ -132,6 +153,7 @@ class Device {
     const was = this.p.research?.notes[0]?.text;
     [this.p.research, this.p.budget] = [next.research, next.budget];
     applySharedConflicts(this.p, next);
+    this.together.look();
     if (was !== undefined) this.caret = movedCaret(was, this.note.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.note.text).length);
   }
@@ -155,6 +177,12 @@ const pair = (ids: readonly [number, number], delay: number) => {
   return { clock, a, b };
 };
 const write = (clock: Clock, d: Device, text: string, every: number, from = 0) => [...text].forEach((ch, i) => clock.at(from + i * every, () => d.key(ch)));
+/** What a device was told: once, and by what the field has. */
+const truth = (d: Device, own: (v: string) => boolean) => {
+  if (d.told.length !== 1) return d.told;
+  const [text, value] = d.told[0];
+  return text === (own(value ?? '') ? CLASH_MSG : CLASH_THEIRS_MSG) || d.told;
+};
 const usable = (d: Device) => {
   const c = d.open[0];
   if (!c) return 'no record';
@@ -179,6 +207,8 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     const all = [a.note.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])];
     eq(`${name}: both texts whole, in the note or in the list`, [A, B].map((t) => all.some((x) => x.includes(t))), [true, true]);
     eq(`${name}: at most one marker of the other version in the text`, [a.markers <= 1, b.markers <= 1], [true, true]);
+    eq(`${name}: „Použít druhou“ goes on both`, [usable(a), usable(b)], [true, true]);
+    eq(`${name}: told once, by what is in the note`, [truth(a, (v) => v.includes(A)), truth(b, (v) => v.includes(B))], [true, true]);
   }
 }
 
@@ -201,6 +231,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
       eq(`${name}: the same rate on both`, a.rate, b.rate);
       eq(`${name}: one record, the two whole values, „Moje verze“ is what the field has`, [a, b].map((d) => d.open.map((c) => [c.kept === String(d.rate) || c.other === String(d.rate), [c.kept, c.other].sort()])), [[[true, ['157', '200']]], [[true, ['157', '200']]]]);
       eq(`${name}: „Použít druhou“ goes on both`, [usable(a), usable(b)], [true, true]);
+      if (what !== 'one after the other') eq(`${name}: told once at most, by what the field has`, [a, b].map((d, i) => !d.told.length || truth(d, (v) => v === ['157', '200'][i])), [true, true]);
     }
   }
 }

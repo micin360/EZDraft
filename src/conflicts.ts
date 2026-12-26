@@ -572,6 +572,9 @@ export const placeValue = (p: Project, place: ConflictPlace): string | undefined
 
 /** Said when a text or a value was written over the one a collaborator had set at the same place meanwhile (#679). */
 export const CLASH_MSG = 'Totéž místo mezitím změnil kolega. V poli zůstala vaše verze, jeho najdete v seznamu Konflikty sloučení.';
+/** … the collaborator's is there, or it is not known whose (both wrote on in it). */
+export const CLASH_THEIRS_MSG = 'Totéž místo mezitím změnil kolega. V poli je teď jeho verze, vaši najdete v seznamu Konflikty sloučení.';
+export const CLASH_OTHER_MSG = 'Totéž místo jste s kolegou měnili zároveň. Verzi, která není v poli, najdete v seznamu Konflikty sloučení.';
 
 /** Characters around the difference kept in a record of a text too long for it. */
 const AROUND = 200;
