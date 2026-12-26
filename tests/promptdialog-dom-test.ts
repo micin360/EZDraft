@@ -102,7 +102,7 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   {
     const say = (l: [ElementType, string][]) => summaryText({ ...result, blocks: l.map(([type, text], i) => ({ id: `c${i}`, type, text })) });
     const talk = (who: string): [ElementType, string][] => [['character', who], ['parenthetical', '(tiše)'], ['dialogue', 'Ahoj.']];
-    eq('#697 the preview counts the characters, not their lines, and names the notes in brackets', say([['scene', 'INT. A'], ...talk('PETR'), ...talk('PETR (V.O.)'), ...talk('JANA'), ...talk("Petr (CONT'D)")]), '1 scéna · 2 postavy · 4 poznámky v závorce · 4 repliky');
+    eq('#697 the preview counts the characters, not their lines, and names the notes in brackets', say([['scene', 'INT. A'], ...talk('PETR'), ...talk('PETR (V.O.)'), ...talk('JANA'), ...talk("Petr (CONT'D)"), ['character', 'ŽOFIE'], ['character', 'ŽOFIE'.normalize('NFD')]]), '1 scéna · 3 postavy · 4 poznámky v závorce · 4 repliky');
     eq('#697 … a line of a name still empty is none', say([['character', ''], ['action', 'Jde.']]), '1 akce');
     const t = cpuMs();
     say([['character', '('.repeat(300_000)]]);

@@ -14,6 +14,8 @@ import { clipText } from './shorttext';
 export const PREVIEW_ROWS = 400;
 /** Characters of one row's text shown. */
 const ROW_CHARS = 240;
+/** Characters of a cue that tell one name from another. */
+const NAME_CHARS = 100;
 
 const MODE_LABELS: Record<TextMode, string> = { auto: 'Automaticky', fountain: 'Jako Fountain', layout: 'Podle odsazení' };
 
@@ -35,7 +37,7 @@ const TYPE_PLURALS: Record<string, [string, string, string]> = {
 /** The counts line: "12 scén · 140 akcí · 5 postav …" (types with none left out); of characters the names, not their lines (#697). */
 export function summaryText(r: ImportResult): string {
   const c = countTypes(r.blocks);
-  c.character = new Set(r.blocks.flatMap((b) => (b.type === 'character' ? characterName(clipText(b.text, ROW_CHARS)) || [] : []))).size;
+  c.character = new Set(r.blocks.flatMap((b) => (b.type === 'character' ? characterName(clipText(b.text, NAME_CHARS)).normalize('NFC') || [] : []))).size;
   const parts = ELEMENT_ORDER.filter((t) => c[t] > 0).map((t) => plural(c[t], ...TYPE_PLURALS[t]));
   return parts.length ? parts.join(' · ') : 'Soubor neobsahuje žádný text scénáře.';
 }
