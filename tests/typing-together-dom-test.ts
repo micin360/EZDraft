@@ -167,7 +167,7 @@ class Device {
     if (!TRACE.on) return;
     const m = this.e.doc.getMap('conflicts');
     const f = (x: string) => x.replace('Kavárna má dva vchody', '~').replace('. Do sálu se chodí dvorem.', '.');
-    console.log(`T ${this.clock.now} ${this.e.doc.clientID} ${what} p=${f(this.note.text)}/${this.rate} doc=${f(String((JSON.parse(this.e.doc.getMap('rnote').get('n1') as string) as { text: string }).text))}/${(JSON.parse(this.e.doc.getMap('budget').get('r1') as string) as { rate: number }).rate} recs=${[...m.entries()].map(([id, r]) => { const c = JSON.parse(r as string); return `${id.slice(-4)}(${f(c.kept)}|${f(c.other)}) ${this.e.doc.getMap('mv').get(`r:${id}`)}`; }).join(' ; ')}`);
+    console.log(`FAIL T ${this.clock.now} ${this.e.doc.clientID} ${what} p=${f(this.note.text)}/${this.rate} doc=${f(String((JSON.parse(this.e.doc.getMap('rnote').get('n1') as string) as { text: string }).text))}/${(JSON.parse(this.e.doc.getMap('budget').get('r1') as string) as { rate: number }).rate} recs=${[...m.entries()].map(([id, r]) => { const c = JSON.parse(r as string); return `${id.slice(-4)}(${f(c.kept)}|${f(c.other)}) ${this.e.doc.getMap('mv').get(`r:${id}`)}`; }).join(' ; ')}`);
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
