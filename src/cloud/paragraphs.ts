@@ -1516,7 +1516,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const index: number[] = [];
     for (let p = 0; p < text.length; p++) {
       index.push(len());
-      for (const n of notes) if (placeIn(r, ...(n.p ?? n.c)) === p) at.set(n, len());
+      for (const n of notes) if (placeIn(r, ...n.c) === p) at.set(n, len());
       if (!cut.has(p)) runs.push({ t: text[p], f: m.fmt.has(p) ? { ...f[p], ...attrsFormat(m.fmt.get(p)) } : f[p] });
       add(p);
     }

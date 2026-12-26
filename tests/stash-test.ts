@@ -341,7 +341,9 @@ function project(): Project {
   eq('… and the formatting stays', marksOf(merge3(boldOld, clone(boldOld), base, { unsure: true })), ['bold 0']);
   const marked = merge3(base, withMarks((x) => (x.text = 'Jedna věta. Moje.')), withMarks((x) => ((x.text = 'Jedna věta. Jejich.'), (x.fm = [fn(17, 'f1', 'Jejich')]))));
   const mp = marked.project.stash!.paras[0];
-  eq('… its words in a conflict: the footnote stands outside the marker', [mp.fm?.length, mp.fm?.[0].n?.text, withoutMarkers(marked.project).stash!.paras[0].fm?.length], [1, 'Jejich', 1]);
+  eq('… its words in a conflict: the footnote stands outside the marker', [mp.fm?.length, mp.fm?.[0].n?.text, mp.fm![0].s < mp.text.search(/\{\{|⟦/), withoutMarkers(marked.project).stash!.paras[0].fm?.length], [1, 'Jejich', true, 1]);
+  const empty = merge3(base, withMarks((x) => (x.text = '')), withMarks((x) => (x.fm = [fn(4, 'f1', 'Jejich')])));
+  eq('… no character left for it: told', [marksOf(empty), empty.report.found.map((c) => [c.place?.col, c.other])], [[], [['footnote', 'Jejich']]]);
   const noBase = project();
   eq('neither side knows the stash: stays unknown', merge3(noBase, clone(noBase), clone(noBase)).project.stash, undefined);
 }

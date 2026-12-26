@@ -4,7 +4,7 @@
 // The clock is the test's own.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { conflictRecord, watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { cycleAlt, type Version } from '../src/alts';
 import { flatMarks, groupMarks, shiftMany, spansRecord } from '../src/textmarks';
 import { type Alt, newProject, type Project } from '../src/types';
@@ -160,7 +160,9 @@ const AWAY: [string, Step[]][] = [
   ['put into the stash, edited there', [stash, inStash('Jde k oknu a stojí.')]],
   ['put into the stash, written over there', [stash, inStash('Usne.')]],
   ['put into the stash, edited there, taken back', [stash, inStash('Usne.'), unstash]],
+  ['put into the stash, taken back', [stash, unstash]],
   ['an alternate taken in', [next]],
+  ['an alternate taken in, the old text thrown away', [next, (p) => void (p.alts = p.alts!.filter((x) => x.text !== T))]],
   ['an alternate taken in, deleted', [next, drop]],
   ['an alternate taken in, put into the stash', [next, stash]],
   ['an alternate taken in, moved', [next, down]],
@@ -205,6 +207,8 @@ const PLACES: Record<string, string> = {
   'put into the stash, edited there': 'ltllt ltllt ltllt ltllt',
   'put into the stash, written over there': 'ltllt ltllt ltllt ltllt',
   'put into the stash, edited there, taken back': 'slssl slssl slssl lllll',
+  'put into the stash, taken back': 'sssss sssss sssss sssss',
+  'an alternate taken in, the old text thrown away': 'sasss sasss sssss lalll',
   'an alternate taken in': 'aaaaa aaaaa aaaaa aaaaa',
   'an alternate taken in, deleted': 'aaaaa aaaaa aaaaa aaaaa',
   'an alternate taken in, put into the stash': 'aaaaa aaaaa aaaaa aaaaa',
@@ -303,6 +307,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       change(b, note(9, NEW));
       change(a, step);
       let soon: string[] = [];
+      let now = true;
       if (mode === 'told by a third device') {
         send(b, c);
         read(c);
@@ -319,9 +324,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         read(b);
       }
       settle(a, b, c);
+      now = where(read(a), NEW).length === 1 && a.e.doc.getMap('fnt').size === 0;
       clock += 61_000;
       settle(a, b, c);
-      eq(`clients ${ca}/${cb}: a new text of a footnote × ${how}, ${mode}`, [soon, where(read(a), NEW), where(read(b), NEW), where(read(a), 'Staré okno'), all(a) === all(b) && all(a) === all(c)], [[], ['list footnote'], ['list footnote'], [], true]);
+      eq(`clients ${ca}/${cb}: a new text of a footnote × ${how}, ${mode}`, [now, soon, where(read(a), NEW), where(read(b), NEW), where(read(a), 'Staré okno'), all(a) === all(b) && all(a) === all(c)], [true, [], ['list footnote'], ['list footnote'], [], true]);
       // Closed by the user, it never comes back.
       change(a, (p) => void (p.mergeConflicts = p.mergeConflicts!.map((x) => ({ ...x, state: 'resolved' as const }))));
       settle(a, b, c);
@@ -412,6 +418,100 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = read(a);
     eq(`clients ${ca}/${cb}: ${isNew ? 'a footnote' : 'a new text of a footnote'} come, not read yet × ${how}`, [where(p, NEW), where(p, 'Staré okno'), all(a) === all(b)], [[isNew ? fresh : text], [], true]);
   }
+  // The other way round: a new text of a footnote whose deletion has come, not read yet.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(a, without);
+    change(b, note(9, NEW), () => send(a, b));
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: a new text of a footnote whose deletion was not read yet`, [where(read(a), NEW), all(a) === all(b)], [['list footnote'], true]);
+  }
+  // Where in the text: by the character it was shown at when its own was deleted.
+  const pos = (p: Project) => [...(p.textMarks ?? []).filter((m) => m.note).map((m) => `${blk(p, m.blockId).text.slice(0, m.end)}|`), ...(p.stash?.paras ?? []).flatMap((x) => (x.fm ?? []).map((m) => `${x.text.slice(0, m.e)}|`))];
+  for (const [how, edit, step, text] of [
+    ['put into the stash', note(9, NEW), stash, 'Jde|'],
+    ['joined', note(9, NEW), join, 'Petr vstane z postele. Jde|'],
+    ['put into the stash, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), stash, 'Jde pomalu|'],
+    ['joined, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), join, 'Petr vstane z postele. Jde pomalu|'],
+  ] as [string, Step, Step, string][]) {
+    const [a, b] = devs(ca, cb);
+    a.out.length = 0;
+    change(b, edit);
+    change(a, type('Jde.'));
+    change(a, step);
+    for (const u of a.out) {
+      Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+      read(b);
+    }
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: its place, ${how}`, [pos(read(a)), all(a) === all(b)], [[text], true]);
+  }
+  // Two alternates taken in before a read: it belongs to the text it was put into.
+  {
+    const [a, b] = devs(ca, cb);
+    a.out.length = 0;
+    change(b, note(9, NEW));
+    change(a, next);
+    change(a, next);
+    for (const u of a.out) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: two alternates taken in: at its own text`, read(a).alts!.filter((x) => x.fm?.length).map((x) => x.text), [T]);
+  }
+  // Put into an alternate just taken in, its word deleted by a third one, the paragraph moved by one who knows none of it.
+  {
+    const [a, b, c] = devs(ca, cb, 3);
+    change(b, next);
+    send(b, c);
+    read(c);
+    change(b, note(8, NEW));
+    change(c, type('Usne.'));
+    send(c, b);
+    read(b);
+    change(a, down);
+    settle(a, b, c);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c)], [['script a2'], ['Usne|'], true]);
+  }
+  // Shown in the text taken in over the one it was put into, seen there and deleted with it: meant.
+  {
+    const [a, b] = devs(ca, cb);
+    change(b, note(9, NEW));
+    change(a, type('Usne.'));
+    change(a, next);
+    settle(a, b);
+    const seen = where(read(a), NEW);
+    change(a, drop);
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: seen at another text and deleted: nothing told`, [seen, where(read(a), NEW), all(a) === all(b)], [['script a2'], [], true]);
+  }
+  // A stash paragraph edited by one, put back into the script (come here, not read; or read later) by the other one.
+  for (const late of [true, false]) for (const [what, edit] of [['a word', inStash('Jde pomalu k oknu.')], ['a footnote', (p) => void (p.stash!.paras[0].fm = [{ s: 9, e: 10, k: 'footnote', n: { id: 'f1', text: 'pomalu' } }])]] as [string, Step][]) {
+    const [a, b] = devs(ca, cb);
+    change(a, stash);
+    settle(a, b);
+    change(b, edit);
+    change(a, unstash, late ? () => send(b, a) : undefined);
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: put back over ${what}${late ? ' come, not read' : ''}`, [blk(p).text, p.stash?.paras.length ?? 0, open(p).filter((x) => String(x.other).includes('pomalu')).length, all(a) === all(b)], [T, 0, 1, true]);
+  }
+  // Only made bold there, deleted by the other one: the edit wins, as before (D-199).
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, stash);
+    settle(a, b);
+    change(b, (p) => void (p.stash!.paras[0].fm = [{ s: 0, e: 3, k: 'bold' }]));
+    change(a, (p) => void (p.stash = { items: [], paras: [] } as never));
+    settle(a, b);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: made bold in the stash, deleted there`, [p.stash?.paras[0]?.fm?.[0].k, open(p).map((x) => x.other), all(a) === all(b)], ['bold', ['(formátování)'], true]);
+  }
   // Put back into the script by one, a footnote put into it in the stash by the other one.
   {
     const [a, b] = devs(ca, cb);
@@ -438,6 +538,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     read(c);
     eq(`clients ${ca}/${cb}: an old rest: opening writes nothing`, [c.out.length, where(read(c), NEW)], [0, []]);
   }
+}
+{
+  const rec = (kept: string) => JSON.parse(conflictRecord({ kind: 'value', place: { col: 'footnote', item: 'f1', field: 'text' }, kept, other: NEW }, '2026-01-05T08:00:00Z')[1]) as { kind: string; other: string };
+  eq('a footnote the version kept has not is told as deleted', [rec('').kind, rec('').other, rec('A').kind], ['deleted', NEW, 'value']);
 }
 for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
 console.log(`${checks} checks`);
