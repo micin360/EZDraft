@@ -472,7 +472,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a, down);
     settle(a, b, c);
     const p = read(a);
-    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c), p.alts, blk(p).text, [...a.e.doc.getMap('pd').entries()]], [['script a2'], ['Usne|'], true]);
+    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c), p.alts!.filter((x) => x.fm?.length).map((x) => x.text)], [['script a2'], ['Usne|'], true, []]);
   }
   // Shown in the text taken in over the one it was put into, seen there and deleted with it: meant.
   {

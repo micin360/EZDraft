@@ -419,6 +419,8 @@ export interface NoteAt {
   at?: number;
   /** Its character is gone: the one it is shown at (#631). */
   p?: CharId;
+  /** … that one went with another text: only the place in the element is known. */
+  lone?: boolean;
 }
 /**
  * The footnotes whose character is among `of` (#577); `seen` = which versions of the records count (a deletion just

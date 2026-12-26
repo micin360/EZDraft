@@ -30,7 +30,7 @@ import { type Alt, ALT_TEXT_MAX, type Block, CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
-import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
+import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
 
@@ -939,7 +939,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const { x: _x, fn, ...rest } = there;
     const s: Shot = { ...rest, m: map, run, ...(cut.length ? { x: cut } : {}), ...(fn ? { fn: fn.map((n) => ({ ...n, c: back(...n.c), ...(n.p ? { p: back(...n.p) } : {}) })) } : {}) };
     const m = mergeOf(s, x);
-    const notes = newNotes(s, x);
+    // (One of another text – of the alternate taken in here, by the one who also moves it now – is none of its own, #631.)
+    const notes = newNotes(s, x).filter((n) => !n.lone);
     const [text, type, all] = [yt.toString(), str(to.get('type')) || 'action', readSpans(yt)];
     return (by) => {
       const alts = doc.getMap<string>('alt');
@@ -984,7 +985,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const spans = readSpans(yt);
     const since = Y.getState(doc.store, doc.clientID);
     const g = gone(to, s.id, 1);
-    for (const n of spans) if (n.n) leaveNote(doc, n.n.id);
+    const lone = new Set((noteIndex(doc).get(yt) ?? []).flatMap((n) => (n.orphan ? [n.n.id] : [])));
+    for (const n of spans) if (n.n && !lone.has(n.n.id)) leaveNote(doc, n.n.id);
     const now = new Y.Text();
     to.set('text', now);
     let at = 0;
@@ -1116,9 +1118,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Gone with the text the paragraph had before: the place it was at.)
       let to = n.at ?? 0;
       let len = 0;
+      n.lone = true;
       for (const it of itemsOf(yt)) {
         if (it.id.client === n.c[0] && n.c[1] >= it.id.clock && n.c[1] < it.id.clock + it.length) {
           to = len - 1;
+          delete n.lone;
           break;
         }
         if (inText(it) && it.content instanceof Y.ContentString) len += it.length;
