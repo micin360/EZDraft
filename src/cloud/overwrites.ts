@@ -374,7 +374,7 @@ const noteRecordOf = (raw: unknown): (RecordLike & { place: Candidate['place'] }
   return rec?.place?.col === 'footnote' && typeof rec.place.item === 'string' && rec.place.field === 'text' ? (rec as RecordLike & { place: Candidate['place'] }) : undefined;
 };
 /** The field of a record as stored. */
-const placeField = (rec: string): string => (parse(rec) as RecordLike | undefined)?.place?.field ?? '';
+const placeField = (rec: string): string => ((p) => (p ? fieldAt(p) : ''))((parse(rec) as RecordLike | undefined)?.place);
 const placeKey = (w: Where) => `${w.col}/${w.item}/${w.metaField ?? w.field ?? ''}`;
 
 /** A footnote of a copy of the script's text (an alternate, the stash) as a field of it: its record has a place of its own (#631). */
@@ -824,9 +824,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     let ofNotes: [string, RecordLike][] | null = null;
     const noteRecords = (): [string, RecordLike][] =>
       (ofNotes ??= [...recs.entries()].flatMap(([id, raw]): [string, RecordLike][] => {
-        const rec = versionsOf(id).length ? noteRecordOf(raw) : undefined;
+        const rec = noteRecordOf(raw);
         return rec ? [[id, rec]] : [];
       }));
+    /** Whether the edit `origin` of the field is told as one of a deleted item already. */
+    const toldAs = (col: string, item: string, field: string, origin: string): boolean =>
+      (field.startsWith(NOTE) ? noteRecords() : recordsAt(col, item)).some(([x, had]) => had.kind === 'deleted' && !!had.place && fieldAt(had.place) === field && !out.gone.has(x) && aboutOf(x, `${col}/${item}`)[0] === origin);
     const wholeOf = (col: string, v: unknown): boolean => {
       const w = WHOLE[col];
       const id = w && (v as Record<string, unknown> | undefined)?.[w.field];
@@ -902,7 +905,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const [id, next] of toldEdits(p.col, p.item, was, now, x, at)) {
           const field = placeField(next);
           const origin = originOf(where, x, field, value);
-          if (recordsAt(p.col, p.item).some(([y, had]) => had.kind === 'deleted' && had.place?.field === field && !out.gone.has(y) && aboutOf(y, item)[0] === origin)) continue;
+          if (toldAs(p.col, p.item, field, origin)) continue;
           // (No reason for it any more either: written, it would only be withdrawn again.)
           if (reasonGone(parse(next) as RecordLike, `${origin} ${d} ${item}`)) continue;
           // (Withdrawn before only as told twice: told again – or being withdrawn in this very step.)
@@ -1142,7 +1145,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const field = placeField(rec);
         const origin = originOf({ col, item, json: true }, curId, field, value);
         // (Told already by the device that merged it.)
-        if (recordsAt(col, item).some(([x, had]) => had.kind === 'deleted' && had.place?.field === field && aboutOf(x, `${col}/${item}`)[0] === origin)) continue;
+        if (field.startsWith(NOTE) ? toldAs(col, item, field, origin) : recordsAt(col, item).some(([x, had]) => had.kind === 'deleted' && had.place?.field === field && aboutOf(x, `${col}/${item}`)[0] === origin)) continue;
         out.records.set(id, { rec, about: `${origin} ${over} ${col}/${item}` });
       }
       if (col === 'sblk' && !undone && blockIds().has(item)) {
