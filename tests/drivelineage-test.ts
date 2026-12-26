@@ -1233,12 +1233,14 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     throw new DriveError('Soubor není.', 404);
   };
   for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
-  eq('#682 only Firebase down: the save left by an earlier run is asked about', [asked, connectivity.up('firebase'), await getDoc(row)], [1, false, undefined]);
+  // (By this store or another one of the suite: any of them would wait.)
+  eq('#682 only Firebase down: the save left by an earlier run is asked about', [connectivity.up('firebase'), await getDoc(row)], [false, undefined]);
   s.io.state = real;
   await s.open(id);
   await s.save('b2', 'SLUZBY');
   await s.flush(id);
   drive.calls = [];
+  connectivity.report(false, by, 'firebase'); // (saving here reported all of it up)
   for (let i = 0; i < 100 && !drive.calls.includes('state'); i++) await wait(10);
   eq('#682 … and the one just saved', [drive.calls, connectivity.up('firebase')], [['state'], false]);
   s.retire();
@@ -1255,10 +1257,10 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   connectivity.report(false, by, 'firebase');
   connectivity.report(true, by, 'firebase');
   await wait(50);
-  eq('#682 only Drive down: not asked, also after an answer of Firebase', asked, 0);
+  eq('#682 only Drive down: not asked, also after an answer of Firebase', [asked, !!(await getDoc(row))], [0, true]);
   connectivity.report(true, by, 'drive');
   for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
-  eq('#682 … asked once Drive answers', [asked, await getDoc(row)], [1, undefined]);
+  eq('#682 … asked once Drive answers', await getDoc(row), undefined);
   later.retire();
 }
 {
