@@ -2,7 +2,7 @@
 name: product-innovation
 description: Aktivně vymýšlí nové funkce, nástroje, pracovní postupy a kreativní možnosti pro EZDraft – i mimo současné funkce aplikace. Připravuje seznamy nápadů s přínosem, cílovým uživatelem, náročností, nevýhodami a prioritou.
 tools: Read, Grep, Glob, WebSearch, WebFetch
-model: sonnet
+model: opus
 effort: high
 color: purple
 maxTurns: 40
