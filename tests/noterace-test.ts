@@ -677,7 +677,7 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     const told = where(read(a), NEW);
     const back: Step = (p) => {
       p.blocks = clone(had.blocks);
-      p.textMarks = clone(had.textMarks);
+      p.textMarks = clone(had.textMarks ?? []);
     };
     change(a, back);
     rest(a, b);

@@ -368,6 +368,11 @@ const recordOf = (raw: unknown): (RecordLike & { place: Candidate['place'] }) | 
   if (!p || typeof p !== 'object' || typeof p.col !== 'string' || typeof p.item !== 'string' || typeof p.field !== 'string') return undefined;
   return p.col === 'blocks' || CHECKED.has(p.col) ? (rec as RecordLike & { place: Candidate['place'] }) : undefined;
 };
+/** The same of a footnote of a copy of the script's text (#631). */
+const noteRecordOf = (raw: unknown): (RecordLike & { place: Candidate['place'] }) | undefined => {
+  const rec = typeof raw === 'string' && raw.includes('"footnote"') ? (parse(raw) as RecordLike | null | undefined) : null;
+  return rec?.place?.col === 'footnote' && typeof rec.place.item === 'string' && rec.place.field === 'text' ? (rec as RecordLike & { place: Candidate['place'] }) : undefined;
+};
 /** The field of a record as stored. */
 const placeField = (rec: string): string => (parse(rec) as RecordLike | undefined)?.place?.field ?? '';
 const placeKey = (w: Where) => `${w.col}/${w.item}/${w.metaField ?? w.field ?? ''}`;
@@ -819,8 +824,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     let ofNotes: [string, RecordLike][] | null = null;
     const noteRecords = (): [string, RecordLike][] =>
       (ofNotes ??= [...recs.entries()].flatMap(([id, raw]): [string, RecordLike][] => {
-        const rec = typeof raw === 'string' && raw.includes('"footnote"') && versionsOf(id).length ? (parse(raw) as RecordLike | null | undefined) : null;
-        return rec?.place?.col === 'footnote' && typeof rec.place.item === 'string' && rec.place.field === 'text' ? [[id, rec]] : [];
+        const rec = versionsOf(id).length ? noteRecordOf(raw) : undefined;
+        return rec ? [[id, rec]] : [];
       }));
     const wholeOf = (col: string, v: unknown): boolean => {
       const w = WHOLE[col];
@@ -1065,33 +1070,37 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
 
     for (const id of arrived) {
-      const rec = recordOf(recs.get(id));
+      const rec = recordOf(recs.get(id)) ?? noteRecordOf(recs.get(id));
       const p = rec?.place;
       if (rec?.kind === 'deleted' && p?.field && p.col !== 'blocks' && !goneMap.has(id) && !resolved.has(id)) {
         // Told by the other device while this one wrote on without knowing of the deletion: the last value in place of
         // the part of it. (What is written here until the record comes was written without it.)
-        const item = `${p.col}/${p.item}`;
+        // (A footnote's: the copy of the script's text it was in.)
+        const about: unknown = p.col === 'footnote' ? mv().get(`t:${id}`) : null;
+        const [, , col, key] = p.col === 'footnote' ? /^(\S+ ){2}(sblk|alt|stash)\/(.+)$/s.exec(typeof about === 'string' && about.length < 1_000 ? about : '') ?? [] : ['', '', p.col, p.item];
+        if (!col || !key) continue;
+        const item = `${col}/${key}`;
         const [e, d] = aboutOf(id, item);
-        const map = doc.getMap<unknown>(p.col);
-        const tip = versionId(map, p.item);
+        const map = doc.getMap<unknown>(col);
+        const tip = versionId(map, key);
         if (!e || !tip || !anc.isMine(e)) continue;
-        const where: Where = { col: p.col, item: p.item, json: true };
+        const where: Where = { col, item: key, json: true };
         const merges = new Set(marksOf('a', item).map((m) => m.v[0]));
         const [client, clock] = e.split(':');
         const all = closure([tip, ...(pending.get(placeKey(where))?.others.keys() ?? [])]).set;
         const last = [...all].filter((x) => x.split(':')[0] === client && Number(x.split(':')[1]) > Number(clock) && !merges.has(x) && !ownMerges.has(x)).sort((x, y) => Number(y.split(':')[1]) - Number(x.split(':')[1])).find((x) => closure([x]).set.has(e));
-        const value = last && (anc.get(last) ?? (last === tip ? map.get(p.item) : undefined));
-        const now = value === undefined ? undefined : fieldOf(where, value, p.field);
+        const value = last && (anc.get(last) ?? (last === tip ? map.get(key) : undefined));
+        const now = value === undefined ? undefined : fieldOf(where, value, fieldAt(p));
         if (!last || now === undefined || now === rec.other) continue;
         out.gone.add(id);
-        if (!closure([d]).set.has(e) && now === fieldOf(where, anc.get(d), p.field)) continue; // back as it was
-        const origin = originOf(where, last, p.field, value);
+        if (!closure([d]).set.has(e) && now === fieldOf(where, anc.get(d), fieldAt(p))) continue; // back as it was
+        const origin = originOf(where, last, fieldAt(p), value);
         const { id: own, state: _s, ...next } = deletedRecord(p, undefined, now, origin, at);
         out.records.set(recordId(own), { rec: stableStringify({ ...next, kept: rec.kept }), about: `${origin} ${d} ${item}` });
         continue;
       }
       const [kv, ov, unsure] = versionsOf(id);
-      if (rec?.kind !== 'value' || !p || !kv || !ov || !unsure || p.col === 'blocks' || goneMap.has(id) || resolved.has(id)) continue;
+      if (rec?.kind !== 'value' || !p || !kv || !ov || !unsure || p.col === 'blocks' || p.col === 'footnote' || goneMap.has(id) || resolved.has(id)) continue;
       const meta = p.col === 'f' && p.item === 'meta' && !doc.getMap('f').has('meta');
       const where: Where = meta ? { col: 'f', item: 'meta', metaField: p.field, json: true } : { col: p.col, item: p.item, json: true };
       const type = doc.getMap<unknown>(meta ? 'meta' : p.col);

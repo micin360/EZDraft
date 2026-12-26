@@ -480,7 +480,7 @@ export function unseenText(doc: Y.Doc, key: string): { id: string; text: string;
 /** … it has been seen to. */
 export const forgetText = (doc: Y.Doc, key: string) => texts(doc).delete(key);
 /** The two maps that say so, and all the keys deleted. */
-export const goneNotes = (doc: Y.Doc) => ({ maps: [gone(doc), texts(doc)], keys: () => [...gone(doc).keys()] });
+export const goneNotes = (doc: Y.Doc) => ({ maps: [gone(doc), texts(doc)], anchors: anchors(doc), keys: () => [...gone(doc).keys()] });
 /** The ids of the footnotes that have a place. */
 export const placedNotes = (doc: Y.Doc): Set<string> => new Set([...anchors(doc).keys()].map((k) => (k.endsWith(BASE) ? k.slice(0, -BASE.length) : k)).filter((k) => !gone(doc).has(k)).map(idOf));
 /** Everyone who wrote a version of the footnote's records. */
