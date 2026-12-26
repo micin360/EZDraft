@@ -10,7 +10,8 @@ import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
 import { LeftBehind, onceLeft } from './leftbehind';
-import { composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { tellOver } from './formsave';
+import { clashed, composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
 import type { Project } from './types';
 import {
   addStatus,
@@ -443,7 +444,16 @@ export class WorkView {
       due.dataset.key = `due-${t.id}`;
       due.setAttribute('aria-label', `Termín${t.due ? ` (${dueLabel(t.due)}${overdue(t, today) ? ', po termínu' : ''})` : ''}`);
       due.title = overdue(t, today) ? 'Po termínu' : 'Termín (nepovinný)';
-      due.addEventListener('change', () => this.edit((x) => editTask(x, t.id, { due: due.value })));
+      due.addEventListener('change', () => {
+        const theirs = workOf(this.host.project()).tasks.find((x) => x.id === t.id)?.due;
+        if (!this.edit((x) => editTask(x, t.id, { due: due.value }))) return;
+        // Written over a day a collaborator set meanwhile (#688).
+        const place = { col: 'wtask', item: t.id, field: 'due' };
+        if (theirs !== t.due) return tellOver(this.host.project(), place, due.value, theirs ?? '');
+        // Typed on (a day comes digit by digit): its record has the day that stays, so the other can be used.
+        const rec = this.host.project().mergeConflicts?.find((c) => c.state === 'open' && c.kind === 'value' && c.place?.col === 'wtask' && c.place.item === t.id && c.place.field === 'due' && c.kept === (t.due ?? ''));
+        if (rec?.other !== undefined) clashed({ place, kept: due.value, other: rec.other, instead: { kept: t.due ?? '', other: rec.other } });
+      });
       const refName = t.ref ? this.host.refName(t.ref) : '';
       const ref = menuButton(btn('btn small-btn wk-pick', t.ref ? `→ ${refName || 'smazané'} ▾` : 'Odkaz ▾', 'Na co úkol odkazuje (scéna nebo kartička)'));
       ref.dataset.key = `ref-${t.id}`;
@@ -505,7 +515,11 @@ export class WorkView {
       color.disabled = ro;
       color.dataset.key = `color-${s.id}`;
       color.setAttribute('aria-label', `Barva stavu ${statusName(s)}`);
-      color.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { color: color.value })));
+      color.addEventListener('change', () => {
+        const theirs = workOf(this.host.project()).statuses.find((x) => x.id === s.id)?.color;
+        if (!this.edit((x) => editStatus(x, s.id, { color: color.value }))) return;
+        if (theirs !== undefined && theirs !== s.color) tellOver(this.host.project(), { col: 'wst', item: s.id, field: 'color' }, color.value, theirs); // (as a task's day)
+      });
       const name = h('input', 'hub-input wk-status-input');
       name.type = 'text';
       name.value = name.dataset.saved = s.name;

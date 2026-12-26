@@ -241,6 +241,21 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     sync();
   });
   standing.set(el, () => sync());
+  steps.set(el, () => {
+    if (now() !== el.value) return;
+    base = clean = el.value;
+    merged = false;
+    others = [];
+  });
+}
+
+/**
+ * A field whose text the view puts together itself (a form with a draft) shows the project's text again: it follows
+ * the project from here on – not from what the project had when the field was drawn (#688).
+ */
+const steps = new WeakMap<Element, () => void>();
+export function inStep(el: Element): void {
+  steps.get(el)?.();
 }
 
 /** An edit from elsewhere arrived and the redraw waits: the field with the focus shows it. */

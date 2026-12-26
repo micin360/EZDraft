@@ -4,6 +4,7 @@
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
 import { showNote } from './announce';
+import { savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
@@ -18,9 +19,11 @@ export interface TitleHost {
   /**
    * Applies the values and records one step of Zpět / Znovu (the script's language #303 as before); false = not
    * done (the dialog stays open). Another paper adding A-pages to locked pages (#345) is asked first: a Promise
-   * of the answer – declined = the paper back to the project's, the dialog open.
+   * of the answer – declined = the paper back to the project's, the dialog open; 'changed' = a collaborator changed
+   * one of the fields under the question, to be put together again. `closing`: nothing is asked (another paper that
+   * would need it is left out).
    */
-  save(next: MetaValues, size: PageSize, lang: ScriptLang): boolean | Promise<boolean>;
+  save(next: MetaValues, size: PageSize, lang: ScriptLang, closing?: boolean): boolean | Promise<boolean | 'changed'>;
   /** The current revision's name and the script's page count (for the preview of {{rev}} / {{pages}}). */
   revName(): string;
   pages(): number;
@@ -40,6 +43,8 @@ const TITLE_LABELS: Partial<Record<EditField, [string, string?]>> = {
   source: ['Předloha (Source)', 'podle románu…'],
   draftDate: ['Verze / datum'],
 };
+/** Longer texts: a collaborator's change of another part of them is put together with the user's (#688). */
+const TEXT_FIELDS: ReadonlySet<EditField> = new Set<EditField>(['contact', 'contactR', 'intro']);
 /** Fields for more lines (#637): one line high until they have more. */
 const LINE_FIELDS: ReadonlySet<EditField> = new Set<EditField>(['author', 'source']);
 /** Higher than this a field scrolls. */
@@ -86,7 +91,7 @@ export class TitlePageView {
   /** The intro page the preview shows (the last one focused). */
   private introShown = 0;
   /** The values as the dialog opened: saving sends only what the writer changed since (a colleague's change meanwhile stays). */
-  private initial: { values: MetaValues; size: PageSize; lang: ScriptLang } = { values: {}, size: 'a4', lang: 'cs' };
+  private initial: { values: MetaValues; stored: MetaValues; size: PageSize; lang: ScriptLang } = { values: {}, stored: {}, size: 'a4', lang: 'cs' };
 
   constructor(
     private dlg: HTMLDialogElement,
@@ -240,18 +245,42 @@ export class TitlePageView {
       const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
       if (submitter && submitter !== this.saveBtn) return;
       e.preventDefault();
-      if (this.host.locked()) return;
-      const c = this.changes();
-      const r = this.host.save(c.next, c.size, c.lang);
-      if (typeof r === 'boolean') {
-        if (r) this.dlg.close('save');
-        return;
-      }
-      void r.then((ok) => {
-        if (ok) return this.dlg.close('save');
-        this.sizeSel.value = this.host.project().pageSize;
-        this.preview();
-      });
+      this.save();
+    });
+  }
+
+  /** The project is being closed with the dialog open (#688): what is written there is saved first, without asking. */
+  finish() {
+    if (this.isDirty()) this.save(true);
+  }
+
+  /** Something written in the open dialog is not saved yet. */
+  isDirty(): boolean {
+    if (!this.dlg.open) return false;
+    const now = this.values();
+    return this.size() !== this.initial.size || this.lang() !== this.initial.lang || EDIT_FIELDS.some((f) => now[f] !== this.initial.values[f]);
+  }
+
+  private save(closing = false) {
+    const locked = this.host.locked();
+    if (locked) return showNote(this.lockNote, locked); // (read-only since it was opened)
+    const c = this.changes();
+    const over = this.over(c.next);
+    const done = () => {
+      this.dlg.close('save');
+      const p = this.host.project();
+      for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, metaField(p.meta, field), other);
+    };
+    const r = this.host.save(c.next, c.size, c.lang, closing);
+    if (typeof r === 'boolean') {
+      if (r) done();
+      return;
+    }
+    void r.then((ok) => {
+      if (ok === true) return done();
+      if (ok === 'changed') return void (this.dlg.open && this.save());
+      this.sizeSel.value = this.host.project().pageSize;
+      this.preview();
     });
   }
 
@@ -317,7 +346,7 @@ export class TitlePageView {
     showNote(this.lockNote, locked);
     this.saveBtn.disabled = !!locked;
     this.hfTarget = null;
-    this.initial = { values: this.values(), size: this.size(), lang: this.lang() };
+    this.initial = { values: this.values(), stored: Object.fromEntries(EDIT_FIELDS.map((f) => [f, metaField(p.meta, f)])), size: this.size(), lang: this.lang() };
     if (!this.dlg.open) this.dlg.showModal();
     this.select(tab, false);
     this.panels.get(tab)?.querySelector<HTMLElement>('input, textarea, button')?.focus();
@@ -406,18 +435,41 @@ export class TitlePageView {
 
   /**
    * What saving sends: only the fields changed since the dialog opened; the page size and the language the
-   * project's own when untouched (so a colleague's change that came meanwhile is never put back – D-140).
+   * project's own when untouched (so a colleague's change that came meanwhile is never put back – D-140). Longer texts
+   * changed on both sides are put together (#688).
    */
   changes(): { next: MetaValues; size: PageSize; lang: ScriptLang } {
     const p = this.host.project();
     const now = this.values();
     const next: MetaValues = {};
-    for (const f of Object.keys(now) as EditField[]) if (now[f] !== this.initial.values[f]) next[f] = now[f];
+    for (const f of Object.keys(now) as EditField[]) if (now[f] !== this.initial.values[f]) next[f] = this.met(f, now[f]!).value;
     return {
       next,
       size: this.size() !== this.initial.size ? this.size() : p.pageSize,
       lang: this.lang() !== this.initial.lang ? this.lang() : scriptLang(p),
     };
+  }
+
+  /** What is written in a field against the project as it is now: what is saved, and the collaborator's version it replaces. */
+  private met(f: EditField, mine: string): { value: string; other?: string } {
+    const theirs = metaField(this.host.project().meta, f);
+    if (theirs === this.initial.stored[f]) return { value: mine };
+    const as = f === 'intro' ? joinIntro(introPages(theirs)) : theirs.replace(/\r\n?/g, '\n');
+    return savedOver(this.initial.values[f] ?? '', mine, as, TEXT_FIELDS.has(f));
+  }
+
+  /**
+   * The collaborator's versions written over by the changes (before they are saved). (The paper, the language and the
+   * switch of the first page have two values only: changed on both sides, they are the same.)
+   */
+  private over(next: MetaValues): { field: EditField; other: string }[] {
+    const now = this.values();
+    const out: { field: EditField; other: string }[] = [];
+    for (const f of Object.keys(next) as EditField[]) {
+      const { other } = this.met(f, now[f]!);
+      if (other !== undefined) out.push({ field: f, other });
+    }
+    return out;
   }
 
   /** The values of every field as they would be stored (invisible characters removed – D-120). */
