@@ -28,7 +28,8 @@ function win(answers: boolean[], during: (n: number, p: Project) => void = () =>
     saveAs: async () => log.push('saveAs'),
     reopen: async (id, name) => {
       reopen?.(p);
-      log.push(`open ${id} ${name}`, (await m.discard()) ? 'left' : 'stays');
+      log.push(`open ${id} ${name}`);
+      log.push((await m.discard()) ? 'left' : 'stays');
     },
   });
   return { m, p, log };
