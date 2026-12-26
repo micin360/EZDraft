@@ -258,15 +258,37 @@ for (const inField of [true, false]) {
   x.a((e) => (e.description = 'Starší Hana je archivářka v Olomouci. Má psa.'));
   x.view.save();
   eq('Bible: their word deleted after a clash stays deleted, one record', [x.e().description, open(x.t.b).length], ['Hana je archivářka v Praze. Má psa.', 1]);
-  x.t.b.mergeConflicts = [];
-  x.type('description', 'Hana je archivářka v Plzni. Má psa.');
-  x.a((e) => (e.description = 'Hana je archivářka v Opavě. Má psa.'));
-  x.type('description', 'Hana je archivářka v Opavě. Má psa.');
-  x.type('description', 'Hana je archivářka v Chebu. Má psa.');
+  x.root.remove();
+}
+{
+  const x = await bible();
+  x.type('description', 'Hana je archivářka v Plzni.');
+  x.a((e) => (e.description = 'Hana je archivářka v Opavě.'));
+  x.type('description', 'Hana je archivářka v Opavě.');
+  x.type('description', 'Hana je archivářka v Chebu.');
   x.type('dayRate', '1000');
   x.a((e) => (e.dayRate = 2000));
   x.view.save();
-  eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu. Má psa.', 2000, []]);
+  eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu.', 2000, []]);
+  x.root.remove();
+}
+{
+  // Nothing of the collaborator's written over: nothing told. Both wrote the same, then the collaborator went on.
+  const x = await bible();
+  x.type('name', 'HANA NOVÁ');
+  x.type('category', 'Hlavní');
+  x.type('dayRate', '1 500');
+  x.type('bd', 'extras');
+  x.view.save();
+  eq('Bible: own change alone is no conflict', [x.e().name, x.e().bd, open(x.t.b)], ['HANA NOVÁ', 'extras', []]);
+  x.t.back();
+  const el = x.type('description', 'Hana je z Brna.');
+  x.a((e) => (e.description = 'Hana je z Brna.'));
+  x.a((e) => (e.description = 'Hana je z Prahy.'));
+  eq('Bible: the same written by both, then changed there – the field shows it', [el.value, x.view.isDirty()], ['Hana je z Prahy.', false]);
+  // A category used by the other version is gone.
+  keepOverwritten(x.t.b, { col: 'bible', item: 'e1', field: 'bd' }, 'extras', 'zmizela');
+  eq('Bible: a category gone meanwhile is not used', [resolveConflict(x.t.b, rec(x.t.b, 'bd').id, 'other').ok, x.e().bd], [false, 'extras']);
   x.root.remove();
 }
 {
@@ -428,6 +450,22 @@ const title = () => {
   eq('main.ts: … and when the window closes', [/footnotes\.close\(true\);\n\s*titleView\.finish\(\);\n\s*\/\/ Finish the autosave before closing/.test(src), has('|| titleView.isDirty() ||')], [true, true]);
   eq('main.ts: another version of a footnote goes into the script', [has("const marksToo = JSON.stringify(p.textMarks ?? []) !== JSON.stringify(before.textMarks ?? []);"), has('const marksDiffer = marksToo ||'), has('side || marksToo ? (p.textMarks ?? []) : undefined')], [true, true, true]);
 }
+{
+  // Stored otherwise than the fields show it (an older file): no collaborator's change.
+  const x = title();
+  x.view.finish();
+  Object.assign(x.t.b.meta, { author: 'Ja\u200bna', contact: 'Praha\r\n123 456', title: 'Film' });
+  x.view.open();
+  x.type('author', 'Petr');
+  x.type('contact', 'Praha\n123 456\njana@film');
+  x.save();
+  eq('title page: a text stored otherwise is no conflict', [x.meta().author, x.meta().contact, open(x.t.b)], ['Petr', 'Praha\n123 456\njana@film', []]);
+  x.view.open();
+  x.type('contact', 'Praha\n123 456\npetr@film');
+  x.t.b.meta.contact = 'Brno\r\n123 456\r\njana@film';
+  x.save();
+  eq('title page: the ends of the lines are no change', [x.meta().contact, open(x.t.b)], ['Brno\n123 456\npetr@film', []]);
+}
 
 // ---- the other forms of the kind
 {
@@ -458,7 +496,7 @@ const title = () => {
     p.mergeConflicts = [];
     (marks as unknown as { openDialog(c: unknown): void }).openDialog(p.research!.cites.find((x) => x.id === c.id));
     const d2 = document.querySelector<HTMLDialogElement>('dialog.cite-dialog')!;
-    if (own.locator) d2.querySelectorAll<HTMLInputElement>('input')[1].value = own.locator;
+    if (own.locator !== undefined) d2.querySelectorAll<HTMLInputElement>('input')[1].value = own.locator;
     if (own.ref) d2.querySelector('select')!.value = own.ref;
     updateCite(p, c.id, theirs);
     const e2 = new Event('submit', { bubbles: true, cancelable: true });
@@ -467,13 +505,15 @@ const title = () => {
     d2.close();
     await settle();
     const n = p.research!.cites.find((x) => x.id === c.id)!;
-    return [n.ref, n.locator, open(p)];
+    return [n.ref, n.locator ?? null, open(p)];
   };
   eq('… another source: its page as shown here', await again({ ref: r2 }, { locator: '56' }), [r2, '12', [['locator', '12', '56']]]);
   eq('… a page under a source changed there: both mine', await again({ locator: '34' }, { ref: r3 }), [r1, '34', [['ref', r1, r3]]]);
   eq('… a page removed there: its place is known', await again({ locator: '34' }, { locator: '' }), [r1, '34', [['locator', '34', '']]]);
   resolveConflict(p, rec(p, 'locator').id, 'other');
   eq('… used: no place at all', 'locator' in p.research!.cites.find((x) => x.id === c.id)!, false);
+  eq('… a page cleared over theirs', [await again({ locator: '' }, { locator: '56' }), resolveConflict(p, rec(p, 'locator').id, 'other').ok, p.research!.cites.find((x) => x.id === c.id)!.locator], [[r1, null, [['locator', '', '56']]], true, '56']);
+  eq('… recorded as it is stored', await again({ locator: 's.  34' }, { locator: '56' }), [r1, 's. 34', [['locator', 's. 34', '56']]]);
   eq('… the same source chosen by both: its page theirs', await again({ ref: r2 }, { ref: r2, locator: '56' }), [r2, '56', []]);
   await again({ ref: r2 }, { ref: r3 });
   p.research!.refs = p.research!.refs.filter((r) => r.id !== r3);
@@ -530,6 +570,13 @@ const title = () => {
   ok();
   resolveConflict(p, rec(p, 'target').id, 'other');
   eq('… and the other way: none again', p.pageLayout, undefined);
+  view.refresh();
+  p.mergeConflicts = [];
+  input.focus();
+  input.value = '100';
+  ok();
+  eq('… own target alone is no conflict', [p.pageLayout, open(p)].map((x) => (Array.isArray(x) ? x : x?.target)), [100, []]);
+  applyLayoutStep(p, targetStep(p, null)!, 'redo');
   view.refresh();
   asked = () => set(160);
   input.value = '155';
@@ -602,7 +649,63 @@ const title = () => {
     await settle();
     eq(`… „${mine}“ over ${other}`, [item().pageCountEighths, open(p)], [now, now === undefined ? [['pageCountEighths', '', '4']] : []]);
   }
+  // Changed there before the field was opened: what it shows is known, nothing to tell.
+  p.mergeConflicts = [];
+  v.refresh();
+  const old = { ...item(), pageCountEighths: 1 };
+  item().pageCountEighths = 3;
+  (v as unknown as { editPages(c: HTMLElement, i: unknown, f: unknown): void }).editPages(root.querySelector<HTMLElement>('.strip')!.appendChild(document.createElement('span')), old, { eighths: 1 });
+  const field = root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+  field.value = '7/8';
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+  eq('… own length alone is no conflict', [item().pageCountEighths, open(p)], [7, []]);
   root.remove();
+}
+{
+  // The day of a task and the colour of a status: the field stays while it is being picked.
+  const { WorkView } = await import('../src/workview');
+  const { addStatus, addTask, editStatus, editTask, editWork, ensureWork } = await import('../src/work');
+  const p = newProject([]);
+  sink(() => p);
+  const w = ensureWork(p);
+  w.tasks = [];
+  w.statuses = [];
+  addTask(w, { text: 'U1', by: '' });
+  addStatus(w, 'S1', '#112233');
+  const [t, s] = [w.tasks[0].id, w.statuses[0].id];
+  const v: InstanceType<typeof WorkView> = new WorkView({
+    project: () => p,
+    ui: { work: () => p.work!, me: () => null, people: () => [], askName: async () => null, setMyName: () => {}, addSuggested: () => false, manageStatuses: () => {} },
+    locked: () => null,
+    edit: (f: (w: never) => unknown) => editWork(p, f as never) && (v.refresh(), true),
+    undo: () => {},
+    redo: () => {},
+    say: () => {},
+    refName: () => '',
+    openRef: () => {},
+    scenes: () => [],
+    cards: () => [],
+  } as never);
+  const field = (key: string) => v.dlg.querySelector<HTMLInputElement>(`[data-key="${key}"]`)!;
+  const over = (key: string, mine: string, theirs: (() => void) | null) => {
+    p.mergeConflicts = [];
+    const el = field(key);
+    el.focus();
+    el.value = mine;
+    theirs?.();
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return open(p);
+  };
+  v.open('tasks');
+  eq('a task’s day: own alone is no conflict', [over(`due-${t}`, '2027-01-01', null), p.work!.tasks[0].due], [[], '2027-01-01']);
+  eq('… over theirs', [over(`due-${t}`, '2027-01-05', () => editWork(p, (x) => editTask(x, t, { due: '2027-02-02' }))), p.work!.tasks[0].due], [[['due', '2027-01-05', '2027-02-02']], '2027-01-05']);
+  eq('… cleared over theirs, used', [over(`due-${t}`, '', () => editWork(p, (x) => editTask(x, t, { due: '2027-03-03' }))), resolveConflict(p, rec(p, 'due').id, 'other').ok, p.work!.tasks[0].due], [[['due', '', '2027-03-03']], true, '2027-03-03']);
+  v.refresh();
+  eq('… over a cleared one, used: none', [over(`due-${t}`, '2027-04-04', () => editWork(p, (x) => editTask(x, t, { due: '' }))), resolveConflict(p, rec(p, 'due').id, 'other').ok, 'due' in p.work!.tasks[0]], [[['due', '2027-04-04', '']], true, false]);
+  v.open('statuses');
+  eq('a status’s colour over theirs', [over(`color-${s}`, '#445566', () => editWork(p, (x) => editStatus(x, s, { color: '#778899' }))), p.work!.statuses[0].color], [[['color', '#445566', '#778899']], '#445566']);
+  v.dlg.close();
 }
 {
   // The bubble of a footnote, saved when it closes.

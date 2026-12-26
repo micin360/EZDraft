@@ -621,7 +621,7 @@ function footnoteOf(p: Project, id: string) {
 /** Numbers left out of the project when there is none (a rate, a target, a length by the script). */
 const OPTIONAL_NUMBERS: ReadonlySet<string> = new Set(['bible.dayRate', 'strips.pageCountEighths', 'f.target']);
 /** … and the other values that may be missing: their place is there all the same (#688). */
-const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'bible.bd']);
+const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'bible.bd', 'wtask.due']);
 
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
@@ -1075,7 +1075,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
         if (layout) p.pageLayout = layout;
         else delete p.pageLayout;
       }
-      else if ((next === undefined && optional) || (c.place?.col === 'rcite' && cur.at.key === 'locator' && !next)) delete cur.at.obj[cur.at.key];
+      else if (!next && OPTIONAL.has(`${c.place?.col}.${cur.at.key}`)) delete cur.at.obj[cur.at.key];
       else cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }

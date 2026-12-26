@@ -21,7 +21,8 @@ export function savedOver(base: string, mine: string, theirs: string, text: bool
 
 /** The other version among the conflicts and said (`kept` is in the project already); a place the list can't show = only said. */
 export function tellOver(p: Project, place: ConflictPlace, kept: string, other: string): void {
-  clashed({ place: placeValue(p, place) === undefined ? undefined : place, kept, other });
+  const now = placeValue(p, place); // (as the project keeps it: spaces, a number)
+  clashed({ place: now === undefined ? undefined : place, kept: now ?? kept, other });
 }
 
 /** A list (names in the script): additions of both, what either side took away is gone. */

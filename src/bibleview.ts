@@ -214,7 +214,11 @@ export class BibleView {
       this.noteField(ev.target as HTMLElement);
     });
     // What came during a composition is shown once it ends (not with the next change).
-    this.detailEl.addEventListener('compositionend', () => this.showMerged());
+    this.detailEl.addEventListener('compositionend', (ev) => {
+      // (A browser may send the last `input` only after this: the draft has the field's text first.)
+      for (const f of ['description', 'aliases'] as const) if (this.draft && this.shown.get(f)?.el === ev.target) this.draft[f] = this.shown.get(f)!.el.value;
+      this.showMerged();
+    });
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;
@@ -350,7 +354,9 @@ export class BibleView {
   private showMerged() {
     for (const f of ['description', 'aliases'] as const) {
       const x = this.shown.get(f);
-      if (!x || !this.draft || !this.orig || sameField(this.draft, this.orig, f) || composingIn(x.el)) continue;
+      if (!x || !this.draft || !this.orig || composingIn(x.el)) continue;
+      // Not edited: the field follows by itself – unless both wrote the same in it (it is no more told apart there).
+      if (sameField(this.draft, this.orig, f) && x.el !== typingTarget()) continue;
       // A name half written would grow together with one put after it: the list is put together once it is left.
       if (f === 'aliases' && x.el === typingTarget()) continue;
       this.takeIn([f]);
@@ -359,7 +365,11 @@ export class BibleView {
       if (was === is) continue;
       const [s, e, dir, top] = [el.selectionStart ?? 0, el.selectionEnd ?? 0, el.selectionDirection ?? undefined, el.scrollTop];
       el.value = is;
-      // (Also without the focus: the open command palette gives it back there.)
+      if (el !== typingTarget()) {
+        x.after?.();
+        continue;
+      }
+      // (Also while the focus is in the open command palette: it gives it back there.)
       const from = movedCaret(was, is, s, s !== e);
       el.setSelectionRange(from, Math.max(from, movedCaret(was, is, e)), dir);
       el.scrollTop = top;
