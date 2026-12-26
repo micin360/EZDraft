@@ -1016,10 +1016,14 @@ export class FirestoreTransport implements Transport {
     // The server answered just now and the first documents come from the device's cache, its answer right behind them:
     // an outage only when that doesn't come (#682).
     let sayCached = 0;
-    this.unsubs.push(() => clearTimeout(sayCached));
+    const heard = () => {
+      clearTimeout(sayCached);
+      sayCached = 0;
+    };
+    this.unsubs.push(heard);
     const report = (fromCache: boolean) => {
       if (fromCache && !serverUpdates) return void (sayCached ||= window.setTimeout(() => say(true), CACHE_FIRST_MS));
-      clearTimeout(sayCached);
+      heard();
       say(fromCache);
     };
     let updateIds: string[] = [];
@@ -1054,6 +1058,7 @@ export class FirestoreTransport implements Transport {
         }
       };
       const onErr = (first: () => boolean) => (err: Error) => {
+        heard(); // refused is an answer too
         h.status('error', errCode(err) === 'permission-denied' ? ACCESS_LOST : (firestoreErrText(err) ?? err.message));
         if (first()) return reject(err);
         this.dead = true; // the listener has ended (#566 b: started again when the access is unchanged)

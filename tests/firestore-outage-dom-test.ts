@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { answer, auth, bytes, cachedFirst, commitHook, net, outage, rules, serverAsks, store } from './fakes/firebase';
+import { answer, auth, bytes, cachedFirst, commitHook, failListeners, net, outage, rules, serverAsks, store } from './fakes/firebase';
 import { FakeLockHub } from './fakes/locks';
 import type { Project } from '../src/types';
 
@@ -728,6 +728,13 @@ await secs(2);
   eq('AO: not known yet', connectivity.up('firebase'), true);
   await secs(5);
   eq('AO: said to be offline', [connectivity.up('firebase'), statusText().includes('offline')], [false, true]);
+  await another();
+  // … or its answer is that the listening ends: that is no outage.
+  await go(ctrl.openCloud(pid));
+  await secs(1);
+  failListeners('internal');
+  await secs(5);
+  eq('AO: an error is not an outage', [connectivity.up('firebase'), statusText().includes('chyba')], [true, true]);
   cachedFirst.ms = 0;
   outage(false);
   await done('AO');
@@ -831,6 +838,15 @@ await secs(2);
   syncQueue.limitOver();
   await syncQueue.discard('drive-save', 'AK-plný');
   eq('AK: all goes', await within(() => drive.sent.includes('AK-druhý') && has(pid, 'AK-text'), 70), true);
+  // A failed save given up: its reason is over with it.
+  drive.how = 'busy';
+  await save('AK-vzdaný');
+  await secs(1);
+  const why = queue.lastError;
+  await syncQueue.discard('drive-save', 'AK-vzdaný');
+  await secs(1);
+  eq('AK: a save given up leaves no reason', [why, queue.lastError], ['Google Disk: 503', null]);
+  drive.how = 'ok';
   await done('AK');
 }
 

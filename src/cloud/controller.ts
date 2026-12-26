@@ -462,13 +462,13 @@ export class CloudController {
   }
   private pending: string | null = null;
 
-  /** The shared project being opened now (`openCloud`; the latest one asked for). */
-  private openingPid: string | null = null;
+  /** The shared projects being opened now (`openCloud`; the last one is the latest asked for). */
+  private openingPids: { pid: string }[] = [];
   /** The shared project whose connection is only being made (#682): its edits wait for that, not for being opened. */
   get connectingPid(): string | null {
     const i = this.info;
     if (this.session && i && !i.local) return i.role === 'viewer' || this.session.noAccess || this.session.isConnected ? null : i.pid;
-    return this.openingPid ?? this.pending;
+    return this.openingPids.at(-1)?.pid ?? this.pending;
   }
   private connectingTold: string | null = null;
   /** The status bar speaks of it: told when it changes. */
@@ -1490,12 +1490,14 @@ export class CloudController {
    */
   async openCloud(pid: string, own = false, byItself = false): Promise<boolean> {
     this.openings++;
-    this.openingPid = pid;
+    const opening = { pid };
+    this.openingPids.push(opening);
     this.tellConnecting();
     try {
       return await this.openLive(pid, own, byItself);
     } finally {
-      if (!--this.openings) this.openingPid = null;
+      this.openings--;
+      this.openingPids = this.openingPids.filter((o) => o !== opening);
       this.ownWaitOn();
       this.tellConnecting();
     }
@@ -1613,6 +1615,10 @@ export class CloudController {
           const r = await this.reconcileOwner(s, keepCanvas, prints, live, user?.uid ?? null);
           if (r === 'stale') return this.stale(s);
           copied = r === 'copied';
+          // What the file brought into the shared copy waits too.
+          await s.stored();
+          this.unsentHere = await this.unsentFor(pid);
+          if (!live()) return this.stale(s);
         } else {
           // The shared project is the open one now (also if showing it failed: the error is reported).
           try {

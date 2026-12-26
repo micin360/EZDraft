@@ -686,7 +686,10 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
     throw new DriveError('Chyba serveru.', 500);
   };
   let tries = 0;
+  const other = {};
+  connectivity.report(false, other, 'firebase'); // (#682: says nothing about Drive)
   while (tries < 20 && !(await a.deliver(io))) tries++;
+  connectivity.release(other);
   const v = await storeFor('u0', drive);
   eq('… the check keeps the file to be asked about after the next start', [await v.st.verifyDrive(id, 'u0'), !!(await getDoc(`verify:drive:u0:${id}`))], ['ok', true]);
   v.retire();

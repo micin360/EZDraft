@@ -155,7 +155,7 @@ export class OtherWindows {
       if (!waiting || !held) continue;
       for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
       if (wins.size) continue; // it sends them itself
-      this.wrote.delete(pid);
+      if (this.wrote.get(pid)?.at === at) this.wrote.delete(pid);
       this.queue.look(); // (a failure is tried again by the queue)
     }
     if (this.wrote.size) this.soon(OTHERS_MS);
@@ -831,6 +831,11 @@ export class CollabSession {
     } finally {
       off();
     }
+  }
+
+  /** The edits made so far are in the outbox. */
+  stored(): Promise<void> {
+    return this.queueing;
   }
 
   read(base: Project): Project {

@@ -69,6 +69,8 @@ export const held: { release: () => void } = { release: () => undefined };
 export const cache = { on: false };
 /** A new listener of a project's content first gets what the device remembers, the server's answer after this many ms (0 = at once, as the server's). */
 export const cachedFirst = { ms: 0 };
+/** Ends the listeners of a project's content with this error. */
+export const failListeners = (code: string) => [...listeners].forEach((l) => (listeners.delete(l), l.err?.(fail(code, 'The listener ended.'))));
 
 const isBytes = (v: unknown) => !!v && typeof (v as { toUint8Array?: unknown }).toUint8Array === 'function';
 const strSize = (x: string) => new TextEncoder().encode(x).length + 1;
