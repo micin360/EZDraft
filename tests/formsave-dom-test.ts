@@ -11,6 +11,7 @@ import * as Y from 'yjs';
   o.selected = selected;
   return o;
 };
+(window as unknown as { alert(m: string): void }).alert = () => {}; // (a name that can't be saved is said)
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
 const { applySharedConflicts, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
