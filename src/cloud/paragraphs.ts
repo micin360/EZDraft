@@ -1110,20 +1110,25 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (A footnote whose character somebody deleted not knowing it is shown at the nearest one: it goes with this text too, #631.)
     const stray = brought ? () => false : strayIn(doc, yt, id, visible);
     const fn = notesAt(doc, (c, block) => here(...c) || stray(c, block), brought ? undefined : visible);
+    const chars = fn.every((n) => here(...n.c)) ? [] : run.flatMap((p) => [...p.s.split('').keys()].map((i) => ({ at: [p.c, p.k + i] as [number, number], blank: /[\s\ud800-\udbff]/.test(p.s[i]) })));
     for (const n of fn) {
-      if (here(...n.c) || !run.length) continue;
-      let left: [number, number] | null = null;
-      let met = false;
-      for (const it of itemsOf(yt)) {
-        if (it.id.client === n.c[0] && n.c[1] >= it.id.clock && n.c[1] < it.id.clock + it.length) met = true;
-        else if (inText(it) && it.content instanceof Y.ContentString) {
-          if (!met) left = [it.id.client, it.id.clock + it.length - 1];
-          else if (!left) left = [it.id.client, it.id.clock];
-        }
-        if (met && left) break;
-      }
+      if (here(...n.c) || !chars.length) continue;
       // (Gone with the text the paragraph had before: the place it was at.)
-      n.p = met && left ? left : idAt(run.map((p): Ids[number] => [p.c, p.k, p.s.length]), Math.min(n.at ?? 0, total(run.map((p) => [p.c, p.k, p.s.length])) - 1))!;
+      let to = n.at ?? 0;
+      let len = 0;
+      for (const it of itemsOf(yt)) {
+        if (it.id.client === n.c[0] && n.c[1] >= it.id.clock && n.c[1] < it.id.clock + it.length) {
+          to = len - 1;
+          break;
+        }
+        if (inText(it) && it.content instanceof Y.ContentString) len += it.length;
+      }
+      // (As it is shown, `notesIn`: never after a space when there is a letter.)
+      to = Math.min(Math.max(to, 0), chars.length - 1);
+      let i = to;
+      while (i >= 0 && chars[i].blank) i--;
+      while ((i < 0 || chars[i]?.blank) && i < chars.length) i = Math.max(i, to) + 1;
+      n.p = (chars[i] ?? chars[to]).at;
     }
     for (const n of old) if (n.c[1] >= 0 && !fn.some((x) => x.key === n.key)) fn.push(n);
     const v: Shot['v'] = {};

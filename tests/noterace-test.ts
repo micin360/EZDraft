@@ -207,8 +207,8 @@ const PLACES: Record<string, string> = {
   'put into the stash, edited there': 'ltllt ltllt ltllt ltllt',
   'put into the stash, written over there': 'ltllt ltllt ltllt ltllt',
   'put into the stash, edited there, taken back': 'slssl slssl slssl lllll',
-  'put into the stash, taken back': 'sssss sssss sssss sssss',
-  'an alternate taken in, the old text thrown away': 'sasss sasss sssss lalll',
+  'put into the stash, taken back': 'slssl slssl slssl sssss',
+  'an alternate taken in, the old text thrown away': 'sassa sassa sassa lalla',
   'an alternate taken in': 'aaaaa aaaaa aaaaa aaaaa',
   'an alternate taken in, deleted': 'aaaaa aaaaa aaaaa aaaaa',
   'an alternate taken in, put into the stash': 'aaaaa aaaaa aaaaa aaaaa',
@@ -433,8 +433,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const [how, edit, step, text] of [
     ['put into the stash', note(9, NEW), stash, 'Jde|'],
     ['joined', note(9, NEW), join, 'Petr vstane z postele. Jde|'],
-    ['put into the stash, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), stash, 'Jde pomalu|'],
-    ['joined, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), join, 'Petr vstane z postele. Jde pomalu|'],
+    ['put into the stash, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), stash, 'Jdepomalu|'],
+    ['joined, by a word of its writer', (p) => (type('Jde pomalu k oknu.')(p), note(16, NEW)(p)), join, 'Petr vstane z postele. Jdepomalu|'],
   ] as [string, Step, Step, string][]) {
     const [a, b] = devs(ca, cb);
     a.out.length = 0;
@@ -472,7 +472,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a, down);
     settle(a, b, c);
     const p = read(a);
-    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c)], [['script a2'], ['Usne|'], true]);
+    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c), p.alts, blk(p).text, [...a.e.doc.getMap('pd').entries()]], [['script a2'], ['Usne|'], true]);
   }
   // Shown in the text taken in over the one it was put into, seen there and deleted with it: meant.
   {
