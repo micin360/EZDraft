@@ -349,8 +349,8 @@ export class BibleView {
         if (both !== names(d.aliases).join(', ')) d.aliases = both; // (else as it is typed, a comma at its end too)
       } else if (edited && !sameField(d, now, f)) continue; // (its base stays: what is written over is known by it)
       else d[f] = now[f];
-      if (!edited && f === 'description') this.clashBase.delete(d);
       o[f] = now[f];
+      if (f === 'description' && d.description === o.description) this.clashBase.delete(d); // (nothing apart any more)
     }
   }
 

@@ -11,7 +11,7 @@ import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
 import { LeftBehind, onceLeft } from './leftbehind';
 import { tellOver } from './formsave';
-import { composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { clashed, composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
 import type { Project } from './types';
 import {
   addStatus,
@@ -448,7 +448,11 @@ export class WorkView {
         const theirs = workOf(this.host.project()).tasks.find((x) => x.id === t.id)?.due;
         if (!this.edit((x) => editTask(x, t.id, { due: due.value }))) return;
         // Written over a day a collaborator set meanwhile (#688).
-        if (theirs !== t.due) tellOver(this.host.project(), { col: 'wtask', item: t.id, field: 'due' }, due.value, theirs ?? '');
+        const place = { col: 'wtask', item: t.id, field: 'due' };
+        if (theirs !== t.due) return tellOver(this.host.project(), place, due.value, theirs ?? '');
+        // Typed on (a day comes digit by digit): its record has the day that stays, so the other can be used.
+        const rec = this.host.project().mergeConflicts?.find((c) => c.state === 'open' && c.kind === 'value' && c.place?.col === 'wtask' && c.place.item === t.id && c.place.field === 'due' && c.kept === (t.due ?? ''));
+        if (rec?.other !== undefined) clashed({ place, kept: due.value, other: rec.other, instead: { kept: t.due ?? '', other: rec.other } });
       });
       const refName = t.ref ? this.host.refName(t.ref) : '';
       const ref = menuButton(btn('btn small-btn wk-pick', t.ref ? `→ ${refName || 'smazané'} ▾` : 'Odkaz ▾', 'Na co úkol odkazuje (scéna nebo kartička)'));

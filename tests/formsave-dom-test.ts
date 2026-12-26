@@ -272,6 +272,17 @@ for (const inField of [true, false]) {
   eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu.', 2000, []]);
   x.root.remove();
 }
+for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
+  // After a clash the collaborator wrote the very same: what is written then is the user's alone.
+  const x = await bible();
+  x.type('description', 'Hana je archivářka v Praze.');
+  x.a((e) => (e.description = 'Hana je archivářka v Olomouci.'));
+  x.a((e) => (e.description = 'Hana je archivářka v Praze.'));
+  x.type('description', `Hana je archivářka v ${word}.`);
+  x.view.save();
+  eq(`Bible: agreed after a clash, then „${word}“ – no conflict, nothing dropped`, [x.e().description, open(x.t.b)], [`Hana je archivářka v ${saved}.`, []]);
+  x.root.remove();
+}
 {
   // Nothing of the collaborator's written over: nothing told. Both wrote the same, then the collaborator went on.
   const x = await bible();
@@ -697,6 +708,13 @@ const title = () => {
   v.open('tasks');
   eq('a task’s day: own alone is no conflict', [over(`due-${t}`, '2027-01-01', null), p.work!.tasks[0].due], [[], '2027-01-01']);
   eq('… over theirs', [over(`due-${t}`, '2027-01-05', () => editWork(p, (x) => editTask(x, t, { due: '2027-02-02' }))), p.work!.tasks[0].due], [[['due', '2027-01-05', '2027-02-02']], '2027-01-05']);
+  {
+    const el = field(`due-${t}`);
+    el.focus();
+    el.value = '2027-01-06';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    eq('… typed on: one record with the day that stays, theirs can be used', [open(p), viewConflict(p, rec(p, 'due')).canUseOther], [[['due', '2027-01-06', '2027-02-02']], true]);
+  }
   eq('… cleared over theirs, used', [over(`due-${t}`, '', () => editWork(p, (x) => editTask(x, t, { due: '2027-03-03' }))), resolveConflict(p, rec(p, 'due').id, 'other').ok, p.work!.tasks[0].due], [[['due', '', '2027-03-03']], true, '2027-03-03']);
   v.refresh();
   eq('… over a cleared one, used: none', [over(`due-${t}`, '2027-04-04', () => editWork(p, (x) => editTask(x, t, { due: '' }))), resolveConflict(p, rec(p, 'due').id, 'other').ok, 'due' in p.work!.tasks[0]], [[['due', '2027-04-04', '']], true, false]);
