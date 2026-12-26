@@ -741,6 +741,8 @@ const STYLES = enc(
   const team = (...l: [number, string][]) => { const m = front([500, 'Dům'], [420, 'Napsali'], ...l); return [m.author, m.source ?? '']; };
   eq('#697 authors on lines of their own', [team([408, 'Jan Novák'], [396, 'Eva Malá']), team([408, 'Jan Novák'], [396, 'Eva Malá'], [384, 'Podle románu Hory'])], [['Jan Novák\nEva Malá', ''], ['Jan Novák\nEva Malá', 'Podle románu Hory']]);
   eq('#697 … a name further below is no author', team([408, 'Jan Novák'], [396, 'Eva Malá'], [348, 'Karel Čapek'])[0], 'Jan Novák\nEva Malá');
+  const typed = (gap: boolean) => layoutToScript([...['Dům', 'Napsali', 'Jan Novák', 'Eva Malá'].map((text, i) => ({ text, indent: 25, blank: i === 1 || (gap && i === 3) })), { text: 'INT. DŮM - DEN', indent: 0, blank: true }, { text: 'Prší.', indent: 0, blank: true }]).meta.author;
+  eq('#697 … in a plain text by its empty lines', [typed(false), typed(true)], ['Jan Novák\nEva Malá', 'Jan Novák']);
   const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
   eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
 }

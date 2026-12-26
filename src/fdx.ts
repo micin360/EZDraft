@@ -611,6 +611,10 @@ const AND = /^(and|&|a)$/iu;
 const CONTACT = /@|https?:|www\.|^\+?[\d\s()./-]{7,}$/iu;
 /** „Eva Malá“, „JAN VAN DYK,“: words with capitals, at least two (a line under the author without a space, #697). */
 const FULL_NAME = /^(?:(?:a|and|&) )?\p{Lu}[\p{L}.'’-]*(?: (?:\p{Lu}[\p{L}.'’-]*|van|von|der|de|da|di|del|la|le|ml\.|st\.|a|and|&))+,?$/u;
+/** A credit of one person („Napsal“, „Autorka“): the line under the name is no other author (#697). */
+const ONE_AUTHOR = /^(?:(?:scénář\s+)?napsala?|autor(?:ka)?)(?=[\s:]|$)/iu;
+/** A word that a company, a place, a version, another profession or the rights have, a name not (#697). */
+const NO_PERSON = /(?<!\p{L})(?:studi\p{L}*|televiz\p{L}*|television|tv|films?|filmy|filmov\p{L}*|pictures|produc\p{L}*|produk\p{L}*|entertainment|media|company|group|agentur\p{L}*|agency|nakladatelství|divadl\p{L}*|theat(?:re|er)|fakult\p{L}*|škol\p{L}*|univer\p{L}*|akademi\p{L}*|academy|school|ulice|náměstí|třída|město|street|road|avenue|city|copyright|rights?|reserved|práva|by|from|the|script|screenplay|scénář|draft|versions?|verze|revi[sz]\p{L}*|based|adapted|podle|námět\p{L}*|motivy|story|novel|režie|režis\p{L}*|režír\p{L}*|direct\p{L}*|dramaturg\p{L}*|kamera|hudba|music|překlad|přeložil\p{L}*|translat\p{L}*|kontakt|contact|zastoup\p{L}*|represented|inc|llc|ltd|gmbh)(?!\p{L})/iu;
 /** Never a name: a number (a date, an address) or a word of a draft. */
 const NO_NAME = /\d|\b(?:draft|version)\b|^(?:verze|revize)(?=\s|$)/iu;
 
@@ -652,6 +656,8 @@ export interface TitleRow {
   space?: number;
 }
 
+/** From here on a line of the title page has a space above it. */
+const SPACED = 1.6;
 /**
  * Whether the title ends before line `i` of a title page (PDF, Final Draft) and its subtitle begins (#690): smaller letters, or a
  * space between them that says so. A title of two lines printed apart has the same letters and capitals: one title, as before.
@@ -664,26 +670,29 @@ function subtitleAt(head: readonly TitleRow[], i: number): boolean {
   const after = head[i + 1];
   if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
   if (b.size <= a.size * 0.8) return true;
-  const spaced = (l: TitleRow) => (l.space ?? 0) >= 1.6;
+  const spaced = (l: TitleRow) => (l.space ?? 0) >= SPACED;
   const caps = (l: TitleRow) => l.text === l.text.toUpperCase() && l.text !== l.text.toLowerCase();
   if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
-  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !spaced(l) && centred(l) && centred(head[from + k - 1]));
+  // An empty row (Final Draft) says nothing of the space between two lines.
+  const line = (l: TitleRow | undefined) => !!l?.text && centred(l);
+  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => !spaced(l) && line(l) && line(head[from + k - 1]));
   // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
   return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
 }
 
 /** The rows with an empty one where the subtitle surely begins (an empty line tells it from the title, #627). */
-export const withSubtitle = (rows: readonly TitleRow[]): TitleRow[] =>
-  rows.length > OWN_ROWS ? [...rows] : rows.flatMap((r, i) => (subtitleAt(rows, i) ? [{ align: 'Center', text: '' }, r] : [r]));
+export const withSubtitle = (rows: readonly TitleRow[]): TitleRow[] => rows.flatMap((r, i) => (subtitleAt(rows, i) ? [{ align: 'Center', text: '' }, r] : [r]));
 
+/** Lines of a title page read from a file (a page has some fifty). */
+const TITLE_ROWS = 2_000;
 /** The lines of a paragraph of the title page: the size of its letters, the space the file puts above it. */
 function titleRows(p: XNode): TitleRow[] {
   const num = (v: string | undefined, or: number) => (Number(v) > 0 && Number(v) < 1000 ? Number(v) : or);
   const size = kids(p, 'Text').reduce((n, t) => Math.max(n, num(t.attrs.Size, 0)), 0) || 12;
-  const above = num(p.attrs.SpaceBefore, 0) / size;
+  const space = 1 + num(p.attrs.SpaceBefore, 0) / size;
   return paraText(p)
-    .split('\n')
-    .map((text, i) => ({ align: p.attrs.Alignment ?? '', text, ...(text.trim() ? { size, space: 1 + (i ? 0 : above) } : {}) }));
+    .split('\n', TITLE_ROWS)
+    .map((text, i) => ({ align: p.attrs.Alignment ?? '', text, ...(text.trim() ? { size, space: i ? 1 : space, gap: !i && space >= SPACED } : {}) }));
 }
 
 /** A longer title page is not looked at as our own export. */
@@ -783,10 +792,11 @@ function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: S
   let by = named[at]?.author ?? ls[at + 1].text;
   let next = at + 1;
   if (!named[at]) used.add(next++);
+  const alone = !!named[at] || ONE_AUTHOR.test(short[at]);
   /** Another author on a line of their own (#697): right under the one before, in the same column, a whole name. */
   const another = (i: number) => {
     const [a, b] = [ls[i - 1], ls[i]];
-    return !named[at] && !!b && b.block === a.block && !b.gap && b.align === a.align && author(i, at) && !NO_TITLE.test(short[i]) && short[i].length <= 60 && FULL_NAME.test(short[i].replace(/\s+/g, ' '));
+    return !alone && !!b && b.block === a.block && !b.gap && b.align === a.align && author(i, at) && short[i].length <= 60 && !NO_PERSON.test(short[i]) && FULL_NAME.test(short[i].replace(/\s+/g, ' '));
   };
   for (;;) {
     // „Eva / a / Petr“: both.
@@ -948,12 +958,16 @@ export function parseFdx(src: string): ParsedFdx {
 
   // Empty paragraphs at the end of the file are left out (#697); one that holds a note stays, and never none at all.
   const held = new Set(notes.map((n) => n.blockId));
-  for (let b = blocks[blocks.length - 1]; blocks.length > 1 && (b.type === 'action' || b.type === 'general') && !b.text.trim() && !held.has(b.id); b = blocks[blocks.length - 1]) blocks.pop();
+  for (let b = blocks[blocks.length - 1]; blocks.length > 1 && (b.type === 'action' || b.type === 'general') && !b.text.trim() && !held.has(b.id); b = blocks[blocks.length - 1]) {
+    blocks.pop();
+    marks.delete(b.id);
+    fmts.delete(b.id);
+  }
 
   const { sceneLock, plain, note: numbersNote } = lockFromNumbers(blocks, numbers);
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
-  const meta = tp ? titleMeta(withSubtitle(kids(tp, 'Paragraph').flatMap(titleRows))) : {};
+  const meta = tp ? titleMeta(withSubtitle(kids(tp, 'Paragraph').slice(0, TITLE_ROWS).flatMap(titleRows).slice(0, TITLE_ROWS))) : {};
   const textMarks = fmts.size ? flatMarks(fmts, blocks) : undefined;
   const layout = fdxLayout(fd);
   return {
@@ -1197,9 +1211,11 @@ const HF_LABEL: Record<string, string> = { pg: 'Page #', date: 'Date' };
 
 /** The project's own header and footer (#344) in Final Draft's form: left, centre and right told by tabs. */
 function headerFooterXml(p: FdxPages, rev: string): string[] {
-  const values = { pg: 0, pages: p.pages ?? 0, title: p.meta.title, rev, draft: p.meta.draftDate, date: '' };
+  // One line of a page: nothing endless (a shared project may hold any text).
+  const short = (t: string) => clipText(t, 300);
+  const values = { pg: 0, pages: p.pages ?? 0, title: short(p.meta.title), rev: short(rev), draft: short(p.meta.draftDate), date: '' };
   const slot = (f: EditField): string => {
-    const parts = metaField(p.meta, f)
+    const parts = clipText(metaField(p.meta, f), 1000)
       .split(/(\{\{\s*(?:pg|date)\s*\}\})/i)
       .map((x, i) => (i % 2 ? { label: HF_LABEL[x.slice(2, -2).trim().toLowerCase()] } : { text: expandTemplate(x, values).replace(/\s+/g, ' ') }));
     const first = parts[0];
