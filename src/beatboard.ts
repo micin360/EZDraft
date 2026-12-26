@@ -24,7 +24,7 @@ import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from '
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
-import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
+import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -3231,7 +3231,7 @@ export class BeatBoard {
   /** A text field of `was`: left after a collaborator deleted the item, what is written there is not lost (#571). */
   private ofItem<T extends HTMLInputElement | HTMLTextAreaElement>(f: T, col: string, was: { id: string }, field: string): T {
     f.addEventListener('change', () => this.ev.lost?.(col, was, field, f.value));
-    return f;
+    return fieldPlace(f, col, was.id, field);
   }
 
   private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {

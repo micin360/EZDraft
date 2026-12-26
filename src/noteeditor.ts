@@ -9,7 +9,10 @@
  */
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 import { runNodes } from './formatdom';
-import { MARK_LIMITS, shift, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
+import { MARK_LIMITS, mergeSpans, shift, shiftMany, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
+import { keepsCaret } from './focusreturn';
+import { movedCaret } from './livefield';
+import { mergeTyped } from './local/mergetext';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
@@ -76,6 +79,8 @@ export interface NoteEditorHost {
   /** A message (a refused paste). */
   say(text: string): void;
   readOnly(): boolean;
+  /** The place just composed was changed by a collaborator too: `kept` is the text now, `other` the text with theirs. */
+  clash?(kept: string, other: string): void;
   /** Longest text. */
   max: number;
   /** The text's language (the project's script language, #535); absent = the default (Czech). */
@@ -93,6 +98,8 @@ export class NoteEditor {
   private doc: NoteDoc;
   private pending: Pending | null = null;
   private composing = false;
+  /** The project's text that came during a composition: merged with it when it ends (#679). */
+  private incoming: NoteDoc | null = null;
   /** The selection as last seen in the editor (a menu command run while the focus is elsewhere uses it). */
   private last = { s: 0, e: 0 };
   /** The text dragged from this editor (a drop in it moves the text with its format). */
@@ -147,6 +154,7 @@ export class NoteEditor {
     el.addEventListener('mousedown', () => (this.pending = null));
     el.addEventListener('keyup', () => this.remember());
     el.addEventListener('mouseup', () => this.remember());
+    keepsCaret(el, { seen: () => this.remember(), back: () => this.select(this.last.s, this.last.e) });
     this.draw();
   }
 
@@ -184,6 +192,43 @@ export class NoteEditor {
     this.doc = { text: doc.text, spans: noteSpans(doc.spans, doc.text.length) };
     this.draw();
     if (focused) this.select(Math.min(s, doc.text.length), Math.min(e, doc.text.length));
+  }
+
+  /**
+   * The text as the project has it now (a collaborator's change, #679): shown also while the user writes here – what is
+   * typed is in the project already. The caret, the selection and a format switched on stay; an unfinished composition is
+   * never touched (merged when it ends). true = drawn again.
+   */
+  receive(doc: NoteDoc): boolean {
+    const d = { text: doc.text, spans: noteSpans(doc.spans, doc.text.length) };
+    const same = d.text === this.doc.text && sameSpanList(d.spans, this.doc.spans);
+    if (this.composing) {
+      this.incoming = same ? null : d;
+      return false;
+    }
+    if (!same) this.take(d);
+    return !same;
+  }
+
+  private take(d: NoteDoc, at: { s: number; e: number } = this.selection()) {
+    const sel = window.getSelection();
+    const here = this.el.contains(document.activeElement) || (!!sel?.rangeCount && this.el.contains(sel.anchorNode));
+    const back = !!sel?.rangeCount && this.el.contains(sel.anchorNode) && this.el.contains(sel.focusNode) && at.s < at.e && this.posOf(sel.anchorNode!, sel.anchorOffset) > this.posOf(sel.focusNode!, sel.focusOffset);
+    const was = this.doc.text;
+    const moved = (s: number, e: number) => {
+      const from = movedCaret(was, d.text, s, s !== e);
+      return { s: from, e: Math.max(from, movedCaret(was, d.text, e)) };
+    };
+    const { s, e } = moved(at.s, at.e);
+    if (this.dragged) {
+      const g = moved(this.dragged.s, this.dragged.e);
+      this.dragged = d.text.slice(g.s, g.e) === this.dragged.text ? { ...this.dragged, ...g } : null;
+    }
+    this.unticked = null;
+    this.doc = d;
+    this.draw();
+    this.last = { s, e };
+    if (here) this.select(back ? e : s, back ? s : e);
   }
 
   focus() {
@@ -498,6 +543,8 @@ export class NoteEditor {
 
   /** What a composition (or a browser's own change) left in the editor, read back into the text. */
   private syncFromDom() {
+    const incoming = this.incoming;
+    this.incoming = null;
     const lines = noteLines(this.doc.text);
     const parts: string[] = [];
     let ok = true;
@@ -527,6 +574,10 @@ export class NoteEditor {
     }
     const text = stripInvisible(parts.join('\n'));
     const caret = this.caretFromDom(lines, text);
+    if (incoming && (!ok || text === this.doc.text)) {
+      const at = Math.min(caret, this.doc.text.length);
+      return this.take(incoming, { s: at, e: at });
+    }
     if (!ok || text === this.doc.text) {
       this.draw();
       this.select(Math.min(caret, this.doc.text.length), Math.min(caret, this.doc.text.length));
@@ -534,7 +585,18 @@ export class NoteEditor {
     }
     // The spans moved as typing moves them (the caret tells where among repeated characters).
     const spans = noteSpans(shift(this.doc.spans, this.doc.text, text, this.pending, caret), text.length);
-    this.apply({ text, spans, s: caret, e: caret }, false);
+    if (!incoming) return this.apply({ text, spans, s: caret, e: caret }, false);
+    // What was composed onto the project's text of now: against the text both started from.
+    const old = this.doc;
+    const m = mergeTyped(old.text, text, incoming.text, true);
+    const over = m.text.length > this.host.max;
+    const out = over ? text : m.text;
+    const at = movedCaret(text, out, caret);
+    const fit = (own: readonly Span[], from: string) => shiftMany(own, from, out);
+    this.doc = incoming;
+    this.apply({ text: out, spans: noteSpans(mergeSpans(fit(old.spans, old.text), fit(spans, text), fit(incoming.spans, incoming.text), out), out.length), s: at, e: at }, false);
+    const other = over ? incoming.text : m.other;
+    if (other !== undefined && this.doc.text === out) this.host.clash?.(out, other);
   }
 
   private caretFromDom(lines: ReturnType<typeof noteLines>, text: string): number {

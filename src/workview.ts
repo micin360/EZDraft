@@ -10,7 +10,7 @@ import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
 import { LeftBehind, onceLeft } from './leftbehind';
-import { keepWith, redrawAround } from './livefield';
+import { composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
 import type { Project } from './types';
 import {
   addStatus,
@@ -224,6 +224,13 @@ export class WorkView {
     return f.type === 'text' && f.dataset.saved !== undefined && f.value !== f.dataset.saved;
   }
 
+  /** The project's text of a task / name of a status by the key of its field. */
+  private savedNow(key: string): string | undefined {
+    const w = workOf(this.host.project());
+    const id = key.slice(5);
+    return key.startsWith('text-') ? w.tasks.find((t) => t.id === id)?.text : key.startsWith('name-') ? w.statuses.find((s) => s.id === id)?.name : undefined;
+  }
+
   private render(force = false, arrived = false) {
     // A text just left (its `change` saves it): drawn once the focus is where it goes (#636).
     const later = () => {
@@ -242,9 +249,13 @@ export class WorkView {
     // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
     const active = typingTarget() as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
+    // The text being written takes in a colleague's change of it (#679); what of it isn't saved is against theirs then.
+    syncActive(this.body);
+    const saved = field && this.savedNow(field.dataset.key ?? '');
+    if (field && saved !== undefined && saved !== null) field.dataset.saved = saved;
     // A day or a colour just being picked: drawn again, its picker would close (#636).
     const picks = arrived && (field?.type === 'date' || field?.type === 'color');
-    const stays = !force && field && (this.writing(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
+    const stays = !force && field && (this.writing(field) || composingIn(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
     const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();
@@ -418,6 +429,7 @@ export class WorkView {
         if (!workOf(this.host.project()).tasks.some((x) => x.id === t.id)) return this.host.lost?.('wtask', t, 'text', text.value);
         this.edit((x) => editTask(x, t.id, { text: text.value }));
       });
+      followProject(fieldPlace(text, 'wtask', t.id, 'text'), () => this.savedNow(text.dataset.key!));
       const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));
       if (isMine(t.a, me)) who.classList.add('mine');
       who.dataset.key = `who-${t.id}`;
@@ -507,6 +519,7 @@ export class WorkView {
         if (!workOf(this.host.project()).statuses.some((x) => x.id === s.id)) return this.host.lost?.('wst', s, 'name', name.value);
         this.edit((x) => editStatus(x, s.id, { name: name.value }));
       });
+      followProject(fieldPlace(name, 'wst', s.id, 'name'), () => this.savedNow(name.dataset.key!));
       const uses = statusUses(p, s.id);
       const up = btn('btn small-btn', '↑', 'Posunout výš');
       up.dataset.key = `sup-${s.id}`;

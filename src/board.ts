@@ -6,6 +6,7 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
+import { composingIn, fieldPlace, followProject, movedCaret } from './livefield';
 
 /** Board layout: 5 cards + 6 "+" slots per row. */
 const MAX_COLS = 5;
@@ -40,7 +41,10 @@ export interface BoardEvents {
 
 /** Beat board – one index card per scene with synopsis and plot-line colour tags. */
 export class Board {
-  /** The scenes and lines that came during a drag (#575): drawn when it ends – the cards being dragged keep their places. */
+  /**
+   * The scenes and lines that came during a drag (#575) or an unfinished composition (#679): drawn when it ends – the
+   * cards being dragged keep their places, the field being composed in stays.
+   */
   private waiting: { scenes: SceneInfo[]; plot: PlotLine[] } | null = null;
   private legend: HTMLElement;
   private grid: HTMLElement;
@@ -119,23 +123,12 @@ export class Board {
       if (scene) this.ev.open(scene.id);
     });
 
-    this.grid.addEventListener('input', (e) => {
-      const t = e.target as HTMLElement;
-      if (!(t instanceof HTMLTextAreaElement)) return;
-      const card = t.closest<HTMLElement>('.card');
-      const scene = card ? this.scenes[Number(card.dataset.index)] : undefined;
-      if (scene) {
-        scene.synopsis = t.value;
-        this.shownSig = boardSig(this.scenes, this.plot); // what is typed is shown already
-        this.ev.synopsis(scene.id, t.value);
-      }
-    });
-
-    this.legend.addEventListener('input', (e) => {
-      const t = e.target as HTMLInputElement;
-      if (!t.dataset.plot) return;
-      this.ev.renamePlotLine(t.dataset.plot, t.value);
-      this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
+    // (After the field's own listeners: what was composed is saved first.)
+    host.addEventListener('compositionend', () => {
+      const w = this.waiting;
+      if (!w || isSorting(this.grid)) return;
+      this.waiting = null;
+      this.update(w.scenes, w.plot);
     });
 
     // A line's menu (right click, the menu key): where else it is shown, its scenes and cards (#193).
@@ -325,8 +318,9 @@ export class Board {
     const sceneId = card ? this.scenes[Number(card.dataset.index)]?.id : undefined;
     const plotId = field?.dataset.plot;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
+    const was = field?.value ?? '';
     this.render(scenes, plot);
-    if (!field || !sel) return;
+    if (!field || !sel || this.waiting) return;
     const again = sceneId
       ? this.grid.querySelector<HTMLTextAreaElement>(`.card[data-index="${scenes.find((s) => s.id === sceneId)?.index ?? -1}"] textarea.synopsis`)
       : plotId
@@ -334,19 +328,27 @@ export class Board {
         : null;
     if (!again) return;
     again.focus({ preventScroll: true });
-    const n = again.value.length;
-    again.setSelectionRange(Math.min(sel[0], n), Math.min(sel[1], n));
+    // A colleague's change of the same text: the caret between the same words (#679).
+    const from = movedCaret(was, again.value, sel[0], sel[0] !== sel[1]);
+    again.setSelectionRange(from, Math.max(from, movedCaret(was, again.value, sel[1])));
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
-    if (isSorting(this.grid)) {
-      this.waiting = { scenes, plot }; // drawn after the drag
+    if (isSorting(this.grid) || composingIn(this.host)) {
+      this.waiting = { scenes, plot }; // drawn after it
       return;
     }
     this.waiting = null;
     const keep = this.focusKey();
     this.renderAll(scenes, plot);
     this.restoreFocus(keep);
+  }
+
+  /** A synopsis typed on a card. */
+  private synopsisTyped(id: string, text: string) {
+    for (const list of [this.scenes, this.waiting?.scenes ?? []]) for (const s of list) if (s.id === id) s.synopsis = text;
+    this.shownSig = boardSig(this.scenes, this.plot); // what is typed is shown already
+    this.ev.synopsis(id, text);
   }
 
   /**
@@ -401,6 +403,11 @@ export class Board {
         input.value = p.name;
         input.dataset.plot = p.id;
         input.setAttribute('aria-label', 'Název dějové linky');
+        input.addEventListener('input', () => {
+          this.ev.renamePlotLine(p.id, input.value);
+          this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
+        });
+        followProject(input, () => (this.waiting ?? this).plot.find((x) => x.id === p.id)?.name);
         const del = btn('legend-del', '', `Smazat linku ${p.name || 'bez názvu'}`);
         del.dataset.plot = p.id;
         // The last line stays (a project always has one, as on the Beat Board).
@@ -461,6 +468,8 @@ export class Board {
       syn.placeholder = s.preview || 'Synopse scény (netiskne se)…';
       syn.value = s.synopsis;
       syn.setAttribute('aria-label', `Synopse scény ${s.label}`);
+      syn.addEventListener('input', () => this.synopsisTyped(s.id, syn.value));
+      followProject(fieldPlace(syn, 'blocks', s.id, 'synopsis'), () => (this.waiting ?? this).scenes.find((x) => x.id === s.id)?.synopsis);
 
       const chars = document.createElement('div');
       chars.className = 'card-chars';

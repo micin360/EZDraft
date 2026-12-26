@@ -16,7 +16,8 @@ import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
-import { followProject, syncActive } from './livefield';
+import { clashed, followProject, syncActive } from './livefield';
+import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
@@ -540,8 +541,18 @@ export class ScriptNotes {
       if (note) {
         const now = this.noteNow(note.id);
         if (now) {
-          if (text.value !== was.text) now.text = stripInvisible(text.value).trim(); // D-120
-          if (tag !== was.tag) now.tag = tag;
+          // The same field changed by a collaborator while the dialog was open (#679): both, or theirs into the conflicts.
+          const place = (field: string) => ({ col: 'notes', item: note.id, field });
+          const theirs = { text: now.text, tag: now.tag };
+          if (text.value !== was.text) {
+            const m = mergeTyped(was.text, stripInvisible(text.value).trim(), theirs.text); // D-120
+            now.text = m.text;
+            if (m.other !== undefined) clashed({ place: place('text'), kept: m.text, other: m.other });
+          }
+          if (tag !== was.tag) {
+            now.tag = tag;
+            if (theirs.tag !== was.tag) clashed({ place: place('tag'), kept: tag, other: theirs.tag });
+          }
           this.active = note.id;
         } else {
           const old = { ...note, text: was.text };

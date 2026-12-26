@@ -9,6 +9,7 @@ import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from
 import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
+import { inPair, textDiff } from './textdiff';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -551,6 +552,46 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
     addConflicts(p, [{ ...rec, ...(by ? { by } : {}) }]);
   }
   return true;
+}
+
+/** The value at a place of the project as a record has it (undefined = the place is gone). */
+export const placeValue = (p: Project, place: ConflictPlace): string | undefined => current(p, { place } as MergeConflict)?.repr;
+
+/** Said when a text or a value was written over the one a collaborator had set at the same place meanwhile (#679). */
+export const CLASH_MSG = 'Totéž místo mezitím změnil kolega. V poli zůstala vaše verze, jeho najdete v seznamu Konflikty sloučení.';
+
+/** Characters around the difference kept in a record of a text too long for it. */
+const AROUND = 200;
+
+/**
+ * Two versions of one place met in a field being written in (#679, D-240): `kept` is in the project now, `other` was
+ * there from a collaborator. An open record of kind 'value' (as the shared document's, D-198); the same one once.
+ * Longer than a record may be: only where they differ, in several records if need be – nothing of theirs is left out.
+ */
+export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, other: string, by?: string): boolean {
+  if (kept === other) return false;
+  const max = CONFLICT_LIMITS.value;
+  const pairs: [string, string][] = [];
+  if (kept.length <= max && other.length <= max) pairs.push([kept, other]);
+  else {
+    const d = textDiff(kept, other);
+    const whole = (t: string, i: number) => (inPair(t, i) ? i - 1 : i);
+    const from = whole(kept, Math.max(0, d.p - AROUND));
+    const mine = clipText(kept.slice(from, whole(kept, Math.min(kept.length, d.oldEnd + AROUND))), max);
+    const theirs = other.slice(from, whole(other, Math.min(other.length, d.newEnd + AROUND)));
+    for (let at = 0; at < theirs.length || !pairs.length; at += pairs[pairs.length - 1][1].length || 1) pairs.push([mine, clipText(theirs.slice(at), max)]);
+  }
+  let added = false;
+  for (const [k, o] of pairs) {
+    let id = valueConflictId('value', place, k, o);
+    const has = () => p.mergeConflicts?.find((c) => c.id === id);
+    // (A resolved or deleted record never opens again: the same versions met once more are a new one.)
+    for (let c = has(); c && c.state !== 'open'; c = has()) id = conflictId([id, 'again']);
+    if (has()) continue;
+    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date().toISOString(), ...(by ? { by } : {}) }]);
+    added = true;
+  }
+  return added;
 }
 
 /** A footnote by its id: in the script, else with a paragraph put away (an alternate, the stash). */
