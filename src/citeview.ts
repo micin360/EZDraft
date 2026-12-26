@@ -14,6 +14,7 @@ import { refName } from './researchview';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { LOCATOR_MAX } from './types';
 import { clipText } from './shorttext';
+import { tellOver } from './formsave';
 
 export const CITE_KEY = 'Ctrl+Shift+K';
 
@@ -182,7 +183,16 @@ export class CiteMarks {
       else if (r && c) {
         if (!researchOf(p).cites.some((x) => x.id === c.id)) this.host.say('Citaci mezitím někdo odstranil – nic se nezměnilo.');
         // Only what was changed here: the other field may be a collaborator's.
-        else this.host.step((q) => updateCite(q, c.id, { ...(r.ref !== c.ref ? { ref: r.ref } : {}), ...(r.locator !== (c.locator ?? '') ? { locator: r.locator } : {}) }));
+        else {
+          const mine = { ...(r.ref !== c.ref ? { ref: r.ref } : {}), ...(r.locator !== (c.locator ?? '') ? { locator: r.locator } : {}) };
+          const now = researchOf(p).cites.find((x) => x.id === c.id)!;
+          // The same field changed by a collaborator under the open dialog (#688): theirs is not lost.
+          const over = (['ref', 'locator'] as const).flatMap((f) => {
+            const theirs = now[f] ?? '';
+            return mine[f] !== undefined && theirs !== (c[f] ?? '') && theirs !== mine[f] ? [{ f, kept: mine[f]!, theirs }] : [];
+          });
+          if (this.host.step((q) => updateCite(q, c.id, mine)) !== false) for (const { f, kept, theirs } of over) tellOver(this.host.project(), { col: 'rcite', item: c.id, field: f }, kept, theirs);
+        }
       } else if (r && anchor) {
         if (!this.host.editor.getBlocks().some((b) => b.id === anchor.blockId)) this.host.say('Odstavec, ke kterému citace patří, mezitím někdo smazal – citace se nevložila.');
         else this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));

@@ -19,6 +19,7 @@ import {
   type LayoutStep,
 } from './pagelayout';
 import { shortcutLetter } from './keys';
+import { tellOver } from './formsave';
 import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
 
@@ -144,11 +145,15 @@ export class PageTargetView {
     document.body.append(d);
   }
 
+  /** The target the field was last brought up to (undefined = none). */
+  private base: number | undefined;
+
   open() {
     this.err.hidden = true;
     this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
-    this.input.value = String(this.host.project().pageLayout?.target ?? '');
+    this.base = this.host.project().pageLayout?.target;
+    this.input.value = String(this.base ?? '');
     if (!this.dlg.open) this.dlg.showModal();
     this.refresh();
     this.input.focus();
@@ -162,8 +167,11 @@ export class PageTargetView {
     const pages = this.host.pages();
     this.now.textContent =
       f.target === undefined ? `Aktuálně ${pages} ${pagesWord(pages)}. Cíl není nastaven.` : `Aktuálně ${pages} ${pagesWord(pages)} · cíl ${f.target} – ${targetDiff(pages, f.target)}.`;
-    // The field follows the target unless the user is typing in it.
-    if (document.activeElement !== this.input) this.input.value = String(f.target ?? '');
+    // The field follows the target unless the user has typed in it.
+    if (document.activeElement !== this.input || (!this.input.validity?.badInput && this.input.value.trim() === String(this.base ?? ''))) {
+      this.base = f.target;
+      if (this.input.value !== String(f.target ?? '')) this.input.value = String(f.target ?? '');
+    }
     const std = keepsStandard(p);
     this.layout.textContent = std
       ? `Rozvržení: standardní – projekt podle Nastavení zachovává standard${hasFitted(p) ? ` (uložené přizpůsobení: ${describeGeometry(f)})` : ''}.`
@@ -193,7 +201,7 @@ export class PageTargetView {
   private commit() {
     const raw = this.input.value.trim();
     // Text the number field can't read ("-", "1e") gives an empty value: said, never a cleared target (G4).
-    if (!raw && !this.input.validity?.badInput) return this.setTarget(null);
+    if (!raw && !this.input.validity?.badInput) return this.setTarget(null, true);
     const n = raw ? Number(raw) : NaN;
     if (!Number.isInteger(n) || n < 1 || n > TARGET_MAX) {
       this.err.textContent = `Zadejte celé číslo od 1 do ${TARGET_MAX}.`;
@@ -202,18 +210,25 @@ export class PageTargetView {
       this.input.setAttribute('aria-invalid', 'true');
       return;
     }
-    this.setTarget(n);
+    this.setTarget(n, true);
   }
 
-  private setTarget(n: number | null) {
+  /** `typed`: written in the field – over a target a collaborator has set since it was shown there (#688). */
+  private setTarget(n: number | null, typed = false) {
+    const was = layoutFields(this.host.project()).target;
+    const over = typed && was !== this.base && was !== (n ?? undefined);
     this.err.hidden = true;
     this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
     const s = targetStep(this.host.project(), n);
     settled(s ? this.host.step(s) : true, (ok) => {
       // Declined: the field back to the target the project keeps.
-      if (!ok) this.input.value = String(layoutFields(this.host.project()).target ?? '');
-      else if (n === null) this.input.value = '';
+      if (!ok) this.input.value = String((this.base = layoutFields(this.host.project()).target) ?? '');
+      else {
+        if (n === null) this.input.value = '';
+        this.base = n ?? undefined;
+        if (over) tellOver(this.host.project(), { col: 'f', item: 'pageLayout', field: 'target' }, String(n ?? ''), String(was ?? ''));
+      }
       this.refresh();
     });
   }

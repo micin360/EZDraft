@@ -11,6 +11,7 @@ import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
 import { inPair, textDiff } from './textdiff';
 import { resizeAct } from './story';
+import { catInfo, setCategory } from './breakdowntags';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -617,6 +618,11 @@ function footnoteOf(p: Project, id: string) {
   return undefined;
 }
 
+/** Numbers left out of the project when there is none (a rate, a target, a length by the script). */
+const OPTIONAL_NUMBERS: ReadonlySet<string> = new Set(['bible.dayRate', 'strips.pageCountEighths', 'f.target']);
+/** … and the other values that may be missing: their place is there all the same (#688). */
+const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator']);
+
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
   const byId = <T extends { id: string }>(list: T[] | undefined, id: string) => list?.find((x) => x.id === id) as Record<string, unknown> | undefined;
@@ -695,7 +701,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   }
   // (A cleared title-page field is left out of the project: its place is still there.)
   const cleared = col === 'f' && item === 'meta' && segs.length === 1 && Object.prototype.hasOwnProperty.call(FIELD_NAMES, last.key);
-  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' || cleared ? { obj, key: last.key } : null;
+  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' || cleared || (segs.length === 1 && OPTIONAL.has(`${col}.${last.key}`)) ? { obj, key: last.key } : null;
 }
 
 /** A record's place in words (Czech), e.g. „Scéna 12 · Akce“, „Bible · Petr · popis“. */
@@ -1048,9 +1054,13 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       }
     } else if (how === 'other') {
       if (!v.canUseOther) return { ok: false, why: v.why };
+      const optional = OPTIONAL_NUMBERS.has(`${c.place?.col}.${cur.at.key}`);
+      const cat = c.place?.col === 'bible' && cur.at.key === 'bd' && !!v.other;
+      if (cat && !catInfo(v.other, p.bible)) return { ok: false, why: 'Kategorie už v projektu není.' };
       let next: unknown;
       try {
-        next = typeof cur.raw === 'string' || cur.raw === undefined ? v.other : JSON.parse(v.other);
+        if (optional) next = Number(v.other) || undefined;
+        else next = typeof cur.raw === 'string' || cur.raw === undefined ? v.other : JSON.parse(v.other);
       } catch {
         return { ok: false, why: 'Druhou verzi nejde přečíst.' };
       }
@@ -1058,6 +1068,8 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       // An act's length moves the cards after it, as when it is typed on the board (#679).
       const act = c.place?.col === 'acts' && cur.at.key === 'length' && typeof next === 'number' ? p.beatBoard.acts.findIndex((a) => a.id === c.place!.item) : -1;
       if (act >= 0) resizeAct(p.beatBoard, act, next as number);
+      else if (cat) setCategory(p.bible, c.place!.item, v.other); // (the kind follows, as in the entry)
+      else if (next === undefined && optional) delete cur.at.obj[cur.at.key];
       else cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }

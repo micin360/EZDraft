@@ -6,6 +6,8 @@
  */
 import type { ScriptEditor } from './editor';
 import type { LostEdit } from './goneedit';
+import { savedOver } from './formsave';
+import { clashed } from './livefield';
 import { FOOTNOTE_MAX } from './textmarks';
 import { FN_CLASS } from './formatdom';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
@@ -26,6 +28,9 @@ export interface FootnoteHost {
 
 /** Said when a footnote can't go where the caret is. */
 export const FOOTNOTE_NOT_HERE = 'Poznámku pod čarou vložte za slovo v textu scénáře (ne do pracovní poznámky).';
+
+/** Said when a footnote emptied here was changed by a collaborator meanwhile: it stays. */
+export const FOOTNOTE_CHANGED = 'Poznámku pod čarou mezitím změnil kolega, proto zůstala s jeho textem.';
 
 export class FootnoteBubble {
   readonly el: HTMLDivElement;
@@ -163,11 +168,22 @@ export class FootnoteBubble {
     // Read-only now (a dialog opened over the bubble): the editor itself refuses when the script can't change.
     // A new footnote and its text are one step of Zpět / Znovu; one left empty goes again (a new one with its
     // step – as if never inserted; an emptied one as a step of its own).
+    // Changed by a collaborator while the bubble was open (#688): both, the same place = the user's and theirs told.
+    const theirs = this.host.editor.footnoteAt(this.markOf(c.id))?.text ?? c.text;
+    if (!text && theirs !== c.text) {
+      this.host.notify(FOOTNOTE_CHANGED);
+      if (save) this.host.editor.focusFootnote(c.id);
+      return;
+    }
     if (!text) {
       if (this.host.editor.removeFootnote(c.id, c.fresh) && c.fresh) this.host.editor.dropStep();
       return;
     }
-    if (text !== c.text) this.host.editor.setFootnote(c.id, text, c.fresh);
+    if (text !== c.text) {
+      let m = savedOver(c.text, text, theirs, true);
+      if (m.value.length > FOOTNOTE_MAX) m = { value: text, other: theirs };
+      if (this.host.editor.setFootnote(c.id, m.value, c.fresh) && m.other !== undefined) clashed({ place: { col: 'footnote', item: c.id, field: 'text' }, kept: m.value, other: m.other });
+    }
     if (save) this.host.editor.focusFootnote(c.id);
   }
 

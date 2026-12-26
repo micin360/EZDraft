@@ -6,8 +6,9 @@
 import { BIBLE_LABELS } from './bible';
 import { catInfo } from './breakdowntags';
 import { itemThere } from './conflicts';
-import { BANNER_LABELS } from './schedule';
+import { BANNER_LABELS, formatEighths } from './schedule';
 import { formatSpec } from './scriptformats';
+import { isScriptLang, scriptLangLabel } from './scriptlang';
 import {
   BUDGET_CATEGORIES,
   BUDGET_UNITS,
@@ -102,6 +103,10 @@ function fieldWords(p: Project, col: string, field: string, v: string): string |
       return v ? (STORED_FORMATS.includes(v as StoredFormat) ? formatSpec(v as StoredFormat).name : undefined) : 'Film';
     case 'f.width':
       return v === '61' ? '61 znaků (Modern)' : v ? undefined : '60 znaků (Standard)';
+    case 'f.lang':
+      return isScriptLang(v) ? scriptLangLabel(v) : undefined;
+    case 'strips.pageCountEighths':
+      return v ? (Number(v) > 0 ? formatEighths(Number(v)) : undefined) : 'podle scénáře';
     case 'beats.laneId':
       return v ? nameOr(p.beatBoard.lanes.find((x) => x.id === v), 'smazaná linka') : undefined;
     case 'beats.color':
@@ -150,7 +155,7 @@ export function shownVersion(p: Project, c: MergeConflict, v: string): string {
   if (v === '' && pl.col !== 'f' && !itemThere(p, pl)) return '';
   // (The place of a whole value is its item: „lock“, „pageSize“ …)
   const field = pl.field.replace(/^.*\./, '').replace(/\[.*$/, '') || pl.item;
-  if (TEXTS.has(field) || (pl.col === 'f' && pl.item === 'meta' && field !== 'hfFirst')) return v;
+  if (TEXTS.has(field) || (pl.col === 'f' && pl.item === 'meta' && field !== 'hfFirst' && field !== 'lang')) return v;
   // (A revision against none is recorded as JSON, with its quotes. Never a text the user wrote.)
   if (field === 'current' && /^".*"$/.test(v)) {
     try {

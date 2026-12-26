@@ -5242,7 +5242,7 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
   // The script's language (#303) is a setting outside the step, stored only when changed (as before).
   save: (next, size, lang) => {
-    const done = (ok: boolean) => (ok && setProjectLang(lang), ok);
+    const done = <T extends boolean | 'changed'>(ok: T) => (ok === true && setProjectLang(lang), ok);
     const r = titleStep(next, size);
     return typeof r === 'boolean' ? done(r) : r.then(done);
   },
@@ -5265,14 +5265,14 @@ function titleChanged() {
  * Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). Another
  * paper adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
  */
-function titleStep(next: MetaValues, size: PageSize): boolean | Promise<boolean> {
+function titleStep(next: MetaValues, size: PageSize): boolean | Promise<boolean | 'changed'> {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
   const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
   if (!q) return titleStepNow(s);
-  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s)));
+  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s) || 'changed'));
 }
 
 function titleStepNow(s: MetaStep): boolean {
