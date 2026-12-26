@@ -188,7 +188,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
   for (let c = 0x4e00; once && c < next; c++) if (!own.has(String.fromCharCode(c)) && text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   // What stood in one paragraph at the beginning stands in the same order (nothing moved, nothing written over).
-  const order = once ? [...text].filter((c) => first.includes(c) && !own.has(c)) : [];
+  const order = once ? (text.match(LETTER) ?? []).filter((c) => first.includes(c) && !own.has(c)) : [];
   const wrong = order.findIndex((c, i) => i > 0 && c < order[i - 1]);
   if (wrong > 0) return bad(`přehozené ${order[wrong - 1]}${order[wrong]}`);
   return null;

@@ -1527,7 +1527,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return { of: key, rank, len };
     };
     const by = new Map<string, { at: [number, number]; rank: Up['rank']; len: number }[]>();
-    const first = (x: Up['rank'], y: Up['rank']) => (!x || !y ? Number(!x) - Number(!y) : x[0] - y[0] || (x[1] === y[1] ? 0 : x[1] < y[1] ? -1 : 1));
+    const first = (x: Up['rank'], y: Up['rank']) => (!x || !y ? Number(!x) - Number(!y) : y[0] - x[0] || (x[1] === y[1] ? 0 : x[1] < y[1] ? -1 : 1));
     for (const copy of up.keys()) {
       const { of, rank, len } = origin(copy);
       const x = { at: copy.split(':').map(Number) as [number, number], rank, len };
