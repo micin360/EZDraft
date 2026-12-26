@@ -148,11 +148,12 @@ host.disconnect();
   eq('#491 a sprint’s messages are of one kind (a newer one replaces the older one)', [/say: \(t, stay, urgent\) => sprintSay\(t, !!stay, !!urgent\)/.test(m) && /function sprintSay\([^)]*\) \{\n[^\n]*\n  else showNotice\(text, 0, 0, undefined, undefined, stay, false, 'sprint', urgent\);/.test(m), /notices\.offer\(\{[^\n]*\.\.\.\(kind \? \{ kind \} : \{\}\), [^\n]*\}\) === 'show'/.test(m)], [true, true]);
   eq('#678 a notice about a shared project’s name: of its kind, taken back when no longer true, also said as one', [
     /say: \(text, kind\) => showNotice\(text, 0, 0, undefined, undefined, true, false, kind\),\n  unsay,\n  saying: \(kind\) => notices\.has\(kind\),/.test(m),
-    /function unsay\(kind: string\): boolean \{\n  unannounce\(kind\);\n  const had = notices\.has\(kind\);\n  if \(notices\.unsay\(kind, hub\.visible\)\) hideNotice\(\);\n  return had;\n\}/.test(m),
-    /hidden: \(\) => \{\n    sprintSayPending\(\);\n    if \(notices\.uncover\(\)\) hideNotice\(\);\n    cloud\.projectShown\(\);/.test(m),
+    /function unsay\(kind: string\): boolean \{\n  unannounce\(kind\);\n  const had = notices\.has\(kind\);\n  const shown = notices\.shown\?\.kind === kind;\n  if \(notices\.unsay\(kind, hub\.visible\)\) hideNotice\(\);\n  else if \(shown\) noticeBar\.hidden = true;\n  return had;\n\}/.test(m),
+    /function dropNotices\(\) \{\n  cloud\.noticesDropped\(\);\n  notices\.drop\(\);/.test(m),
+    /hidden: \(\) => \{\n    sprintSayPending\(\);\n[^\n]*\n[^\n]*\n    void cloud\.projectShown\(\)\.finally\(\(\) => \{\n      if \(!hub\.visible && notices\.uncover\(\)\) hideNotice\(\);\n    \}\);/.test(m),
     /noticeSay\(n\.text, !!n\.urgent, isTitleKind\(n\.kind\) \? n\.kind : undefined\);/.test(m),
     /function updateTitle\(\) \{[\s\S]*?\n  cloud\.titleCheck\(\);[^\n]*\n\}/.test(m),
-  ], [true, true, true, true, true]);
+  ], [true, true, true, true, true, true]);
   eq('the 8 s only while no modal dialog is open; paused when one opens, counted anew when the last closes', [/!sticky\(n\) && !noticeHost\.modalOpen\) noticeTimer = window\.setTimeout\(hideNotice, 8000\)/.test(m), /modal: \(open\) => \(open \? clearTimeout\(noticeTimer\) : noticeCountdown\(\)\)/.test(m)], [true, true]);
   eq('a shown message counts through the same place (no other 8 s timer)', [/function renderNotice[\s\S]*?noticeCountdown\(\);\n\}/.test(m), (m.match(/setTimeout\(hideNotice/g) ?? []).length], [true, 1]);
   eq('its words shown and said in one place (#598), the bar itself no live region', [/function noticeSay\(text: string, urgent = false, kind\?: string\) \{\n  np\('#notice-text'\)\.textContent = text;\n  announce\(text, \{ urgent, \.\.\.\(kind \? \{ kind \} : \{\}\) \}\);\n\}/.test(m), (m.match(/'#notice-text'\)\.textContent =/g) ?? []).length], [true, 1]);

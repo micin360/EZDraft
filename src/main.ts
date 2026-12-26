@@ -1977,12 +1977,15 @@ function sprintUnsay() {
 }
 /**
  * A message about a shared project's name is no longer true (#678): taken back, the next one shown. True = the user
- * had not closed it. Under the Projects page the bar changes when the page is left: the next one would pass unseen.
+ * had not closed it. Under the Projects page it is only hidden, the next one is shown when the page is left: it would
+ * pass unseen there.
  */
 function unsay(kind: string): boolean {
   unannounce(kind);
   const had = notices.has(kind);
+  const shown = notices.shown?.kind === kind;
   if (notices.unsay(kind, hub.visible)) hideNotice();
+  else if (shown) noticeBar.hidden = true;
   return had;
 }
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string, urgent = !!download) {
@@ -2040,6 +2043,7 @@ function hideNotice() {
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
+  cloud.noticesDropped();
   notices.drop();
   olderPending.dropped();
   clearTimeout(noticeTimer);
@@ -2861,14 +2865,17 @@ const hub = new ProjectsHub({
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
     sprintSayPending();
-    if (notices.uncover()) hideNotice();
-    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+    // The open project shown again, however the Projects page was left (#566). A name told now comes in the place of
+    // the older one (#678).
+    void cloud.projectShown().finally(() => {
+      if (!hub.visible && notices.uncover()) hideNotice();
+    });
   },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
-    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
+    void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);

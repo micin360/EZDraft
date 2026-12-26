@@ -250,7 +250,6 @@ export class NoticeQueue {
 
   /** Another project: nothing shown, nothing waiting. */
   drop(): void {
-    this.later.clear();
     this.waiting = [];
     this.shown = null;
   }

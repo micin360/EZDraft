@@ -80,7 +80,7 @@ async function side(user: typeof OWNER) {
   const own = user === OWNER;
   if (!own) delete open.share;
   const bar = new NoticeQueue();
-  const me = { user, own, bar, mine: true, file: 'Film', hub: false, said: [] as string[], files: [] as string[], drawn: 0 };
+  const me = { user, own, bar, project: () => open, mine: true, file: 'Film', hub: false, said: [] as string[], files: [] as string[], drawn: 0 };
   const host = {
     editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
     paperWrap: document.createElement('div'),
@@ -306,12 +306,71 @@ editor.dlg.close();
   owner.hub = false;
   owner.ctrl.projectShown();
   await settle(10);
-  eq('renamed under the Projects page: the last one, in its place', names(owner), ['n15', 'Konflikt']);
+  eq('renamed under the Projects page: the last one, in its place', [names(owner), owner.bar.uncover()], [['n15', 'Konflikt'], false]);
   owner.hub = true;
+  await give('n15b');
+  eq('… not true under it any more: known at once, the next message isn’t shown there', [owner.bar.has(`title:${pid}`), owner.bar.shown?.text.includes('n15')], [false, true]);
   await give('Moje');
-  eq('… the same names under it: the next message isn’t shown there', names(owner), ['n15', 'Konflikt']);
   eq('… but when it is left', [owner.bar.uncover(), owner.bar.close()?.text], [true, 'Konflikt']);
   owner.hub = false;
+
+  // Two names in one moment: the older one is never told
+  clear();
+  const quick = owner.ctrl as unknown as { sharedTitle(t: string): void };
+  quick.sharedTitle('q1');
+  quick.sharedTitle('q2');
+  await settle(10);
+  eq('two names in one moment: only the last one is told', [names(owner), owner.said.length], [['q2'], 1]);
+  quick.sharedTitle('Moje');
+  await settle(10);
+
+  // „Vrátit můj název“ too late: the name in the notice is not the one now
+  clear();
+  await give('n15c');
+  owner.ctrl.openShare();
+  await settle(5);
+  txBetween.fn = () => void store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'n15d' });
+  await press(owner, 'Vrátit můj název');
+  eq('given back too late: told in the dialog, the notice of the older name goes', [alerts.length, names(owner)], [1, []]);
+  owner.file = 'Moje 2';
+  owner.ctrl.titleCheck();
+  await settle(5);
+  eq('the file renamed elsewhere while the dialog is open: it shows that', owner.dlg.querySelector('.share-name')!.textContent!.includes('Moje 2'), true);
+  await press(owner, 'Vrátit můj název');
+  eq('… and a click at that moment does nothing', title(), 'n15d');
+  owner.dlg.close();
+  owner.file = 'Moje';
+
+  // Another project loaded over a notice not read, and over a closed one
+  for (const closed of [false, true]) {
+    clear();
+    await give(closed ? 'z1' : 'z2');
+    if (closed) owner.bar.close();
+    owner.ctrl.noticesDropped();
+    owner.bar.drop();
+    await owner.ctrl.leave();
+    await owner.ctrl.openCloud(pid, true);
+    await settle(10);
+    eq(`another project and back, the notice ${closed ? 'closed: not told again' : 'not read: told again'}`, names(owner), closed ? [] : ['z2']);
+  }
+  clear();
+  await give('z3');
+  await owner.ctrl.leave();
+  const { share } = owner.project();
+  delete owner.project().share;
+  owner.ctrl.titleCheck();
+  eq('the sharing ended: it goes', names(owner), []);
+  owner.project().share = share;
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  await owner.ctrl.leave();
+  owner.file = 'Moje 3';
+  owner.ctrl.titleCheck();
+  eq('the file renamed while not connected: it goes', names(owner), []);
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  eq('… told with that name when connected', [names(owner), owner.bar.shown?.text.includes('Moje 3')], [['z3'], true]);
+  owner.file = 'Moje';
 
   // The session ended and joined again; edited in another window; signed out
   clear();
@@ -329,13 +388,21 @@ editor.dlg.close();
   await owner.ctrl.openCloud(pid, true);
   await settle(10);
   eq('… not read, so told where the project is edited', names(owner), ['n16']);
+  owner.bar.close();
+  owner.mine = false;
+  await owner.ctrl.leave();
+  owner.mine = true;
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  eq('… read and closed: not told again', names(owner), []);
+  await give('n17');
   owner.priv.setUser(null);
   eq('signed out: it goes at once', names(owner), []);
   await settle(10);
   owner.priv.setUser(OWNER);
   await owner.ctrl.openCloud(pid, true);
   await settle(10);
-  eq('… signed in again: told, it was not read', names(owner), ['n16']);
+  eq('… signed in again: told, it was not read', names(owner), ['n17']);
 
   // Not sent yet
   clear();
@@ -351,6 +418,15 @@ editor.dlg.close();
   txFail.code = 'unavailable';
   await rename(admin, 'c3');
   eq('no answer: said', names(admin), ['c3']);
+  admin.bar.offer({ text: 'Role', conflicts: 1, copies: 0 });
+  await rename(admin, 'c3b');
+  eq('… chosen again: in its place', names(admin), ['c3b', 'Role']);
+  txFail.code = 'permission-denied';
+  await rename(admin, 'c3c');
+  eq('… the next one refused: nothing says that the older one waits', [names(admin), alerts.length], [['Role'], 1]);
+  clear();
+  txFail.code = 'unavailable';
+  await rename(admin, 'c3');
   txFail.code = null;
   store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'c0' });
   await renameCloudProject(pid, 'c3', ['c0'], ADMIN); // sent by another window
@@ -366,13 +442,20 @@ editor.dlg.close();
   await settle(20);
   eq('… another name meanwhile: refused at once, nothing says that it waits', [title(), names(admin), alerts.length, await waits(admin)], ['c5', [], 1, false]);
   clear();
+  txFail.code = 'unavailable';
+  await rename(admin, 'c5b');
+  txFail.code = null;
+  const { deleteDocs } = await import('../src/local/db');
+  await deleteDocs(titleKey(ADMIN.uid, pid)); // refused in another window
+  await renameCloudProject(pid, 'c5c', ['c5'], ADMIN);
+  await settle(10);
+  eq('… refused in another window: nothing says that it waits', names(admin), []);
+  clear();
   await net(false);
   await rename(admin, 'c6');
   admin.priv.setUser(null);
   eq('… signed out: it goes', names(admin), []);
   admin.priv.setUser(ADMIN);
-  await updateDoc(titleKey(ADMIN.uid, pid), () => ({ info: { title: 'x', from: [], id: 'x' } }));
-  const { deleteDocs } = await import('../src/local/db');
   await deleteDocs(titleKey(ADMIN.uid, pid));
   await net(true);
   await admin.ctrl.openCloud(pid, false);
