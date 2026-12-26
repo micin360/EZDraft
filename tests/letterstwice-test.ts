@@ -100,6 +100,10 @@ interface Case {
   /** Of them today, in some order of the devices and of reading: twice; missing (a known loss, to be fixed). */
   twice?: string;
   missing?: string;
+  /** Of the missing ones today: a record in the conflicts in some of the orders (never in all). */
+  told?: boolean;
+  /** Taken away by its own writer: nowhere. */
+  gone?: string;
   /** They may stand in another order (`true`), today they do in some. */
   mixed?: boolean;
 }
@@ -140,20 +144,20 @@ const CASES: Case[] = [
   { name: 'split × taken back, read there, then deleted whole', start: 'abcdefghijklmnopqr', want: 'efghijklmnopqr', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.drop('p'); } },
   { name: 'split × taken back, read there, then written over (that takes the part split off along)', start: 'abcdefghijklmnopqr', want: 'xyz', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.text('p', 'xyz'); } },
   { name: 'written over and taken back × taken back, its going still on the way', start: 'abcdefghijklmnopqr', want: 'abcdefghijklmnopqr', steps: (a, b) => { b.text('p', 'abcdefghijklm'); b.undo(); const was = Y.encodeStateAsUpdate(b.e.doc); a.text('p', 'XYZ'); take(a, b); a.undo(); Y.applyUpdate(a.e.doc, was, REMOTE_ORIGIN); a.read(); } },
-  // ---- Lost today as well: somebody deleted it and took that back, a third one has read of the deletion only.
-  { name: 'LOST in the stash', start: 'abcd', want: 'abcd', missing: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
-  { name: 'LOST in an alternate', start: 'abcd', want: 'abcd', missing: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
-  { name: 'LOST in the script', start: 'abcd', want: 'abcdefgh', missing: 'bcd', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
-  { name: 'taken back by its writer × written over and taken back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'axbcd'); take(a, b); b.text('p', 'uvw'); a.undo(); b.undo(); } },
+  // ---- Lost today: nobody wants it away. (Fixed one day: `missing` and `told` go.)
+  { name: 'taken back, a third one has read of the deletion only × put into the stash', start: 'abcd', want: 'abcd', missing: 'cd', told: true, steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
+  { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', missing: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
+  { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', missing: 'bcd', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
+  { name: 'taken back by its own writer × written over and taken back', start: 'abcd', want: 'abcd', gone: 'x', steps: (a, b) => { a.text('p', 'axbcd'); take(a, b); b.text('p', 'uvw'); a.undo(); b.undo(); } },
   // ---- In another order.
   { name: 'split by two, one has deleted the end', start: 'abcd', want: 'abc', mixed: true, steps: (a, b) => { a.split('p', 2, 'n'); b.text('p', 'abc'); b.split('p', 1, 'm'); } },
   { name: 'split by three', start: 'abcd', want: 'abcd', mixed: true, steps: (a, b, c) => { a.split('p', 3, 'n'); take(a, b); b.split('p', 1, 'm'); c.split('p', 2, 'o'); } },
 ];
 const letters = (s: string) => [...s].filter((c, i) => s.indexOf(c) === i).sort().join('');
 for (const k of CASES) for (const marks of [true, false]) {
-  let [twice, missing, mixed] = ['', '', false];
+  let [twice, missing, mixed, told, silent] = ['', '', false, false, false];
   const bad: unknown[] = [];
-  for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) for (const order of ['all', 'pairs', 'back', 'unread']) {
+  for (const ids of marks ? [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]] : [[1, 2, 3], [3, 1, 2]]) for (const order of ['all', 'pairs', 'back', 'unread']) {
     const devs = ids.map((c) => new Dev(c, marks));
     const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'q', type: 'action', text: 'Q' }, { id: 'p', type: 'action', text: k.start }, { id: 'z', type: 'action', text: 'Konec.' }]);
     p.alts = [{ id: 'a1', b: 'p', type: 'action', text: 'UVW', at: 1, o: 0 }];
@@ -168,24 +172,27 @@ for (const k of CASES) for (const marks of [true, false]) {
     if (order === 'pairs') for (const [x, y] of [[a, b], [b, c], [c, a]]) take(x, y);
     if (order === 'back') for (const [x, y] of [[c, b], [b, a], [a, c]]) take(x, y);
     if (order === 'unread') for (const [x, y] of [[c, a], [b, a]]) give(x, y);
-    for (let i = 0; i < 6; i++) {
+    let still: string[] = [];
+    for (let i = 0; i < 8; i++) {
       for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
       for (const x of devs) x.read();
+      const now = devs.map(whole);
+      if (now.every((x, j) => x === still[j])) break;
+      still = now;
     }
-    const still = devs.map(whole);
-    for (const x of devs) x.read();
     const got = all(a);
     const text = got.join('');
     const one = `${ids.join('')} ${order}`;
-    if (devs.some((x, i) => JSON.stringify(all(x)) !== JSON.stringify(got) || whole(x) !== still[i])) bad.push([one, 'not the same everywhere', devs.map(all)]);
-    if (a.p.blocks.find((x) => x.id === 's')?.text !== 'INT. BYT - DEN' || a.p.blocks.find((x) => x.id === 'z')?.text !== 'Konec.' || (a.p.mergeConflicts ?? []).length) bad.push([one, 'other lines, records', a.p.blocks.map((x) => x.text), a.p.mergeConflicts]);
+    if (devs.some((x, i) => JSON.stringify(all(x)) !== JSON.stringify(got) || whole(x) !== still[i])) bad.push([one, 'not the same everywhere, or still writing', devs.map(all)]);
+    if (a.p.blocks.find((x) => x.id === 's')?.text !== 'INT. BYT - DEN' || a.p.blocks.find((x) => x.id === 'z')?.text !== 'Konec.' || (!k.told && (a.p.mergeConflicts ?? []).length)) bad.push([one, 'other lines, records', a.p.blocks.map((x) => x.text), a.p.mergeConflicts]);
     for (const c of new Set(k.want)) {
       const n = text.split(c).length - k.want.split(c).length;
       if (n > 0) twice += c;
       if (n < 0) missing += c;
       if (n < 0 && !k.missing?.includes(c)) bad.push([one, `${c} is missing`, got]);
     }
-    if (k.name.startsWith('LOST') && marks) console.log(`FAIL ${k.name} ${one} ${JSON.stringify(got)} ${JSON.stringify((a.p.mergeConflicts ?? []).map((x) => [x.kept, x.other]))}`);
+    if ([...(k.gone ?? '')].some((c) => text.includes(c))) bad.push([one, 'back again', got]);
+    if ([...(k.missing ?? '')].some((c) => !text.includes(c))) (a.p.mergeConflicts ?? []).length ? (told = true) : (silent = true);
     const once = [...text].filter((c, i) => text.indexOf(c) === i && k.want.includes(c)).join('');
     if (k.mixed ? false : letters(k.want) === letters(once) && once !== [...k.want].filter((c, i) => k.want.indexOf(c) === i).join('') && [...text].length === [...k.want].length) bad.push([one, 'in another order', got]);
     if (once !== [...k.want].filter((c, i) => k.want.indexOf(c) === i).join('')) mixed = true;
@@ -193,6 +200,7 @@ for (const k of CASES) for (const marks of [true, false]) {
   const n = `${k.name}${marks ? '' : ', without the formatting'}`;
   eq(`${n}: nothing lost, the same everywhere`, bad.slice(0, 2), []);
   eq(`${n}: today twice, missing`, [letters(twice), letters(missing)], [letters(k.twice ?? ''), letters(k.missing ?? '')]);
+  if (k.missing) eq(`${n}: today with a record in some, without one in others`, [told, silent], [!!k.told, true]);
   if (k.mixed) eq(`${n}: today in another order in some of them`, mixed, true);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

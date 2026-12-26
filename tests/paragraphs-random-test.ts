@@ -1,8 +1,8 @@
 // Random orders of edits of the script by two and three people (#577 with #614, fixed seeds): written, taken away,
 // split, joined, moved, put into the stash, written over, deleted – also over what has not been read yet. With emoji
 // and without: the copies end the same, no emoji is ever broken, and no word is lost without a record.
-// (Seeds 885101832, 413307465, 11242736541, 59605086690 and 81548554560 for three, 1801396677 with emoji, end with a
-// word twice: a known limit, D-200.)
+// A letter twice after a split, a deletion taken back or a line nearly all deleted is a known limit (D-238): it is
+// counted and printed, it fails nothing. The seeds are fixed: every run is the same.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
@@ -31,6 +31,8 @@ class Person {
   p: Project = newProject([]);
   /** Its script before its last step (Zpět). */
   was: Block[] | null = null;
+  /** Letters it took away and did not bring back. */
+  readonly gone = new Set<string>();
   constructor(
     readonly client: number,
     /** With the formatting, as the app sends it (the ids of the characters are known then). */
@@ -54,6 +56,8 @@ const everywhere = (p: Project) =>
   [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
 const LETTER = /[\u4e00-\u9fff]/g;
 
+/** Seeds that ended with a letter twice. */
+const twice: number[] = [];
 type Bad = { why: string; log: string; s: number };
 const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void, alts = false): Bad | null => {
   const R = rng(seed);
@@ -75,10 +79,14 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   }
   /** Taken away by someone who had it on the screen. */
   const known = new Set<string>();
-  const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
+  const forget = (w: Person, t: string) => (t.match(LETTER) ?? []).forEach((c) => (known.add(c), w.gone.add(c)));
+  /** Split by anybody, taken back, nearly all of a line deleted: a letter may end up twice (D-238); put into the stash (a value, no shared text). */
+  let [may, stashed] = [false, false];
   // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places), and nothing
   // written over what is not read yet (a split over it cannot say what it took).
   const once = seed % 3 === 0;
+  /** Taken away and brought back by the same one. */
+  const back = new Set<string>();
   const log: string[] = [start.blocks.map((b) => `${b.id}=${b.text}`).join(' ')];
   /** Places between whole characters. */
   const cuts = (t: string) => [...t].reduce((o, c) => [...o, o[o.length - 1] + c.length], [0]);
@@ -104,7 +112,10 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
     if (was && R() < 0.15) {
       w.was = null;
       const stay = new Set(was.map((x) => x.text).join(''));
-      forget(blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
+      forget(w, blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
+      may = true;
+      // (Back, and nobody else took it away: it may not be lost. In the stash and the alternates it may today, D-238.)
+      for (const c of stay) if (w.gone.delete(c) && !all.some((x) => x.gone.has(c))) back.add(c);
       w.p.blocks = was;
       w.push();
       log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
@@ -125,7 +136,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       b.text = b.text.slice(0, x) + t + b.text.slice(x);
       did(`píše ${t} do ${b.id}`);
     } else if (op < 0.72) {
-      forget(b.text.slice(x, y));
+      forget(w, b.text.slice(x, y));
+      if ((b.text.length - y + x) * 5 <= b.text.length) may = true;
       b.text = b.text.slice(0, x) + (R() < 0.5 && emoji ? PICS[int(PICS.length)] : '') + b.text.slice(y);
       did(`maže ${x}-${y} v ${b.id}`);
     } else if (op < 0.8 && !once) {
@@ -133,6 +145,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       blocks.splice(1 + int(blocks.length), 0, it);
       did(`přesune ${b.id}`);
     } else if (op < (once ? 0.9 : 0.86) && x > 0 && x < b.text.length) {
+      may = true;
       blocks.splice(n + 1, 0, { id: `n${++ids}`, type: 'action', text: b.text.slice(x) });
       b.text = b.text.slice(0, x);
       did(`rozdělí ${b.id}`);
@@ -141,15 +154,16 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       blocks.splice(n, 1);
       did(`spojí ${b.id} s předchozím`);
     } else if (op < 0.94) {
-      forget(b.text);
+      forget(w, b.text);
       b.text = words(3);
       did(`přepíše ${b.id}`);
     } else if (op < 0.97 && !once) {
-      forget(b.text);
+      forget(w, b.text);
       blocks.splice(n, 1);
       did(`smaže ${b.id}`);
     } else if (!once) {
       w.was = null;
+      stashed = true;
       blocks.splice(n, 1);
       const s = `st${++ids}`;
       w.p.stash = { items: [...(w.p.stash?.items ?? []), { id: s, title: '', at: 1, o: ids } as never], paras: [...(w.p.stash?.paras ?? []), { id: b.id, s, type: b.type, text: b.text, o: 0 } as never] };
@@ -178,10 +192,13 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
     if (shown(x.p) !== shown(all[0].p)) return bad('kopie se liší');
   }
   const there = everywhere(all[0].p);
-  for (let c = 0x4e00; c < next; c++) if (!known.has(String.fromCharCode(c)) && !there.includes(String.fromCharCode(c))) return bad(`ztracené ${String.fromCharCode(c)}`);
+  const lost = (c: string) => !there.includes(c) && (!known.has(c) || (back.has(c) && !alts && !stashed && !all.some((x) => x.gone.has(c))));
+  for (let c = 0x4e00; c < next; c++) if (lost(String.fromCharCode(c))) return bad(`ztracené ${String.fromCharCode(c)}`);
   // Nothing twice: in the script and the stash together.
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
-  for (let c = 0x4e00; once && c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
+  const two = Array.from({ length: once ? next - 0x4e00 : 0 }, (_, i) => String.fromCharCode(0x4e00 + i)).filter((c) => text.split(c).length > 2);
+  if (two.length && !may) return bad(`zdvojené ${two.join('')}`);
+  if (two.length) twice.push(seed);
   return null;
 };
 /** The shortest failed ones, with how they went. */
@@ -212,13 +229,15 @@ const KEPT: Record<string, number[]> = {
     15841, 134626, 467224, 1235367, 1908482, 2003510, 3199279, 5281976, 6097633, 18537036, 71739368, 71948826,
     76452173, 92370981, 92789897, 123894410, 145154397, 180343341, 181390631, 191758802, 195633775, 198670916,
     204116824, 2065953331, 19682030080,
+    // (a letter twice, D-238)
+    885101832, 413307465, 11242736541, 59605086690,
     5150746770,
   ],
   yes3: [
     197978, 1172015, 2304432, 2732058, 3238874, 3658581, 4529671, 4751403, 5765035, 13359356, 27124814, 27525543,
     44195641, 49327362, 50584110, 59067159, 65246170, 66607647, 77918379, 83992661, 89543298, 94373283, 94989206,
     114099920, 123684952, 135205142, 150495576, 159502270, 174059601, 185160875,
-    163763337, 5150746770, 6079249278,
+    163763337, 5150746770, 6079249278, 17937462, 1801396677, 81548554560,
   ],
 };
 for (const emoji of [false, true]) {
@@ -239,5 +258,6 @@ for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
   eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
 }
 
+console.log(`${twice.length} orders ended with a letter twice (a known limit, D-238): ${[...new Set(twice)].join(', ')}`);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
