@@ -38,10 +38,11 @@ import {
 import { withKeys } from './commands';
 import { noteIds, renewNotes, spansRecord, type Span } from './textmarks';
 import { fieldPlace, followProject, syncActive } from './livefield';
+import { afterClick, focusView } from './leftbehind';
+import { holdScroll, redrawKeeping } from './redraw';
 import { marksOf } from './stash';
 import { scriptLang } from './scriptlang';
 import { setSpellLang } from './spell/system';
-import { typingTarget } from './focusreturn';
 import { clipText } from './shorttext';
 
 export interface AltsHost {
@@ -110,6 +111,10 @@ export class AltsView {
   private typing: { id: string; project: Project; step: AltStep; timer: number } | null = null;
   /** Alternates being typed into that were gone and kept as new ones (#346, G4): old id -> new id. */
   private moved = new Map<string, string>();
+  /** The panel is to be drawn again (after a click, or once a field is left). */
+  private pending = false;
+  /** The change being told is the typing here. */
+  private own = false;
 
   constructor(
     private panel: HTMLElement,
@@ -125,6 +130,8 @@ export class AltsView {
       this.open(false);
       this.host.restoreCaret();
     });
+    // What waited for a field: drawn once it is left.
+    panel.addEventListener('focusout', () => setTimeout(() => this.pending && this.refresh(), 0));
   }
 
   open(v: boolean, tab?: 'block' | 'all') {
@@ -165,12 +172,11 @@ export class AltsView {
   refresh() {
     this.renderMarks();
     if (!this.isOpen) return;
-    // Typing into an alternate: its field stays as it is (only an alternate that is gone ends it).
-    // The palette open over the field counts as typing there (src/focusreturn.ts, #535).
-    const a = typingTarget();
-    const editing = (a as HTMLElement | null)?.dataset?.focus?.startsWith('edit:');
-    if (editing && a && this.panel.contains(a)) return syncActive(this.panel);
-    this.render();
+    this.pending = true;
+    // The typing here: its field has the text already, the rest follows once it is left.
+    if (this.own) return syncActive(this.panel);
+    // A collaborator's change shows at once, what has the focus stays (#696).
+    afterClick(() => this.pending && this.isOpen && this.render(true));
   }
 
   // ------------------------------------------------------------------ actions (one step each)
@@ -321,7 +327,7 @@ export class AltsView {
       const step = diffAlts(before, altEntries(p));
       if (step) this.host.editor.recordSide(this.side(step));
       this.host.say(ALT_GONE_MSG);
-      this.host.changed();
+      this.changedHere();
       return;
     }
     if (!t) {
@@ -337,7 +343,17 @@ export class AltsView {
     }
     clearTimeout(t.timer);
     t.timer = window.setTimeout(() => this.endTyping(), TYPING_MS);
-    this.host.changed();
+    this.changedHere();
+  }
+
+  /** Tells the host of the typing in the panel's field. */
+  private changedHere() {
+    this.own = true;
+    try {
+      this.host.changed();
+    } finally {
+      this.own = false;
+    }
   }
 
   /** Ends typing into an alternate: the next keystroke starts a step of its own (its step is in the history already). */
@@ -379,7 +395,9 @@ export class AltsView {
     }
   }
 
-  render() {
+  /** `around` = a collaborator's change: what has the focus stays in the page (redraw.ts). */
+  render(around = false) {
+    this.pending = false;
     const p = this.host.project();
     const panel = this.panel;
     const active = panel.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
@@ -412,6 +430,14 @@ export class AltsView {
     const body = h('div', 'alt-body');
     if (this.tab === 'block') this.renderBlock(body, p, ro);
     else this.renderAll(body, p, ro);
+    if (around) {
+      const fresh = h('div');
+      fresh.append(head, tabs, body);
+      const back = holdScroll(panel, '.alt-body', '.alt-item');
+      if (redrawKeeping(panel, fresh, () => focusView(panel, 'Alternativy'))) back();
+      else this.pending = true; // (its alternate is gone, read-only now: once it is left)
+      return;
+    }
     panel.replaceChildren(head, tabs, body);
     if (keep) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(keep)}"]`)?.focus();
   }
@@ -445,6 +471,7 @@ export class AltsView {
     const list = h('ol', 'alt-list');
     own.forEach((a, i) => {
       const li = h('li', 'alt-item');
+      li.dataset.id = a.id;
       const label = [`${i + 1}. ${ELEMENT_LABELS[a.type]}`];
       if (a.src?.k === 'merge') label.push(`ze sloučení${a.src.l ? `: ${a.src.l}` : ''}`);
       li.append(h('div', 'alt-label', label.join(' · ')));
@@ -456,8 +483,18 @@ export class AltsView {
       // A paragraph of the script (#535, as #506): its language, the device's spelling check only in its own.
       setSpellLang(ta, scriptLang(this.host.project()));
       ta.dataset.focus = `edit:${a.id}`;
-      ta.addEventListener('input', () => this.input(a, ta.value));
-      followProject(fieldPlace(ta, 'alt', a.id, 'text'), () => altsFor(this.host.project(), b.id).find((x) => x.id === a.id)?.text);
+      // (The field may stay for long: the alternate as it was last.)
+      let last = a;
+      const now = () => {
+        const x = altsFor(this.host.project(), b.id).find((y) => y.id === a.id);
+        if (x) last = x;
+        return x;
+      };
+      ta.addEventListener('input', () => {
+        now();
+        this.input(last, ta.value);
+      });
+      followProject(fieldPlace(ta, 'alt', a.id, 'text'), () => now()?.text);
       ta.addEventListener('blur', () => this.endTyping());
       const acts = h('div', 'alt-acts');
       const use = btn('btn', 'Použít jako hlavní', 'Použít jako hlavní – verze ve scénáři se stane alternativou');
@@ -513,6 +550,7 @@ export class AltsView {
     for (const a of inScript.slice(0, LIST_MAX)) {
       const i = index.get(a.b)!;
       const li = h('li', 'alt-item');
+      li.dataset.id = a.id;
       const go = btn('alt-go', '', `Přejít na odstavec (${sceneOf(i)})`);
       go.dataset.focus = `go:${a.id}`;
       go.append(h('span', 'alt-label', `${sceneOf(i)} · ${excerpt(p.blocks[i].text, 60)}`), h('span', 'alt-text', excerpt(a.text)));
@@ -533,6 +571,7 @@ export class AltsView {
     const ol = h('ul', 'alt-list');
     for (const a of orphans.slice(0, LIST_MAX)) {
       const li = h('li', 'alt-item');
+      li.dataset.id = a.id;
       li.append(h('div', 'alt-label', ELEMENT_LABELS[a.type]), h('div', 'alt-text', excerpt(a.text, 400)));
       const acts = h('div', 'alt-acts');
       const back = btn('btn', 'Vrátit do scénáře', 'Vrátit do scénáře za odstavec s kurzorem');

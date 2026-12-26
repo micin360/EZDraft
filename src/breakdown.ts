@@ -15,6 +15,7 @@ import { reveal } from './navigate';
 import { typingTarget } from './focusreturn';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { afterClick, focusView } from './leftbehind';
+import { holdScroll, redrawKeeping } from './redraw';
 import {
   acceptSuggestions,
   addCustomCat,
@@ -129,10 +130,10 @@ export class SceneBreakdown {
   refresh(force = false) {
     if (!this.isOpen) return;
     if (force) return this.draw(true);
-    // Typing in the panel is never disturbed; a button with the focus is no reason to show what is no more (#653).
-    // Never under a click or a menu opened from the panel.
+    // Typing in the panel is never disturbed: it is drawn around the field (#696); a button with the focus is no
+    // reason to show what is no more (#653). Never under a click or a menu opened from the panel.
     this.pending = true;
-    afterClick(() => this.pending && this.isOpen && !this.writing() && this.draw(false));
+    afterClick(() => this.pending && this.isOpen && this.draw(false));
   }
 
   private drawnScene = '';
@@ -174,6 +175,13 @@ export class SceneBreakdown {
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
     const scene0 = this.drawnScene;
+    if (!force && this.writing()) {
+      // (Another scene now: the name is written for the one drawn – once it is left.)
+      if (scene0 === (scene?.id ?? '') && this.drawAround()) return;
+      this.lastKey = '';
+      this.pending = true;
+      return;
+    }
     const scroll = this.panel.querySelector('.bd-body')?.scrollTop ?? 0;
     this.drawnScene = scene?.id ?? '';
     // The focus back on the same button, or on the panel when it is gone.
@@ -191,6 +199,29 @@ export class SceneBreakdown {
     const to = same()[at];
     if (to) to.focus({ preventScroll: true });
     else focusView(this.panel, 'Rozpis scény');
+  }
+
+  /** Drawn around the field being written in; false = it has no place in the new drawing. */
+  private drawAround(): boolean {
+    const back = holdScroll(this.panel, '.bd-body', '.bd-section');
+    const fresh = h('div');
+    this.render(fresh);
+    const choice = fresh.querySelector<HTMLSelectElement>('.bd-add-cat');
+    const names = [...(fresh.querySelector('.bd-add datalist')?.cloneNode(true).childNodes ?? [])];
+    if (!redrawKeeping(this.panel, fresh)) return false;
+    // The form is kept whole: its categories and names are the new ones.
+    const cat = this.panel.querySelector<HTMLSelectElement>('.bd-add-cat');
+    if (cat && choice && cat !== choice) {
+      if (cat.innerHTML !== choice.innerHTML) {
+        const value = cat.value;
+        cat.replaceChildren(...choice.childNodes);
+        cat.value = value;
+        if (cat.selectedIndex < 0) cat.selectedIndex = 0;
+      }
+      this.panel.querySelector('.bd-add datalist')?.replaceChildren(...names);
+    }
+    back();
+    return true;
   }
 
   /** Suggested marks of the whole script (the palette's „Navrhnout značky rozpisu“). */
@@ -215,8 +246,7 @@ export class SceneBreakdown {
     return ok;
   }
 
-  private render() {
-    const p = this.panel;
+  private render(p = this.panel) {
     const ro = this.host.readOnly();
     const scene = this.host.scenes()[this.host.currentScene()];
     const head = h('div', 'sn-head');
@@ -445,6 +475,7 @@ export class SceneBreakdown {
   private addForm(scene: SceneInfo): HTMLElement {
     const bible = this.host.project().bible;
     const form = h('form', 'bd-add');
+    form.dataset.together = ''; // (the name goes with its category – redraw.ts)
     const cat = h('select', 'bible-input bd-add-cat');
     cat.setAttribute('aria-label', 'Kategorie nové položky');
     for (const c of allCats(bible)) cat.append(opt(c.label, c.id));
@@ -461,8 +492,9 @@ export class SceneBreakdown {
     const dl = h('datalist');
     dl.id = 'bd-add-list';
     const fill = () => {
-      const kind = catInfo(cat.value, bible)?.kind ?? 'prop';
-      dl.replaceChildren(...bible.entities.filter((x) => x.kind === kind && !isLinked(bible, scene.id, x.id)).map((x) => opt(x.name)));
+      const now = this.host.project().bible;
+      const kind = catInfo(cat.value, now)?.kind ?? 'prop';
+      dl.replaceChildren(...now.entities.filter((x) => x.kind === kind && !isLinked(now, scene.id, x.id)).map((x) => opt(x.name)));
     };
     fill();
     cat.addEventListener('change', () => {

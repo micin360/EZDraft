@@ -272,6 +272,18 @@ for (const inField of [true, false]) {
   eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu.', 2000, []]);
   x.root.remove();
 }
+{
+  // Put back to the first rate for a moment, theirs come just then: they were never seen, so they are not lost (#696).
+  const x = await bible();
+  x.type('dayRate', '1 0005');
+  x.type('dayRate', '1 000');
+  x.a((e) => (e.dayRate = 2000));
+  const seen = x.input('dayRate').value;
+  x.type('dayRate', '10 000');
+  x.view.save();
+  eq('Bible: the rate as it was for a moment while theirs came – mine saved, theirs among the conflicts', [seen, x.e().dayRate, open(x.t.b)], ['1 000', 10000, [['dayRate', '10000', '2000']]]);
+  x.root.remove();
+}
 for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
   // After a clash the collaborator wrote the very same: what is written then is the user's alone.
   const x = await bible();

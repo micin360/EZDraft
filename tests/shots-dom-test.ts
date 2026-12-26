@@ -174,6 +174,7 @@ ro = true;
 view.refresh();
 (document.activeElement as HTMLElement | null)?.blur();
 view.refresh();
+await settle(); // (the field is being left: drawn once the focus has arrived)
 eq('read-only: fields off, no add / delete', [rows()[0].querySelector<HTMLInputElement>('.shot-name')!.disabled, addBtn().disabled, root.querySelectorAll('.shot-del').length], [true, true, 0]);
 key(rows()[0], 'Enter', { ctrlKey: true });
 eq('read-only: Ctrl+Enter adds nothing', p.shots!.length, 1);

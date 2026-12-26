@@ -16,6 +16,8 @@ import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
+import { afterClick } from './leftbehind';
+import { redrawKeeping } from './redraw';
 import { clashed, composingIn, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
@@ -158,12 +160,8 @@ export class ScriptNotes {
     this.renderFlags(p);
     if (this.isOpen) this.renderList();
     if (this.noteDlg.open) this.followNote?.();
-    // The tags as they are now (#572) – not under a field being written in (it goes to its tag by id).
-    if (this.tagDlg.open) {
-      const rows = this.tagDlg.querySelector('.sn-tag-rows')!;
-      if (rows.contains(typingTarget())) syncActive(rows);
-      else this.renderTagRows();
-    }
+    // The tags as they are now (#572), around what has the focus (#696).
+    if (this.tagDlg.open) afterClick(() => this.tagDlg.open && this.renderTagRows(true));
     this.host.count(p.notes.filter((n) => !n.resolved).length);
   }
 
@@ -307,7 +305,12 @@ export class ScriptNotes {
     const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.listEl.contains(a) ? a : null;
     const id = field?.closest<HTMLElement>('[data-id]')?.dataset.id;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : [0, 0];
+    // A button of a note: the focus goes to the same one again (its note deleted: nowhere, as before – #696).
+    const acts = a instanceof HTMLButtonElement && this.listEl.contains(a) ? a.closest('.sn-actions') : null;
+    const of = acts?.closest<HTMLElement>('[data-id]')?.dataset.id;
+    const at = acts ? [...acts.querySelectorAll('button')].indexOf(a as HTMLButtonElement) : -1;
     this.drawList(id);
+    if (of) this.listEl.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(of)}"] .sn-actions button`)[at]?.focus({ preventScroll: true });
     if (!field || !id) return;
     const again = this.listEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-id="${CSS.escape(id)}"] .${field.classList[0]}`);
     if (!again) return;
@@ -605,6 +608,8 @@ export class ScriptNotes {
 
   // ------------------------------------------------------------------ tag manager
 
+  private tagsPending = false;
+
   private buildTagDialog(): HTMLDialogElement {
     const d = h('dialog', 'sn-dialog');
     d.setAttribute('aria-labelledby', 'sn-tags-title');
@@ -625,6 +630,7 @@ export class ScriptNotes {
       this.refresh();
       d.querySelector<HTMLInputElement>('.sn-tag-row:last-child input[type=text]')?.select();
     });
+    d.addEventListener('focusout', () => setTimeout(() => afterClick(() => this.tagsPending && d.open && this.renderTagRows(true)), 0));
     document.body.append(d);
     return d;
   }
@@ -634,12 +640,15 @@ export class ScriptNotes {
     this.tagDlg.showModal();
   }
 
-  private renderTagRows() {
+  /** `around` = a collaborator's change: what has the focus stays in the page (redraw.ts). */
+  private renderTagRows(around = false) {
     const p = this.host.project();
     const rows = this.tagDlg.querySelector<HTMLElement>('.sn-tag-rows')!;
-    rows.replaceChildren(
+    const fresh = h('div');
+    fresh.append(
       ...p.noteTags.map((t) => {
         const row = h('div', 'sn-tag-row');
+        row.dataset.id = t.id;
         const color = h('input');
         color.type = 'color';
         color.value = /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : '#9a9ca8';
@@ -673,6 +682,7 @@ export class ScriptNotes {
         };
         const count = countNow();
         const del = btn('btn danger', 'Smazat', `Smazat štítek ${t.name}`);
+        del.dataset.key = 'del';
         del.disabled = p.noteTags.length <= 1;
         del.addEventListener('click', async () => {
           const others = () => this.host.project().noteTags.filter((x) => x.id !== t.id);
@@ -706,5 +716,11 @@ export class ScriptNotes {
         return row;
       }),
     );
+    if (!around) rows.replaceChildren(...fresh.childNodes);
+    // (False = the tag written in is gone: drawn once the field is left.)
+    else this.tagsPending = !redrawKeeping(rows, fresh, () => this.tagDlg.querySelector<HTMLElement>('.sn-tag-add')?.focus());
+    // (A colour being picked is left alone: it shows the project's once it is left.)
+    const a = typingTarget();
+    if (around && a instanceof HTMLInputElement && a.type === 'color' && rows.contains(a)) this.tagsPending = true;
   }
 }
