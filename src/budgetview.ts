@@ -13,7 +13,7 @@ import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
-import { followProject, syncActive } from './livefield';
+import { fieldPlace, followProject, syncActive } from './livefield';
 import { afterClick, focusView, LeftBehind } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
@@ -339,7 +339,7 @@ export class BudgetView {
       if (n !== null) inp.value = formatNumber(n);
     });
     followProject(
-      inp,
+      fieldPlace(inp, was[0], was[1].id, was[2]),
       () => {
         const n = now();
         return n === undefined ? undefined : formatNumber(n);
@@ -427,7 +427,7 @@ export class BudgetView {
     });
     // Entered after a collaborator's change: the item as it is now (#572).
     const now = () => this.budget.items.find((x) => x.id === l.id);
-    followProject(desc, () => now()?.description);
+    followProject(fieldPlace(desc, 'budget', l.id, 'description'), () => now()?.description);
     desc.addEventListener('change', () => this.host.lost?.('budget', it, 'description', desc.value));
     item.append(desc);
 
@@ -451,7 +451,7 @@ export class BudgetView {
       }
       this.changed();
     });
-    followProject(unit, () => now()?.unit);
+    followProject(fieldPlace(unit, 'budget', l.id, 'unit'), () => now()?.unit);
     unitTd.append(unit);
 
     const qtyTd = h('td', 'c-qty');
