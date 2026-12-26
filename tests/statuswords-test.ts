@@ -2,7 +2,7 @@
 // shown, the window that handed editing over.
 import './offline-setup';
 import { readProjectFile } from './css-util';
-import { downText, takenText, waitingText } from '../src/statuswords';
+import { canRetry, downText, takenText, waitingText } from '../src/statuswords';
 import type { WaitWhy } from '../src/local/syncqueue';
 import { fromDrive, inBrackets, netErrText, webErrText } from '../src/neterror';
 import { errText } from '../src/local/access';
@@ -19,6 +19,9 @@ const eq = (name: string, a: unknown, b: unknown) => {
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
+
+// ---- 0. a refused delivery: „Zkusit znovu“, or the Hub (a damaged file has no code) (#693)
+eq('refused: tried again by a button once there is room or the file is fixed', ['device-full', 'drive-full', 'drive-gone', 'drive-large', ''].map(canRetry), [true, true, true, true, false]);
 
 // ---- 1. edits waiting
 const at = (key: string, title: string | null = null, why: WaitWhy = 'project', n = 1) => ({ kind: 'yjs' as const, key, title, why, n });

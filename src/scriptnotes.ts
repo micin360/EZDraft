@@ -473,9 +473,10 @@ export class ScriptNotes {
 
   private buildNoteDialog(): HTMLDialogElement {
     const d = h('dialog', 'sn-dialog');
+    d.setAttribute('aria-labelledby', 'sn-note-title');
     d.innerHTML = `
       <form method="dialog">
-        <h2 class="sn-dlg-title"></h2>
+        <h2 id="sn-note-title" class="sn-dlg-title"></h2>
         <blockquote class="sn-quote sn-dlg-quote"></blockquote>
         <div class="sn-dlg-tags" role="radiogroup" aria-label="Štítek"></div>
         <label>Poznámka <textarea name="text" rows="4" placeholder="Co je potřeba udělat, změnit nebo probrat?"></textarea></label>
@@ -606,9 +607,10 @@ export class ScriptNotes {
 
   private buildTagDialog(): HTMLDialogElement {
     const d = h('dialog', 'sn-dialog');
+    d.setAttribute('aria-labelledby', 'sn-tags-title');
     d.innerHTML = `
       <form method="dialog">
-        <h2>Štítky ScriptNotes</h2>
+        <h2 id="sn-tags-title">Štítky ScriptNotes</h2>
         <p class="muted small">Barva a název se okamžitě projeví ve scénáři i v panelu.</p>
         <div class="sn-tag-rows"></div>
         <button type="button" class="btn sn-tag-add">+ Přidat štítek</button>
