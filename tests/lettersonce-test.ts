@@ -266,7 +266,7 @@ CASES.push(
     for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t);
     b.text('p', 'abc');
     b.undo();
-  }, 'abcddeuvm', true],
+  }, 'abcddemuv', true],
   ['two words beginning with the same letter', 'abcdum', (a, b) => {
     for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t);
     for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdr', 'abcdro']) b.text('p', t);

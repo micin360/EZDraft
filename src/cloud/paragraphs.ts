@@ -281,6 +281,8 @@ const idsOf = (yt: Y.Text): Ids => {
 const formats = (text: string, spans: readonly Span[]): Format[] => toRuns(text, spans).flatMap((r) => Array.from({ length: r.t.length }, () => r.f));
 
 /** What of a paragraph as it was here goes where the other one's characters are (by their place in `e.r`; -1 = first). */
+/** A place of a character; `kind` 0 = never deleted there, 1 = put back with all that was deleted, 2 = a part put back (`lineage`). */
+type Place = [client: number, clock: number, kind: 0 | 1 | 2];
 interface Merge {
   put: Map<number, { c: number; k: number; s: string; a: Record<string, unknown> }[]>;
   cut: number[];
@@ -309,7 +311,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in (`copies`), as read last; null = to be read again. */
   let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string>; from: ReadonlyMap<string, string> } | null = null;
   /** Which characters are the same ones (`lineage`); null = to be read again. */
-  let lines: { root: (key: string) => string; twice: [number, number, boolean][][] } | null = null;
+  let lines: { root: (key: string) => string; twice: Place[][] } | null = null;
   /** Marks of the characters put back speak of some still to come. */
   let waits = false;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
@@ -1538,23 +1540,23 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // beginning of another word: it is never taken away for another one – twice rather than lost.) The character itself is the
     // last (of the very first one: only if anything was made of it but by splits – its paragraph may have been moved by
     // someone who had not seen that).
-    const twice: [number, number, boolean][][] = [];
-    const walk = (key: string, to: [number, number, boolean][], deep = 0, alone = false) => {
+    const twice: Place[][] = [];
+    const walk = (key: string, to: Place[], deep = 0, of: Place[2] = 0) => {
       const list = deep < 100 ? from.get(key) ?? [] : [];
       if (list.length > 1) list.sort((x, y) => Number(y.x.typed !== undefined) - Number(x.x.typed !== undefined) || (y.x.typed ?? 0) - (x.x.typed ?? 0) || first(x.x.rank, y.x.rank) || x.at[0] - y.at[0] || x.at[1] - y.at[1]);
       for (const x of list) {
-        const [own, from] = [alone || x.x.typed === 0, to.length];
-        walk(x.key, to, deep + 1, own);
-        to.push([...x.at, own]);
+        const [kind, from]: [Place[2], number] = [of === 2 || x.x.typed === 0 ? 2 : of || x.x.typed ? 1 : 0, to.length];
+        walk(x.key, to, deep + 1, kind);
+        to.push([...x.at, kind]);
         // (What was made of such a one: the same among themselves.)
-        if (x.x.typed === 0 && to.length - from > 1) twice.push(to.slice(from).map(([c, k]) => [c, k, false]));
+        if (x.x.typed === 0 && to.length - from > 1) twice.push(to.slice(from).map(([c, k]) => [c, k, 0]));
       }
       return to;
     };
     for (const [key, list] of from) {
       if (up.has(key)) continue;
       const all = walk(key, []);
-      if (list.some((x) => !x.x.rank)) all.push([...(key.split(':').map(Number) as [number, number]), false]);
+      if (list.some((x) => !x.x.rank)) all.push([...(key.split(':').map(Number) as [number, number]), 0]);
       if (all.length > 1) twice.push(all);
     }
     /** The first one, as far as nobody deleted it. */
@@ -2202,16 +2204,26 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (const list of lineage().twice) {
       // (Each place once: a copy moved on is the same one.)
       const at = new Map<string, [number, number]>();
-      const own = new Set<string>();
-      for (const [c, k, alone] of list) {
+      const kinds = new Map<string, Place[2]>();
+      for (const [c, k, kind] of list) {
         const x = alive(c, k);
-        if (!x) continue;
-        at.set(`${x.c}:${x.k}`, [x.c, x.k]);
-        if (alone) own.add(`${x.c}:${x.k}`);
+        const key = x && `${x.c}:${x.k}`;
+        if (!key) continue;
+        at.set(key, [x.c, x.k]);
+        if (kind > (kinds.get(key) ?? -1)) kinds.set(key, kind);
       }
-      const [stays, ...rest] = at.values();
+      const kindOf = (x: [number, number]) => kinds.get(x.join(':'));
+      const all = [...at.values()];
+      // (A part put back is never taken away, nor for it another one put back: of what was never deleted it is the one that stays.)
+      const part = all.find((x) => kindOf(x) === 2);
+      const others = all.filter((x) => kindOf(x) !== 2);
+      const keeps = others[0] && (!part || kindOf(others[0]) === 1) ? others[0] : undefined;
+      const back = keeps ?? others.find((x) => kindOf(x) === 1);
       // (Another device's nonsense: another letter is never taken away.)
-      for (const x of rest) if (!own.has(x.join(':')) && charAt(...x) === charAt(...stays)) twice.set(x.join(':'), { at: x, stays });
+      for (const x of others) {
+        const stays = keeps ?? (kindOf(x) === 1 ? back : part);
+        if (stays && x !== stays && charAt(...x) === charAt(...stays)) twice.set(x.join(':'), { at: x, stays });
+      }
     }
     crossed.clear();
     if (twice.size) {
