@@ -167,8 +167,22 @@ export interface StoreOptions {
   localIoWaitMs?: number;
   /** How long opening a Drive project waits for a delivery of it (ms; tests shorten it, D-082). */
   driveIoWaitMs?: number;
+  /** How long the start waits for a delivery before it shows the project from the device (ms; D-242). */
+  startIoWaitMs?: number;
   /** How long after the last save Drive is asked once whether it still has it (ms; D-230). */
   verifyMs?: number;
+}
+
+/** A project opened by the start of the window (D-242). */
+export interface StartOpen {
+  /** Its folder on Drive as the backup knows it. */
+  folderId?: string | null;
+  /** Another window is sending the project and it can't be shown yet. */
+  sending(): void;
+  /** The waiting is over: it is being read. */
+  reading?(): void;
+  /** Another project was opened instead: it is waited for no more (its edit lock is free at once). */
+  left: AbortSignal;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -285,6 +299,8 @@ const DRIVE_IO: DriveIO = {
  * changed meanwhile (another device wrote) = merged again in the same run (at most DRIVE_ROUNDS).
  * A write during the upload itself is told by the marks both leave on the file (D-230): what was
  * overwritten is taken from Drive's revisions, merged in and uploaded – only then is the save delivered.
+ * `elsewhere`: the project is edited by a window this delivery isn't shown in (it may have the version from before it –
+ * D-242); null = it is shown in the window that edits it.
  */
 export async function deliverDriveSnapshot(
   fileId: string,
@@ -292,16 +308,27 @@ export async function deliverDriveSnapshot(
   io: DriveIO,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
   acc?: DriveAcc,
+  elsewhere?: () => Promise<boolean | null>,
 ): Promise<void> {
   const a = acc ?? (await accountFor(fileId));
   const queued: number[] = [];
+  /** What of this delivery the outbox has. */
+  const outbox = new Set([content]);
   let snapshot = content;
   for (let round = 0; round < DRIVE_ROUNDS; round++) {
-    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged);
+    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged, outbox, elsewhere);
     queued.push(...r.queued);
     if (r.done) {
-      // The merged snapshots queued for a retry are delivered now (the outbox removes the items it ran with).
-      for (const seq of queued) await db.sync_queue.delete(seq).catch(() => undefined);
+      // The merged snapshots queued for a retry are delivered now, and with them the older ones they contain (at once: an
+      // older one left alone would be the newest for a moment – another window's save would go over the merge, D-242).
+      if (queued.length) {
+        const last = Math.max(...queued);
+        await db
+          .transaction('rw', db.sync_queue, async () => {
+            await db.sync_queue.bulkDelete((await driveQueued(fileId, a)).map((i) => i.seq!).filter((seq) => seq <= last));
+          })
+          .catch(() => undefined);
+      }
       await repairDriveCopy(fileId, content, r.upload, a);
       return;
     }
@@ -313,6 +340,8 @@ export async function deliverDriveSnapshot(
 
 /** How long opening a Drive project waits for a delivery of it (another window) to finish. */
 const DRIVE_IO_WAIT_MS = 60_000;
+/** … and the start of a window, before it shows the project from the device (D-242). */
+const START_IO_WAIT_MS = 1_000;
 
 /** An unfinished creation of a Drive project (its generated IDs), per account; reused for a day. */
 const drivePendingKey = (uid: string) => `pending:drive:${uid}`;
@@ -790,6 +819,8 @@ async function deliverDriveRound(
   io: DriveIO,
   a: DriveAcc,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
+  outbox = new Set([content]),
+  elsewhere?: () => Promise<boolean | null>,
 ): Promise<DriveRound> {
   const base = await readDriveRow('base', fileId, a).catch(() => undefined);
   // A snapshot or a base of a newer app (#128: queued by its window, or this device went back to an older
@@ -843,8 +874,10 @@ async function deliverDriveRound(
     // A newer snapshot was saved while merging: it is merged on the next run instead (this one
     // would drop it – the outbox sends its newest item, D-037 K0).
     if (q === 'stale') throw new NotReady('Mezitím se uložila novější verze.', 'merge');
-    if (q !== null) queued.push(q);
-    else unrecorded = true;
+    if (q !== null) {
+      queued.push(q);
+      outbox.add(upload);
+    } else unrecorded = true;
     recorded = upload;
   };
   /** Nothing to merge Drive's version against: kept as a conflict copy before this snapshot replaces it. */
@@ -1030,7 +1063,16 @@ async function deliverDriveRound(
         await db.docs.put(noted);
         await pushHistory(a.uid, fileId, more);
       }),
-    ).catch(() => undefined);
+    ).catch(() => (outbox.has(upload) ? undefined : deleteDocs(driveSentKey(a.uid, fileId)))); // (an older note would vouch for the outbox)
+  // What is sent isn't what the outbox has (a conflict copy's record, a merge the storage refused) and another window
+  // edits the project: it would never learn of it and save over it – that window sends it (D-242). Asked after the note
+  // above, which it reads under its edit lock (`unsentHere`): one of the two always sees the other.
+  if (elsewhere && !outbox.has(upload)) {
+    const there = await elsewhere();
+    if (there) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+    // Such a window saved and is gone again: its save goes first (it would go over this upload).
+    if (there === false && (await savedMeanwhile(fileId, a, outbox))) throw new NotReady('Mezitím se uložila novější verze.', 'merge');
+  }
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
@@ -1699,6 +1741,18 @@ async function driveQueued(fileId: string, a: DriveAcc): Promise<QueueItem[]> {
   return (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => queuedFor(i, a)).sort((x, y) => x.seq! - y.seq!);
 }
 
+/** The device has a save that isn't one of `outbox` (what a delivery took from there and recorded); one not queued yet is queued. */
+async function savedMeanwhile(fileId: string, a: DriveAcc, outbox: Set<string>): Promise<boolean> {
+  return db.transaction('rw', db.docs, db.sync_queue, async () => {
+    const { newest, copy } = await driveState(fileId, a);
+    if (unqueued(newest, copy)) {
+      await queueCopy(fileId, copy.content, a);
+      return true;
+    }
+    return !!newest && !outbox.has(newest.payload as string);
+  });
+}
+
 /** The account's newest queued Drive snapshot of a file and its device copy (read inside a transaction). */
 async function driveState(fileId: string, a: DriveAcc) {
   const newest = (await driveQueued(fileId, a)).pop();
@@ -1933,6 +1987,7 @@ export class ProjectStore {
   private queue: SyncQueue;
   private localIoWaitMs: number;
   private driveIoWaitMs: number;
+  private startIoWaitMs: number;
   private verifyMs: number;
   /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
   private renaming: Promise<void> | null = null;
@@ -1976,6 +2031,7 @@ export class ProjectStore {
     this.queue = opts.queue ?? syncQueue;
     this.localIoWaitMs = opts.localIoWaitMs ?? LOCAL_IO_WAIT_MS;
     this.driveIoWaitMs = opts.driveIoWaitMs ?? DRIVE_IO_WAIT_MS;
+    this.startIoWaitMs = opts.startIoWaitMs ?? START_IO_WAIT_MS;
     this.verifyMs = opts.verifyMs ?? DRIVE_VERIFY_MS;
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
     this.queue.register('drive-save', (items) => this.deliverQueued(items));
@@ -3682,7 +3738,7 @@ export class ProjectStore {
       const queued = await driveQueued(fileId, a);
       const newest = queued[queued.length - 1];
       if (!newest) return; // delivered meanwhile (with an earlier group)
-      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a);
+      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a, false);
       await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
       return;
     }
@@ -3693,15 +3749,16 @@ export class ProjectStore {
       if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.', 'opening');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       // … and only when it was opened under the account delivering now (G4 Z5).
-      const mine = L.holds(key) && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
-      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+      const had = L.holds(key); // (now: it may be taken by an opening here during what is waited for below)
+      const mine = had && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
+      if (!had && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       // One line of saves per file for the signed-in account: its own snapshots and those without an
       // account together – only the newest is uploaded, the older ones go with it (G4 C1).
       const mineQueued = await driveQueued(fileId, a);
       const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
-      await this.deliverDrive(fileId, newest.payload as string, mine, a);
+      await this.deliverDrive(fileId, newest.payload as string, mine, a, had);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
       await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
@@ -3709,9 +3766,9 @@ export class ProjectStore {
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.', 'soon');
   }
 
-  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
-  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
-    await this.deliverDriveMerged(fileId, content, shown, a).then(
+  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge; `had`: it edited the project as the delivery began). */
+  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
+    await this.deliverDriveMerged(fileId, content, shown, a, had).then(
       () => {
         refusalTold.delete(`${a.uid}:full`);
         for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
@@ -3753,7 +3810,8 @@ export class ProjectStore {
     );
   }
 
-  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
+    const key = `drive:${fileId}`;
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report, recorded) => {
       // … made from a snapshot this window knows (#117): another window's (no locks) would be merged against
       // as if this window had removed what only that one wrote – merged here when it saves (takeMissed).
@@ -3793,7 +3851,11 @@ export class ProjectStore {
         else saveShown();
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
-    }, a);
+    }, a, async () => {
+      const L = this.locks;
+      if (!L || (had && L.holds(key))) return null;
+      return L.holds(key) || L.heldElsewhere(key); // (this window only just opening it: not shown there either)
+    });
   }
 
   // ------------------------------------------------------------------ a save overwritten by another device (#641, D-230)
@@ -4480,7 +4542,8 @@ export class ProjectStore {
 
   /**
    * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
-   * delivery). Offline: from the copy in the local database.
+   * delivery). Offline: from the copy in the local database. `start`: while another window is sending the
+   * project, its unsent version is shown from the device (`unsentHere`, D-242).
    */
   async openDrive(
     fileId: string,
@@ -4489,6 +4552,7 @@ export class ProjectStore {
     load?: (content: string) => void,
     accept?: (content: string) => boolean,
     ready?: (content: string) => Promise<boolean>,
+    start?: StartOpen,
   ): Promise<string> {
     // `ready`: asked once the content is read, before anything is bound (#229: the open project and its
     // live session are left only then); false = declined, as `accept`.
@@ -4529,8 +4593,28 @@ export class ProjectStore {
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
         // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
-        const got = await L.withIo(key, () => this.readDrive(fileId, nameHint, true), this.driveIoWaitMs).catch((e) => {
-          throw e instanceof IoBusy ? new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.') : e;
+        const busy = () => new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
+        const read = (ms: number) =>
+          L.withIo(key, () => (start?.reading?.(), this.readDrive(fileId, nameHint, true)), ms, start?.left);
+        for (const until = Date.now() + this.driveIoWaitMs; start; ) {
+          const got = await read(this.startIoWaitMs).catch((e) => {
+            if (e instanceof IoBusy) return null;
+            throw e;
+          });
+          if (got) return await bind(got);
+          if (start.left.aborted) throw new StaleOpen();
+          const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
+          if (own) {
+            const content = await bind(own);
+            void this.catchUp(fileId, own.uid).catch(() => undefined); // (failed: the next save finds it, D-096)
+            return content;
+          }
+          // Not yet: looked for again (its upload may begin meanwhile).
+          if (Date.now() >= until) throw busy();
+          start.sending();
+        }
+        const got = await read(this.driveIoWaitMs).catch((e) => {
+          throw e instanceof IoBusy ? busy() : e;
         });
         // Bound only after the io lock (#36): between its release and here the previous project is
         // still shown – the store must not be bound to this one yet (a backup or a delivery would
@@ -4546,6 +4630,56 @@ export class ProjectStore {
       if (n > 0) this.openingKeys.set(key, n);
       else this.openingKeys.delete(key);
     }
+  }
+
+  /**
+   * The unsent version of a project another window is sending right now (D-242), read without the short lock and
+   * without writing anything: shown and edited here like one opened offline. Safe, as this window holds the edit
+   * lock and knows exactly this version: the running delivery never replaces a newer save made here, and what it
+   * merges is not saved over (#117) – `catchUp` shows it. Null = the device doesn't tell for sure (nothing queued,
+   * a save not queued yet, not the version noted as being uploaded, an earlier version's data, a newer app's version,
+   * unreadable): waited for.
+   */
+  private async unsentHere(fileId: string, nameHint: string, folderId: string | null): Promise<DriveRead | null> {
+    const uid = currentAccount();
+    if (!uid) return null;
+    const a = await driveAcc(fileId, uid, false).catch(() => null);
+    if (!a || a.legacy) return null;
+    const { content, unsent, known, head } = await newestOnDevice(fileId, a, false);
+    if (!known || !unsent || !content || head !== content || !tryParse(content) || tooNewJson(content)) return null;
+    // Only what is noted as being uploaded: an upload with something the outbox doesn't have can't be told otherwise.
+    if ((await getDoc(driveSentKey(uid, fileId)).catch(() => undefined))?.content !== content) return null;
+    return { fileId, content, folderId, name: nameHint || projectNameFromFile(this.name), savedAt: null, write: true, uid, head };
+  }
+
+  /**
+   * Shown from the device while another window was sending it (`unsentHere`): once that ends, what the delivery merged
+   * is shown here too. What it left unsent is sent by this window.
+   */
+  private async catchUp(fileId: string, uid: string): Promise<void> {
+    const open = () => this.loc.kind === 'drive' && this.loc.fileId === fileId && this.driveAccount === uid && currentAccount() === uid;
+    const here = () => open() && this.lockState === 'own';
+    for (let done = false; !done && open(); ) {
+      // Being handed over to another window: it may still stay here.
+      if (this.lockState === 'handing') {
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
+      if (!here()) break;
+      done = await this.locks!.withIo(`drive:${fileId}`, async () => {
+        const { now } = await this.deviceHead(fileId, uid);
+        if (this.saving || this.lockState === 'handing') return false; // the head may be that save, not noted yet
+        if (here() && typeof now === 'string' && !this.knows(fileId, uid, now)) this.takeMissed(fileId, uid, now);
+        return true;
+      });
+      if (!done) await this.saving?.catch(() => false);
+    }
+    // `takeMissed` asks the save it runs in to go again; here there is none.
+    if (this.again && !this.saving) {
+      this.again = false;
+      if (this.pending) await this.saveCurrent(here);
+    }
+    this.queue.flushSoon();
   }
 
   /** The project was loaded: under its lock (it may be written from now on) or read-only. */

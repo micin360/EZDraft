@@ -2902,6 +2902,7 @@ const hub = new ProjectsHub({
   },
   sampleShown: () => writer.showingSample && !state.dirty,
   cloudLast: () => backups.cloudLast,
+  opening: () => opener.starting,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -2913,6 +2914,8 @@ const hub = new ProjectsHub({
     });
   },
   continueCurrent: () => {
+    // The start is still opening the window's project (D-242): it goes on, the project is shown once it is open.
+    if (opener.continueStart()) return;
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
@@ -3499,6 +3502,7 @@ const opener: ProjectOpener = new ProjectOpener({
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
   startLeft: () => startOver(true),
+  startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
     if (!store.readOnly) void cloud.reconnect(true);
@@ -6087,10 +6091,12 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
+  // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
+  if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
