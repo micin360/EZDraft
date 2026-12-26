@@ -23,6 +23,8 @@ import { lockApiFrom, lockBusFrom, lockName, type LockApi, type LockBus } from '
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
+import { dropReplaced } from '../conflicts';
+import { writingNow } from '../writingplace';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this

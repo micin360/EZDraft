@@ -61,7 +61,7 @@ class Device {
   /** The rate's field (the real following of the project, `livefield.ts`). */
   readonly el = document.body.appendChild(document.createElement('input'));
   /** Where it writes, when it did last and what the project had there then. */
-  writing: { place: ConflictPlace; at: number; value?: string } | null = null;
+  writing: { place: ConflictPlace; at: number; since: number; value?: string } | null = null;
   /** Most markers of the other version seen in the note's text. */
   markers = 0;
   /** What it was told, with the value of the place at that moment. */
@@ -72,7 +72,7 @@ class Device {
 
   constructor(private clock: Clock, client: number, private delay: number) {
     this.e.doc.clientID = client;
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing.place : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
     this.together = new SamePlace({
       project: () => this.p,
       written: (place) => (samePlace(this.writing?.place, place) ? this.writing! : undefined),
@@ -114,17 +114,21 @@ class Device {
     });
     f();
   }
+  private at(place: ConflictPlace) {
+    const w = this.writing;
+    this.writing = { place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now };
+  }
   key(ch: string) {
-    this.writing = { place: NOTE_PLACE, at: this.clock.now };
+    this.at(NOTE_PLACE);
     const t = this.note.text;
     this.note.text = t.slice(0, this.caret) + ch + t.slice(this.caret);
     this.note.updated = this.clock.now;
     this.caret += ch.length;
-    this.writing.value = this.note.text;
+    this.writing!.value = this.note.text;
     this.changed();
   }
   digits(v: string) {
-    this.writing = { place: RATE_PLACE, at: this.clock.now };
+    this.at(RATE_PLACE);
     this.mine(() => {
       this.el.value = v;
       this.el.dispatchEvent(new Event('input', { bubbles: true }));

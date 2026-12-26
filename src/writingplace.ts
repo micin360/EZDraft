@@ -9,6 +9,8 @@ export interface Written {
   place: ConflictPlace;
   /** When the last letter came (Unix ms). */
   at: number;
+  /** When this writing began: no pause as long as `WRITING_MS` since. */
+  since: number;
   /** The place's value then, as a record has it; undefined = not known. */
   value?: string;
 }
@@ -23,14 +25,15 @@ export const samePlace = (a: ConflictPlace | undefined, b: ConflictPlace | undef
 let last: Written[] = [];
 
 export function wrote(place: ConflictPlace, value?: string, at = Date.now()): void {
-  last = [{ place, at, ...(value === undefined ? {} : { value }) }, ...last.filter((x) => !samePlace(x.place, place))].slice(0, PLACES_MAX);
+  const had = writtenAt(place);
+  last = [{ place, at, since: had && at - had.at < WRITING_MS ? had.since : at, ...(value === undefined ? {} : { value }) }, ...last.filter((x) => !samePlace(x.place, place))].slice(0, PLACES_MAX);
 }
 
 /** What was last written at a place in this window. */
 export const writtenAt = (place: ConflictPlace): Written | undefined => last.find((x) => samePlace(x.place, place));
 
 /** The place being written in now. */
-export const writingNow = (now = Date.now()): ConflictPlace | undefined => (last[0] && now - last[0].at < WRITING_MS ? last[0].place : undefined);
+export const writingNow = (now = Date.now()): Written | undefined => (last[0] && now - last[0].at < WRITING_MS ? last[0] : undefined);
 
 /** Another project: nothing was written in it yet. */
 export const forgetWritten = (): void => void (last = []);
