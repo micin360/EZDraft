@@ -1895,14 +1895,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Told already with that text – deleted, taken back and deleted again: this one in its place, that one may be being
     // withdrawn by who saw it back.)
     const conflicts = doc.getMap<string>('conflicts');
+    const again = new Map<string, string>();
     for (const [id, raw] of [...conflicts.entries()]) {
       const x = str(raw).includes('"footnote"') && !doc.getMap('cres').has(id) ? obj(raw) : null;
       const item = (x?.place as { item?: unknown } | undefined)?.item;
-      if (x?.kind === 'deleted' && list.some((n) => n.id === item && n.text === x.other)) withdrawn(id);
+      if (x?.kind !== 'deleted' || !list.some((n) => n.id === item && n.text === x.other)) continue;
+      withdrawn(id);
+      again.set(`${str(item)} ${str(x.other)}`, id); // (under the id whoever told it comes to as well)
     }
     engine.addRecords(new Map(list.map((n) => {
       const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, `${by}:${valueHash(n.text)}`);
-      return [idNow(rid), stableStringify(rec)] as [string, string];
+      return [idNow(again.get(`${n.id} ${n.text}`) ?? rid), stableStringify(rec)] as [string, string];
     })));
   };
 
@@ -2266,7 +2269,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const now = noteNow(doc, x.key, x.text);
       if (!now) continue;
       const is = `${now.id} ${now.text}`;
-      if (standing?.has(is)) s.back = [...(s.back ?? []), is];
+      if (standing?.has(is) && !s.back?.includes(is)) s.back = [...(s.back ?? []), is];
       if (s.back?.includes(is)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
