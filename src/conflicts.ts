@@ -9,6 +9,8 @@ import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from
 import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
+import { inPair, textDiff } from './textdiff';
+import { resizeAct } from './story';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -323,6 +325,7 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  fm: 'formátování',
   resolved: 'vyřešená',
   tag: 'štítek',
   aliases: 'přezdívky',
@@ -383,6 +386,9 @@ const FIELD_NAMES: Record<string, string> = {
   angle: 'úhel',
   move: 'pohyb',
   sceneId: 'scéna',
+  laneId: 'linka',
+  start: 'začátek',
+  length: 'délka',
   images: 'obrázky',
   unit: 'jednotka',
   perShootDay: 'na natáčecí den',
@@ -553,6 +559,53 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   return true;
 }
 
+/** The value at a place of the project as a record has it (undefined = the place is gone). */
+export const placeValue = (p: Project, place: ConflictPlace): string | undefined => current(p, { place } as MergeConflict)?.repr;
+
+/** Said when a text or a value was written over the one a collaborator had set at the same place meanwhile (#679). */
+export const CLASH_MSG = 'Totéž místo mezitím změnil kolega. V poli zůstala vaše verze, jeho najdete v seznamu Konflikty sloučení.';
+
+/** Characters around the difference kept in a record of a text too long for it. */
+const AROUND = 200;
+
+/**
+ * Two versions of one place met in a field being written in (#679, D-240): `kept` is in the project now, `other` was
+ * there from a collaborator. An open record of kind 'value' (as the shared document's, D-198); the same one once.
+ * `instead` = the versions of the record this one replaces. Longer than a record may be: only where they differ, in several records if need be – nothing of theirs is left out.
+ */
+export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, other: string, instead?: { kept: string; other: string }): boolean {
+  // (The content of a record never changes under its id: the new one takes its place.)
+  const same = (c: MergeConflict) => c.place?.col === place.col && c.place.item === place.item && c.place.field === place.field;
+  if (instead) p.mergeConflicts = p.mergeConflicts?.map((c) => (c.state === 'open' && c.kind === 'value' && same(c) && c.kept === instead.kept && c.other === instead.other ? { id: c.id, state: 'gone' } : c));
+  if (kept === other) return !!instead;
+  const max = CONFLICT_LIMITS.value;
+  const pairs: [string, string][] = [];
+  if (kept.length <= max && other.length <= max) pairs.push([kept, other]);
+  else {
+    const d = textDiff(kept, other);
+    const whole = (t: string, i: number) => (inPair(t, i) ? i - 1 : i);
+    const from = whole(kept, Math.max(0, d.p - AROUND));
+    const mine = clipText(kept.slice(from, whole(kept, Math.min(kept.length, d.oldEnd + AROUND))), max);
+    const theirs = other.slice(from, whole(other, Math.min(other.length, d.newEnd + AROUND)));
+    for (let at = 0; at < theirs.length || !pairs.length; at += pairs[pairs.length - 1][1].length || 1) pairs.push([mine, clipText(theirs.slice(at), max)]);
+  }
+  let added = false;
+  const used = new Set<string>();
+  const now = Date.now(); // parts of one text stay in their order in the list
+  for (const [i, [k, o]] of pairs.entries()) {
+    let id = valueConflictId('value', place, k, o);
+    if (used.has(id)) id = conflictId([id, 'part', i]); // two parts of a long text may be the same
+    used.add(id);
+    const has = () => p.mergeConflicts?.find((c) => c.id === id);
+    // (A resolved or deleted record never opens again: the same versions met once more are a new one.)
+    for (let c = has(); c && c.state !== 'open'; c = has()) id = conflictId([id, 'again']);
+    if (has()) continue;
+    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date(now + i).toISOString() }]);
+    added = true;
+  }
+  return added || !!instead;
+}
+
 /** A footnote by its id: in the script, else with a paragraph put away (an alternate, the stash). */
 function footnoteOf(p: Project, id: string) {
   const inScript = p.textMarks?.find((m) => m.note?.id === id)?.note;
@@ -671,6 +724,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
   };
   const sub = /^replies\[/.test(pl.field) ? 'odpověď' : /^comments\[/.test(pl.field) ? 'komentář' : field(pl.field);
   switch (pl.col) {
+    case 'footnote':
+      return 'Poznámka pod čarou';
     case 'beats':
       return `Kartička „${name(p.beatBoard.beats)}“ · ${sub}`;
     case 'acts':
@@ -903,7 +958,7 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
     // the text of the edit, and says when the item has another one now.
     const back = !!c.place && itemThere(p, c.place);
     const now = back ? current(p, c) : null;
-    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)';
+    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)' || other0 === '(formátování)' || other0 === '(poznámka pod čarou)';
     // A line of the script whose plot line / dual mark was set while the other side joined or deleted it (#618).
     if (isLineChange(c)) {
       return {
@@ -1000,7 +1055,10 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
         return { ok: false, why: 'Druhou verzi nejde přečíst.' };
       }
       if (!cur.at.key) return { ok: false, why: 'Hodnotu odtud nejde nastavit.' };
-      cur.at.obj[cur.at.key] = next;
+      // An act's length moves the cards after it, as when it is typed on the board (#679).
+      const act = c.place?.col === 'acts' && cur.at.key === 'length' && typeof next === 'number' ? p.beatBoard.acts.findIndex((a) => a.id === c.place!.item) : -1;
+      if (act >= 0) resizeAct(p.beatBoard, act, next as number);
+      else cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }
     if (c.place?.col === 'rnote') followText(cur.at, cur.raw);

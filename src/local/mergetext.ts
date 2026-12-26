@@ -1068,6 +1068,18 @@ export function mergeShort(base: string, local: string, remote: string): { text:
 }
 
 /**
+ * What is being written in a field (`mine`, not saved yet) with the change of the same text that came meanwhile
+ * (#679, D-240); `base` = the text both started from. Changes in different places: both. The same place changed
+ * differently: the text has mine, `other` = the text with theirs there (the caller records it – never lost silently).
+ */
+export function mergeTyped(base: string, mine: string, theirs: string, marks = false): { text: string; other?: string } {
+  if (theirs === base || theirs === mine) return { text: mine };
+  if (mine === base) return { text: theirs };
+  const r = marks ? withWholeMarks(() => mergeShort(base, mine, theirs)) : mergeShort(base, mine, theirs);
+  return r.conflict ? { text: r.text, other: r.conflict.other } : { text: r.text };
+}
+
+/**
  * `l` already has every edit `r` made to `base` (#134): its own edits (r -> l) never touch r's
  * (r -> base) – something more than white space between them (as one place in `pieces`).
  */

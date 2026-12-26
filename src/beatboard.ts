@@ -24,7 +24,7 @@ import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from '
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
-import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
+import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -3231,10 +3231,10 @@ export class BeatBoard {
   /** A text field of `was`: left after a collaborator deleted the item, what is written there is not lost (#571). */
   private ofItem<T extends HTMLInputElement | HTMLTextAreaElement>(f: T, col: string, was: { id: string }, field: string): T {
     f.addEventListener('change', () => this.ev.lost?.(col, was, field, f.value));
-    return f;
+    return fieldPlace(f, col, was.id, field);
   }
 
-  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {
+  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined, place?: [col: string, item: string, field: string]): HTMLInputElement {
     const f = h('input', 'bb-field');
     f.type = 'number';
     f.step = '0.5';
@@ -3249,6 +3249,7 @@ export class BeatBoard {
       onValue(Math.max(min, v));
       this.changed();
     });
+    if (place) fieldPlace(f, ...place);
     followProject(f, () => {
       const v = now();
       return v === undefined ? undefined : shown(v);
@@ -3313,7 +3314,7 @@ export class BeatBoard {
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
-    followProject(lane, () => this.beat(beatId)?.laneId);
+    followProject(fieldPlace(lane, 'beats', beatId, 'laneId'), () => this.beat(beatId)?.laneId);
     parts.push(this.field('Linka', lane));
     parts.push(this.tagsSection(beatId));
     const work = this.workSection(cardKey(beatId));
@@ -3321,8 +3322,8 @@ export class BeatBoard {
 
     const time = h('div', 'bb-time');
     time.append(
-      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start)),
-      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length)),
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start, ['beats', beatId, 'start'])),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length, ['beats', beatId, 'length'])),
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
@@ -3350,7 +3351,7 @@ export class BeatBoard {
       live((x) => setMainScene(this.data, x, sel.value));
       this.changed();
     });
-    followProject(sel, () => {
+    followProject(fieldPlace(sel, 'beats', beatId, 'sceneId'), () => {
       const x = this.beat(beatId);
       return x && (x.sceneId ?? '');
     });
@@ -4965,7 +4966,7 @@ export class BeatBoard {
         ), 'acts', a, 'name'),
       ),
     );
-    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length)));
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length, ['acts', a.id, 'length'])));
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     // Pace of the act (#161): the script against the plan, and the cards whose pace is off.
     if (this.ctx.scenes.length) {

@@ -102,6 +102,8 @@ function fieldWords(p: Project, col: string, field: string, v: string): string |
       return v ? (STORED_FORMATS.includes(v as StoredFormat) ? formatSpec(v as StoredFormat).name : undefined) : 'Film';
     case 'f.width':
       return v === '61' ? '61 znaků (Modern)' : v ? undefined : '60 znaků (Standard)';
+    case 'beats.laneId':
+      return v ? nameOr(p.beatBoard.lanes.find((x) => x.id === v), 'smazaná linka') : undefined;
     case 'beats.color':
       return v ? undefined : 'barva linky';
     case 'notes.tag':

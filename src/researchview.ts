@@ -78,7 +78,7 @@ import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
-import { followProject, movedCaret, syncActive } from './livefield';
+import { clashed, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -332,7 +332,7 @@ export class ResearchView {
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       // Into another field: the texts beside it have the renamed link at once (#636).
-      if (this.pending) this.syncTexts(a);
+      if (this.pending) this.syncTexts();
       return;
     }
     this.history.seal();
@@ -629,8 +629,8 @@ export class ResearchView {
   pickImage() {
     const l = this.edLive();
     if (!l || this.host.readOnly()) return;
-    const at = l.ed.selectionStart;
-    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at));
+    const [at, was] = [l.ed.selectionStart, l.ed.value];
+    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at, was));
   }
 
   private setReadmeOf(id: string, on: boolean) {
@@ -704,7 +704,7 @@ export class ResearchView {
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
       syncActive(this.root);
-      this.syncTexts(a);
+      this.syncTexts();
       return;
     }
     this.render();
@@ -713,23 +713,26 @@ export class ResearchView {
   /**
    * The notes' texts shown but not being written in, as the project has them now (#572). At once, not on entry
    * as the other fields (`followProject`): redrawing the text under a click would lose the caret's place.
-   * The one with the focus too, until it is typed in.
+   * The one with the focus too, also while it is written in (#679, D-240): what was typed is in the project.
    */
-  private typedText = false;
-  private syncTexts(active: Element) {
+  private syncTexts() {
     for (const w of this.root.querySelectorAll<HTMLElement>('[data-note]')) {
+      const id = w.dataset.note!;
       const ed = editorOf(w.querySelector('[data-field="text"]'));
-      const n = noteById(this.host.project(), w.dataset.note!);
-      // Under the open palette the text with the caret waits for the focus to come back (its place is kept, #535).
-      if (!ed || !n || (ed.el.contains(active) && (this.typedText || !ed.el.contains(document.activeElement)))) continue;
-      const fm = n.fm ?? [];
-      if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) {
-        const [was, s, e] = [ed.value, ed.selectionStart, ed.selectionEnd];
-        ed.set({ text: n.text, spans: fm });
-        if (ed.el.contains(active)) ed.setSelectionRange(movedCaret(was, n.text, s), movedCaret(was, n.text, e));
-      }
+      const n = noteById(this.host.project(), id);
+      if (!ed || !n) continue;
+      const was = ed.value;
+      if (!ed.receive({ text: n.text, spans: n.fm ?? [] })) continue;
+      if (this.caret?.id === id) this.caret.pos = movedCaret(was, ed.value, this.caret.pos);
+      const [links, tools] = ['.rs-textlinks', '.rs-fmt'].map((x) => w.querySelector<HTMLElement>(x));
+      // (Not under a click on one of the links.)
+      if (links) afterClick(() => links.isConnected && this.paintTextLinks(links, id));
+      if (tools) this.paintFormat(tools, ed);
+      if (this.sugg?.ta === ed) this.updateSuggest(ed, id);
     }
   }
+  /** The note's text was typed in since it was entered (kept if the note is deleted meanwhile, #571). */
+  private typedText = false;
 
   /** Shows a note (from the Bible's „Poznámky rešerše“, a conflict, a link …). */
   focusNote(id: string) {
@@ -1289,11 +1292,11 @@ export class ResearchView {
     const main = h('section', 'rs-main');
     if (this.tab === 'notes') {
       const n = this.selNote ? noteById(p, this.selNote) : undefined;
-      if (n) main.append(this.noteDetail(n, ro, 'left'));
+      if (n) main.append(this.placed(this.noteDetail(n, ro, 'left'), 'rnote', n.id));
       else main.append(h('p', 'sn-empty', r.notes.length ? 'Vyberte poznámku vlevo.' : ro ? 'Rešerše nemá žádné poznámky.' : `Rešerše zatím nemá poznámky. Přidejte první tlačítkem „+ Poznámka“ (${RESEARCH_KEYS.addNote}), nebo importujte citáty ze Zotera („Import…“).`));
     } else {
       const x = this.selRef ? refById(p, this.selRef) : undefined;
-      if (x) main.append(this.refDetail(x, ro));
+      if (x) main.append(this.placed(this.refDetail(x, ro), 'rref', x.id));
       else main.append(h('p', 'sn-empty', r.refs.length ? 'Vyberte zdroj vlevo.' : ro ? 'Rešerše nemá žádné zdroje.' : `Rešerše zatím nemá zdroje. Přidejte zdroj („+ Zdroj“, ${RESEARCH_KEYS.addRef}) nebo importujte export ze Zotera (CSL-JSON, BibTeX, RIS).`));
     }
 
@@ -1306,7 +1309,7 @@ export class ResearchView {
       main2.setAttribute('aria-label', 'Poznámka vpravo');
       const close = btn('btn small-btn rs-close2', '×', `Zavřít poznámku vpravo (${RESEARCH_KEYS.beside})`);
       close.addEventListener('click', () => this.closeBeside());
-      main2.append(close, this.noteDetail(n2, ro, 'right'));
+      main2.append(close, this.placed(this.noteDetail(n2, ro, 'right'), 'rnote', n2.id));
       layout.append(main2);
       layout.classList.add('rs-split');
     }
@@ -1429,7 +1432,13 @@ export class ResearchView {
     return w;
   }
 
-  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false, after?: () => void): HTMLInputElement | HTMLTextAreaElement {
+  /** The fields know their place in the project (a conflict's record, #679). */
+  private placed(wrap: HTMLElement, col: 'rnote' | 'rref', id: string): HTMLElement {
+    for (const el of wrap.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input[data-field], textarea[data-field], select[data-field]')) fieldPlace(el, col, id, el.dataset.field!);
+    return wrap;
+  }
+
+  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false, after?: (was: string) => void): HTMLInputElement | HTMLTextAreaElement {
     const el = area ? h('textarea', 'bible-input') : h('input', 'bible-input');
     el.dataset.field = field;
     el.value = value;
@@ -1461,9 +1470,9 @@ export class ResearchView {
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = noteById(this.host.project(), id);
       if (item && now) item.textContent = noteName(now);
-    }, () => noteNow()?.title, false, () => {
+    }, () => noteNow()?.title, false, (was) => {
       // A collaborator's rename while the focus stands here: not this one's (its links are theirs to follow).
-      if (this.renaming?.id === id) this.renaming.from = title.value;
+      if (this.renaming?.id === id && this.renaming.from === was) this.renaming.from = title.value;
     });
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
@@ -1536,6 +1545,7 @@ export class ResearchView {
           this.paintFormat(tools, text);
         },
         images: (files, pos) => void this.addImages(text, id, files.map((f) => ({ name: f.name || 'obrázek', size: f.size, read: async () => f })), pos),
+        clash: (kept, other) => clashed({ place: { col: 'rnote', item: id, field: 'text' }, kept, other }),
         say: (t) => this.host.say(t),
         readOnly: () => ro,
         max: RNOTE_TEXT_MAX,
@@ -1549,7 +1559,7 @@ export class ResearchView {
     text.el.addEventListener('focus', () => {
       this.lastEd = { ed: text, id };
       this.typedText = false;
-      setTimeout(() => this.visible && text.el === document.activeElement && this.syncTexts(text.el), 0);
+      setTimeout(() => this.visible && text.el === document.activeElement && this.syncTexts(), 0);
     });
     text.el.addEventListener('blur', () => this.typedText && this.host.lost?.('rnote', n, 'text', text.value));
     if (!ro) this.paintTools(tools, text, id);
@@ -1774,7 +1784,7 @@ export class ResearchView {
    * NOTE_IMAGES_MAX different ones in a note and MAX_SCRIPT_IMAGE_BYTES of pictures in all notes together;
    * kept in the project's pictures, a line of the text shows each – one step of Zpět.
    */
-  private async addImages(ed: NoteEditor, id: string, files: readonly PickedFile<Blob>[], pos: number) {
+  private async addImages(ed: NoteEditor, id: string, files: readonly PickedFile<Blob>[], pos: number, text = ed.value) {
     if (this.host.readOnly() || !files.length) return;
     const { out, refused } = await collectImages(files, (b, name) => downscale(b, NOTE_IMAGE_PX, name));
     if (refused.length) this.host.say(refused.join('\n'));
@@ -1806,7 +1816,7 @@ export class ResearchView {
     for (const [h, d] of Object.entries(add)) rememberImage(h, d);
     this.host.addImages?.(add);
     ed.focus();
-    ed.applyDoc(insertImages({ text: ed.value, spans: ed.spans }, Math.min(pos, ed.value.length), fresh));
+    ed.applyDoc(insertImages({ text: ed.value, spans: ed.spans }, movedCaret(text, ed.value, Math.min(pos, text.length)), fresh));
   }
 
   /** The toolbar of a note's text: format, lines, a picture – each with its key in the tooltip. */
@@ -1826,8 +1836,8 @@ export class ResearchView {
     const img = btn('rs-fmt-btn rs-fmt-img', '🖼', 'Vložit obrázek (nebo ho přetáhněte či vložte ze schránky)');
     img.addEventListener('mousedown', (e) => e.preventDefault());
     img.addEventListener('click', () => {
-      const at = ed.selectionStart;
-      void pickFiles(true).then((files) => files && this.addImages(ed, id, files, at));
+      const [at, was] = [ed.selectionStart, ed.value];
+      void pickFiles(true).then((files) => files && this.addImages(ed, id, files, at, was));
     });
     bar.append(img);
     const sync = () => this.paintFormat(bar, ed);

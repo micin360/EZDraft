@@ -29,9 +29,9 @@ import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
-import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
+import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, notesOfText, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1307,7 +1307,7 @@ export class SyncEngine {
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
     const removed = new Set<string>();
-    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
+    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())), unread: (b, n) => this.concurrent?.paras.droppedNotes(b, [n]) };
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
@@ -1409,6 +1409,22 @@ export class SyncEngine {
           if (g?.lost && typeTold) clashes.splice(typeAt, 1);
           if (there !== shadow && !g?.lost) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
           convertNotes(old);
+          // (A collaborator's footnote or its new text there, not read here yet: it goes with that text, into its alternate, #631.)
+          const known = new Map((this.shadowFmt.get(b.id)?.s ?? []).map((x) => [x.n?.id, x.n?.text]));
+          // (That one's switch lost here: it goes with its version, `gone`.)
+          const later = g?.lost ? [] : readSpans(old, noteIndex(this.doc)).filter((x) => x.k === 'footnote' && x.n?.text && known.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id));
+          if (later.length) {
+            // (Saved by the user before: that one stays as it was.)
+            const p = sw.p && !this.map('alt').has(sw.p.id) ? sw.p : undefined;
+            const put = p?.text ?? '';
+            const ids = noteIds([later]);
+            const fm = spansRecord([...(p?.fm ?? []).filter((x) => !x.n || !ids.has(x.n.id)), ...shiftMany(later, there, put)], put.length);
+            const has = noteIds([fm ?? []]);
+            if (p && fm) sw.put = stableStringify({ ...p, fm });
+            const rest = later.filter((x) => !p || !has.has(x.n!.id)).map((x) => x.n!);
+            if (rest.length) paras!.droppedNotes(b.id, rest);
+            for (const id of ids) leaveNote(this.doc, id);
+          }
           const yt = new Y.Text();
           m.set('text', yt);
           if (spans) insertRuns(yt, 0, b.text, spans);
@@ -1423,7 +1439,7 @@ export class SyncEngine {
           const fmt = this.shadowFmt.get(b.id);
           if (shadow !== b.text || (spans && fmt && !sameSpans(spans, fmt.s))) {
             this.edited = true;
-            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene);
+            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene, new Map((fmt?.s ?? []).flatMap((x) => (x.n ? [[x.n.id, x.n.text] as const] : []))));
             this.shadowText.set(b.id, b.text);
             if (fmt) this.shadowFmt.set(b.id, { t: b.text, s: spans ? [...spans] : shiftMarks(fmt.s, fmt.t, b.text) });
           }
@@ -1479,7 +1495,8 @@ export class SyncEngine {
             if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
           }
         }
-        if (spans) this.pushFmt(b, m.get('text'), spans, ctx);
+        // (Footnotes that went with the text into an alternate are not deleted: a collaborator's edit of one belongs there, #631.)
+        if (spans) this.pushFmt(b, m.get('text'), spans, ctx, sw ? noteIds((alts?.() ?? []).filter((a) => a.b === b.id).map((a) => a.fm ?? [])) : undefined);
         if (sw) {
           const fm = spans ? spansRecord(spans, b.text.length) : sw.taken.fm;
           const { fm: _fm, ...taken } = sw.taken;
@@ -1545,7 +1562,7 @@ export class SyncEngine {
    * The alternate that became the text of the paragraph `b` here (gone from the project's list, #577, #619) and the one
    * its text (`shadow`) was put away as; null = the text was changed in another way.
    */
-  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean } | null {
+  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean; put?: string } | null {
     // (Saved before the switch: it was there already.)
     const p = added?.find((a) => wellFormed(a.text) === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && wellFormed(a.text) === shadow));
     // (The same text in both: only its type or formatting tells the switch.)
@@ -1584,14 +1601,15 @@ export class SyncEngine {
    * The two alternates of a switch in the same update as the text (#619): nobody ever sees one without the other. What
    * a collaborator changed there meanwhile is left to `pushData`.
    */
-  private swapAlts(sw: { taken: Alt; p?: Alt }, returned: Set<string>) {
+  private swapAlts(sw: { taken: Alt; p?: Alt; put?: string }, returned: Set<string>) {
     if (!sw.p) return; // (only the text says so)
     const map = this.map('alt');
     const put = `alt/${sw.p.id}`;
     if (!map.has(sw.p.id)) {
       const v = stableStringify(sw.p);
       if (!this.docSeen.has(put) && this.goneSeen.has(put)) returned.add(put);
-      map.set(sw.p.id, v);
+      // (`put`: with a collaborator's footnotes – to this session an edit of theirs, the next read brings it.)
+      map.set(sw.p.id, sw.put ?? v);
       this.wrote.add(put);
       this.docSeen.set(put, v);
       this.shadowKV.set(put, v);
@@ -1612,14 +1630,21 @@ export class SyncEngine {
   }
 
   /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
-  private pushFmt(b: Block, yt: unknown, spans: readonly Span[], ctx: NoteContext) {
+  private pushFmt(b: Block, yt: unknown, spans: readonly Span[], ctx: NoteContext, put?: ReadonlySet<string>) {
     const was = this.shadowFmt.get(b.id);
     this.shadowFmt.set(b.id, { t: b.text, s: [...spans], r: was?.r });
     if (!was || !(yt instanceof Y.Text)) return;
     const base = shiftMarks(was.s, was.t, b.text);
     // A footnote whose character the user deleted goes with it (D-177): deleted for good, never on the next character (#596).
     const left = new Set([...base, ...spans].map((m) => m.n?.id));
-    for (const m of was.s) if (m.k === 'footnote' && m.n && !left.has(m.n.id) && removeNote(yt, m.n, ctx)) this.edited = true;
+    for (const m of was.s) {
+      if (m.k !== 'footnote' || !m.n || left.has(m.n.id)) continue;
+      if (put?.has(m.n.id)) {
+        if (!ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
+        continue;
+      }
+      if (removeNote(yt, m.n, ctx)) this.edited = true;
+    }
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text, this.idsOf(was.r, b.text), ctx)) this.edited = true;
   }
 
@@ -1680,10 +1705,12 @@ export class SyncEngine {
         const scene = near().scenes[i];
         const to = had === undefined ? undefined : joinedTo(i, had);
         const seen = new Map((this.shadowFmt.get(id)?.s ?? []).flatMap((x) => (x.k === 'footnote' && x.n ? [[x.n.id, x.n.text] as const] : [])));
-        const unseen = readSpans(m.get('text'), (index ??= noteIndex(this.doc))).flatMap((x) => (x.k === 'footnote' && x.n?.text && seen.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id) ? [x.n] : []));
+        // (Also one a cleared text cannot show, #631.)
+        const unseen = notesOfText(m.get('text'), (index ??= noteIndex(this.doc))).filter((n) => n.text && seen.get(n.id) !== n.text && !ctx.now?.().has(n.id));
         const g = paras.gone(m, id);
         if (g && to) joins.push([g, to]);
         if (unseen.length) paras.droppedNotes(id, unseen);
+        for (const n of unseen) leaveNote(this.doc, n.id); // (in the list now: never there again with the paragraph)
         // A collaborator's edit of it not read yet (#577): told.
         if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
         const synopsis = String(m.get('synopsis') ?? '');
@@ -1973,7 +2000,9 @@ export class SyncEngine {
           this.addRecords(this.concurrent.cleared(col, key, seen, there));
           // (An alternate a collaborator edited stays without a record – D-172: it is there to be read. So does a part
           // moved to another whole.)
-          if (told.size || col === 'alt' || this.concurrent.moved(col, seen, there)) {
+          // (A stash paragraph returned to the script: the edit is in the list only, never the paragraph twice, #631.)
+          if (told.size && col === 'sblk' && p.blocks.some((b) => b.id === key)) this.addRecords(told);
+          else if (told.size || col === 'alt' || this.concurrent.moved(col, seen, there)) {
             this.addRecords(told);
             this.shadowKV.delete(k);
             stay.add(k);
