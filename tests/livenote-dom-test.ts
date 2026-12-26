@@ -319,11 +319,11 @@ const clashes: { kept: string; other: string }[] = [];
   eq('composed: the field is left alone, the old text not saved over the change', [c.el.value, c.st.v], ['Synopse 日本', 'Nová Synopse 日']);
   c.el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
   eq('… both once it ends', [c.el.value, c.st.v], ['Nová Synopse 日本', 'Nová Synopse 日本']);
-  const g = mk('input', 'ab');
-  g.st.v = 'xab';
+  const g = mk('input', 'Les');
+  g.st.v = 'Starý Les';
   g.el.setSelectionRange(1, 1);
-  put(g.el, 'abc');
-  eq('typed before the field was brought up to the change: both', g.st.v, 'xabc');
+  put(g.el, 'Les B');
+  eq('typed before the field was brought up to the change: both', g.st.v, 'Starý Les B');
   onClash(null);
   box.remove();
 }
