@@ -461,7 +461,8 @@ await secs(2);
   const locks = { request: async (_n: string, _o: unknown, cb: (l: unknown) => unknown) => cb(held ? null : {}), query: async () => ({}) };
   const q = new SyncQueue({ locks, busyMs: () => 1_000 });
   let tries = 0;
-  q.register('drive-version', async () => {
+  q.register('drive-version', async (items) => {
+    if (items[0].key !== 'S-okno') throw new NotReady('Jiná zkouška'); // this queue goes on living
     if (++tries === 1) throw new Error('error sending request');
   }, { exclusive: true });
   await db.sync_queue.add({ kind: 'drive-version', key: 'S-okno', payload: 'x', timestamp: Date.now(), attempts: 0, uid: ME.uid });
@@ -487,6 +488,7 @@ await secs(2);
   const slow = new Promise<void>((r) => (answered = r));
   let others = 0;
   q.register('drive-version', async (items) => {
+    if (!items[0].key.startsWith('T-')) throw new NotReady('Jiná zkouška');
     if (items[0].key === 'T-odmítnutý') {
       tries++;
       if (!step) throw new Error('error sending request');
@@ -505,12 +507,49 @@ await secs(2);
   answered();
   await secs(3);
   step = 2;
+  others = 0;
   eq('T: nobody asks for half an hour – not said to be down', await within(() => connectivity.online, 70), true);
   await secs(120);
-  eq('T: … the refused one waits its time', [connectivity.online, tries], [true, 2]);
+  eq('T: … the refused one waits its time, both kept', [connectivity.online, tries, others > 0, await db.sync_queue.where('key').startsWith('T-').count()], [true, 2, true, 2]);
   await q.discard('drive-version', 'T-odmítnutý');
   await q.discard('drive-version', 'T-jiný');
   await done('T');
+}
+
+// ---- a report another answer took back at once is forgotten: it never holds back taking back a later one
+{
+  const q = new SyncQueue({ locks: null, busyMs: () => 1_000 });
+  let first = 0;
+  let parts = 0;
+  q.register('drive-version', async (items) => {
+    if (!items[0].key.startsWith('V-')) throw new NotReady('Jiná zkouška');
+    if (items[0].key === 'V-první') {
+      if (++first === 1) throw new Error('error sending request');
+      return;
+    }
+    if (++parts > 2) return;
+    throw new Error(parts === 1 ? 'error sending request' : 'Google Disk: 503'); // two accounts' parts of one file
+  });
+  // Another server answers in the very moment the first one fails.
+  const off = connectivity.onChange((on) => {
+    if (on) return;
+    off();
+    connectivity.report(true);
+  });
+  const add = (key: string, uid: string) => db.sync_queue.add({ kind: 'drive-version', key, payload: 'x', timestamp: Date.now(), attempts: 0, uid });
+  await add('V-první', ME.uid);
+  await go(q.flush());
+  eq('V: failed, another server answered', [first, connectivity.online], [1, true]);
+  await add('V-druhý', ME.uid);
+  await add('V-druhý', OTHER.uid);
+  // Woken without flush(): the first one waits for its time.
+  q.register('yjs', async () => {
+    throw new NotReady('Jiná zkouška');
+  });
+  eq('V: a file of two accounts: no network, then an answer', [await within(() => parts === 2, 1), first], [true, 1]);
+  eq('V: all goes by itself', await within(() => connectivity.online && first >= 2 && parts >= 4, 70), true);
+  eq('V: … delivered', await db.sync_queue.where('key').startsWith('V-').count(), 0);
+  await done('V');
 }
 
 // ---- one file, changes of two accounts: the other account's wait for it, this one's failed – down all the same

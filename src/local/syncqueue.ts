@@ -155,6 +155,8 @@ export class SyncQueue {
       this.status.online = online;
       this.emit();
       if (online) {
+        // Nobody's report is left: a target kept here would hold back taking back a later one (#675).
+        this.downBy.clear();
         this.wakes++;
         this.dirty = true;
         // Failed for the connection: tried at once. Refused (the target answered – a full or damaged
