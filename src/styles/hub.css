@@ -276,9 +276,9 @@ body.hub-open #app {
   opacity: 0.85;
 }
 /* „Pokračovat v psaní“ chosen while the project is still being opened (D-242). */
-.hub-opening .btn[aria-disabled='true'],
-.hub-opening .btn[aria-disabled='true']:hover,
-.hub-opening .btn[aria-disabled='true']:active {
+.hub-opening .btn.primary[aria-disabled='true'],
+.hub-opening .btn.primary[aria-disabled='true']:hover,
+.hub-opening .btn.primary[aria-disabled='true']:active {
   background: var(--bg-panel);
   border-color: var(--border-ctl);
   color: var(--text-2);

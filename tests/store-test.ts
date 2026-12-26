@@ -1218,7 +1218,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     let merges = 0;
     await deliverDriveSnapshot('d82v2', S, io, () => merges++);
     eq('T28-2: changed while merging – merged again, one upload, every change exactly once', [d.uploads.length, count(d.content, 'c2r'), count(d.content, 'c2r2'), count(d.content, 'c2m'), merges], [1, 1, 1, 1, 2]);
-    eq('T28-2: the merged snapshots queued meanwhile are removed (only the delivered item is left for the outbox)', await outbox('d82v2'), [S]);
+    eq('T28-2: the merged snapshots queued meanwhile are removed, the delivered item they contain with them (#683)', await outbox('d82v2'), []);
     await syncQueue.discard('drive-save', 'd82v2');
   }
 
