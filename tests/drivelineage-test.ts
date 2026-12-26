@@ -1649,7 +1649,8 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   const creatingDoc = (k: unknown) => {
     if (full.on && full.doc(String(k))) throw new Error('QuotaExceededError');
   };
-  const updatingDoc = (_m: unknown, k: unknown) => creatingDoc(k);
+  // (Emptying a row takes no room.)
+  const updatingDoc = (m: unknown, k: unknown) => void ((m as { content?: unknown }).content !== '' && creatingDoc(k));
   db.sync_queue.hook('creating', adding as never);
   db.sync_queue.hook('deleting', removing as never);
   db.docs.hook('creating', creatingDoc as never);
@@ -1819,7 +1820,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     };
     const err = await deliverThenCrash(a, io);
     const left = await newestOf(a);
-    eq(`#693 no room for the base after the upload${what}: the merge stays in the outbox, said that it is on Drive`, [(err as { code?: string } | null)?.code, /je odeslaný/.test(String(err)), missing(['PRVNI', 'DRUHY'], left), ups], ['device-full', true, [], 1]);
+    eq(`#693 no room for the base after the upload${what}: the merge stays in the outbox, said that it is on Drive`, [(err as { code?: string } | null)?.code, /verze projektu je na Google Disku/.test(String(err)), missing(['PRVNI', 'DRUHY'], left), ups], ['device-full', true, [], 1]);
     const again = await deliverThenCrash(a, io);
     eq(`#693 … the next try${what}: neither sent twice nor taken for delivered`, [(again as { code?: string } | null)?.code, (await newestOf(a)) === left, ups], ['device-full', true, 1]);
     reset();
@@ -1854,6 +1855,38 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     io.upload = up;
     await a.settle(io);
     eq('#693 no room for the note nor the base, typed on: each text once', [missing(['PRVNI', 'DRUHY', 'DALSI'], drive.content), twice(['PRVNI', 'DRUHY', 'DALSI'], drive.content), lists(drive.content).length], [[], [], 0]);
+  }
+  for (const withBase of [true, false]) {
+    // Rows of an app before accounts: its newer copy never reached the outbox, Drive has the queued save already (that
+    // app ended before clearing the outbox) – the copy is queued, never hidden by this account's first base
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const start = drive.content;
+    const queued = edit(start, 'b2', 'POSLANO');
+    const newer = edit(queued, 'b2', 'NEZARAZENO');
+    drive.write(queued);
+    setCurrentAccount('u24');
+    const acc = { uid: 'u24', legacy: true };
+    await putDoc({ key: `legacy:drive:${id}`, content: 'u24' });
+    if (withBase) await putDoc({ key: `base:drive:${id}`, content: start, version: '1' });
+    await db.sync_queue.add({ kind: 'drive-save', key: id, payload: queued, timestamp: Date.now(), attempts: 0 });
+    await wait(5);
+    await putDoc({ key: `cache:drive:${id}`, content: newer });
+    const io = drive.io();
+    await deliverDriveSnapshot(id, queued, io, undefined, acc);
+    const left = (await db.sync_queue.where('key').equals(id).sortBy('seq')).map((i) => i.payload === newer);
+    await deliverDriveSnapshot(id, newer, io, undefined, acc);
+    eq(`#693 an earlier version’s unsent copy${withBase ? '' : ' (no base)'} is queued, then sent`, [left, missing(['POSLANO', 'NEZARAZENO'], drive.content), await db.sync_queue.where('key').equals(id).count()], [[true], [], 0]);
+  }
+  {
+    // The clock was set back: the copy of what the base has says it is newer – never sent over the later save
+    const { id, drive, a } = await devicesOn();
+    as(a);
+    const now = drive.content;
+    await a.type('PRVNI');
+    await db.docs.put({ key: `cache:drive:u0:${id}`, content: now, updatedAt: Date.now() + 3_600_000 });
+    await deliverThenCrash(a, drive.io());
+    eq('#693 the clock set back: the version sent before isn’t queued again', [await newestOf(a), missing(['PRVNI'], drive.content), textOf((await getDoc(`cache:drive:u0:${id}`))?.content).includes('PRVNI')], [undefined, [], true]);
   }
   {
     // A newer copy without its mark (a save that never reached the outbox, an earlier version's): queued by the delivery

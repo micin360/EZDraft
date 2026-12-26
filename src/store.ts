@@ -420,10 +420,10 @@ const DEVICE_FULL_RETRY_MS = 5 * 60_000;
  */
 export class DeviceFull extends Refused {
   /** `sent`: it is on Drive already, only the device couldn't note it. */
-  constructor(sent = false) {
+  constructor(readonly sent = false) {
     super(
       sent
-        ? 'Projekt je odeslaný na Google Disk, ale zařízení si to nemohlo poznamenat: jeho úložiště je plné nebo nedostupné. Nic se neztratilo. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.'
+        ? 'Poslední odeslaná verze projektu je na Google Disku, ale zařízení si to nemohlo poznamenat: jeho úložiště je plné nebo nedostupné. Novější změny čekají v zařízení. Uvolněte v něm místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.'
         : 'Odeslání projektu na Google Disk čeká: úložiště v tomto zařízení je plné nebo nedostupné. Vaše změny zůstávají v zařízení a verze na Google Disku se nepřepsala. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.',
       DEVICE_FULL_RETRY_MS,
       sent ? 'úložiště v zařízení je plné nebo nedostupné – odeslání nejde dokončit' : 'úložiště v zařízení je plné nebo nedostupné – změny čekají v zařízení',
@@ -559,7 +559,7 @@ const largeSeen = new Set<string>();
  * the others once per file and kind (`uid:fileId:code`) – until a delivery goes through again.
  */
 const refusalTold = new Set<string>();
-const toldKey = (uid: string, fileId: string, r: Refused) => (r.code === 'drive-full' ? `${uid}:full` : `${uid}:${fileId}:${r.code}`);
+const toldKey = (uid: string, fileId: string, r: Refused) => (r.code === 'drive-full' ? `${uid}:full` : `${uid}:${fileId}:${r.code}${r instanceof DeviceFull && r.sent ? ':sent' : ''}`);
 
 /** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
 function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
@@ -679,8 +679,6 @@ async function putBase(fileId: string, a: DriveAcc, base: BaseRow, push: (Line &
   }
 }
 
-/** What was being uploaded, when the device couldn't note it (`sent:` row): known at least until the app ends (D-244). */
-const sentUnnoted = new Map<string, { content?: string; info?: unknown }>();
 const roomKey = (uid: string, fileId: string) => `room:drive:${uid}:${fileId}`;
 
 /**
@@ -697,10 +695,17 @@ async function storeSent(fileId: string, a: DriveAcc, base: BaseRow, push: (Line
         await db.sync_queue.bulkDelete(items.slice(0, last + 1).map((i) => i.seq!));
         const copy = await readDriveRow('cache', fileId, a);
         if (copy?.content && last >= 0 && last === items.length - 1 && copy.content !== upload && !marked(copy)) {
+          // (The content the base replaces is never newer, whatever a clock set back says.)
+          const was = push.some((v) => v.content === copy.content);
           // Newer than what was sent: a save that never reached the outbox (its mark lost, an earlier version's) – queued now.
-          if (copy.updatedAt > items[last].timestamp) await db.sync_queue.add(driveItem(fileId, copy.content, a.uid));
+          if (copy.updatedAt > items[last].timestamp && !was) await db.sync_queue.add(driveItem(fileId, copy.content, a.uid));
           // Older (it couldn't be written then): never opened offline – written again after this, or the base opens.
-          else if (copy.updatedAt < items[last].timestamp) await db.docs.delete(driveCacheKey(a.uid, fileId));
+          // (With an earlier version's copy there an empty row stays: that one would be read instead.)
+          else if (was || copy.updatedAt < items[last].timestamp) {
+            const key = driveCacheKey(a.uid, fileId);
+            if (a.legacy) await db.docs.put({ key, content: '', updatedAt: Date.now() });
+            else await db.docs.delete(key);
+          }
         }
         await db.docs.bulkDelete([driveSentKey(a.uid, fileId), roomKey(a.uid, fileId)]);
         const now = Date.now();
@@ -712,7 +717,6 @@ async function storeSent(fileId: string, a: DriveAcc, base: BaseRow, push: (Line
   } catch {
     throw new DeviceFull(true);
   }
-  sentUnnoted.delete(driveSentKey(a.uid, fileId));
 }
 
 /**
@@ -896,7 +900,7 @@ async function deliverDriveRound(
   // What this device last started uploading (D-082): Drive having it = an upload that timed out but
   // was carried out. It is the base then – merging against an older one (or keeping it as a conflict
   // copy) would bring this device's own edits back as "the other version" (duplicated text).
-  const sentRow = sentUnnoted.get(driveSentKey(a.uid, fileId)) ?? (await getDoc(driveSentKey(a.uid, fileId)));
+  const sentRow = await getDoc(driveSentKey(a.uid, fileId));
   const sent = sentRow?.content;
   // An unreadable base is no base (nothing can be merged against it).
   const good = !!base?.content && readable(base.content);
@@ -1111,10 +1115,7 @@ async function deliverDriveRound(
       await db.docs.put(noted);
       await pushHistory(a.uid, fileId, more);
     }),
-  ).then(
-    () => sentUnnoted.delete(noted.key),
-    () => sentUnnoted.set(noted.key, noted),
-  );
+  ).catch(() => undefined);
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
@@ -1137,10 +1138,7 @@ async function deliverDriveRound(
   // This upload went over another device's save (told by Drive's answer, D-230): not delivered until it is brought back.
   if (after && (!ours || (await openOverwritten(a.uid, fileId, after, mine!.seen, mine!.anc)).length)) {
     // The note goes only with the base written (else the next round still knows Drive has this upload).
-    if (await putBase(fileId, a, row, prior, ...verify)) {
-      await deleteDocs(driveSentKey(a.uid, fileId));
-      sentUnnoted.delete(driveSentKey(a.uid, fileId));
-    }
+    if (await putBase(fileId, a, row, prior, ...verify)) await deleteDocs(driveSentKey(a.uid, fileId));
     return { done: false, next: recorded, queued };
   }
   await storeSent(fileId, a, row, prior, upload, ...verify);
@@ -1202,8 +1200,6 @@ export async function driveAcc(fileId: string, uid: string, record = true): Prom
 async function readDriveRow(kind: 'cache' | 'base', fileId: string, a: DriveAcc) {
   const own = await db.docs.get(kind === 'cache' ? driveCacheKey(a.uid, fileId) : driveBaseKey(a.uid, fileId));
   if (own || !a.legacy) return own;
-  // An earlier version's copy is older than this account's own base (its own copy didn't fit, D-244): never shown for it.
-  if (kind === 'cache' && (await db.docs.get(driveBaseKey(a.uid, fileId)))?.content) return undefined;
   return db.docs.get(kind === 'cache' ? legacyDriveCacheKey(fileId) : legacyDriveBaseKey(fileId));
 }
 
@@ -1869,7 +1865,7 @@ async function repairDriveCopy(fileId: string, content: string, upload: string, 
         await queueCopy(fileId, copy.content, a);
         return;
       }
-      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
+      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy?.content) return;
       if (saveInFlight(newest, copy)) {
         await requeueLostSave(fileId, copy, a);
         return;
@@ -4174,7 +4170,6 @@ export class ProjectStore {
         const base = await readDriveRow('base', fileId, a);
         await db.docs.put({ key: driveCacheKey(uid, fileId), content: base?.content && tryParse(base.content) ? base.content : '', updatedAt: at });
         await db.docs.delete(driveSentKey(uid, fileId));
-        sentUnnoted.delete(driveSentKey(uid, fileId));
         await dropHistory(uid, fileId);
         // Writes of other devices merged only into what is dropped now: not contained any more (D-230).
         const line = readLine(base?.info);
