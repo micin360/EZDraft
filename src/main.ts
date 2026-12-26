@@ -49,7 +49,7 @@ import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { takenText, waitingText } from './statuswords';
+import { downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -60,7 +60,7 @@ import { groupMarks } from './textmarks';
 import { FdxError, fdxHeaderNote, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
-import { blockNativeMenu } from './nativemenu';
+import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
@@ -2794,29 +2794,27 @@ const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
-  const refused = s.online && s.refused
+  const refused = s.refused && !s.down.includes(s.refused.kind === 'yjs' ? 'firebase' : 'drive')
     ? // A full Drive is the account's, not one project's (#185): no "another project" note.
       `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && s.refused.code !== 'drive-full' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
     : '';
+  // Refused by one service while the other doesn't answer (#682): both said.
+  const down = refused && s.down.length ? ` · ${downText(s).replace(/^⏸ /, '')}` : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online
-    ? s.pending
-      ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
-      : s.versions
-        ? `⏸ Offline · ${s.versions} ${s.versions === 1 ? 'verze čeká' : s.versions < 5 ? 'verze čekají' : 'verzí čeká'} na uložení na Google Disk`
-        : '⏸ Offline – pracujete lokálně'
+    : s.down.length
+    ? downText(s)
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59), or for another reason (#672).
-          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly())
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly(), cloud.connectingPid)
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
           : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
-  const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
+  const sig = `${text}\u0000${refused}${down}\u0000${s.refused?.code ?? ''}`;
   // Refused for good: said once, until all is sent (#598).
   if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
   else if (s.online && !s.pending) refusedSaid.reset();
@@ -2830,7 +2828,7 @@ syncQueue.subscribe((s) => {
     if (refused) {
       why = document.createElement('span');
       why.className = 'sync-why';
-      why.textContent = refused.replace(/^⚠ Neodesláno/, '');
+      why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
     // sent at once – not after the half hour.
@@ -2845,7 +2843,7 @@ syncQueue.subscribe((s) => {
         again.className = 'sync-fix';
         again.textContent = 'Zkusit znovu';
         again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
-        again.addEventListener('click', () => syncQueue.flushSoon());
+        again.addEventListener('click', () => syncQueue.flushSoon('drive'));
         el.append(' ', again);
       }
       if (openLarge) {
@@ -2904,6 +2902,7 @@ const hub = new ProjectsHub({
   },
   sampleShown: () => writer.showingSample && !state.dirty,
   cloudLast: () => backups.cloudLast,
+  opening: () => opener.starting,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -2915,11 +2914,13 @@ const hub = new ProjectsHub({
     });
   },
   continueCurrent: () => {
+    // The start is still opening the window's project (D-242): it goes on, the project is shown once it is open.
+    if (opener.continueStart()) return;
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
     void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -3501,9 +3502,10 @@ const opener: ProjectOpener = new ProjectOpener({
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
   startLeft: () => startOver(true),
+  startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
   },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
@@ -3754,7 +3756,7 @@ async function beforeSwitch(): Promise<boolean> {
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
   // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(), ask });
+  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -3971,7 +3973,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.browser ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
@@ -3979,7 +3981,7 @@ const versionsDialog = new VersionsDialog({
     const to = versionsToDrive(v.proj);
     return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
   },
-  online: () => connectivity.online,
+  online: () => connectivity.browser,
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
@@ -5865,8 +5867,9 @@ window.addEventListener('keydown', (e) => {
 
 // Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
 // suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
-// with Shift + right-click anywhere – the native menu stays (D-129). Also over a selection: Shift + the right button
-// first extends the selection from the caret to the click (#541), so it is checked before the selection is.
+// with Shift + right-click anywhere, also over a selection – the native menu stays (D-129). Shift + the right button
+// leaves the caret and the selection as they are (#694).
+keepSelectionOnShiftMenu($('#script'), () => void (editor.restoreCaret() || $('#script').focus({ preventScroll: true })));
 $('#script').addEventListener('contextmenu', (e) => {
   if (e.shiftKey) return;
   const sel = window.getSelection();
@@ -6093,10 +6096,12 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
+  // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
+  if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);

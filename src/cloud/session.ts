@@ -19,7 +19,7 @@ import type { Role } from './firestore';
 import { ancestorPrefix, copyKey, currentAccount, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
-import { lockApiFrom, lockName, type LockApi } from '../local/projectlock';
+import { lockApiFrom, lockBusFrom, lockName, type LockApi, type LockBus } from '../local/projectlock';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
@@ -82,6 +82,85 @@ async function writtenElsewhere(locks: LockApi | null, uid: string | null, pid: 
 }
 const locks = lockApiFrom(globalThis);
 const live = new LiveSessions(clientId, locks);
+
+/** How long another window has to send its own edits, and how soon after it left the project this one looks. */
+const OTHERS_MS = 2_000;
+const LEFT_MS = 200;
+/**
+ * What another window queued and then left (the project closed, the window gone – #682): the queue wakes only for its own
+ * window's edits, so an idle window with the same project open would never find out. It is told of them and lets its own
+ * queue look once the one that wrote them has the project connected no more – told by its lock, freed also by a crash.
+ * Never a second sender of the same rows: until then nothing is done here, afterwards the target's outbox lock decides
+ * and the rows are read again under it, in their order (`exclusive`). Without Web Locks nobody would know, so nothing is
+ * done (as before).
+ */
+export class OtherWindows {
+  /** Per project: the windows that wrote, not known to have left yet, and when one last said so. */
+  private wrote = new Map<string, { wins: Set<string>; at: number }>();
+  private timer = 0;
+  private at = 0;
+  constructor(
+    private live: Map<string, LiveSession>,
+    private win: string,
+    private locks: LockApi | null,
+    private queue: Pick<typeof syncQueue, 'look'>,
+    private bus: LockBus | null,
+  ) {
+    if (locks) bus?.listen((m) => this.heard(m));
+  }
+
+  /** This window queues an edit of `pid` now (told before: a crash right after is found out too) / has left `pid`. */
+  tell(what: 'wrote' | 'left', pid: string, uid: string) {
+    this.bus?.post({ t: 'edits', what, pid, uid, win: this.win });
+  }
+
+  private heard(m: unknown) {
+    const { t, what, pid, uid, win } = (m ?? {}) as Record<string, unknown>;
+    if (t !== 'edits' || typeof pid !== 'string' || typeof win !== 'string' || !this.sends(pid, uid)) return;
+    const wins = this.wrote.get(pid)?.wins ?? new Set();
+    this.wrote.set(pid, { wins: wins.add(win), at: Date.now() });
+    this.soon(what === 'left' ? LEFT_MS : OTHERS_MS);
+  }
+
+  /** This window may send the project's edits of the account. */
+  private sends(pid: string, uid: unknown): boolean {
+    const l = this.live.get(pid);
+    return !!l?.canWrite && l.uid === uid;
+  }
+
+  private soon(ms: number) {
+    const at = Date.now() + ms;
+    if (this.timer && this.at <= at) return;
+    clearTimeout(this.timer);
+    this.at = at;
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      void this.check();
+    }, ms);
+  }
+
+  private async check() {
+    const held = await this.locks!.query().then((q) => new Set((q.held ?? []).map((x) => x.name)), () => null);
+    for (const [pid, { wins, at }] of [...this.wrote]) {
+      const uid = this.live.get(pid)?.uid;
+      // Left here too, or no right to edit: whoever connects next looks at the queue by itself.
+      if (!uid || !this.sends(pid, uid)) {
+        this.wrote.delete(pid);
+        continue;
+      }
+      // Only counted (offline, the other window's edits may wait here for hours); null = not known now.
+      const waiting = await db.sync_queue.where('key').equals(pid).count().catch(() => null);
+      // (Told a moment ago: its edit may be only being stored.)
+      if (waiting === 0 && Date.now() - at >= OTHERS_MS && this.wrote.get(pid)?.at === at) this.wrote.delete(pid);
+      if (!waiting || !held) continue;
+      for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
+      if (wins.size) continue; // it sends them itself
+      if (this.wrote.get(pid)?.at === at) this.wrote.delete(pid);
+      this.queue.look(); // (a failure is tried again by the queue)
+    }
+    if (this.wrote.size) this.soon(OTHERS_MS);
+  }
+}
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -202,6 +281,7 @@ export function leanUpdate(doc: Y.Doc, payloads: Uint8Array[]): Uint8Array | nul
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId, locks), { exclusive: true });
+const others = new OtherWindows(live, clientId, locks, syncQueue, lockBusFrom('aidraft-edits'));
 // Any write confirmed: the daily limit is not used up (#649).
 writes.onSettled(() => syncQueue.limitOver());
 
@@ -313,6 +393,8 @@ export class CollabSession {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
+            this.queuedCount++;
+            others.tell('wrote', this.pid!, this.uid);
             const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
@@ -449,6 +531,8 @@ export class CollabSession {
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
   private unqueued = 0;
   /** Edits on their way into the queue. */
+  /** How many edits this session has queued (sent meanwhile or not). */
+  queuedCount = 0;
   private queueing: Promise<void> = Promise.resolve();
 
   private async persist(): Promise<boolean> {
@@ -579,11 +663,11 @@ export class CollabSession {
         status: (s, m) => {
           if (this.stopped) return;
           // Down as long as this connection lives: Firestore itself finds out when the server is back (#675).
-          connectivity.report(s !== 'offline', this);
+          connectivity.report(s !== 'offline', this, 'firebase');
           if (s === 'online' && this.lastStatus !== 'online') writes.resumed();
           // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
-          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon();
+          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon('firebase');
           this.lastStatus = s;
           this.ev.status(s, m);
         },
@@ -613,6 +697,7 @@ export class CollabSession {
       server.destroy();
       let queuedAll = true;
       const failed = this.unqueued;
+      if (this.canWrite && missing.length > 2) others.tell('wrote', this.pid, this.uid);
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
       if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
@@ -624,7 +709,7 @@ export class CollabSession {
       }
       live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid, wrote: (c) => this.ancestors?.wroteAs(c) });
       this.hasState = true;
-      syncQueue.flushSoon();
+      syncQueue.flushSoon('firebase');
       void this.persist();
     }
     this.connected = true;
@@ -693,50 +778,61 @@ export class CollabSession {
   async connectInBackground(soon = false) {
     let delay = soon ? NO_ACCESS_SOON_MS : 2_000;
     let skip = soon;
-    while (!this.stopped && !this.connected) {
-      if (connectivity.mayAsk && !skip) {
-        try {
-          await this.start();
-          return;
-        } catch (e) {
-          connectivity.release(this); // no listener is left: the next attempt asks
-          if (this.stopped) return; // left meanwhile: its errors concern nobody any more
-          // Only a project that no longer exists ends the session (#60); no access now (link switched
-          // off) is shown and tried again later – nothing is forgotten.
-          if (e instanceof SharedGoneError) {
-            this.ev.gone?.();
+    // The network back, also while an attempt runs (#682).
+    let back = false;
+    let wake: () => void = () => undefined;
+    const off = connectivity.onChange('firebase', (on, sure) => on && sure && ((back = true), wake()));
+    try {
+      while (!this.stopped && !this.connected) {
+        if (connectivity.mayAsk && !skip) {
+          try {
+            await this.start();
             return;
-          }
-          if (e instanceof RoleChangedError) {
-            this.ev.roleChanged?.(e.role);
-            return;
-          }
-          if (e instanceof NoAccessError) {
-            // Found when (re)connecting – e.g. opened offline from the local copy (#559): read-only and said
-            // once, as when lost while connected; afterwards only the status.
-            if (!this.noAccess) {
-              this.noAccess = e.message;
-              this.stopWriting();
-              this.ev.access?.(e.message);
+          } catch (e) {
+            connectivity.release(this); // no listener is left: the next attempt asks
+            if (this.stopped) return; // left meanwhile: its errors concern nobody any more
+            // Only a project that no longer exists ends the session (#60); no access now (link switched
+            // off) is shown and tried again later – nothing is forgotten.
+            if (e instanceof SharedGoneError) {
+              this.ev.gone?.();
+              return;
             }
-            this.ev.status('error', e.message);
-            // The owner switched the link off: tried again rarely (each check reads the visited
-            // projects, G4 F3) – or right away when the connection comes back.
-            delay = Math.max(delay, NO_ACCESS_RETRY_MS);
-          } else this.ev.status('offline');
+            if (e instanceof RoleChangedError) {
+              this.ev.roleChanged?.(e.role);
+              return;
+            }
+            if (e instanceof NoAccessError) {
+              // Found when (re)connecting – e.g. opened offline from the local copy (#559): read-only and said
+              // once, as when lost while connected; afterwards only the status.
+              if (!this.noAccess) {
+                this.noAccess = e.message;
+                this.stopWriting();
+                this.ev.access?.(e.message);
+              }
+              this.ev.status('error', e.message);
+              // The owner switched the link off: tried again rarely (each check reads the visited
+              // projects, G4 F3) – or right away when the connection comes back.
+              delay = Math.max(delay, NO_ACCESS_RETRY_MS);
+            } else this.ev.status('offline');
+          }
         }
+        skip = false;
+        // The network is back: from the shortest gap again – not after the access was lost (each check costs reads).
+        if (back && !this.noAccess) delay = 2_000;
+        back = false;
+        await new Promise<void>((res) => {
+          const t = window.setTimeout(done, delay);
+          wake = done;
+          function done() {
+            clearTimeout(t);
+            wake = () => undefined;
+            res();
+          }
+        });
+        delay = Math.min(Math.max(60_000, delay), delay * 2);
       }
-      skip = false;
-      await new Promise<void>((res) => {
-        const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange((on, sure) => on && sure && done());
-        function done() {
-          clearTimeout(t);
-          off();
-          res();
-        }
-      });
-      delay = Math.min(Math.max(60_000, delay), delay * 2);
+    } finally {
+      off();
     }
   }
 
@@ -808,7 +904,10 @@ export class CollabSession {
       if (this.pid) await this.persist();
     } finally {
       // Even if writing the local copy failed: no listener / presence may stay behind.
-      if (this.pid) live.delete(this.pid);
+      if (this.pid) {
+        live.delete(this.pid);
+        if (this.canWrite) others.tell('left', this.pid, this.uid); // what is still queued goes from another window (#682)
+      }
       connectivity.release(this); // nobody would find out the server is back (#675)
       if (this.connected) await this.transport.stop();
       this.engine.doc.destroy();

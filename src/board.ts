@@ -142,7 +142,7 @@ export class Board {
     });
 
     // A line's menu (right click, the menu key): where else it is shown, its scenes and cards (#193).
-    // Shift + right click: the browser's own menu (spelling of the name), as in the script (D-129).
+    // Shift + right click: the browser's own menu of the name's field (D-129).
     this.legend.addEventListener('contextmenu', (e) => {
       if (e.shiftKey) return;
       const item = (e.target as HTMLElement).closest<HTMLElement>('.legend-item');

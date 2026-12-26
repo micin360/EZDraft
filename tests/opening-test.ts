@@ -27,6 +27,7 @@ const { ProjectStore } = await import('../src/store');
 const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
+const { merge3 } = await import('../src/local/merge');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { asideUid, LEGACY_KEY, LEGACY_ID, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
@@ -47,18 +48,35 @@ const drive = new Map<string, DFile>();
 let driveOffline = false;
 /** Opening a Drive file waits for it (test-only: a request that hangs). */
 let openGate: Promise<void> | null = null;
+/** An upload waits for it, told once it began (#683: another window's delivery in the middle). */
+let uploadGate: { began: () => void; open: Promise<void> } | null = null;
+/** The delivery's reading of Drive's version waits for it (#683), told once it began. */
+let readGate: { began: () => void; open: Promise<void> } | null = null;
 /** How many Drive projects were downloaded (#229: before or after the open project is left). */
 let driveOpens = 0;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.version),
-  read: async (id) => drive.get(id)!.content,
+  read: async (id) => {
+    const g = readGate;
+    if (g) {
+      g.began();
+      await g.open;
+    }
+    return drive.get(id)!.content;
+  },
   upload: async (id, content) => {
+    const g = uploadGate;
+    if (g) {
+      g.began();
+      await g.open;
+    }
     const f = drive.get(id)!;
     f.content = content;
     f.version++;
     f.uploads.push(content);
     return { version: String(f.version) };
   },
+  copy: async () => undefined,
   open: async (id) => {
     driveOpens++;
     if (openGate) await openGate;
@@ -128,6 +146,12 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     loadFails: false,
     /** #536: a script import runs (the import gate's `busy`). */
     importing: false,
+    /** #683: merges as the app does – what was typed meanwhile stays. */
+    realMerge: false,
+    /** #683: runs right after a project is loaded (a click before the opening ended). */
+    onLoad: null as null | (() => void),
+    /** #683: what the Projects page was told about the project being opened. */
+    phases: [] as string[],
   };
   const lockApi = gapLocks(hub.client(id));
   const queue = new SyncQueue();
@@ -138,8 +162,8 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
       setRev(rev) {
         w.shown.rev = rev;
       },
-      applyMerged(_s, merged) {
-        w.shown = merged;
+      applyMerged(s, merged) {
+        w.shown = w.realMerge ? merge3(s, w.shown, merged).project : merged;
       },
       mergeNotice() {},
     },
@@ -181,8 +205,9 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     w.shown = p;
     w.dirty = false;
     writer.schedule();
+    w.onLoad?.();
   };
-  const opener = new ProjectOpener({
+  const opener: InstanceType<typeof ProjectOpener> = new ProjectOpener({
     store,
     backups,
     attempts,
@@ -212,6 +237,10 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     errMsg: errText, // as the app's
     importing: () => w.importing,
     noCloud: opts.noCloud,
+    startChanged: () => {
+      const o = opener.starting;
+      w.phases.push(o ? `${o.phase}:${o.title}${o.go ? ':go' : ''}` : '-');
+    },
   });
   /** The scheduled backup written now (as its timer would). */
   const fire = async () => {
@@ -2485,6 +2514,326 @@ eq('no network request was made', network, 0);
   eq('#668 without locks, unsaved changes: opened unsaved (there is no list)', [rl.r, L2.store.loc.kind, rl.note?.includes(NO_CLOUD), slots()], [true, 'memory', true, 1]);
   clearSlots();
   setCurrentAccount('uT');
+}
+
+// ==================================================================== #683 – the second window after a crash
+{
+  /** „Pokračovat v psaní“ on the Projects page (continueCurrent in main.ts). */
+  const goOn = (x: Win) => {
+    if (!x.opener.continueStart?.()) x.attempts.supersede();
+  };
+  const soon = <T>(p: Promise<T>, ms = 1500) => Promise.race([p.then(() => true), wait(ms).then(() => false)]);
+  /** Opening waits only this long for another window's delivery before it looks on the device. */
+  const impatient = (x: Win) => {
+    (x.store as unknown as { startIoWaitMs: number }).startIoWaitMs = 30;
+    return x;
+  };
+  // The message about a conflict copy (a browser has it)
+  (globalThis as unknown as { alert: (m: string) => void }).alert = () => undefined;
+  let n = 0;
+  /** Two windows, an unsaved project and one on Drive with a change not sent yet, then a crash. `sent`: nothing waits. */
+  const crashed = async (front: 'memory' | 'drive', sent = false) => {
+    for (const l of (await hub.client('all').query()).held ?? []) hub.crash((l as { clientId: string }).clientId);
+    clearSlots();
+    await db.sync_queue.clear();
+    const k = `X${++n}`;
+    const file = `dX${n}`;
+    onDrive(file, proj('Na Disku', 'původní'));
+    const M = awin(`${k}m`, undefined, { track: true });
+    const D = awin(`${k}d`, undefined, { track: true });
+    await M.backups.start();
+    await D.backups.start({ abandoned: false });
+    M.w.shown = proj('Neuložený', 'rozepsáno');
+    M.w.dirty = true;
+    M.writer.schedule();
+    await stored(M);
+    await D.opener.openDrive({ id: file, name: 'Na Disku.aidraft.json' });
+    D.type('připsáno');
+    await savedNow(D);
+    if (sent) {
+      await D.store.deliverQueued(await queued(file));
+      await db.sync_queue.clear();
+    }
+    M.backups.inFront(front === 'memory' ? 2000 : 1000);
+    D.backups.inFront(front === 'memory' ? 1000 : 2000);
+    const ids = { memory: M.backups.id!, drive: D.backups.id! };
+    hub.crash(`${k}m`);
+    hub.crash(`${k}d`);
+    return { k, file, ids };
+  };
+  /** The next start: the first window restored, the second one not started yet. */
+  const started = async (c: { k: string }) => {
+    const F = impatient(awin(`${c.k}f`, undefined, { track: true }));
+    const r = await F.opener.restoreLast();
+    const [other] = await F.backups.lastRunOthers();
+    const S = impatient(awin(`${c.k}s`, undefined, { track: true }));
+    S.w.realMerge = true;
+    return { F, S, r, start: { abandoned: false, only: other } };
+  };
+  /** The crash came during an upload: what was being uploaded is noted on the device. */
+  const cutUpload = async (file: string) => void (await putDoc({ key: `sent:drive:uT:${file}`, content: (await queued(file)).pop()!.payload as string }));
+  /** The first window sends the project's change; `end` lets the upload (or the reading before it) finish. */
+  const sending = async (F: Win, file: string, at0: 'upload' | 'read' = 'upload') => {
+    let end!: () => void;
+    let began!: () => void;
+    const at = new Promise<void>((r) => (began = r));
+    const gate = { began, open: new Promise<void>((r) => (end = r)) };
+    if (at0 === 'read') readGate = gate;
+    else uploadGate = gate;
+    const done = F.store.deliverQueued(await queued(file)).then(
+      () => null,
+      (e: unknown) => String(e),
+    );
+    await at;
+    uploadGate = readGate = null;
+    return { end, done };
+  };
+  /** Another window has the project's short lock (nothing of it waits on the device, so it is waited for). */
+  const busy = async (k: string, file: string) => {
+    let end!: () => void;
+    const held = new Promise<void>((r) => (end = r));
+    void hub.client(`${k}x`).request(lockName.io(`drive:${file}`), {}, () => held);
+    await wait(0);
+    return end;
+  };
+
+  {
+    // The first window is sending the change: the second one shows the project from the device at once
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    // Another device wrote meanwhile: the delivery merges it
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, r, start } = await started(c);
+    eq('#683 the first window has the unsaved project', [r.r, texts(F.w.shown), start.only], [true, ['rozepsáno'], c.ids.drive]);
+    const up = await sending(F, c.file, 'read');
+    const p = S.opener.restoreLast(undefined, start);
+    const early = await soon(p);
+    eq('#683 the change being sent: the second window shows its project before it ends, editable', [early, S.store.locKey, texts(S.w.shown), S.store.lockState, drive.get(c.file)!.uploads.length], [true, `drive:${c.file}`, ['původní', 'připsáno'], 'own', 0]);
+    S.type('psáno během odesílání');
+    up.end();
+    const sent = await up.done;
+    await p;
+    for (let i = 0; i < 100 && !texts(S.w.shown).includes('z jiného zařízení'); i++) await wait(10);
+    eq('#683 … once sent, it gets what was merged and keeps what was typed', [sent, texts(S.w.shown)], [null, ['z jiného zařízení', 'původní', 'připsáno', 'psáno během odesílání']]);
+    await S.store.saveCurrent();
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#683 … and nothing is lost on Drive', texts(JSON.parse(drive.get(c.file)!.content)), ['z jiného zařízení', 'původní', 'připsáno', 'psáno během odesílání']);
+  }
+  {
+    // Saved in the second window while the first one is still sending: the newer text is never replaced
+    const c = await crashed('memory');
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file);
+    const p = S.opener.restoreLast(undefined, start);
+    await soon(p);
+    S.type('uloženo během odesílání');
+    await S.store.saveCurrent();
+    up.end();
+    await up.done;
+    await p;
+    await wait(20);
+    const left = (await queued(c.file)).map((i) => texts(JSON.parse(i.payload as string)));
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#683 saved during the sending: waits in the outbox, then reaches Drive', [left, texts(JSON.parse(drive.get(c.file)!.content)), texts(S.w.shown)], [[['původní', 'připsáno', 'uloženo během odesílání']], ['původní', 'připsáno', 'uloženo během odesílání'], ['původní', 'připsáno', 'uloženo během odesílání']]);
+  }
+  {
+    // Nothing typed there (no save that would find it): what was merged is shown all the same
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file, 'read');
+    await S.opener.restoreLast(undefined, start);
+    const before = texts(S.w.shown);
+    // Editing being handed over just then, but it stays here
+    const st = S.store as unknown as { handing: boolean };
+    st.handing = true;
+    setTimeout(() => (st.handing = false), 100);
+    up.end();
+    await up.done;
+    for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
+    eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
+  }
+  for (const who of ['the same window', 'the same window, opening it as the delivery begins', 'another window']) {
+    // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
+    // upload) and the project was shown meanwhile – the window that shows it sends it, the record isn't lost
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    await db.docs.delete(`base:drive:uT:${c.file}`);
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    let p: ReturnType<typeof S.opener.restoreLast> | null = null;
+    let between = !who.includes('begins'); // the lock taken in the middle
+    if (who.includes('begins')) {
+      const L = (S.store as unknown as { locks: InstanceType<typeof ProjectLocks> }).locks;
+      const real = L.heldElsewhere.bind(L);
+      L.heldElsewhere = async (k) => {
+        L.heldElsewhere = real;
+        const r = await real(k);
+        p = S.opener.restoreLast(undefined, start);
+        for (let i = 0; i < 100 && !L.holds(k); i++) await wait(5);
+        between = L.holds(k);
+        return r;
+      };
+    }
+    const up = await sending(who === 'another window' ? F : S, c.file, 'read');
+    p ??= S.opener.restoreLast(undefined, start);
+    const early = await soon(p);
+    up.end();
+    const done = await up.done;
+    S.type('psáno');
+    await S.store.saveCurrent();
+    const n0 = drive.get(c.file)!.uploads.length;
+    // Busy for a moment (the window looks what the first delivery left): tried again, as the outbox does
+    let last: unknown = null;
+    for (let i = 0; i < 50; i++) {
+      last = await S.store.deliverQueued(await queued(c.file)).then(() => null, (e: unknown) => e);
+      if (!(last instanceof NotReady && last.why === 'soon')) break;
+      await wait(20);
+    }
+    const fin = JSON.parse(drive.get(c.file)!.content) as Project;
+    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [between, last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
+  }
+  {
+    // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins
+    const c = await crashed('memory');
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file, 'read');
+    const p = S.opener.restoreLast(undefined, start);
+    const early = await soon(p, 200);
+    const waits = S.w.phases.slice(-1);
+    goOn(S);
+    let end!: () => void;
+    let began!: () => void;
+    const at = new Promise<void>((r) => (began = r));
+    uploadGate = { began, open: new Promise<void>((r) => (end = r)) };
+    up.end();
+    await at;
+    uploadGate = null;
+    const then = await soon(p);
+    eq('#683 what is sent not sure yet: waited for, then shown once the upload begins – with what was merged', [early, waits, then, texts(S.w.shown), drive.get(c.file)!.uploads.length, (await p).go], [false, [`sending:${c.file}`], true, ['z jiného zařízení', 'původní', 'připsáno'], 0, true]);
+    // A third window with no project left for it: nothing is waited for there
+    const T = awin(`${c.k}t`, undefined, { track: true });
+    const rt = await T.opener.restoreLast(undefined, { abandoned: false });
+    S.type('po odeslání');
+    await S.store.saveCurrent();
+    end();
+    eq('#683 … a third window has nothing to open; the sending ends well', [rt.r, T.opener.starting, await up.done], [false, null, null]);
+    await wait(20);
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#683 … nothing lost', [texts(JSON.parse(drive.get(c.file)!.content)), (await queued(c.file)).length], [['z jiného zařízení', 'původní', 'připsáno', 'po odeslání'], 0]);
+  }
+  {
+    // The sending fails: the change stays queued, the second window sends it
+    const c = await crashed('memory');
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file);
+    const p = S.opener.restoreLast(undefined, start);
+    const early = await soon(p);
+    hub.crash(`${c.k}f`);
+    await p;
+    await wait(20);
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#683 the first window ends while sending: nothing lost', [early, texts(S.w.shown), texts(JSON.parse(drive.get(c.file)!.content)), (await queued(c.file)).length], [true, ['původní', 'připsáno'], ['původní', 'připsáno'], 0]);
+    up.end();
+  }
+  for (const at of ['start', 'middle', 'end'] as const) {
+    // Nothing of it waits on the device: it is waited for. „Pokračovat v psaní“ meanwhile never cancels it
+    const c = await crashed('memory', true);
+    const { S, start } = await started(c);
+    const end = await busy(c.k, c.file);
+    let account!: () => void;
+    const known = new Promise<void>((r) => (account = r));
+    const p = S.opener.restoreLast(() => known, start);
+    await wait(10);
+    if (at === 'start') goOn(S);
+    account();
+    for (let i = 0; i < 100 && !S.w.phases.some((x) => x.startsWith('sending')); i++) await wait(10);
+    eq(`#683 (${at}) the Projects page is told which project it is and that it waits`, S.w.phases.slice(-1), [`sending:${c.file}${at === 'start' ? ':go' : ''}`]);
+    if (at === 'middle') goOn(S);
+    if (at === 'end') S.w.onLoad = () => void Promise.resolve().then(() => goOn(S));
+    end();
+    const r = await p;
+    S.w.onLoad = null;
+    eq(`#683 (${at}) … once its turn comes, it is being opened`, /sending opening( opening)* -$/.test(S.w.phases.map((x) => x.split(':')[0]).join(' ')), true);
+    eq(`#683 „Pokračovat v psaní“ at the ${at} of the waiting: the project opens, never the sample`, [r.r, r.go, S.store.locKey, texts(S.w.shown), S.backups.id, S.w.phases.slice(-1)], [true, true, `drive:${c.file}`, ['původní', 'připsáno'], c.ids.drive, ['-']]);
+  }
+  {
+    // Another project opened instead: the waiting one is on the Projects page at once, also when all of it is saved
+    const c = await crashed('memory', true);
+    onDrive('dXjiny', proj('Jiný', 'jiný'));
+    const { S, start } = await started(c);
+    const end = await busy(c.k, c.file);
+    (S.store as unknown as { startIoWaitMs: number }).startIoWaitMs = 5000; // only leaving can end the waiting
+    const p = S.opener.restoreLast(undefined, start);
+    for (let i = 0; i < 100 && !hub.waiters(lockName.io(`drive:${c.file}`)); i++) await wait(10);
+    await S.opener.openDrive({ id: 'dXjiny', name: 'Jiný.aidraft.json' });
+    eq('#683 another project opened while it waits: offered at once, no longer „Pokračovat“', [texts(S.w.shown), (await S.backups.list()).map((b) => [b.id, b.unopened, b.left]), S.opener.starting ?? null], [['jiný'], [[c.ids.drive, true, true]], null]);
+    eq('#683 … its lock isn’t kept by the opening left', [hub.holder(lockName.edit(`drive:${c.file}`)) ?? null, hub.waiters(lockName.io(`drive:${c.file}`))], [null, 0]);
+    end();
+    eq('#683 … and it stays so', [(await p).r, texts(S.w.shown), (await S.backups.list()).map((b) => b.id)], ['stale', ['jiný'], [c.ids.drive]]);
+    const back = await S.opener.restoreBackup(c.ids.drive);
+    eq('#683 … opened from there', [back.msg, texts(S.w.shown), (await S.backups.list()).filter((b) => b.unopened).length], [null, ['původní', 'připsáno'], 0]);
+  }
+  {
+    // Left while it is being downloaded (its lock still held): offered at once too
+    const c = await crashed('memory', true);
+    onDrive('dXdalsi', proj('Další', 'další'));
+    const { S, start } = await started(c);
+    let end!: () => void;
+    openGate = new Promise<void>((r) => (end = r));
+    const n0 = driveOpens;
+    const p = S.opener.restoreLast(undefined, start);
+    for (let i = 0; i < 100 && driveOpens === n0; i++) await wait(10);
+    S.opener.loadShared(proj('Další', 'další'), 'Další');
+    const at = (await S.backups.list()).map((b) => [b.id, b.here, b.left]);
+    openGate = null;
+    end();
+    eq('#683 left while it is being downloaded: offered at once', [at, (await p).r, texts(S.w.shown)], [[[c.ids.drive, false, true]], 'stale', ['další']]);
+  }
+  {
+    // It could not be opened: as #656 – and „Pokračovat v psaní“ pressed meanwhile opens nothing else
+    const c = await crashed('memory', true);
+    const { S, start } = await started(c);
+    let fail!: () => void;
+    S.store.openDrive = () => new Promise((_r, no) => (fail = () => no(new Error('teď ne'))));
+    const p = S.opener.restoreLast(undefined, start);
+    for (let i = 0; i < 100 && !fail; i++) await wait(10);
+    goOn(S);
+    fail();
+    const r = await p;
+    eq('#683 not opened after all: offered again (#656), not as one left', [r.r, S.store.locKey, (await S.backups.list()).filter((b) => b.unopened).map((b) => [b.id, b.left ?? false])], [false, null, [[c.ids.drive, false]]]);
+  }
+  {
+    // The other order, and a third window: each its own project
+    const c = await crashed('drive');
+    const { F, S, r, start } = await started(c);
+    const p = S.opener.restoreLast(undefined, start);
+    goOn(S);
+    const rs = await p;
+    eq('#683 the other order of the windows: each its own project', [r.r, texts(F.w.shown), F.store.lockState, rs.r, texts(S.w.shown), S.w.dirty], [true, ['původní', 'připsáno'], 'own', true, ['rozepsáno'], true]);
+  }
+  {
+    // A window with no project of its own: nothing is being opened, the sample may be offered
+    for (const l of (await hub.client('all').query()).held ?? []) hub.crash((l as { clientId: string }).clientId);
+    clearSlots();
+    await db.sync_queue.clear();
+    const E = awin('XE', undefined, { track: true });
+    const p = E.opener.restoreLast();
+    const during = E.opener.starting?.phase;
+    const r = await p;
+    eq('#683 no project: looked for, then nothing is being opened', [during, r.r, E.opener.starting, E.opener.continueStart?.()], ['finding', false, null, false]);
+    hub.crash('XE');
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -383,6 +383,8 @@ eq('a failed command never stops the start', covered(), false);
   eq('main.ts: covered before the restore, uncovered after the Projects page is there', at('beginStart({') === 0 && at('opener.restoreLast(') > 0 && at('opener.restoreLast(') < at('hub.show(end.focus)') && at('hub.show(end.focus)') < at('decided();') && at('decided();') < at('if (end.uncover) endStart();'), true);
   eq('main.ts: a project opened during the start is uncovered, never under the Projects page of a late start', /function afterOpen\(\) \{\n  hub\.hide\(\);\n  showView\(state\.view\);\n[^\n]*\n  decided\(\);\n  endStart\(\);/.test(main.replace(/\r/g, '')), true);
   eq('main.ts: whatever happens, uncovered at the end', /\.finally\(\(\) => \{\n\s*endStart\(\);/.test(start.replace(/\r/g, '')), true);
+  const m = main.replace(/\r/g, '');
+  eq('main.ts (#683): „Pokračovat v psaní“ never cancels the project being opened; shown once it is open, before the cloud', [/continueCurrent: \(\) => \{\n[^\n]*\n\s*if \(opener\.continueStart\(\)\) return;\n/.test(m), /startChanged: \(\) => hub\.startChanged\(\),/.test(m), /opening: \(\) => opener\.starting,/.test(m), at('if (restored === true && go && hub.visible) hub.goOn();') > at('restoredNote = {') && at('hub.goOn();') < at('await cloud.init();')], [true, true, true, true]);
   const lib = readProjectFile('src-tauri/src/lib.rs').replace(/\r/g, '');
   const windows = readProjectFile('src-tauri/src/windows.rs').replace(/\r/g, '');
   eq('lib.rs: the windows start hidden', /reveal::hide_at_first\(context\.config_mut\(\)\);\n\s*builder\n\s*\.build\(context\)/.test(lib), true);

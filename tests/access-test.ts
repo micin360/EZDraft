@@ -295,6 +295,20 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
     eq(`#629 … the answer changes nothing (${kind})`, [await r, st.adopted, x.log.some((l) => l.startsWith('load:')), opened], [{ r: 'stale', note: null }, 0, false, []]);
   }
 }
+{
+  // #683: „Pokračovat v psaní“ while access to the file is asked for: the question goes on, then the project is shown
+  const x = opener({ kind: 'same' });
+  const st = withBackup(x, backup(true));
+  const h = (x.o as unknown as { h: { access: unknown } }).h;
+  let go!: () => void;
+  h.access = { file: () => new Promise((r) => (go = () => r({ kind: 'same' }))) };
+  const r = x.o.restoreLast();
+  await new Promise((f) => setTimeout(f, 20));
+  const during = [x.o.starting?.phase, x.o.continueStart(), x.o.starting?.go];
+  go();
+  const res = await r;
+  eq('#683 asked for access: not cancelled by „Pokračovat v psaní“', [during, res.r, res.go, st.adopted, x.o.starting], [['access', true, true], true, true, 1, null]);
+}
 eq('the message names the project, says nothing was written and never sends the user to the file first (G4 C2)', [/„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), /Nedávných/.test(detachedMessage('access', 'P'))], [true, false]);
 {
   // U2: no gate (iPadOS, Android) – never told to confirm access it can't confirm.
