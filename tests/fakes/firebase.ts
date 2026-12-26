@@ -153,8 +153,8 @@ export const txBetween: { fn: (() => void) | null } = { fn: null };
  * answer gives `memory` (what the device remembers) or `unavailable`; it never says `resource-exhausted`.
  */
 export const net: { how: 'ok' | 'refuse' | 'silent' | 'down' } = { how: 'ok' };
-/** How many times a document was asked for from the server. */
-export const serverAsks = { n: 0 };
+/** How many times a document was asked for from the server; `vain` = any reading refused during an outage. */
+export const serverAsks = { n: 0, vain: 0 };
 /**
  * The server can't be reached though the device has its network (#675): reads fail, a commit waits in the SDK until the
  * server is back, and the listeners say their documents come from the device – as the SDK does by itself.
@@ -174,6 +174,7 @@ export const answer = () => {
 };
 const server = async (code = 'unavailable') => {
   if (net.how === 'refuse') throw fail(code, 'Quota exceeded.');
+  if (net.how === 'down') serverAsks.vain++;
   if (net.how === 'down') throw fail('unavailable', 'Failed to get document because the client is offline.');
   while (net.how === 'silent') await new Promise<void>((r) => unanswered.push(r));
 };

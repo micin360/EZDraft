@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { auth, bytes, commitHook, outage, reads, rules, serverAsks, store } from './fakes/firebase';
+import { auth, bytes, commitHook, outage, rules, serverAsks, store } from './fakes/firebase';
 import type { Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -38,7 +38,7 @@ const within = async (f: () => boolean, max: number) => (await until(f, max)) >=
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db } = await import('../src/local/db');
-const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
+const { syncQueue, SyncQueue, NotReady, Refused } = await import('../src/local/syncqueue');
 const { SyncEngine } = await import('../src/cloud/engine');
 const { NoAccessError } = await import('../src/cloud/transport');
 const { newProject } = await import('../src/types');
@@ -134,8 +134,8 @@ const another = async () => {
   ctrl.noteLoaded(open);
 };
 /** The project open and in step, then the server stops answering and a word is typed: „Offline“. */
-const cut = async (word: string, pid = shared()) => {
-  eq(`${word}: opened`, await go(ctrl.openCloud(pid)), true);
+const cut = async (word: string, pid = shared(), own = false) => {
+  eq(`${word}: opened`, await go(ctrl.openCloud(pid, own)), true);
   await type(`${word}-před`);
   await secs(5);
   eq(`${word}: sent while connected`, has(pid, `${word}-před`), true);
@@ -166,9 +166,12 @@ await secs(2);
   const pid = await cut('B');
   await another();
   eq('B: another project open – the closed one’s report is taken back', await within(() => connectivity.online, 60), true);
-  const asked = serverAsks.n + reads.get + reads.list;
+  commitHook.n = 0;
+  commitHook.fn = () => 'ok'; // (counts)
+  const asked = serverAsks.n + serverAsks.vain;
   await secs(600);
-  eq('B: nothing to connect – the server is not asked', serverAsks.n + reads.get + reads.list - asked, 0);
+  eq('B: nothing to connect – the server is not asked, nothing written', [serverAsks.n + serverAsks.vain - asked, commitHook.n], [0, 0]);
+  commitHook.fn = null;
   outage(false);
   eq('B: returned to', await go(ctrl.openCloud(pid)), true);
   await type('B-návrat');
@@ -388,8 +391,9 @@ await secs(2);
   Y.applyUpdate(e.doc, state);
   open = { ...e.read(newProject()), share: { pid, owner: ME.uid } };
   ctrl.noteLoaded(open);
-  await cut('P', pid);
+  await cut('P', pid, true);
   const file = open;
+  eq('P: opened as the own one', [file.share?.pid, ctrl.info?.role], [pid, 'owner']);
   const real = ctrl.openCloud;
   let opened = 0;
   ctrl.openCloud = (...a) => (opened++, real.apply(ctrl, a));
@@ -409,7 +413,7 @@ await secs(2);
   connectivity.report(true);
   eq('P: not live – joined by itself once a server answers only', [guessed, opened], [0, 1]);
   ctrl.openCloud = real;
-  await go(ctrl.openCloud(pid));
+  await go(ctrl.openCloud(pid, true));
   eq('P: returned to – sent at once', await within(() => has(pid, 'P-výpadek'), 10), true);
   await done('P');
 }
@@ -474,6 +478,59 @@ await secs(2);
   await done('S');
 }
 
+// ---- two targets failed; one is refused by its server while the other fails again and then has nobody to send it
+{
+  const q = new SyncQueue({ locks: null, busyMs: () => 1_000 });
+  let step = 0;
+  let tries = 0;
+  let answered!: () => void;
+  const slow = new Promise<void>((r) => (answered = r));
+  let others = 0;
+  q.register('drive-version', async (items) => {
+    if (items[0].key === 'T-odmítnutý') {
+      tries++;
+      if (!step) throw new Error('error sending request');
+      await slow;
+      throw new Refused('Disk je plný.', 30 * 60_000, 'plný Disk');
+    }
+    others++;
+    if (step < 2) throw new Error('error sending request');
+    throw new NotReady('Jinde');
+  });
+  for (const key of ['T-odmítnutý', 'T-jiný']) await db.sync_queue.add({ kind: 'drive-version', key, payload: 'x', timestamp: Date.now(), attempts: 0, uid: ME.uid });
+  await go(q.flush());
+  eq('T: both failed – down', [tries, others, connectivity.online], [1, 1, false]);
+  step = 1;
+  eq('T: one on its way, the other failed again', [await within(() => tries === 2 && others >= 2, 10), connectivity.online], [true, false]);
+  answered();
+  await secs(3);
+  step = 2;
+  eq('T: nobody asks for half an hour – not said to be down', await within(() => connectivity.online, 70), true);
+  await secs(120);
+  eq('T: … the refused one waits its time', [connectivity.online, tries], [true, 2]);
+  await q.discard('drive-version', 'T-odmítnutý');
+  await q.discard('drive-version', 'T-jiný');
+  await done('T');
+}
+
+// ---- one file, changes of two accounts: the other account's wait for it, this one's failed – down all the same
+{
+  drive.how = 'down';
+  await save('U-společný');
+  await syncQueue.enqueue('drive-save', 'U-společný', 'y', false, OTHER.uid);
+  await secs(1);
+  const seen: boolean[] = [];
+  await until(() => !connectivity.online, 5);
+  const off = connectivity.onChange((on) => seen.push(on));
+  await secs(60);
+  off();
+  eq('U: still down', [connectivity.online, seen], [false, []]);
+  drive.how = 'ok';
+  eq('U: Drive back – this account’s saved', await within(() => drive.sent.includes('U-společný'), 70), true);
+  await syncQueue.discard('drive-save', 'U-společný');
+  await done('U');
+}
+
 // ---- the device really disconnected: nothing is asked, its return is used at once
 {
   const pid = shared();
@@ -498,14 +555,15 @@ await secs(2);
   const pid = shared();
   await go(ctrl.openCloud(pid));
   await secs(5);
-  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'quota' : 'ok');
+  let writes = 0;
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? (writes++, 'quota') : 'ok');
   await type('J-limit');
   await secs(5);
   const refused = () => syncQueue.refusedAs('yjs', pid);
   eq('J: the limit is said, online', [refused(), connectivity.online], ['resource-exhausted', true]);
-  commitHook.n = 0;
+  writes = 0;
   await secs(600);
-  eq('J: … not tried before its half hour', [commitHook.n > 45, refused()], [false, 'resource-exhausted']);
+  eq('J: … not tried before its half hour', [writes, refused()], [0, 'resource-exhausted']);
   commitHook.fn = null;
   syncQueue.limitOver();
   eq('J: over – sent', await within(() => has(pid, 'J-limit'), 10), true);

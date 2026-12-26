@@ -130,8 +130,6 @@ export class SyncQueue {
    * a target not handed over (NotReady) waits 5 s – unless one came while it was being delivered (#172).
    */
   private wakes = 0;
-  /** When a delivery of this queue last reported the connection down (a network error). */
-  private netFailAt = 0;
   /**
    * When this queue itself reported the connection down (a network error while delivering): the time
    * of the next delivery attempt as a probe (D-082). Without it the outbox would wait for the browser's
@@ -493,14 +491,14 @@ export class SyncQueue {
 
   /** One target's groups, one after another; then its retry is planned. */
   private async lane(t: string, groups: QueueItem[][]): Promise<Result> {
-    const began = Date.now();
     const wakes = this.wakes;
     let failed = false;
     let refused = false;
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    const out: { refusal?: Refused; confirmations?: number; again?: boolean } = {};
+    // `net`: the target's last real answer was a network error (told per target: others may fail meanwhile).
+    const out: { refusal?: Refused; confirmations?: number; again?: boolean; net?: boolean } = {};
     let next = 0;
     try {
       for (const group of groups) {
@@ -542,7 +540,7 @@ export class SyncQueue {
         this.retryAt.set(t, Date.now() + b);
         // Reported down by this delivery (network error): probed again after the backoff. Down by
         // another report only: waits for the connection, as before.
-        if (!connectivity.online && this.netFailAt >= began) this.probeAt = Date.now() + b;
+        if (!connectivity.online && out.net) this.probeAt = Date.now() + b;
         next = b;
       } else {
         this.backoffs.delete(t);
@@ -560,7 +558,7 @@ export class SyncQueue {
       this.active.delete(t);
     }
     // Not handed over, or failed for another reason than the connection (another window delivering it = not known).
-    if (!busy && this.netFailAt < began) this.notDown(t);
+    if (!busy && !out.net) this.notDown(t);
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     this.schedule(next);
     await this.refreshCount();
@@ -572,7 +570,7 @@ export class SyncQueue {
    * Delivers a target's items of one account under the target's lock, with the items queued NOW
    * (another window may have sent some).
    */
-  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number; again?: boolean }): Promise<Result> {
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number; again?: boolean; net?: boolean }): Promise<Result> {
     const go = async (): Promise<Result> => {
       const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items, out) : 'ok';
@@ -590,7 +588,10 @@ export class SyncQueue {
     return r ?? go();
   }
 
-  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number; again?: boolean } = {}): Promise<Result> {
+  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number; again?: boolean; net?: boolean } = {}): Promise<Result> {
+    // Its answer decides; not handed over = none (as told before).
+    const net = out.net;
+    out.net = false;
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
@@ -599,6 +600,7 @@ export class SyncQueue {
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) {
+        out.net = net;
         out.again = e.again; // (goes at once: not said to wait for its project)
         if (e.again) {
           this.wakes++;
@@ -628,7 +630,7 @@ export class SyncQueue {
       const msg = e instanceof Error ? e.message : String(e);
       this.status.lastError = firestoreErrText(e) ?? msg; // shown in the status bar's tooltip: never the SDK's English (#588)
       if (isNetworkError(e)) {
-        this.netFailAt = Date.now();
+        out.net = true;
         this.downBy.add(`${items[0].kind}\u0000${items[0].key}`);
         connectivity.report(false, this);
       }
