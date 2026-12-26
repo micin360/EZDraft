@@ -1456,8 +1456,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const lineage = () => {
     if (lines) return lines;
     readAll();
-    const up = new Map<string, { of: string; rank: number }>();
-    const add = (copy: string, of: string, rank = Infinity) => void (copy === of || up.has(copy) || up.set(copy, { of, rank }));
+    /** `rank` = by which split of its paragraph; `len` = put back with how many others at once. */
+    interface Up { of: string; rank: number; len: number }
+    const up = new Map<string, Up>();
+    const add = (copy: string, of: string, rank = Infinity, len = 0) => void (copy === of || up.has(copy) || up.set(copy, { of, rank, len }));
+    let whole = true;
     for (const [copy, of] of copies().from) add(copy, of);
     for (const [key, raw] of pd().entries()) {
       if (!key.startsWith(AGAIN)) continue;
@@ -1467,8 +1470,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const x of Array.isArray(list) ? (list as unknown[]).slice(0, AGAIN_MAX.pieces) : []) {
         if (!Array.isArray(x) || x.length !== 4 || !x.every(count)) continue;
         const [c, k, len, to] = x as number[];
-        if (len > PIECES || k + len > Y.getState(doc.store, c) || to + len > Y.getState(doc.store, by!)) continue;
-        for (let i = 0; i < len; i++) add(`${by}:${to + i}`, `${c}:${k + i}`);
+        if (len > PIECES || to + len > Y.getState(doc.store, by!)) continue;
+        if (k + len > Y.getState(doc.store, c)) {
+          whole = false;
+          continue;
+        }
+        for (let i = 0; i < len; i++) add(`${by}:${to + i}`, `${c}:${k + i}`, Infinity, len);
       }
     }
     // (One split alone, and nothing put in anywhere: no character is in two places.)
@@ -1477,25 +1484,34 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const list = splitsOf(m);
       if (any || list.length > 1) list.forEach((x, rank) => x.went.forEach((at, of) => add(at.join(':'), of, rank)));
     }
-    /** The first one, and which of the splits of its paragraph took it from there. */
-    const origin = (key: string): { of: string; rank: number } => {
-      let rank = Infinity;
+    /** The first one, which of the splits of its paragraph took it from there, how long the piece was. */
+    const origin = (key: string): Up => {
+      let [rank, len] = [Infinity, 0];
       for (let n = 0, x = up.get(key); x && n < 100; n++, x = up.get(key)) {
         key = x.of;
         if (x.rank < Infinity) rank = x.rank;
+        if (x.len) len = x.len;
       }
-      return { of: key, rank };
+      return { of: key, rank, len };
     };
-    const by = new Map<string, { at: [number, number]; rank: number }[]>();
+    const by = new Map<string, { at: [number, number]; rank: number; len: number }[]>();
     for (const copy of up.keys()) {
-      const { of, rank } = origin(copy);
-      const x = { at: copy.split(':').map(Number) as [number, number], rank };
+      const { of, rank, len } = origin(copy);
+      const x = { at: copy.split(':').map(Number) as [number, number], rank, len };
       const had = by.get(of);
       if (had) had.push(x);
       else by.set(of, [x]);
     }
-    const twice = [...by.values()].filter((l) => l.length > 1).map((l) => l.sort((x, y) => (x.rank === y.rank ? 0 : x.rank - y.rank) || x.at[0] - y.at[0] || x.at[1] - y.at[1]).map((x) => x.at));
-    return (lines = { root: (key) => origin(key).of, twice });
+    // (The longer piece put back stands in the right order: a shorter one from inside of it may be before or after it.)
+    // (The first one itself, still there: moved with its paragraph by someone who had not seen it taken elsewhere.)
+    const twice = [...by].filter(([, l]) => l.length > 1 || l[0].rank === Infinity).map(([of, l]) => [
+      ...l.sort((x, y) => (x.rank === y.rank ? 0 : x.rank - y.rank) || y.len - x.len || x.at[0] - y.at[0] || x.at[1] - y.at[1]).map((x) => x.at),
+      ...(l.every((x) => x.rank === Infinity) ? [of.split(':').map(Number) as [number, number]] : []),
+    ]);
+    const now = { root: (key: string) => origin(key).of, twice };
+    // (Characters a mark speaks of are still to come: read again then.)
+    lines = whole ? now : null;
+    return now;
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {
@@ -1841,6 +1857,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         marked = true;
       }
       partial.clear();
+      lines = null;
     }
     if (tr.local) {
       // This device's text of a paragraph, as a whole: a record about it tells no loose pieces. (Also what it merged: a
