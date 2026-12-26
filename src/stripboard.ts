@@ -28,7 +28,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { fieldPlace, followProject, keepWith } from './livefield';
-import { holdScroll, redrawKeeping } from './redraw';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { tellOver } from './formsave';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
@@ -303,7 +303,7 @@ export class Stripboard {
     fresh.append(...(this.bar ? [body] : [top, body]));
     const home = () => focusView(this.root, 'Natáčení');
     if (this.bar) {
-      if (around) redrawKeeping(this.bar, top, home);
+      if (around) redrawBar(this.bar, top, home);
       else this.bar.replaceChildren(...Array.from(top.childNodes));
     }
     if (!around) this.root.replaceChildren(...fresh.childNodes);

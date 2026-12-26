@@ -80,7 +80,7 @@ import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
-import { holdScroll, redrawKeeping } from './redraw';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -1343,7 +1343,7 @@ export class ResearchView {
     } else this.root.replaceChildren(...fresh.childNodes);
     if (this.bar) {
       if (around) {
-        redrawKeeping(this.bar, tools, home);
+        redrawBar(this.bar, tools, home);
         // The tool with the focus stayed itself.
         const b = typingTarget();
         if (b instanceof HTMLElement && this.bar.contains(b)) {
@@ -1604,6 +1604,7 @@ export class ResearchView {
     const textField = h('div', 'rs-field wide rs-text-field');
     textField.append(h('span', 'rs-label', 'Text'), ...(ro ? [] : [tools]), text.el);
     // The text with its toolbar (and the names offered in it) and its links below are one: drawn again only together.
+    textField.dataset.key = 'text';
     textField.dataset.together = '';
     keepWith(textField, links2);
     wrap.append(textField);

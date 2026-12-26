@@ -41,7 +41,7 @@ import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
-import { holdScroll, redrawKeeping } from './redraw';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
@@ -754,7 +754,7 @@ export class TranslationView {
     fresh.append(...(this.bar ? [] : [bar]), ...body);
     if (around) {
       const home = () => focusView(this.root, 'Překlad');
-      if (this.bar) redrawKeeping(this.bar, bar, home);
+      if (this.bar) redrawBar(this.bar, bar, home);
       this.pending = !redrawKeeping(this.root, fresh, home);
       // What is typed on still belongs to the original it was begun for: the paragraph stays marked as changed.
       if (at?.isConnected && atOrig !== undefined) at.dataset.orig = atOrig;

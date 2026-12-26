@@ -1,6 +1,6 @@
 import { cssZoomOf } from './contentzoom';
 import { typingTarget } from './focusreturn';
-import { redrawAround, syncActive } from './livefield';
+import { inStep, redrawAround, syncActive } from './livefield';
 
 /**
  * A view drawn again under the focus (#696, D-246): a collaborator's change shows at once and the element with the
@@ -107,8 +107,10 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
   const off = !!twin && (twin as HTMLInputElement).disabled && !(el as HTMLInputElement).disabled;
   const fresher = !written(el) && !!el.closest('[data-fresh]');
   if (twin && !off && !fresher && redrawAround(root, fresh, el, twin)) {
-    follow(el, twin);
     syncActive(root);
+    follow(el, twin);
+    // (A choice the list didn't have before: it is the project's, not one made here.)
+    if (el instanceof HTMLSelectElement) inStep(el);
     return true;
   }
   if (written(el)) {
@@ -126,6 +128,13 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
     to.focus({ preventScroll: true });
   }
   return true;
+}
+
+/** As `redrawKeeping` for a bar of tools: a list that is off now goes too (its choice is saved at once). */
+export function redrawBar(bar: HTMLElement, fresh: Element, home: () => void): void {
+  if (redrawKeeping(bar, fresh, home)) return;
+  bar.replaceChildren(...fresh.childNodes);
+  home();
 }
 
 /** What an item is known by among those of a scrolled box: also by its control's name or its heading. */

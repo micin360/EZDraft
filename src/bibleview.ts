@@ -1102,5 +1102,7 @@ export class BibleView {
     const bar = this.detailEl.querySelector<HTMLElement>('.bible-savebar');
     this.saveBar = bar && { bar };
     this.updateSaveBar();
+    // (Nothing to save any more, the focus on its „Uložit“.)
+    if (this.arriving && bar?.hidden && bar.contains(document.activeElement)) focusView(this.root, 'Bible');
   }
 }

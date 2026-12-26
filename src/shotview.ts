@@ -37,7 +37,7 @@ import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
-import { holdScroll, redrawKeeping } from './redraw';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
@@ -509,7 +509,7 @@ export class ShotView {
     fresh.append(...(this.bar ? [layout] : [tools, layout]));
     const home = () => focusView(this.root, 'Záběry');
     if (around) {
-      if (this.bar) redrawKeeping(this.bar, tools, home);
+      if (this.bar) redrawBar(this.bar, tools, home);
       this.pending = !redrawKeeping(this.root, fresh, home);
       if (this.pending) this.paintNumbers();
     } else {

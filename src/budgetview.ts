@@ -14,7 +14,7 @@ import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
-import { holdScroll, redrawKeeping } from './redraw';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
@@ -199,7 +199,7 @@ export class BudgetView {
     fresh.append(...(this.bar ? [scrollEl] : [top, scrollEl]));
     const home = () => focusView(this.root, 'Rozpočet');
     if (around) {
-      if (this.bar) redrawKeeping(this.bar, top, home);
+      if (this.bar) redrawBar(this.bar, top, home);
       this.pending = !redrawKeeping(this.root, fresh, home);
       this.tip = this.root.querySelector<HTMLElement>('.budget-tip')!;
       if (this.pending) this.syncPerDay();
@@ -208,8 +208,8 @@ export class BudgetView {
       this.root.replaceChildren(...fresh.childNodes);
     }
     this.root.classList.toggle('read-only', ro);
+    this.paintNumbers(lines, sum); // (before the place: the chart has its height)
     scroll();
-    this.paintNumbers(lines, sum);
   }
 
   /** Recomputes and patches totals, KPIs and the chart without touching the inputs. */
@@ -399,7 +399,7 @@ export class BudgetView {
       x.addEventListener('click', async () => {
         const answer = await askDelete({
           now: () => this.host.project().bible.entities.find((y) => y.id === a.entityId)?.dayRate,
-          text: () => `Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
+          text: () => `Odebrat denní sazbu „${iso(this.host.project().bible.entities.find((y) => y.id === a.entityId)?.name || l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
           readOnly: () => this.host.readOnly(),
         });
         if (!goesOn(answer, notify)) return;

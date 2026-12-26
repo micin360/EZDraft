@@ -21,6 +21,7 @@ const { newEntity } = await import('../src/bible');
 const { addShot } = await import('../src/shots');
 const { newBeat } = await import('../src/story');
 const { addNote } = await import('../src/research');
+const { onClash } = await import('../src/livefield');
 const { saveAsAlt, altsFor } = await import('../src/alts');
 const { holdScroll, redrawKeeping, twinOf } = await import('../src/redraw');
 
@@ -95,7 +96,7 @@ let ro = false;
   start(q);
   const root = div();
   const pdf: unknown[] = [];
-  const v = new Stripboard(root, { project: () => p, scenes, change, readOnly: () => ro, openScene: () => {}, exportPdf: (d) => pdf.push(d) });
+  const v = new Stripboard(root, { project: () => p, scenes, change, readOnly: () => ro, openScene: () => {}, exportPdf: (d) => pdf.push(d) }, div());
   v.setVisible(true);
   const refresh = () => v.refresh();
   const sec = (id: string) => root.querySelector<HTMLElement>(`.sched-day[data-day="${id}"]`)!;
@@ -211,8 +212,7 @@ let ro = false;
   ro = true;
   refresh();
   await settle();
-  const a = document.activeElement;
-  eq('… read-only now: the button gone, the focus still in the workspace', [button(sec('d2'), '+ Oběd') ?? null, root.contains(a) && a !== document.body], [null, true]);
+  eq('… read-only now: the button gone, the focus on its day', [button(sec('d2'), '+ Oběd') ?? null, document.activeElement === sec('d2')], [null, true]);
   ro = false;
   refresh();
   root.remove();
@@ -225,8 +225,9 @@ let ro = false;
   const mk = (id: string, rate: number) => ({ ...newItem('crew', { unit: 'day', rate, quantity: 1, description: id }), id });
   q.budget.items.push(mk('R1', 10), mk('R2', 20));
   start(q);
-  const root = div();
-  const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {} });
+  const [root, bar] = [div(), div()];
+  let budgetRo = false;
+  const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => budgetRo, openInBible: () => {}, openSchedule: () => {} }, bar);
   v.setVisible(true);
   const refresh = () => v.refresh();
   const row = (id: string) => root.querySelector<HTMLElement>(`[data-row="${id}"]`)!;
@@ -244,6 +245,29 @@ let ro = false;
   del.focus();
   await remote((x) => (x.budget.items.find((i) => i.id === 'R1')!.rate = 222), refresh);
   eq('… the focus on a button of the row', [nums('R1')[1].value, del.isConnected, document.activeElement === del], ['222', true, true]);
+
+  // A choice the collaborator changed under the focus, seen, and changed here after it: no conflict (its value was seen).
+  const clashes: unknown[] = [];
+  onClash({ value: () => undefined, keep: (c) => void clashes.push(c) });
+  const unit = row('R2').querySelector<HTMLSelectElement>('select')!;
+  unit.focus();
+  await remote((x) => (x.budget.items.find((i) => i.id === 'R2')!.unit = 'week'), refresh);
+  eq('… a choice follows under the focus', [unit.isConnected, unit.value], [true, 'week']);
+  unit.value = 'flat';
+  unit.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… and another one chosen after it is no conflict', [p.budget.items.find((i) => i.id === 'R2')?.unit, clashes.length], ['flat', 0]);
+  onClash(null);
+  unit.blur();
+  await settle();
+
+  // The bar's list with the focus, read-only now: off as all the rest.
+  const cur = bar.querySelector<HTMLSelectElement>('select')!;
+  cur.focus();
+  budgetRo = true;
+  refresh();
+  await settle();
+  eq('… read-only under a list of the bar: it is off too, the focus in the workspace', [bar.querySelector<HTMLSelectElement>('select')?.disabled ?? true, document.activeElement === root], [true, true]);
+  budgetRo = false;
   root.remove();
 }
 
@@ -254,7 +278,7 @@ let ro = false;
   const [z1, z2] = ['Z1', 'Z2'].map((name) => addShot(q, 's1', undefined, { name, description: name }).id);
   start(q);
   const root = div();
-  const v = new ShotView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, openScene: () => {}, say: () => {} });
+  const v = new ShotView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, openScene: () => {}, say: () => {} }, div());
   v.setVisible(true);
   const refresh = () => v.refresh();
   const f = <T extends HTMLElement = HTMLInputElement>(id: string, k: string) => root.querySelector<T>(`[data-shot="${id}"] [data-field="${k}"]`)!;
@@ -350,13 +374,14 @@ let ro = false;
   v.save();
   eq('… and is saved', mine().name, 'Jana po zámku');
 
+  const PIC = (x: string) => `data:image/png;base64,${x.repeat(8)}`;
   // „×“ of a picture, the collaborator put another before it: it stays of its picture.
-  await remote((x) => (theirsOf(x).images = ['data:A', 'data:B']), refresh);
+  await remote((x) => (theirsOf(x).images = [PIC('A'), PIC('B')]), refresh);
   const thumbs = () => [...root.querySelectorAll<HTMLElement>('.bible-thumb.img')];
   thumbs()[1].querySelector<HTMLButtonElement>('.del')!.focus();
-  await remote((x) => (theirsOf(x).images = ['data:B', 'data:A']), refresh);
+  await remote((x) => (theirsOf(x).images = [PIC('B'), PIC('A')]), refresh);
   eq('… „×“ of a picture moved by the collaborator', thumbs().findIndex((x) => x.contains(document.activeElement)), 0);
-  await remote((x) => (theirsOf(x).images = ['data:C', 'data:A']), refresh);
+  await remote((x) => (theirsOf(x).images = [PIC('C'), PIC('A')]), refresh);
   eq('… its picture gone: on no other one', [thumbs().length, thumbs().some((x) => x.contains(document.activeElement)), root.contains(document.activeElement)], [2, false, true]);
   root.remove();
 }
@@ -368,8 +393,8 @@ let ro = false;
   const n1 = addNote(q, { title: 'První', quote: 'Citát' }).id;
   addNote(q, { title: 'Druhá' });
   start(q);
-  const root = div();
-  const v = new ResearchView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {} });
+  const [root, bar] = [div(), div()];
+  const v = new ResearchView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {} }, bar);
   v.setVisible(true);
   v.focusNote(n1);
   await settle();
@@ -384,6 +409,14 @@ let ro = false;
     addNote(x, { title: 'Od kolegy' });
   }, refresh);
   eq('Rešerše: beside the field written in, the quotation and the list at once', [f<HTMLTextAreaElement>('quote').value, names().includes('Od kolegy'), f('page') === page, ...caret(page)], ['Citát od kolegy', true, true, 's. 12', 2, true]);
+  // In the note's text, when another note links to it for the first time: the detail has one more part.
+  const text = f<HTMLElement>('text');
+  text.focus();
+  await remote((x) => {
+    x.research!.notes.find((n) => n.title === 'Druhá')!.links = [{ k: 'note', id: n1 }] as never;
+    addNote(x, { title: 'Ještě jedna' });
+  }, refresh);
+  eq('… in the note\'s text: the list and the detail at once', [names().includes('Ještě jedna'), root.textContent!.includes('Odkazují sem'), f('text') === (text as unknown), document.activeElement === text], [true, true, true, true]);
   root.remove();
 }
 
