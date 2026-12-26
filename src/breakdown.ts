@@ -95,6 +95,10 @@ export class SceneBreakdown {
   private pending = false;
   /** The names written into „Přidat položku…“ of the scenes, not added yet (kept when the panel is drawn), and their project. */
   private newNames: { project: Project; of: Map<string, string> } | null = null;
+  /** Whether such a name is written and not added. */
+  get unsent(): boolean {
+    return this.newNames?.project === this.host.project() && [...this.newNames.of.values()].some((n) => !!n.trim());
+  }
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
   private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 

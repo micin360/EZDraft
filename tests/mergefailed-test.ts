@@ -36,8 +36,8 @@ function win(answers: boolean[], during: (n: number, p: Project) => void = () =>
       if (broken.commit) throw new Error('rozbitý editor');
       p.blocks[0].text += field.text;
       field.text = '';
-      return broken.draft;
     },
+    unsent: () => broken.draft,
     saveAs: async () => log.push('saveAs'),
     reopen: async (id, name) => {
       reopen?.(p);
@@ -115,16 +115,31 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
   eq('#680 a field being written in when the merge failed: said that the window has more, its text in the project', [f.log, f.p.blocks[0].text], [['Uložit jako…', 'Otevřít znovu z Disku', 'open d1 Film', 'left'], 'Text. rozepsané']);
 }
 {
+  // Listened to only while it is asked and opened – also after a refusal.
+  let on = 0;
+  const [add, remove] = [document.addEventListener, document.removeEventListener];
+  document.addEventListener = ((...a: Parameters<typeof add>) => (a[0] === 'input' && on++, add.apply(document, a))) as typeof add;
+  document.removeEventListener = ((...a: Parameters<typeof remove>) => (a[0] === 'input' && on--, remove.apply(document, a))) as typeof remove;
+  const seen: number[] = [];
+  const w = win([false, true, false, false], () => void seen.push(on));
+  await w.m.offer('d1', true);
+  await w.m.offer('d1', true);
+  eq('typing is watched from the question on, never afterwards', [seen, on], [[0, 1, 0, 1], 0]);
+  [document.addEventListener, document.removeEventListener] = [add, remove];
+}
+{
   const w = win([false, true, true]);
   w.broken.is = true;
   await w.m.offer('d1', true);
   eq('what is shown can not be read: offered all the same, and asked before it is left', w.log, ['Uložit jako…', 'Otevřít znovu z Disku', 'open d1 Film', 'close?', 'left']);
-  for (const k of ['commit', 'draft'] as const) {
-    const c = win([false, true]);
-    c.broken[k] = true;
-    await c.m.offer('d1', false);
-    eq(`${k === 'commit' ? 'a field that can not be written' : 'a comment not sent'}: offered, said that the window has more`, c.log.slice(0, 2), ['Uložit jako…', 'Otevřít znovu z Disku']);
-  }
+  const c = win([false, true]);
+  c.broken.commit = true;
+  await c.m.offer('d1', false);
+  eq('a field that can not be written: offered, said that the window has more', c.log.slice(0, 2), ['Uložit jako…', 'Otevřít znovu z Disku']);
+  const d = win([true, false]);
+  d.broken.draft = true;
+  await d.m.offer('d1', false);
+  eq('a comment not sent (the question did not mention it): asked before the window is left', d.log, ['Otevřít znovu z Disku', 'open d1 Film', 'close?', 'stays']);
   const x = win([false, true, false], undefined, () => void (x.broken.is = true));
   await x.m.offer('d1', true);
   eq('… not any more: asked', x.log.slice(-2), ['close?', 'stays']);
@@ -132,8 +147,8 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
 {
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
   eq('main.ts: leaving an unsaved project asks through it', main.includes("if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {\n    if (!(await mergeFailed.discard())) return false;"), true);
-  eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.close(true);\n    } finally {')], [true, true]);
-  eq('main.ts: the field is left (it writes its text) and entered again, comments not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('    return unsentDraft();\n  },\n  saveAs'), true);
+  eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts\n      footnotes.close(true);\n    } finally {')], [true, true]);
+  eq('main.ts: the field is left (it writes its text) and entered again, what is not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('  unsent: () => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent,\n  saveAs'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

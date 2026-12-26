@@ -3006,6 +3006,7 @@ const mergeFailed = new MergeFailed({
   content: () => currentProject(),
   commit: () => {
     try {
+      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts
       footnotes.close(true);
     } finally {
       const f = document.activeElement;
@@ -3014,8 +3015,8 @@ const mergeFailed = new MergeFailed({
         f.focus({ preventScroll: true }); // „Později“: written on in it
       }
     }
-    return unsentDraft();
   },
+  unsent: () => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent,
   saveAs: () => cmdSaveAs('local'),
   reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
 });

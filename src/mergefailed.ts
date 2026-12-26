@@ -8,11 +8,10 @@ export interface MergeFailedHost {
   name(): string;
   /** What the window holds now (may throw: what is shown could be broken by the merge). */
   content(): Project;
-  /**
-   * What is being written in a field goes into the project now (some fields write it only when left). True = the
-   * window has a text that can't (a comment not sent).
-   */
-  commit(): boolean;
+  /** What is being written in a field goes into the project now (some fields write it only when left). */
+  commit(): void;
+  /** The window has a text that is no part of the project (a comment or a chat message not sent). */
+  unsent(): boolean;
   saveAs(): Promise<unknown>;
   /** Opens the project from Drive again (it asks `discard` before the window is left). */
   reopen(fileId: string, name: string): Promise<unknown>;
@@ -37,7 +36,7 @@ export class MergeFailed {
     // Written in a field and not in the project yet: the merged version lacks it.
     const before = this.read();
     try {
-      if (h.commit()) differs = true;
+      h.commit();
     } catch {
       differs = true; // (what is shown could be broken by the merge: offered all the same)
     }
@@ -94,10 +93,10 @@ export class MergeFailed {
 
   /**
    * Before an unsaved project is left: may its content be discarded? Not asked again when the user has just agreed
-   * to it and the window has not changed since the question (#680).
+   * to it, the window has not changed since the question (#680) and has nothing the question did not mention.
    */
   async discard(): Promise<boolean> {
-    if (!this.typed && this.unchanged(this.agreed)) return true;
+    if (!this.typed && !this.h.unsent() && this.unchanged(this.agreed)) return true;
     return this.h.ask('Projekt není uložený. Opravdu ho chcete zavřít?');
   }
 }

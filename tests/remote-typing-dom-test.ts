@@ -1022,13 +1022,15 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
     renderThread(box, { comments: [], onChange: () => {}, draftKey: 'note:nx' });
     const ta = box.querySelector<HTMLTextAreaElement>('.thread-input')!;
     ta.focus();
+    type(ta, '  ');
+    const blank = unsentDraft();
     type(ta, 'rozepsaná odpověď');
     const other = (k: string) => k !== 'note:nx';
     const unsent = unsentDraft();
     const writing = goneDrafts(other);
     ta.blur();
     eq('a comment being written: left alone while written in, then handed over once', [writing, goneDrafts(() => true), goneDrafts(other), goneDrafts(other), ta.value], [[], [], [{ key: 'note:nx', text: 'rozepsaná odpověď' }], [], '']);
-    eq('#680 a comment not sent is known until it is handed over', [unsent, unsentDraft()], [true, false]);
+    eq('#680 a comment not sent is known until it is handed over (spaces are none)', [blank, unsent, unsentDraft()], [false, true, false]);
     box.remove();
   }
   // Rozpočet, Záběry
