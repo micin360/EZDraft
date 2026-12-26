@@ -2106,6 +2106,7 @@ export class CloudController {
     const title = stripInvisible(name).trim() || 'Bez názvu'; // as it is read back: known again the next time
     if (!uid) return;
     const id = newId();
+    const { loads } = this;
     const kept = await updateDoc(titleKey(uid, pid), (row) => {
       // Chosen again before the last one was confirmed: that one may be on the server already.
       const was = row?.info as PendingTitle | undefined;
@@ -2119,8 +2120,10 @@ export class CloudController {
     await this.sendTitles().finally(() => this.titleChoices--);
     done();
     const left = (await getDoc(titleKey(uid, pid)))?.info as PendingTitle | undefined;
-    if (left?.id === id && this.user?.uid === uid) this.sayTitle(pid, `Sdílený název ${quoted(title)} se zatím neodeslal. Odešle se sám, až bude spojení se serverem.`, { uid, unsent: title });
-    else {
+    if (left?.id === id && this.user?.uid === uid) {
+      // Not over another project loaded meanwhile (#678).
+      if (this.loads === loads) this.sayTitle(pid, `Sdílený název ${quoted(title)} se zatím neodeslal. Odešle se sám, až bude spojení se serverem.`, { uid, unsent: title });
+    } else {
       await this.unsentCheck(uid);
       if (this.info?.pid === pid && this.info.title === title) announce(`Sdílený projekt se teď jmenuje ${quoted(title)}.`, { kind: titleKind(pid) });
     }

@@ -482,6 +482,16 @@ editor.dlg.close();
   await settle(10);
   eq('… refused in another window: nothing says that it waits', names(admin), []);
   clear();
+  const at = admin.ctrl as unknown as { loads: number };
+  txBetween.fn = () => {
+    at.loads++; // another project is loaded while the server is asked
+    throw Object.assign(new Error('unavailable'), { code: 'unavailable' });
+  };
+  await rename(admin, 'c5d');
+  eq('not sent, another project open by then: not said over it, it waits', [names(admin), await waits(admin)], [[], true]);
+  at.loads--;
+  await deleteDocs(titleKey(ADMIN.uid, pid));
+  clear();
   await net(false);
   await rename(admin, 'c6');
   admin.priv.setUser(null);
