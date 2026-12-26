@@ -308,6 +308,12 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
     }
   }
   eq('#694 every dialog made in the code is named', [unnamed, made > 20], [[], true]);
+  // The heading it is named by is there (an id written out, given to something in the same file).
+  const lost = files.flatMap((f) => {
+    const s = readProjectFile(f);
+    return [...s.matchAll(/setAttribute\('aria-labelledby', '([\w-]+)'\)/g)].map((m) => m[1]).filter((id) => !s.includes(`.id = '${id}'`) && !s.includes(`id="${id}"`)).map((id) => `${f} ${id}`);
+  });
+  eq('#694 … by a heading that exists', lost, []);
   const page = document.createElement('div');
   page.innerHTML = readProjectFile('index.html').replace(/[\s\S]*<body[^>]*>/, '').replace(/<script[\s\S]*?<\/script>/g, '');
   const bare = [...page.querySelectorAll('dialog')].filter((d) => !page.querySelector(`[id="${d.getAttribute('aria-labelledby')}"]`)?.textContent?.trim()).map((d) => d.id);
@@ -325,6 +331,9 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('#694 … no longer once it is none', d.hasAttribute('aria-describedby'), false);
   d.close();
   d.remove();
+  // The focus goes to a button past the text: these say it as their description.
+  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, \[body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /]];
+  eq('#694 dialogs that are a message are described by it', texts.filter(([f, r]) => !r.test(readProjectFile(`src/${f}.ts`))).map(([f]) => f), []);
 }
 
 // ---- the WebView's own menu
@@ -359,11 +368,14 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
     return !e.defaultPrevented;
   };
   eq('#694 selected text to read: the app\'s menu with only „Kopírovat“, never the WebView\'s', [on(20), menus()], [false, [['Kopírovat']]]);
+  (at('t') as HTMLElement).focus();
+  closeContextMenu();
+  on(20);
   const exec = document.execCommand;
   document.execCommand = (c: string) => (put.push(c), true);
   document.querySelector<HTMLElement>('.ctx-item')!.click();
   document.execCommand = exec;
-  eq('#694 … it copies the text selected, put back first', [put, menus()], [['clear', 'the range', 'copy'], []]);
+  eq('#694 … it copies the text selected, put back first', [put, menus(), document.activeElement === at('t')], [['clear', 'the range', 'copy'], [], true]);
   eq('#694 … beside it no menu; in a field the WebView\'s own', [on(60), on(20, at('t')), menus()], [false, true, []]);
   const taken = (e: Event) => e.preventDefault();
   at('p').addEventListener('contextmenu', taken);
@@ -386,14 +398,28 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   window.getSelection = getSelection;
   {
     const script = at('e') as HTMLElement;
-    let focus = 0;
-    keepSelectionOnShiftMenu(script, () => void focus++);
+    const focus: (string | null)[] = [];
+    keepSelectionOnShiftMenu(script, (r) => void focus.push(r && r.toString()));
     const down = (button: number, shiftKey: boolean) => {
       const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button, shiftKey });
       at('s').dispatchEvent(e);
       return e.defaultPrevented;
     };
-    eq('#694 Shift + the right button in the script selects nothing; the other presses are the browser\'s', [down(2, true), down(2, false), down(0, true), focus], [true, false, false, 1]);
+    eq('#694 Shift + the right button in the script selects nothing; the other presses are the browser\'s', [down(2, true), down(2, false), down(0, true), focus], [true, false, false, [null]]);
+    const s = window.getSelection()!;
+    const r = document.createRange();
+    r.selectNodeContents(at('s'));
+    s.removeAllRanges();
+    s.addRange(r);
+    down(2, true);
+    script.tabIndex = 0;
+    script.focus();
+    down(2, true); // has the focus already: nothing to give
+    script.blur();
+    script.setAttribute('contenteditable', 'false');
+    eq('#694 … text selected in it stays selected as it gets the focus; only to read: left alone', [down(2, true), focus.slice(1), s.toString()], [true, ['scéna'], 'scéna']);
+    script.setAttribute('contenteditable', 'true');
+    s.removeAllRanges();
     eq('#694 … wired to the script', /^keepSelectionOnShiftMenu\(\$\('#script'\)/m.test(readProjectFile('src/main.ts')), true);
   }
   const own: boolean[] = [];

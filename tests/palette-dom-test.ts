@@ -231,16 +231,18 @@ localStorage.removeItem('aidraft.commands.recent');
   if (pal.isOpen) pal.close();
   await wait(heard);
   for (const x of pal.dlg.querySelectorAll('.sr-say')) x.remove();
-  let focused = 0;
+  let again = 0;
   const showModal = pal.dlg.showModal;
-  pal.dlg.showModal = () => (showModal.call(pal.dlg), input().focus()); // as browsers do: the first control
-  const count = () => void focused++;
-  pal.dlg.addEventListener('focusin', count);
+  const field = input();
+  const focus = field.focus;
+  field.blur();
+  pal.dlg.showModal = () => (showModal.call(pal.dlg), focus.call(field)); // as browsers do: the first control
+  field.focus = () => void again++;
   pal.open('commands', 'otevrit');
-  pal.dlg.removeEventListener('focusin', count);
+  field.focus = focus;
   pal.dlg.showModal = showModal;
   eq('#694 a named dialog with its role written out (NVDA adds no plain text of it to the name)', [pal.dlg.getAttribute('role'), pal.dlg.getAttribute('aria-label'), pal.dlg.hasAttribute('aria-describedby')], ['dialog', 'Paleta příkazů', false]);
-  eq('#694 opening: the focus comes into the palette once', [focused, document.activeElement === input()], [1, true]);
+  eq('#694 opening: the focus comes into the palette once', [again, document.activeElement === field], [0, true]);
   await wait(heard);
   eq('#694 … and only the field is read, no count', [said(), status.textContent !== ''], [[], true]);
   for (const q of ['u', 'ul', 'ulo', 'uloz', 'ulozit paleta']) {
@@ -256,8 +258,31 @@ localStorage.removeItem('aidraft.commands.recent');
   type('qxzqxzq');
   await wait(heard);
   eq('#694 the next one takes its place', said(), ['Žádný příkaz neodpovídá „qxzqxzq“.']);
+  // A topic of the help: no count of the list it covers.
+  const before = said().length;
+  type('nic takoveho');
+  key('Enter');
+  type('klavesy');
+  if (!rows().length) type('');
+  key('Enter');
+  eq('#694 a topic is open', pal.dlg.querySelector<HTMLElement>('.pal-topic')!.hidden, false);
+  await wait(heard);
+  eq('#694 … no count of the list it covers', said().length <= before && !said().some((t) => /Témat/.test(t ?? '')), true);
+  pal.close();
+  pal.open();
+  type('ulozit');
+  await wait(COUNT_DELAY + 40); // on its way to the region
+  pal.close();
+  await wait(heard);
+  eq('#694 closed as the count was about to be said: not said', said().filter((t) => /Nalezeno/.test(t ?? '')), []);
+  for (const x of document.querySelectorAll('.sr-say [data-say] > div')) x.remove();
+  pal.open();
   type('ulozit');
   pal.close();
+  await wait(heard);
+  pal.open();
+  type('ulozit');
+  pal.dlg.close(); // from outside
   await wait(heard);
   eq('#694 closed before the pause ended: nothing said', [said(), document.querySelectorAll('body > .sr-say [data-say] > div').length], [[], 0]);
 }

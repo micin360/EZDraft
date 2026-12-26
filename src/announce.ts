@@ -107,10 +107,11 @@ export function announce(text: string, o: { urgent?: boolean; kind?: string } = 
 
 /**
  * A dialog says its role by the attribute too (#694): the browser tells NVDA only of a role that is written out,
- * and without it NVDA reads all the plain text of the dialog together with its name.
+ * and without it NVDA reads all the plain text of the dialog together with its name. The import's preview still wants
+ * that: what it found and warns of has no description yet (`describeDialog`), the focus is on „Importovat“.
  */
 function dialogRoles() {
-  for (const d of document.querySelectorAll('dialog[open]:not([role])')) d.setAttribute('role', 'dialog');
+  for (const d of document.querySelectorAll('dialog[open]:not([role]):not(.import-preview)')) d.setAttribute('role', 'dialog');
 }
 
 let described = 0;

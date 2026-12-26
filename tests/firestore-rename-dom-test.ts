@@ -183,6 +183,7 @@ as(ADMIN);
 eq('the question offers the name now', await rename(admin, '  Noční\u200b vlak '), 'Film');
 eq('renamed for everybody', [title(), seen()], ['Noční vlak', everywhere('Noční vlak')]);
 eq('… in the open dialogs', [heading(editor), heading(owner)], ['Sdílet „Noční vlak“', 'Sdílet „Noční vlak“']);
+eq('#694 … named by the heading, so by the new name too; with fields in it no text is read', [owner.dlg.getAttribute('aria-labelledby') === owner.dlg.querySelector('h2')?.id, owner.dlg.hasAttribute('aria-label'), owner.dlg.hasAttribute('aria-describedby')], [true, false, false]);
 eq('… remembered for opening without a connection', ((await getDoc(shareKey(VIEWER.uid, pid)))?.info as { info: { title: string } }).info.title, 'Noční vlak');
 eq('… the owner is told, nobody else, the file is not renamed', [owner.said.length, owner.said[0]?.includes('„Noční vlak“') && owner.said[0].includes('„Film“'), admin.said, editor.said, owner.files], [1, true, [], [], []]);
 eq('… and the owner chooses in the dialog', buttons(owner).map((b) => b.textContent), ['Převzít název', 'Vrátit můj název']);

@@ -141,6 +141,8 @@ export class CommandPalette {
       e.preventDefault();
       this.back();
     });
+    // Closed also from outside (another project opened): no count is said after it (#694).
+    dlg.addEventListener('close', () => !dlg.open && this.sayCount(''));
     // Only a real move of the mouse chooses a row (Chromium sends one after scrolling, or as the palette opens,
     // under a still pointer: the first one only tells where it is).
     list.addEventListener('mousemove', (e) => {

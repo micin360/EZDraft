@@ -3068,6 +3068,8 @@ export class CloudController {
         if (head.textContent === h2) return;
         head.textContent = h2;
         head.removeAttribute('aria-label');
+        this.dlg.setAttribute('aria-labelledby', head.id);
+        this.dlg.removeAttribute('aria-label');
       };
       if (manage) head.after(this.titleSection(info, head));
       // Failed after the dialog closed: said only to the account that did it.
