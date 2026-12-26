@@ -300,7 +300,7 @@ function ownElements(paras: readonly string[]): boolean {
   // An empty paragraph between every two: names are told from captions and places by coming again (a dialogue of two)
   // and by a question under them.
   if (!together) return asked && [...names.values()].filter((n) => n > 1).length > 1;
-  const score = strong + (wrapped >= weak ? 0 : weak / 4);
+  const score = strong + (wrapped * 2 >= weak ? 0 : weak / 4);
   return strong ? score >= apart : score > apart;
 }
 
