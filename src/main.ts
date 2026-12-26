@@ -47,7 +47,7 @@ import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
-import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { currentAccount, driveBaseKey, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { canRetry, downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
@@ -4029,7 +4029,8 @@ async function readByKey(key: string, auto = false): Promise<string> {
   if (key.startsWith('drive:')) {
     const id = key.slice('drive:'.length);
     const uid = currentAccount();
-    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content : undefined;
+    // The copy may not have fitted into the device: what was sent last then (D-244).
+    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content || (await getDoc(driveBaseKey(uid, id)))?.content : undefined;
     const at = (c: string | undefined) => {
       try {
         return c ? (normalizeProject(JSON.parse(c)).rev?.updatedAt ?? 0) : -1;

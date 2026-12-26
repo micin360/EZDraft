@@ -419,11 +419,14 @@ const DEVICE_FULL_RETRY_MS = 5 * 60_000;
  * Nothing goes over another device's version on Drive; this device's changes stay in the outbox.
  */
 export class DeviceFull extends Refused {
-  constructor() {
+  /** `sent`: it is on Drive already, only the device couldn't note it. */
+  constructor(sent = false) {
     super(
-      'Odeslání projektu na Google Disk čeká: úložiště v tomto zařízení je plné nebo nedostupné. Vaše změny zůstávají v zařízení a verze na Google Disku se nepřepsala. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.',
+      sent
+        ? 'Projekt je odeslaný na Google Disk, ale zařízení si to nemohlo poznamenat: jeho úložiště je plné nebo nedostupné. Nic se neztratilo. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.'
+        : 'Odeslání projektu na Google Disk čeká: úložiště v tomto zařízení je plné nebo nedostupné. Vaše změny zůstávají v zařízení a verze na Google Disku se nepřepsala. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.',
       DEVICE_FULL_RETRY_MS,
-      'úložiště v zařízení je plné nebo nedostupné – změny čekají v zařízení',
+      sent ? 'úložiště v zařízení je plné nebo nedostupné – odeslání nejde dokončit' : 'úložiště v zařízení je plné nebo nedostupné – změny čekají v zařízení',
       'device-full',
     );
   }
@@ -676,6 +679,10 @@ async function putBase(fileId: string, a: DriveAcc, base: BaseRow, push: (Line &
   }
 }
 
+/** What was being uploaded, when the device couldn't note it (`sent:` row): known at least until the app ends (D-244). */
+const sentUnnoted = new Map<string, { content?: string; info?: unknown }>();
+const roomKey = (uid: string, fileId: string) => `room:drive:${uid}:${fileId}`;
+
 /**
  * After an upload: what it delivered leaves the outbox and becomes the base – in one step (D-244). Without the base the
  * device's newest version would be the one before the merge: a window would take this device's own text for deleted. The
@@ -688,10 +695,14 @@ async function storeSent(fileId: string, a: DriveAcc, base: BaseRow, push: (Line
         const items = await driveQueued(fileId, a);
         const last = items.map((i) => i.payload).lastIndexOf(upload);
         await db.sync_queue.bulkDelete(items.slice(0, last + 1).map((i) => i.seq!));
-        // A copy older than what was sent (it couldn't be written then) never opens offline: written again below, or the base opens.
-        const copy = await db.docs.get(driveCacheKey(a.uid, fileId));
-        if (copy && last >= 0 && last === items.length - 1 && copy.content !== upload && !marked(copy) && copy.updatedAt < items[last].timestamp) await db.docs.delete(copy.key);
-        await db.docs.delete(driveSentKey(a.uid, fileId));
+        const copy = await readDriveRow('cache', fileId, a);
+        if (copy?.content && last >= 0 && last === items.length - 1 && copy.content !== upload && !marked(copy)) {
+          // Newer than what was sent: a save that never reached the outbox (its mark lost, an earlier version's) – queued now.
+          if (copy.updatedAt > items[last].timestamp) await db.sync_queue.add(driveItem(fileId, copy.content, a.uid));
+          // Older (it couldn't be written then): never opened offline – written again after this, or the base opens.
+          else if (copy.updatedAt < items[last].timestamp) await db.docs.delete(driveCacheKey(a.uid, fileId));
+        }
+        await db.docs.bulkDelete([driveSentKey(a.uid, fileId), roomKey(a.uid, fileId)]);
         const now = Date.now();
         await db.docs.put({ key: driveBaseKey(a.uid, fileId), ...base, updatedAt: now });
         for (const r of rows) await db.docs.put({ ...r, updatedAt: now });
@@ -699,8 +710,9 @@ async function storeSent(fileId: string, a: DriveAcc, base: BaseRow, push: (Line
       }),
     );
   } catch {
-    throw new DeviceFull();
+    throw new DeviceFull(true);
   }
+  sentUnnoted.delete(driveSentKey(a.uid, fileId));
 }
 
 /**
@@ -884,7 +896,7 @@ async function deliverDriveRound(
   // What this device last started uploading (D-082): Drive having it = an upload that timed out but
   // was carried out. It is the base then – merging against an older one (or keeping it as a conflict
   // copy) would bring this device's own edits back as "the other version" (duplicated text).
-  const sentRow = await getDoc(driveSentKey(a.uid, fileId));
+  const sentRow = sentUnnoted.get(driveSentKey(a.uid, fileId)) ?? (await getDoc(driveSentKey(a.uid, fileId)));
   const sent = sentRow?.content;
   // An unreadable base is no base (nothing can be merged against it).
   const good = !!base?.content && readable(base.content);
@@ -942,7 +954,7 @@ async function deliverDriveRound(
         takeBase(remote, line);
         await putBase(fileId, a, at, push());
       } else await keepBoth(remote, line);
-    } else if (sent === remote && remote !== base!.content) {
+    } else if ((sent === remote || content === remote) && remote !== base!.content) {
       takeBase(remote, line);
       await putBase(fileId, a, at, push());
     } else {
@@ -1099,7 +1111,10 @@ async function deliverDriveRound(
       await db.docs.put(noted);
       await pushHistory(a.uid, fileId, more);
     }),
-  ).catch(() => undefined);
+  ).then(
+    () => sentUnnoted.delete(noted.key),
+    () => sentUnnoted.set(noted.key, noted),
+  );
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
@@ -1122,7 +1137,10 @@ async function deliverDriveRound(
   // This upload went over another device's save (told by Drive's answer, D-230): not delivered until it is brought back.
   if (after && (!ours || (await openOverwritten(a.uid, fileId, after, mine!.seen, mine!.anc)).length)) {
     // The note goes only with the base written (else the next round still knows Drive has this upload).
-    if (await putBase(fileId, a, row, prior, ...verify)) await deleteDocs(driveSentKey(a.uid, fileId));
+    if (await putBase(fileId, a, row, prior, ...verify)) {
+      await deleteDocs(driveSentKey(a.uid, fileId));
+      sentUnnoted.delete(driveSentKey(a.uid, fileId));
+    }
     return { done: false, next: recorded, queued };
   }
   await storeSent(fileId, a, row, prior, upload, ...verify);
@@ -1184,6 +1202,8 @@ export async function driveAcc(fileId: string, uid: string, record = true): Prom
 async function readDriveRow(kind: 'cache' | 'base', fileId: string, a: DriveAcc) {
   const own = await db.docs.get(kind === 'cache' ? driveCacheKey(a.uid, fileId) : driveBaseKey(a.uid, fileId));
   if (own || !a.legacy) return own;
+  // An earlier version's copy is older than this account's own base (its own copy didn't fit, D-244): never shown for it.
+  if (kind === 'cache' && (await db.docs.get(driveBaseKey(a.uid, fileId)))?.content) return undefined;
   return db.docs.get(kind === 'cache' ? legacyDriveCacheKey(fileId) : legacyDriveBaseKey(fileId));
 }
 
@@ -1330,7 +1350,7 @@ async function makeCopy(io: DriveIO, fileId: string, name: string, content: stri
  * try would make another copy of whatever Drive has by then. Tried with a row of that size.
  */
 async function needRoom(fileId: string, a: DriveAcc, ...contents: string[]) {
-  const row = { key: `room:drive:${a.uid}:${fileId}`, content: contents.join('') };
+  const row = { key: roomKey(a.uid, fileId), content: contents.join('') };
   const ok = (await putDoc(row)) || ((await freeHistory()) && (await putDoc(row)));
   await deleteDocs(row.key);
   if (!ok) throw new DeviceFull();
@@ -4154,6 +4174,7 @@ export class ProjectStore {
         const base = await readDriveRow('base', fileId, a);
         await db.docs.put({ key: driveCacheKey(uid, fileId), content: base?.content && tryParse(base.content) ? base.content : '', updatedAt: at });
         await db.docs.delete(driveSentKey(uid, fileId));
+        sentUnnoted.delete(driveSentKey(uid, fileId));
         await dropHistory(uid, fileId);
         // Writes of other devices merged only into what is dropped now: not contained any more (D-230).
         const line = readLine(base?.info);

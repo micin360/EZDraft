@@ -1797,8 +1797,10 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     await a.settle(io);
     eq('#693 … with room: one copy, all sent', [io.copies.length, missing(['X1', 'X2'], io.copies[0]), missing(['PRVNI'], drive.content)], [1, [], []]);
   }
-  {
-    // The base can't be written after the upload: still in the outbox, found on Drive by the next run
+  for (const noted of [true, false]) {
+    // The base can't be written after the upload (nor, before it, the note of what is being sent): still in the
+    // outbox, found on Drive by the next run
+    const what = noted ? '' : ' (not even noted)';
     const { drive, a, b } = await devicesOn();
     as(b);
     await b.type('DRUHY');
@@ -1807,26 +1809,66 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     await a.type('PRVNI');
     const io = drive.io();
     const up = io.upload;
+    if (!noted) Object.assign(full, { on: true, doc: (k: string) => k.startsWith('sent:') });
     let ups = 0;
     io.upload = async (...x) => {
       ups++;
       const r = await up(...x);
-      Object.assign(full, { on: true, doc: (k: string) => k.startsWith('base:') });
+      Object.assign(full, { on: true, doc: (k: string) => k.startsWith('base:') || (!noted && k.startsWith('sent:')) });
       return r;
     };
     const err = await deliverThenCrash(a, io);
     const left = await newestOf(a);
-    eq('#693 no room for the base after the upload: the merge stays in the outbox, said why', [(err as { code?: string } | null)?.code, missing(['PRVNI', 'DRUHY'], left), ups], ['device-full', [], 1]);
+    eq(`#693 no room for the base after the upload${what}: the merge stays in the outbox, said that it is on Drive`, [(err as { code?: string } | null)?.code, /je odeslaný/.test(String(err)), missing(['PRVNI', 'DRUHY'], left), ups], ['device-full', true, [], 1]);
     const again = await deliverThenCrash(a, io);
-    eq('#693 … the next try: neither sent twice nor taken for delivered', [(again as { code?: string } | null)?.code, (await newestOf(a)) === left, ups], ['device-full', true, 1]);
+    eq(`#693 … the next try${what}: neither sent twice nor taken for delivered`, [(again as { code?: string } | null)?.code, (await newestOf(a)) === left, ups], ['device-full', true, 1]);
     reset();
     a.cur = left!;
     const ok = await a.settle(io);
-    eq('#693 … with room: done without another upload', [ok, ups, await newestOf(a)], [true, 1, undefined]);
+    eq(`#693 … with room${what}: done without another upload`, [ok, ups, await newestOf(a)], [true, 1, undefined]);
     io.upload = up;
     await a.type('POTOM');
     await a.settle(io);
-    eq('#693 … and nothing is lost or doubled', [missing(['PRVNI', 'DRUHY', 'POTOM'], drive.content), twice(['PRVNI', 'DRUHY', 'POTOM'], drive.content)], [[], []]);
+    eq(`#693 … and nothing is lost or doubled${what}`, [missing(['PRVNI', 'DRUHY', 'POTOM'], drive.content), twice(['PRVNI', 'DRUHY', 'POTOM'], drive.content)], [[], []]);
+  }
+  {
+    // … typed on before there is room, neither noted: this device's own upload is never merged in as another's
+    const { drive, a, b } = await devicesOn();
+    as(b);
+    await b.type('DRUHY');
+    await b.settle(drive.io());
+    as(a);
+    await a.type('PRVNI');
+    const io = drive.io();
+    const up = io.upload;
+    Object.assign(full, { on: true, doc: (k: string) => k.startsWith('sent:') });
+    io.upload = async (...x) => {
+      const r = await up(...x);
+      full.doc = (k) => k.startsWith('base:') || k.startsWith('sent:');
+      return r;
+    };
+    await deliverThenCrash(a, io);
+    a.cur = (await newestOf(a))!;
+    await a.type('DALSI');
+    reset();
+    io.upload = up;
+    await a.settle(io);
+    eq('#693 no room for the note nor the base, typed on: each text once', [missing(['PRVNI', 'DRUHY', 'DALSI'], drive.content), twice(['PRVNI', 'DRUHY', 'DALSI'], drive.content), lists(drive.content).length], [[], [], 0]);
+  }
+  {
+    // A newer copy without its mark (a save that never reached the outbox, an earlier version's): queued by the delivery
+    const { id, drive, a } = await devicesOn();
+    as(a);
+    await a.type('PRVNI');
+    await wait(5);
+    const newer = edit(a.cur, 'b2', 'NEZARAZENO');
+    await putDoc({ key: `cache:drive:u0:${id}`, content: newer });
+    const io = drive.io();
+    await deliverThenCrash(a, io);
+    eq('#693 a newer copy that never reached the outbox is queued when the earlier save leaves it', [missing(['PRVNI'], drive.content), (await newestOf(a)) === newer], [[], true]);
+    a.cur = newer;
+    await a.settle(io);
+    eq('#693 … and sent', missing(['PRVNI', 'NEZARAZENO'], drive.content), []);
   }
   {
     // An overwritten save not found, its record can't be kept; found later: merged, its record isn't left open
@@ -1922,6 +1964,9 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     // The device copy could be written neither at the save nor after the upload: offline the base (newer) is shown
     const id = file(++fileN);
     const drive = new Drive(JSON.stringify(base0()));
+    // (An earlier version's copy of it is there too: older still, never shown instead.)
+    await putDoc({ key: `legacy:drive:${id}`, content: 'u20' });
+    await putDoc({ key: `cache:drive:${id}`, content: drive.content });
     const s1 = await storeFor('u20', drive);
     await s1.open(id);
     await wait(5);

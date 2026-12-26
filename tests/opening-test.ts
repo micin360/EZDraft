@@ -809,15 +809,15 @@ async function crashedWith(name: string, fileId: string, typed: string) {
 }
 {
   // Offline, the copy didn't fit but the base is there (#693): what was sent last opens, the unsaved backup is kept
-  onDrive('dD5', proj('D5', 'původní'));
-  const id = await crashedWith('D5', 'dD5', 'offline napsáno');
+  onDrive('dD693', proj('D693', 'původní'));
+  const id = await crashedWith('D693', 'dD693', 'offline napsáno');
   const raw = ls.getItem(slotKey(id));
-  await db.docs.delete('cache:drive:uT:dD5');
+  await db.docs.delete('cache:drive:uT:dD693');
   driveOffline = true;
-  const B = win('D5b');
+  const B = win('D693b');
   const res = await B.opener.restoreLast();
   driveOffline = false;
-  eq('#693 offline with the base only: the last sent version opens, the backup with unsaved work is kept', [res.r, B.store.locKey, texts(B.w.shown), !!raw && ls.getItem(slotKey(id)) === raw], [true, 'drive:dD5', ['původní'], true]);
+  eq('#693 offline with the base only: the last sent version opens, the backup with unsaved work is kept', [res.r, B.store.locKey, texts(B.w.shown), !!raw && ls.getItem(slotKey(id)) === raw], [true, 'drive:dD693', ['původní'], true]);
   await db.sync_queue.clear();
 }
 {
