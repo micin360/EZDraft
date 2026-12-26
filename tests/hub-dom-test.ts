@@ -892,6 +892,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('#683 … then „Zkusit otevřít znovu“ with the focus', [texts(top(), '.hub-backup-actions .btn')[0], cur()!.hidden, (document.activeElement as HTMLElement).dataset.act, texts(top(), '.hub-badge')], ['Zkusit otevřít znovu', true, 'restore', ['Nepodařilo se otevřít']]);
   // It failed before the page was shown, the page read its own lists right then: never the sample, nothing said
   hub.hide();
+  hub['backups'] = [];
   set(o({ id: 'p3', title: 'Skrytý' }));
   const reads: (() => void)[] = [];
   host.backups = () => new Promise((r) => reads.push(() => r(list)));

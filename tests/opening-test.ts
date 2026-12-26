@@ -2669,6 +2669,7 @@ eq('no network request was made', network, 0);
     drive.get(c.file)!.version++;
     const { F, S, start } = await started(c);
     let p: ReturnType<typeof S.opener.restoreLast> | null = null;
+    let between = !who.includes('begins'); // the lock taken in the middle
     if (who.includes('begins')) {
       const L = (S.store as unknown as { locks: InstanceType<typeof ProjectLocks> }).locks;
       const real = L.heldElsewhere.bind(L);
@@ -2677,6 +2678,7 @@ eq('no network request was made', network, 0);
         const r = await real(k);
         p = S.opener.restoreLast(undefined, start);
         for (let i = 0; i < 100 && !L.holds(k); i++) await wait(5);
+        between = L.holds(k);
         return r;
       };
     }
@@ -2696,7 +2698,7 @@ eq('no network request was made', network, 0);
       await wait(20);
     }
     const fin = JSON.parse(drive.get(c.file)!.content) as Project;
-    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
+    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [between, last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
   }
   {
     // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins
