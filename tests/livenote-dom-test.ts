@@ -195,8 +195,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   const { captureFocus, restoreFocus } = await import('../src/focusreturn');
   ed().setSelectionRange(all.length - 1, all.length - 1);
   const back = captureFocus();
-  const other = document.body.appendChild(document.createElement('input'));
-  other.focus();
+  const other = document.body.appendChild(document.createElement('dialog'));
+  other.setAttribute('open', '');
+  other.appendChild(document.createElement('input')).focus();
   updateNote(a.p, 'n1', { text: `P ${all}` });
   deliver(a, b);
   const under = ed().value;

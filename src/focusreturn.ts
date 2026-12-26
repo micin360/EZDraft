@@ -78,7 +78,7 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
     } catch {
       /* no selection for this type */
     }
-  } else if (f.range && carets.has(f.el)) carets.get(f.el)!.back();
+  } else if (carets.has(f.el)) carets.get(f.el)!.back();
   else if (f.range) {
     const r = f.range;
     // Still in the field (a range follows the edits; a removed node moves it to its parent): there; else where
