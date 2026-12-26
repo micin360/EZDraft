@@ -793,11 +793,13 @@ function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: S
   let by = named[at]?.author ?? ls[at + 1].text;
   let next = at + 1;
   if (!named[at]) used.add(next++);
-  const alone = (!!named[at] && !/^napsali\s/iu.test(short[at])) || ONE_AUTHOR.test(short[at]);
+  const alone = (!!named[at] && !/^(?:scénář\s+)?napsali(?=[\s:])/iu.test(short[at])) || ONE_AUTHOR.test(short[at]);
   /** Another author on a line of their own (#697): right under the one before, in the same column, a whole name. */
   const another = (i: number) => {
     const [a, b] = [ls[i - 1], ls[i]];
-    return !alone && !!b && b.block === a.block && !b.gap && b.align === a.align && short[i].length <= 60 && !NO_PERSON.test(short[i]) && FULL_NAME.test(short[i].normalize('NFC').replace(/\s+/g, ' '));
+    if (alone || !b || b.block !== a.block || b.gap || b.align !== a.align || short[i].length > 60) return false;
+    const t = short[i].normalize('NFC').replace(/\s+/g, ' ');
+    return !NO_PERSON.test(t) && FULL_NAME.test(t);
   };
   for (;;) {
     // „Eva / a / Petr“: both.
