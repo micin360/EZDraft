@@ -1,6 +1,6 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
-import { fdxColor, FDX_LIMITS, FDX_NOTE_CHARS, FDX_NOTES_MAX, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { DOCTYPE_MAX, fdxColor, FDX_LIMITS, FDX_NOTE_CHARS, FDX_NOTES_MAX, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
 import { readFileSync } from 'node:fs';
 import { linesPerPage, textLines } from '../src/paginate';
 import { cpuMs } from './cputime';
@@ -184,6 +184,44 @@ const xmlOf = (nums: string[]) =>
 // ---- the safe reader
 {
   throws('DOCTYPE refused', () => parseFdx('<!DOCTYPE FinalDraft [<!ENTITY x SYSTEM "file:///etc/passwd">]><FinalDraft><Content/></FinalDraft>'), 'DTD');
+  // One plain DOCTYPE line at the start (#680): passed over; anything more is refused as before.
+  const DT = '<!DOCTYPE FinalDraft SYSTEM "Final Draft Document Type Definition">';
+  const BODY = '<FinalDraft><Content><Paragraph><Text>a</Text></Paragraph></Content></FinalDraft>';
+  const texts = (s: string) => parseFdx(s).blocks.map((b) => b.text);
+  eq('#680 a plain DOCTYPE at the start: read', [
+    DT + BODY,
+    `\uFEFF<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\r\n<!-- a --><?p?>\r\n\t ${DT}\r\n${BODY}`,
+    `<!DOCTYPE FinalDraft>${BODY}`,
+    `<!DOCTYPE\nFinalDraft PUBLIC '-//a "b" > //EN' "x'y">${BODY}`,
+  ].map(texts), [['a'], ['a'], ['a'], ['a']]);
+  for (const [name, s] of [
+    ['a second one', DT + DT + BODY],
+    ['one inside the document', BODY.replace('<Content>', `<Content>${DT}`)],
+    ['one after the document', BODY + DT],
+    ['a second one inside', DT + BODY.replace('<Content>', `<Content>${DT}`)],
+    ['one after a text', `a${DT}${BODY}`],
+    ['an empty internal subset', `<!DOCTYPE FinalDraft []>${BODY}`],
+    ['an internal subset after a system id', `<!DOCTYPE FinalDraft SYSTEM "x" [<!ENTITY a "b">]>${BODY}`],
+    ['a subset without an entity', `<!DOCTYPE FinalDraft [<!ELEMENT a ANY>]>${BODY}`],
+    ['a tag in it', `<!DOCTYPE FinalDraft <a>${BODY}`],
+    ['a plain one and an entity later', `${DT}<!ENTITY a "b">${BODY}`],
+    ['an entity before it', `<!--<!ENTITY a "b">-->${DT}${BODY}`],
+    ['another in a comment before it', `<!--<!DOCTYPE a>-->${DT}${BODY}`],
+    ['no space after the word', `<!DOCTYPEFinalDraft>${BODY}`],
+    ['lower case', `<!doctype FinalDraft>${BODY}`],
+    ['never closed', '<!DOCTYPE FinalDraft'],
+    ['an open quote', `<!DOCTYPE FinalDraft SYSTEM "x>`],
+    ['a comment before it never closed', `<!-- ${DT}${BODY}`.replace('-->', '')],
+    ['too long', `<!DOCTYPE FinalDraft SYSTEM "${'x'.repeat(DOCTYPE_MAX)}">${BODY}`],
+  ] as const) throws(`#680 refused: ${name}`, () => parseFdx(s), 'DTD');
+  const at = (n: number) => `<!DOCTYPE a${' '.repeat(n - 12)}>`;
+  eq('#680 the longest one read', [at(DOCTYPE_MAX).length, texts(at(DOCTYPE_MAX) + BODY)], [DOCTYPE_MAX, ['a']]);
+  throws('#680 … one character more is refused', () => parseFdx(at(DOCTYPE_MAX + 1) + BODY), 'DTD');
+  throws('#680 the entities stay unknown', () => parseFdx(DT + BODY.replace('>a<', '>&a;<')), 'neznámou entitu');
+  throws('#680 only in an .fdx (Word shares the reader)', () => parseXml(DT + BODY), 'DTD');
+  const t0 = cpuMs();
+  for (const s of [`<!DOCTYPE ${'"\''.repeat(5_000_000)}`, `<!DOCTYPE a${' '.repeat(10_000_000)}`, '<!-- -->'.repeat(2_000_000) + '<!DOCTYPE a [', '<!--'.repeat(4_000_000) + DT]) throws('#680 a huge crafted start is refused', () => parseFdx(s), 'DTD');
+  eq('#680 … quickly', cpuMs() - t0 < 4000, true);
   throws('ENTITY refused (lowercase too)', () => parseXml('<a><!entity x "y"></a>'), 'DTD');
   throws('unknown entity refused', () => parseXml('<a>&xxe;</a>'), 'neznámou entitu');
   eq('a character reference to a forbidden character is dropped', (parseXml('<a>x&#0;y&#xFFFF;z</a>').children[0] as { children: string[] }).children.join(''), 'xyz');
@@ -310,7 +348,9 @@ const xmlOf = (nums: string[]) =>
   const named = one(`Name="${'n'.repeat(FDX_NOTE_CHARS + 1)}"`, 'x');
   eq('a name over the limit: cut and said', [first(named)?.text.length, named.noteLoss?.cut], [FDX_NOTE_CHARS, 1]);
   eq('the name stays first when the text starts with it', first(one('Name="Ahoj" Type="Joke"', 'Ahoj', 'víc'))?.text, 'Ahoj\nTyp: Joke\nvíc');
-  eq('an empty note is left out, not counted, nothing said', [empty.scriptNotes, importNote(empty)], [undefined, null]);
+  eq('#680 an empty note is left out and said', [empty.scriptNotes, importNote(empty)], [undefined, '1 prázdná poznámka ScriptNotes je vynechaná.']);
+  const empties = (n: number) => importNote(parseFdx(file(`<Paragraph Type="Action">${note('Name="" Type=""', '').repeat(n)}${note('', 'x')}<Text>Olga čeká.</Text></Paragraph>`)));
+  eq('#680 … more of them, beside one that came over', [empties(2), empties(5), empties(0)], ['2 prázdné poznámky ScriptNotes jsou vynechané.', '5 prázdných poznámek ScriptNotes je vynechaných.', null]);
   const typed = one('Name="" Type="Joke"', '');
   eq('only a type: left out and said', [typed.scriptNotes, importNote(typed)], [undefined, '1 poznámka ScriptNotes bez textu i názvu (jen typ) je vynechaná.']);
   const who = first(one('Author="Eva" DateTime="20220511T204924"', 'x'));

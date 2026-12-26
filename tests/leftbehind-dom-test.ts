@@ -225,6 +225,27 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     await tab(label, f('dB')[0]);
     eq('a banner of a deleted day: gone with the day, its text kept, said once', [!!q$(root, '[data-day="dB"]'), kept(), told, await saidSince(n)], [false, [['strips', 'label', 'Oběd od B']], [DELETED_EDIT_MSG], 0]);
   }
+  // „+ Oběd“ of another day clicked from a field of a deleted one (#680): the lunch is there, the focus on the button.
+  {
+    p.schedule.days.unshift({ ...day(5), id: 'dL' });
+    v.setVisible(true);
+    f('dL')[0].focus();
+    dropDay('dL');
+    const lunch = () => [...root.querySelectorAll<HTMLButtonElement>('[data-day="d7"] button')].find((b) => b.textContent === '+ Oběd')!;
+    const pressed = lunch();
+    pressed.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    pressed.focus();
+    await settle();
+    pressed.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    pressed.click();
+    await settle();
+    eq('#680 „+ Oběd“ from a deleted day: added once, the day gone, the focus on the button', [q$(root, '[data-day="d7"]').querySelectorAll('.strip').length, pressed.isConnected, !!q$(root, '[data-day="dL"]'), document.activeElement === lunch()], [1, false, false, true]);
+    // … also when nothing was deleted (the view is drawn again either way).
+    lunch().click();
+    eq('#680 … and again', [q$(root, '[data-day="d7"]').querySelectorAll('.strip').length, document.activeElement === lunch()], [2, true]);
+    p.schedule.days.find((d) => d.id === 'd7')!.items = [];
+    v.setVisible(true);
+  }
   // From one deleted day into another deleted one.
   p.schedule.days.push(day(8), day(9));
   v.setVisible(true);

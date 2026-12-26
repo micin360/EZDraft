@@ -426,11 +426,14 @@ export class Stripboard {
     head.append(pdf);
     if (!ro) {
       const lunch = btn('btn small-btn', '+ Oběd', 'Přidat pauzu na oběd na konec dne');
+      lunch.dataset.lunch = d.id;
       lunch.addEventListener('click', () => {
         const day = this.dayNow(d.id);
         if (!day) return;
         addBanner(day, 'lunch');
         this.changed();
+        // The view is drawn again: the focus stays on the button pressed (#680 – it ended nowhere).
+        [...this.root.querySelectorAll<HTMLElement>('[data-lunch]')].find((b) => b.dataset.lunch === d.id)?.focus({ preventScroll: true });
       });
       const more = menuButton(btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač'));
       more.addEventListener('click', () => {
