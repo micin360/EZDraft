@@ -24,6 +24,11 @@ export interface Notice {
   kind?: string;
 }
 
+/** The kind of the messages about the name of the shared project `pid` (#678): only the last one is true. */
+export const titleKind = (pid: string) => `title:${pid}`;
+/** Its words are said to screen readers in the place of the older ones of the kind, too. */
+export const isTitleKind = (kind?: string) => !!kind?.startsWith('title:');
+
 /** Stays until closed: conflicts to look at, a file to download, a backup to decide about, or an app to update. */
 export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.stay || !!n.update;
 
@@ -173,12 +178,15 @@ export class OlderPending {
 export class NoticeQueue {
   shown: Notice | null = null;
   private waiting: Notice[] = [];
+  /** Kinds no longer true while the bar was covered (`unsay`). */
+  private later = new Set<string>();
 
   /**
    * 'show' = show it now (replacing a message that doesn't stay, or one of its kind); 'wait' = after the one
    * shown. One of a kind drops the waiting ones of that kind (#491: out of date, never shown later).
    */
   offer(n: Notice): 'show' | 'wait' {
+    if (n.kind) this.later.delete(n.kind);
     if (n.kind) this.waiting = this.waiting.filter((w) => w.kind !== n.kind);
     if (this.shown && sticky(this.shown) && !(n.kind && this.shown.kind === n.kind)) {
       this.waiting.push(n);
@@ -218,8 +226,31 @@ export class NoticeQueue {
     return this.shown?.kind === kind;
   }
 
+  /**
+   * As `forget`; `covered` = the bar is under the Projects page (#678): the shown one goes when it is seen again
+   * (`uncover`) – the next one would be shown, and gone, unseen.
+   */
+  unsay(kind: string, covered: boolean): boolean {
+    if (!this.forget(kind)) return false;
+    if (covered) this.later.add(kind);
+    return !covered;
+  }
+
+  /** The bar is seen again: true = the shown message is no longer true (to be closed). */
+  uncover(): boolean {
+    const gone = !!this.shown?.kind && this.later.has(this.shown.kind);
+    this.later.clear();
+    return gone;
+  }
+
+  /** Whether a message of `kind` is shown or waits: true still, and not closed by the user yet. */
+  has(kind: string): boolean {
+    return !this.later.has(kind) && (this.shown?.kind === kind || this.waiting.some((w) => w.kind === kind));
+  }
+
   /** Another project: nothing shown, nothing waiting. */
   drop(): void {
+    this.later.clear();
     this.waiting = [];
     this.shown = null;
   }

@@ -59,10 +59,10 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { announce, OnceSaid, startAnnouncer } from './announce';
+import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
 import { blockNativeMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
-import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
+import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
@@ -1951,9 +1951,9 @@ function noticeCountdown() {
 // The bar over a modal dialog (#320): moved into it while it is open – seen and closable there.
 const noticeHost = new NoticeHost(noticeBar, { modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()) });
 /** The bar's words, seen and said – once, wherever the bar is or moves to (#598). */
-function noticeSay(text: string, urgent = false) {
+function noticeSay(text: string, urgent = false, kind?: string) {
   np('#notice-text').textContent = text;
-  announce(text, { urgent });
+  announce(text, { urgent, ...(kind ? { kind } : {}) });
 }
 /**
  * A sprint's message while the app starts or on the start page (a window after a restart begins there – #532)
@@ -1974,6 +1974,16 @@ function sprintSayPending() {
 function sprintUnsay() {
   sprintPending = null;
   if (notices.forget('sprint')) hideNotice();
+}
+/**
+ * A message about a shared project's name is no longer true (#678): taken back, the next one shown. True = the user
+ * had not closed it. Under the Projects page the bar changes when the page is left: the next one would pass unseen.
+ */
+function unsay(kind: string): boolean {
+  unannounce(kind);
+  const had = notices.has(kind);
+  if (notices.unsay(kind, hub.visible)) hideNotice();
+  return had;
 }
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string, urgent = !!download) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
@@ -2016,7 +2026,7 @@ function renderNotice(n: Notice) {
   // One main action per bar: the download when there is one.
   show.classList.toggle('primary', !n.download && !n.backup);
   noticeBar.hidden = false;
-  noticeSay(n.text, !!n.urgent);
+  noticeSay(n.text, !!n.urgent, isTitleKind(n.kind) ? n.kind : undefined);
   // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
   noticeBar.classList.toggle('keep', sticky(n));
   noticeCountdown();
@@ -2654,7 +2664,9 @@ const cloud = new CloudController({
     if (store.readOnly) return flashLockBanner();
     void renameProject(name);
   },
-  say: (text) => showNotice(text, 0, 0, undefined, undefined, true),
+  say: (text, kind) => showNotice(text, 0, 0, undefined, undefined, true, false, kind),
+  unsay,
+  saying: (kind) => notices.has(kind),
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
@@ -2848,6 +2860,7 @@ const hub = new ProjectsHub({
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
+    if (notices.uncover()) hideNotice();
     sprintSayPending();
     cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
   },
@@ -3106,6 +3119,7 @@ function updateTitle() {
   if (store.error) {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
+  cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */

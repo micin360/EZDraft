@@ -23,8 +23,9 @@ const { SyncEngine } = await import('../src/cloud/engine');
 const { connectivity } = await import('../src/local/connectivity');
 const { getDoc, putDoc, shareKey, titleKey, titleToldKey, updateDoc } = await import('../src/local/db');
 const { newProject } = await import('../src/types');
-const { CloudController } = await import('../src/cloud/controller');
+const { CloudController, TITLE_SEEN_MS } = await import('../src/cloud/controller');
 const { renameCloudProject } = await import('../src/cloud/firestore');
+const { NoticeQueue } = await import('../src/notices');
 
 const person = (uid: string, name: string) => ({ uid, name, email: `${uid}@example.com`, photo: null, verified: true, password: true, google: false });
 const OWNER = person('own', 'Alena');
@@ -65,6 +66,7 @@ const team = (over: object = {}) => {
 };
 const fire = await (await import('./fakes/firebase')).firebase();
 
+type CloudControllerT = InstanceType<typeof CloudController>;
 type Priv = { setUser(u: unknown): void; user: unknown; info: { title: string; member?: string | null } | null; accountTurn: number };
 async function side(user: typeof OWNER) {
   as(user);
@@ -77,7 +79,8 @@ async function side(user: typeof OWNER) {
   let open: Project = JSON.parse(JSON.stringify(base)) as Project;
   const own = user === OWNER;
   if (!own) delete open.share;
-  const me = { user, own, file: 'Film', hub: false, said: [] as string[], files: [] as string[], drawn: 0 };
+  const bar = new NoticeQueue();
+  const me = { user, own, bar, mine: true, file: 'Film', hub: false, said: [] as string[], files: [] as string[], drawn: 0 };
   const host = {
     editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
     paperWrap: document.createElement('div'),
@@ -85,7 +88,11 @@ async function side(user: typeof OWNER) {
     loadShared: (p: Project) => void (open = p),
     applyRemote() {},
     setReadOnly() {},
-    stateChanged: () => void me.drawn++,
+    stateChanged: () => {
+      me.drawn++;
+      (ctrl as CloudControllerT | undefined)?.titleCheck(); // as the app's window title
+    },
+    mayOpenOwn: () => me.mine,
     setShare() {},
     openHub() {},
     keepUnsaved() {},
@@ -98,9 +105,19 @@ async function side(user: typeof OWNER) {
     projectName: () => (own ? me.file : 'nikdy'),
     asFileName: (s: string) => s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim(),
     renameFile: (n: string) => void me.files.push(n),
-    say: (t: string) => void me.said.push(plain(t)),
+    say: (t: string, kind?: string) => {
+      me.said.push(plain(t));
+      bar.offer({ text: plain(t), conflicts: 0, copies: 0, stay: true, ...(kind ? { kind } : {}) });
+    },
+    unsay: (kind: string) => {
+      const had = bar.has(kind);
+      if (bar.unsay(kind, me.hub)) bar.close();
+      return had;
+    },
+    saying: (kind: string) => bar.has(kind),
   };
-  const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+  let ctrl: CloudControllerT | undefined = undefined as CloudControllerT | undefined;
+  ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
   const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog.cloud-dialog');
   const priv = ctrl as unknown as Priv;
   priv.user = user;
@@ -120,7 +137,7 @@ const seen = () => all.map((s) => s.priv.info?.title);
 const everywhere = (t: string) => [t, t, t, t];
 const clear = () => {
   alerts.length = 0;
-  all.forEach((s) => ((s.said.length = 0), (s.files.length = 0)));
+  all.forEach((s) => ((s.said.length = 0), (s.files.length = 0), s.bar.drop()));
 };
 const waits = async (s: Side) => !!(await getDoc(titleKey(s.user.uid, pid)));
 /** „Přejmenovat…“ answered with `name` (`before` runs while the question is open). */
@@ -145,6 +162,8 @@ const press = async (s: Side, text: string) => {
   buttons(s).find((b) => b.textContent === text)!.click();
   await settle(10);
 };
+/** Long enough to have seen the names in the dialog (a click in the moment they change does nothing, #678). */
+const look = () => new Promise((r) => setTimeout(r, TITLE_SEEN_MS + 50));
 const heading = (s: Side) => s.dlg.querySelector('h2')?.textContent;
 
 // ---- who may
@@ -169,6 +188,7 @@ eq('… the owner is told, nobody else, the file is not renamed', [owner.said.le
 eq('… and the owner chooses in the dialog', buttons(owner).map((b) => b.textContent), ['Převzít název', 'Vrátit můj název']);
 eq('… an editor doesn’t', buttons(editor).length, 0);
 as(OWNER);
+await look();
 await press(owner, 'Převzít název');
 eq('taken over: the file gets the name, the dialog closes', [owner.files, owner.dlg.open], [['Noční vlak'], false]);
 owner.file = 'Noční vlak';
@@ -190,12 +210,180 @@ as(OWNER);
 eq('… the same name from a Správce again: the owner is told again', [owner.said.length, owner.said[0]?.includes('„Den: noc“')], [1, true]);
 clear();
 await net(false);
+await look();
 await press(owner, 'Vrátit můj název');
 eq('given back offline: it waits, the focus isn’t lost', [buttons(owner).length, owner.dlg.querySelector('.share-name')!.textContent!.includes('čeká'), document.activeElement === owner.dlg.querySelector('h2')], [0, true, true]);
 await net(true);
 eq('… sent later', [title(), seen()], ['Noční vlak', everywhere('Noční vlak')]);
 owner.dlg.close();
 editor.dlg.close();
+
+// ---- #678: only the last valid name is told, and only while it is true
+{
+  const inBar = (s: Side) => [s.bar.shown, ...(s.bar as unknown as { waiting: { text: string }[] }).waiting].flatMap((n) => (n ? [n.text] : []));
+  const names = (s: Side) => inBar(s).map((t) => /„([^“]*)“/.exec(t)?.[1] ?? t);
+  const other = (text: string) => owner.bar.offer({ text, conflicts: 1, copies: 0 });
+  const give = async (name: string) => {
+    as(ADMIN);
+    await renameCloudProject(pid, name, [String(title())], ADMIN);
+    await settle(10);
+    as(OWNER);
+  };
+  const OWN = 'Noční vlak';
+  clear();
+  await give('n1');
+  other('Konflikt');
+  await give('n2');
+  eq('#678 renamed twice: the newer name in the place of the older one', names(owner), ['n2', 'Konflikt']);
+  owner.bar.close();
+  await give('n3');
+  other('Role');
+  await give('n4');
+  eq('… waiting behind another message: the last one only, the others in their order', names(owner), ['Konflikt', 'Role', 'n4']);
+  await give(OWN);
+  eq('… the owner’s name again: nothing about names left', names(owner), ['Konflikt', 'Role']);
+  clear();
+  await give('n5');
+  other('Konflikt');
+  owner.ctrl.openShare();
+  await settle(5);
+  await press(owner, 'Vrátit můj název');
+  eq('… given back: the notice goes, the next one is shown', [title(), names(owner)], [OWN, ['Konflikt']]);
+  owner.dlg.close();
+  clear();
+  await give('n6');
+  await give('n7');
+  owner.bar.close();
+  owner.ctrl.projectShown();
+  await settle(10);
+  eq('… the last one closed: no older one comes', [names(owner), owner.said.length], [[], 2]);
+  owner.file = 'Mimo';
+  owner.ctrl.titleCheck();
+  await settle(10);
+  eq('… nor when the file gets yet another name', names(owner), []);
+  owner.file = OWN;
+  await give('n8');
+  owner.file = 'Jinde';
+  owner.ctrl.titleCheck(); // renamed in another window
+  await settle(10);
+  eq('the file renamed in another window: the notice has its name now', inBar(owner).map((t) => [t.includes('„n8“'), t.includes('„Jinde“')]), [[true, true]]);
+  owner.file = 'n8';
+  owner.ctrl.titleCheck();
+  eq('… to the shared name: it goes', inBar(owner), []);
+  owner.file = OWN;
+  await give('n9');
+  owner.file = 'Moje';
+  await owner.ctrl.renamed('Moje', OWN);
+  await settle(5);
+  eq('the owner’s file renamed: said in the place of the older one', [inBar(owner).length, inBar(owner)[0]?.includes('jen u vás'), names(owner)], [1, true, ['n9']]);
+  await give('n10');
+  eq('… and that one replaced by the next name', [names(owner), inBar(owner)[0]?.includes('jen u vás')], [['n10'], false]);
+  await owner.ctrl.renamed('Moje', 'Něco');
+  await give('Moje');
+  eq('… gone when the Správce gives the owner’s name', inBar(owner), []);
+
+  // Buttons of the dialog: the names the user sees, never those of the last moment
+  clear();
+  await give('n11');
+  owner.ctrl.openShare();
+  await settle(5);
+  await give('n12');
+  await press(owner, 'Převzít název');
+  eq('a click in the moment the name changes takes nothing, said', [owner.files, owner.dlg.open, owner.dlg.querySelector('.share-name')!.textContent!.includes('právě změnily'), heading(owner)], [[], true, true, 'Sdílet „n12“']);
+  await press(owner, 'Vrátit můj název');
+  eq('… nor gives back', title(), 'n12');
+  await look();
+  await press(owner, 'Převzít název');
+  eq('… a click after it was seen does', [owner.files, owner.dlg.open], [['n12'], false]);
+
+  // Under the Projects page
+  clear();
+  await give('n13');
+  other('Konflikt');
+  owner.hub = true;
+  await give('n14');
+  await give('n15');
+  owner.hub = false;
+  owner.ctrl.projectShown();
+  await settle(10);
+  eq('renamed under the Projects page: the last one, in its place', names(owner), ['n15', 'Konflikt']);
+  owner.hub = true;
+  await give('Moje');
+  eq('… the same names under it: the next message isn’t shown there', names(owner), ['n15', 'Konflikt']);
+  eq('… but when it is left', [owner.bar.uncover(), owner.bar.close()?.text], [true, 'Konflikt']);
+  owner.hub = false;
+
+  // The session ended and joined again; edited in another window; signed out
+  clear();
+  await give('n16');
+  await owner.ctrl.leave();
+  eq('not connected for a while: it stays', names(owner), ['n16']);
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  eq('… connected again: once', [names(owner), owner.said.length], [['n16'], 1]);
+  owner.mine = false;
+  await owner.ctrl.leave();
+  eq('edited in another window from now on: it goes', names(owner), []);
+  owner.mine = true;
+  await settle(5);
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  eq('… not read, so told where the project is edited', names(owner), ['n16']);
+  owner.priv.setUser(null);
+  eq('signed out: it goes at once', names(owner), []);
+  await settle(10);
+  owner.priv.setUser(OWNER);
+  await owner.ctrl.openCloud(pid, true);
+  await settle(10);
+  eq('… signed in again: told, it was not read', names(owner), ['n16']);
+
+  // Not sent yet
+  clear();
+  as(ADMIN);
+  await net(false);
+  await rename(admin, 'c1');
+  admin.bar.offer({ text: 'Role', conflicts: 1, copies: 0 });
+  await rename(admin, 'c2');
+  eq('two names not sent: the last one is said', names(admin), ['c2', 'Role']);
+  await net(true);
+  eq('… sent: it goes', [title(), names(admin)], ['c2', ['Role']]);
+  clear();
+  txFail.code = 'unavailable';
+  await rename(admin, 'c3');
+  eq('no answer: said', names(admin), ['c3']);
+  txFail.code = null;
+  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'c0' });
+  await renameCloudProject(pid, 'c3', ['c0'], ADMIN); // sent by another window
+  await settle(10);
+  eq('… sent by another window: it goes', names(admin), []);
+  await net(false);
+  await net(true);
+  clear();
+  txFail.code = 'unavailable';
+  await rename(admin, 'c4');
+  txFail.code = null;
+  await renameCloudProject(pid, 'c5', ['c3'], OWNER).catch(() => undefined);
+  await settle(20);
+  eq('… another name meanwhile: refused at once, nothing says that it waits', [title(), names(admin), alerts.length, await waits(admin)], ['c5', [], 1, false]);
+  clear();
+  await net(false);
+  await rename(admin, 'c6');
+  admin.priv.setUser(null);
+  eq('… signed out: it goes', names(admin), []);
+  admin.priv.setUser(ADMIN);
+  await updateDoc(titleKey(ADMIN.uid, pid), () => ({ info: { title: 'x', from: [], id: 'x' } }));
+  const { deleteDocs } = await import('../src/local/db');
+  await deleteDocs(titleKey(ADMIN.uid, pid));
+  await net(true);
+  await admin.ctrl.openCloud(pid, false);
+  await settle(10);
+
+  // Back as before
+  await give(OWN);
+  owner.file = OWN;
+  await owner.ctrl.renamed(OWN, 'Moje');
+  await settle(10);
+}
 
 // ---- the owner renames the file
 clear();
