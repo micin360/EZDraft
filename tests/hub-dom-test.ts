@@ -854,6 +854,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await settle();
   go();
   await reread;
+  store.listLocal = async () => [];
   eq('#683 … also once the lists are read again', !!document.activeElement?.closest('.hub-current'), true);
   // It failed: the sample never comes between, then as #656
   hub.hide();
@@ -881,6 +882,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   list = [{ ...failed, left: true }];
   host.backups = async () => list;
   hub['backups'] = [];
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
   const shown2 = hub.show();
   await settle();
   eq('#683 left for another project: there before the slow lists, with its own words', [texts(document.querySelector('.hub-recovery'), '.hub-title'), texts(document.querySelector('.hub-recovery'), '.hub-badge'), top()], [['Na Disku'], ['Otevírání přerušeno'], null]);
