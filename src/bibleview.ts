@@ -59,7 +59,7 @@ function mergeImages(was: readonly string[], mine: readonly string[], now: reado
   // The order not changed here: the project's (its first one = the avatar), the pictures added here after those of before.
   const added = mine.filter((x) => !was.includes(x));
   const [known, before] = [mine.filter((x) => was.includes(x)), was.filter((x) => mine.includes(x))];
-  if (JSON.stringify(known) === JSON.stringify(before) && !(known.length && added.includes(mine[0]))) {
+  if (JSON.stringify(known) === JSON.stringify(before) && !(was.length && added.includes(mine[0]))) {
     const out = now.filter((x) => !was.includes(x) || mine.includes(x));
     const last = out.map((x) => was.includes(x)).lastIndexOf(true);
     out.splice(last < 0 ? out.length : last + 1, 0, ...added.filter((x) => !now.includes(x)));

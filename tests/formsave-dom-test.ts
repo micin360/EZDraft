@@ -360,11 +360,11 @@ for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
 }
 {
   // The collaborator's changes one after another while a picture was added here.
-  const add = async (start: string[], ...theirs: string[][]) => {
+  const add = async (start: string[], own: string[], ...theirs: string[][]) => {
     const x = await bible();
     x.a((e) => (e.images = start));
     x.view.refresh();
-    (x.view as unknown as { draft: { images: string[] } }).draft.images.push(IMG(9));
+    (x.view as unknown as { draft: { images: string[] } }).draft.images = own;
     for (const t of theirs) {
       x.a((e) => (e.images = t));
       x.view.refresh();
@@ -373,7 +373,8 @@ for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
     x.root.remove();
     return x.e().images;
   };
-  eq('Bible: pictures – their avatar set by a second change stays; with none before, theirs is first', [await add([IMG(0)], [IMG(0), IMG(1)], [IMG(1), IMG(0)]), await add([], [IMG(1)])], [[IMG(1), IMG(0), IMG(9)], [IMG(1), IMG(9)]]);
+  eq('Bible: pictures – their avatar set by a second change stays; with none before, theirs is first', [await add([IMG(0)], [IMG(0), IMG(9)], [IMG(0), IMG(1)], [IMG(1), IMG(0)]), await add([], [IMG(9)], [IMG(1)])], [[IMG(1), IMG(0), IMG(9)], [IMG(1), IMG(9)]]);
+  eq('… the avatar replaced here stays', await add([IMG(0)], [IMG(9)], [IMG(0), IMG(1)]), [IMG(9), IMG(1)]);
 }
 {
   // Agreed while the caret was in another field, then changed there again.
