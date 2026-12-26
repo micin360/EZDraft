@@ -174,7 +174,7 @@ class Device {
   }
 }
 
-const TRACE = { on: false, want: false };
+const TRACE = { on: false, want: true };
 /** One shared project on two devices; `ids` = which of two concurrent versions the document shows depends on them. */
 const pair = (ids: readonly [number, number], delay: number) => {
   const clock = new Clock();
@@ -211,7 +211,7 @@ const B = ' i jedno malé okno na dvůr';
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const [delay, ea, eb] of [[60, 170, 210], [300, 170, 210], [700, 120, 260]] as const) {
     const { clock, a, b } = pair(ids, delay);
-    TRACE.on = ids[0] === 1 && delay > 60;
+    TRACE.on = delay === (ids[0] === 1 ? 300 : 700);
     write(clock, a, A, ea);
     write(clock, b, B, eb, 90);
     clock.run();

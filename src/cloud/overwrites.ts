@@ -957,7 +957,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * version that has it. Two texts written at once are compared with the first one – against the last versions both
    * know, which are half-written already, the words of the two would be mixed together.
    */
-  let burst: { place: ConflictPlace; since: number; base: string; own: string; v: string; back: number } | null = null;
+  let burst: { place: ConflictPlace; since: number; base: string; own: string; v: string; back: number; texts: Set<string> } | null = null;
   const inWhere = (where: Where, p: ConflictPlace) => samePlace(p, { col: where.col, item: where.item, field: where.metaField ?? where.field ?? p.field });
   const burstAt = (where: Where) => {
     const w = opts.writing?.();
@@ -973,9 +973,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     else if (b) {
       if (b.own !== own) b.back = 0;
       [b.own, b.v] = [own, v];
+      b.texts.add(own);
     } else {
       const base = fieldOf(where, was, w.place.field);
-      burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, own, v, back: 0 };
+      burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, own, v, back: 0, texts: new Set([own]) };
     }
   };
   /**
@@ -1003,7 +1004,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (value !== undefined && fieldOf(where, value, f) !== m.text) value = withText(where, value, f, m.text);
     if (value === undefined || fieldOf(where, value, f) !== m.text) return null;
     // (An earlier form of the user's own text, in a version the other device wrote: nothing of theirs.)
-    if (m.other === undefined || (by && isOwn(originOf(where, by, f, there)))) return { value };
+    if (m.other === undefined || b.texts.has(other) || (by && isOwn(originOf(where, by, f, there)))) return { value };
     const c: Candidate = { kind: 'value', place: b.place, kept: m.text, other: m.other };
     // (Never without their version in the list.)
     return conflictRecord(c, '')[1].includes('"cut":true') ? null : { value, c };
@@ -1308,6 +1309,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const at0 = (v: string) => originOf(where, v, fieldAt(c.place), v === curId ? shown : r.others.get(v));
         const versions = of[2] ? of : [at0(of[0]), at0(of[1])];
         // (Two forms of what one device wrote are no conflict.)
+        const texts = burst && samePlace(burst.place, c.place) ? burst.texts : null;
+        if (texts?.has(c.kept) && texts.has(c.other)) continue;
         if (versions.length === 2 && ownForm(where, fieldAt(c.place), { text: c.kept, v: versions[0] }, { text: c.other, v: versions[1] })) continue;
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
         if (goneMap.has(id)) continue;
