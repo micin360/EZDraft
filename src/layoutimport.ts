@@ -76,7 +76,20 @@ export const cueName = (t: string) => {
   return k > 0 ? round(s.slice(0, k)) : s;
 };
 /** "VICTOR [CONT'D]" → "VICTOR (CONT'D)": the rest of the app knows an extension by its round brackets. */
-const roundExtension = (t: string) => (t.length <= SHORT && !t.startsWith('[') ? t.replace(/\[([^()[\]]+)\]/g, '($1)') : t);
+const roundExtension = (t: string) => {
+  if (t.length > SHORT || !t.includes(']')) return t;
+  let head = t.trimEnd();
+  let tail = '';
+  // The brackets at the end, one after another; „DR. [JAN] NOVÁK“ and brackets within brackets stay.
+  for (;;) {
+    const s = head.trimEnd();
+    const k = s.endsWith(']') ? s.lastIndexOf('[') : s.endsWith(')') ? s.lastIndexOf('(') : -1;
+    const inner = s.slice(k + 1, -1);
+    if (k < 1 || !inner || /[()[\]]/.test(inner)) return head + tail;
+    tail = `(${inner})${head.slice(s.length)}${tail}`;
+    head = s.slice(0, k);
+  }
+};
 /** „(CONT'D)“ alone: the name before it did not fit into its line. */
 export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
 const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';

@@ -244,6 +244,8 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
   return { lines, laidOut, text: flatToFountain(plain), runs: formatted ? runs : null };
 }
 
+/** A heading beyond doubt: „Cinematic gold!“ or „Cinematic Studio“ is none. */
+const isHeading = (t: string) => SCENE_RE.test(t) && (isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t));
 /** A line in capitals that ends with a colon („STŘIH NA:“). */
 const isCut = (t: string) => t.endsWith(':') && t.length <= 200 && isAllCaps(t);
 /**
@@ -316,15 +318,15 @@ export function flatToFountain(paras: string[]): string {
   while (!paras[to - 1].trim()) to--;
   const body = paras.slice(from, to);
   const out: string[] = [];
-  // The fields of a title page („Title: …“) end with the first empty paragraph; where the script begins sooner,
-  // with the first text that is no field (nor right under one without a value).
+  // The fields of a title page („Title: …“) end with the first empty paragraph, or with a heading above it; without an
+  // empty paragraph with the first text that is no field.
   let at = 0;
   let sooner = false;
   if (isTitleField(body[0])) {
     const end = body.findIndex((p) => !p.trim());
-    const heading = body.findIndex((p) => SCENE_RE.test(p.trim()));
-    sooner = end < 0 || (heading > 0 && heading < end);
-    at = sooner ? body.findIndex((p, i) => i > 0 && !isTitleField(p) && !(isTitleField(body[i - 1]) && body[i - 1].trimEnd().endsWith(':'))) : end;
+    const heading = body.findIndex((p) => isHeading(p.trim()));
+    sooner = heading > 0 && heading < end;
+    at = sooner ? heading : end > 0 ? end : body.findIndex((p) => !isTitleField(p));
     if (at < 0) return paras.join('\n');
   }
   const script = body.slice(body.findIndex((p, i) => i >= at && !!p.trim()));
@@ -344,7 +346,7 @@ export function flatToFountain(paras: string[]): string {
     const t = p.trim();
     if (!t) return;
     // A heading and a transition are never said (but „Cinematic!“ and „POZOR:“ right under a name are).
-    if (SCENE_RE.test(t) ? !inDialogue || isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t) : isCut(t) && (!inDialogue || TRANSITION.test(`${t.slice(0, -1)}.`))) {
+    if (SCENE_RE.test(t) ? !inDialogue || isHeading(t) : isCut(t) && (!inDialogue || TRANSITION.test(`${t.slice(0, -1)}.`))) {
       inDialogue = false;
       alone(t);
       return;
