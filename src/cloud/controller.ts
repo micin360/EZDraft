@@ -468,8 +468,9 @@ export class CloudController {
     this.renderAccount();
     this.renderStatus();
     // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
-    connectivity.onChange((on) => {
-      if (on && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
+    // Only when a server answered: a report taken back comes also while a project is being left (#675).
+    connectivity.onChange((on, sure) => {
+      if (on && sure && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
     syncQueue.subscribe(() => this.countUnsent());
@@ -1467,6 +1468,7 @@ export class CloudController {
       const cached = await this.cachedShare(user.uid, pid);
       let info: CloudProjectInfo;
       let role: Role;
+      let asked = true; // the server answered just now
       try {
         if (cached ? !connectivity.online : !connectivity.browser) throw new Error('offline');
         const confirm = async (q: LinkQuestion) => {
@@ -1485,6 +1487,7 @@ export class CloudController {
         if (e instanceof SharedGoneError || e instanceof NoAccessError || e instanceof OpenCancelledError) throw e;
         if (!cached) throw notHere(e);
         ({ info, role } = cached);
+        asked = false;
       }
       if (!live()) return false;
 
@@ -1531,7 +1534,7 @@ export class CloudController {
             loads = this.loads;
           }
         }
-        this.setStatus(connectivity.online ? 'online' : 'offline');
+        this.setStatus(asked && connectivity.online ? 'online' : 'offline');
         void s.connectInBackground().then(() => this.renderStatus());
       } else {
         if (!connectivity.browser) throw notHere();

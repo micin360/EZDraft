@@ -1192,6 +1192,32 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   s.retire();
 }
 {
+  // #675: online may be only a guess (an outage's report taken back) – a check that failed for the network is asked again.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  await putDoc({ key: `verify:drive:u675:${id}`, content: 'AAAAAAAA' });
+  const by = {};
+  connectivity.report(false, by);
+  const s = await storeFor('u675', drive, 20);
+  let asked = 0;
+  s.io.state = async () => {
+    if (++asked === 1) throw new Error('error sending request');
+    throw new DriveError('Soubor není.', 404);
+  };
+  await wait(150);
+  eq('down: the check waits', asked, 0);
+  connectivity.release(by);
+  await wait(100);
+  eq('the report taken back: asked, in vain', asked, 1);
+  // (The suite's other stores asked too – theirs answered and the row was done.)
+  await putDoc({ key: `verify:drive:u675:${id}`, content: 'AAAAAAAA' });
+  connectivity.report(false, by); // (another queue of this suite may have had an answer already)
+  connectivity.report(true);
+  for (let i = 0; i < 100 && (await getDoc(`verify:drive:u675:${id}`)); i++) await wait(10);
+  eq('… asked again when a server answered', [asked, await getDoc(`verify:drive:u675:${id}`)], [2, undefined]);
+  s.retire();
+}
+{
   // The check a while after the last save: one request; overwritten = brought back without any edit.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
