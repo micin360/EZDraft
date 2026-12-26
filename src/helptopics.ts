@@ -77,7 +77,7 @@ const TOPICS: HelpTopic[] = [
     keywords: 'uložit otevřít nový projekt verze přejmenovat záloha import fountain',
     lines: [
       'Ctrl+S uloží projekt, Ctrl+Shift+S ho uloží jako nový soubor na disk.',
-      'Ctrl+O otevře projekt, Ctrl+N založí nový, F2 přejmenuje otevřený projekt.',
+      'Ctrl+O otevře projekt, Ctrl+N založí nový, F2 přejmenuje otevřený projekt (sdílený projekt kolegy jen jeho správce).',
       'Ve Fountainu se vystředěný řádek (>text<) načte jako Nový akt, když jmenuje akt (AKT 2, END OF ACT ONE …); jinak jako Akce bez zarovnání na střed.',
       'Starší stavy projektu najdete v Soubor ▾ → Verze projektu…',
       'Ctrl+P vytiskne nebo uloží do PDF to, co je na obrazovce (scénář, plán, rozpočet, záběry, rešerši, osnovu).',

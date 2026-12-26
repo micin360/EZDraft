@@ -18,6 +18,7 @@
  * step's version is added next to it (`kept`).
  */
 import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, isNote, uid, type Alt, type Block, type ElementType, type MarkedBlock, type Project } from './types';
+import { valueHash } from './conflicts';
 import { stableStringify } from './cloud/engine';
 import { groupMarks, sameSpans, shiftMany, spansRecord, type Span } from './textmarks';
 import type { SceneInfo } from './scenes';
@@ -32,6 +33,9 @@ export interface Version {
   text: string;
   fm?: Span[];
 }
+
+/** One version of a paragraph as a hash: its type, text, formatting and footnotes. */
+export const versionHash = (type: string, text: string, fm: unknown): string => valueHash(stableStringify([type, text, Array.isArray(fm) ? fm : []]));
 
 /** An alternate's formatting set from spans over its text (none: removed). */
 function setFm(a: Alt | Version | MarkedBlock, fm: readonly Span[] | undefined) {
@@ -105,6 +109,13 @@ function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number
   discardAlt(p, rec.id);
   const out: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o };
   setFm(out, block.fm);
+  // (Among the alternates already – saved before: it is there once. The new one stays, a collaborator may edit or
+  // discard the saved one at the same time.)
+  const same = altsFor(p, block.id).find((a) => isVersion(a, out));
+  if (same) {
+    if (same.src) out.src = same.src;
+    discardAlt(p, same.id);
+  }
   ensureAlts(p).push(out);
   return next;
 }
@@ -267,8 +278,9 @@ const parse = (v: string): Alt | null => {
  * Undoes / redoes a step on the project as it is now. Never loses a version: where an alternate was changed
  * meanwhile (a collaborator), what is there now stays and the step's version is added as an alternate of its
  * own (`kept`); a removal of a changed alternate is left out. 'applied' = exactly the step.
+ * `twinOf` = the alternate shown instead of one put away by this and a collaborator's switch (`altTwin` of the engine).
  */
-export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', newId: () => string = uid): 'applied' | 'kept' {
+export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', newId: () => string = uid, twinOf?: (id: string) => string | null): 'applied' | 'kept' {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
   const list = ensureAlts(p);
@@ -285,6 +297,12 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   const add: Alt[] = [];
   for (const [k, want] of to) {
     const now = cur.get(k);
+    // The version put away by the switch undone here: a collaborator switched the same way at once, so it is there once,
+    // under the id of theirs (#619) – that one is taken back. Never one somebody saved.
+    const gone = want === undefined && now === undefined ? parse(from.get(k) ?? '') : null;
+    const other = gone && twinOf?.(gone.id);
+    const twin = other && list.find((x) => x.id === other && x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
+    if (twin) remove.add(`alt:${twin.id}`);
     if (now === want) continue;
     if (now !== from.get(k)) {
       kept = true;

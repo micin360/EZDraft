@@ -103,6 +103,18 @@ view.cycle(1);
 eq('a paragraph without alternates: said how to save one', said.pop()?.includes('Ctrl+Shift+L'), true);
 caret = 'd1';
 
+{
+  // #619: a switch a colleague's one took the place of – Zpět leaves both the script and the alternates as they are.
+  view.cycle(1);
+  setText('d1', 'Kde jsi byl? Kdes byl?');
+  const [t, l] = [textOf('d1'), alts('d1')];
+  undo();
+  eq('#619 Zpět of a switch over another version there: skipped whole, no alternate lost, nothing mixed', [textOf('d1'), alts('d1')], [t, l]);
+  setText('d1', 'Kde jsi byl?');
+  view.cycle(1);
+  eq('… and switched on', [textOf('d1'), alts('d1')], ['Kdes byl?', ['Kde jsi byl?']]);
+}
+
 // ---- the panel: the paragraph's alternates, make main, edit, discard
 view.open(true, 'block');
 eq('the panel shows the paragraph and its alternates', [panel.hidden, panel.querySelector('.alt-main .alt-text')?.textContent, panel.querySelectorAll('.alt-item').length], [false, 'Kdes byl?', 1]);

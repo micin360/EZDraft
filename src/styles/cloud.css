@@ -120,6 +120,13 @@
   gap: 6px;
   margin-bottom: 10px;
 }
+.share-name .share-row {
+  flex-wrap: wrap;
+}
+.share-name p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
 .share-link {
   flex: 1;
   min-height: var(--ctl-h);

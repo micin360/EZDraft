@@ -18,17 +18,18 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import type { Gone, watchParagraphs } from './paragraphs';
+import type { Gone, PutAway, watchParagraphs } from './paragraphs';
+import { putAlts, type PutFrom } from './putalts';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { keptNoteImages, notePictures } from '../notedoc';
-import { type Alt, Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
-import { valueConflictId } from '../conflicts';
+import { type Alt, Block, cleanAlt, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
-import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
+import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
 import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
@@ -629,6 +630,8 @@ export class SyncEngine {
   /** `mode`: how images are written (doclayout.ts) – merges always inline. */
   constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
   private shadowText = new Map<string, string>();
+  /** The shared text each of them was read from (its id): another one there = a collaborator took an alternate in (#619). */
+  private shadowItem = new Map<string, string>();
   /**
    * Formatting of each element (#353) as the local editor last agreed with it (read or pushed), with the text it
    * fits: only what the user changed against it is written, so a collaborator's formatting is never reverted. `r`: the
@@ -760,6 +763,7 @@ export class SyncEngine {
     const seenIds = new Set<string>();
     const fmt = new Map<string, Span[]>();
     const chars = new Map<string, readonly CharRun[]>();
+    const items = new Map<string, string>();
     const notes = noteIndex(this.doc);
     const blocks = this.blocks
       .toArray()
@@ -774,6 +778,7 @@ export class SyncEngine {
         const yt = m.get('text');
         fmt.set(b.id, readSpans(yt, notes));
         if (commit && yt instanceof Y.Text) chars.set(b.id, charRuns(yt));
+        if (commit) items.set(b.id, itemKey(yt));
         return b;
       });
 
@@ -783,6 +788,7 @@ export class SyncEngine {
     for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
 
     let result: Project;
+    let twins: { shown: Twins; inScript: Twins };
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
@@ -791,6 +797,7 @@ export class SyncEngine {
     let level = 1;
     try {
       values = this.parseEntries(kv);
+      twins = this.hideTwins(kv, values);
       images = this.joinImages(kv, values, base);
       const get = (k: string, d: unknown): unknown => (values.has(k) ? values.get(k) : d);
       /** Items of a collection; the id is always the key the item is stored under. */
@@ -969,9 +976,12 @@ export class SyncEngine {
 
     if (!commit) return result;
     // Commit the synchronised state only after everything above succeeded.
+    this.altTwins = twins.shown;
+    this.altInScript = twins.inScript;
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowItem = items;
     // The VALIDATED formatting (what the editor gets): over the limits the rest stays in the document untouched.
     const kept = groupMarks(result.textMarks);
     this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [], r: chars.get(b.id) }]));
@@ -1014,6 +1024,7 @@ export class SyncEngine {
     }
     this.shadowKV = shadow;
     this.docSeen = new Map(kv);
+    for (const id of this.map('alt').keys()) this.altsRead.add(id);
     this.goneSeen.clear();
     this.wrote.clear();
     // The places in the records as just parsed (#287, D-192): the next push parses no record again.
@@ -1024,6 +1035,84 @@ export class SyncEngine {
     for (const k of kv.keys()) if (isRecordOrder(k.slice(0, k.indexOf('/')))) this.seenRec.add(k);
     this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
     return result;
+  }
+
+  /** Alternates of the same version as the one shown (its id -> theirs, as read): they go with it. */
+  private altTwins: Twins = new Map();
+  /** Those not shown because that version is in the script, by their paragraph. */
+  private altInScript: Twins = new Map();
+  /**
+   * Two people switching a paragraph at once put its version away twice (#619): shown once – one the user saved first,
+   * else the one with the lowest id, the same everywhere –, and none of the version that is in the script by such a
+   * switch. Only what switches put away is ever left out (never one saved by the user, or from a branch). Nothing is
+   * removed from the document for that: whoever takes one of them away at that moment never takes the only one.
+   */
+  private hideTwins(kv: Map<string, string>, values: Map<string, unknown>): { shown: Twins; inScript: Twins } {
+    const out: Twins = new Map();
+    const gone: Twins = new Map();
+    const by = new Map<string, { id: string; a: Record<string, unknown> }[]>();
+    for (const [k, a] of values) {
+      if (!k.startsWith('alt/') || !isObj(a) || typeof a.b !== 'string') continue;
+      const list = by.get(a.b);
+      if (list) list.push({ id: k.slice(4), a });
+      else by.set(a.b, [{ id: k.slice(4), a }]);
+    }
+    const hide = (id: string, to: Twins, of: string) => {
+      to.set(of, [...(to.get(of) ?? []), [id, kv.get(`alt/${id}`)!]]);
+      kv.delete(`alt/${id}`);
+      values.delete(`alt/${id}`);
+    };
+    const paras = this.concurrent?.paras;
+    const inScript = by.size ? paras?.shownAs() : undefined;
+    // (A device that only reads: the entries are read when there is anything to look for.)
+    let all: Map<string, Map<string, PutFrom[]>> | undefined;
+    for (const [b, whole] of by) {
+      const isShown = inScript?.get(b);
+      const list = whole.filter((x) => !isShown?.(x.id, x.a) || void hide(x.id, gone, b));
+      if (list.length < 2) continue;
+      const put = paras ? paras.putIds(b) : (all ??= putAlts(this.doc)).get(b);
+      if (!put?.size) continue;
+      // (As it was put away, nothing written into it since.)
+      const now = new Map(list.map((x) => [x.id, valueHash(wellFormed(typeof x.a.text === 'string' ? x.a.text : ''))]));
+      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.length && put.get(x.id)!.every((f) => f.o && f.h === now.get(x.id));
+      const rank = (x: (typeof list)[number]) => (put.has(x.id) ? (asPut(x) ? 4 : 2) : 0) + (x.a.src ? 0 : 1);
+      const shown: typeof list = [];
+      for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
+        // (The same words of the same text put away by both: what came to one of them since makes it the newer version – but the one the user had saved stays.)
+        const newer = (y: (typeof list)[number]) => asPut(x) && !put.get(x.id)!.some((f) => f.c) && !asPut(y) && !!put.get(y.id)?.some((f) => put.get(x.id)!.some((g) => f.o === g.o && f.h === g.h));
+        const first = put.has(x.id) && shown.find((y) => (y.a.type === x.a.type && y.a.text === x.a.text && stableStringify(y.a.fm ?? []) === stableStringify(x.a.fm ?? [])) || newer(y));
+        if (first) hide(x.id, out, first.id);
+        else shown.push(x);
+      }
+    }
+    return { shown: out, inScript: gone };
+  }
+  /** The version of an alternate went or was edited here: so did the others of the same (unless a collaborator edited one). */
+  private dropTwins(id: string) {
+    for (const [x, raw] of this.altTwins.get(id) ?? []) if (this.map('alt').get(x) === raw) this.map('alt').delete(x);
+    const gone = new Set((this.altTwins.get(id) ?? []).map(([x]) => x));
+    for (const [b, list] of this.altInScript) this.altInScript.set(b, list.filter(([x]) => !gone.has(x)));
+    this.altTwins.delete(id);
+  }
+
+  /** Alternates this session has read or put away. */
+  private altsRead = new Set<string>();
+  /** Whether the alternate was ever here (else nobody here can say who threw it away). */
+  knewAlt(id: string): boolean {
+    return this.altsRead.has(id);
+  }
+  /** The alternate as it was at the last read (shown or as the same as another one), or written since; undefined = none, or thrown away here. */
+  sawAlt(id: string): string | undefined {
+    return this.docSeen.get(`alt/${id}`) ?? [this.altTwins, this.altInScript].flatMap((twins) => [...twins.values()].flat()).find(([x]) => x === id)?.[1];
+  }
+  /** The alternate shown instead of `id` when a colleague's switch put the same version away too (#619); null = none (never one the user saved). */
+  altTwin(id: string): string | null {
+    for (const [x, list] of this.altTwins) {
+      if (!list.some(([y]) => y === id)) continue;
+      const b = /"b":("(?:[^"\\]|\\.)*")/.exec(this.docSeen.get(`alt/${x}`) ?? '')?.[1];
+      return b && this.concurrent?.paras.putIds(JSON.parse(b) as string).has(x) ? x : null;
+    }
+    return null;
   }
 
   /** The shared content now, without any effect (the next push still sees the last read state). */
@@ -1177,11 +1266,20 @@ export class SyncEngine {
       // The format number with it, as with any write (D-185; below one list of lines it comes with the join).
       // (Never in the way of reading what the collaborators wrote: a value nobody expected ends only the merging.)
       try {
-        if (hooks.settle() && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+        const settled = hooks.settle();
+        if ((hooks.paras.giveBack(this.docSeen) || settled) && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       } catch (e) {
         console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
       }
     }, LOCAL_ORIGIN);
+  }
+
+  /** Texts of this device that went among the alternates since it was asked last (#619), by the paragraph's id. */
+  takePutAway(): Map<string, PutAway> {
+    const said = this.concurrent?.paras.said;
+    const out = new Map(said);
+    said?.clear();
+    return out;
   }
 
   /** Conflict records into the document (in a transaction): one already there, or deleted, stays as it is. */
@@ -1234,6 +1332,9 @@ export class SyncEngine {
         if (id) byId.set(id, m as Y.Map<unknown>);
       }
       const clashes: (() => void)[] = [];
+      const newAlts = paras ? this.newAlts(alts) : null;
+      /** Alternates put away again under the id they had (Zpět). */
+      const returned = new Set<string>();
       let scene = '';
       for (const b of dom) {
         if (b.type === 'scene') scene = b.text;
@@ -1274,7 +1375,10 @@ export class SyncEngine {
             clashes.push(this.concurrent.clash(m, b.id, field, v, there));
           }
         };
+        const typed = !!was && was[0] !== b.type;
+        const typeAt = clashes.length;
         clash(0, 'type', b.type, m.get('type'));
+        const typeTold = clashes.length > typeAt;
         clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
         clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
@@ -1290,16 +1394,49 @@ export class SyncEngine {
         const spans = marks ? marks.get(b.id) ?? [] : undefined;
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined) continue;
-        if (shadow !== b.text) {
+        // An alternate taken into the script, its text put away as another one (#619).
+        const old = m.get('text');
+        const sw = paras && old instanceof Y.Text && (shadow !== b.text || newAlts?.has(b.id)) ? this.switched(b, shadow, spans, typed, newAlts?.get(b.id), alts) : null;
+        let g: Gone | null = null;
+        // A collaborator's alternate there, not shown here yet.
+        const unseen = old instanceof Y.Text ? paras?.unseen(m, this.shadowItem.get(b.id), shadow, was?.[0] ?? b.type) ?? null : null;
+        if (sw && old instanceof Y.Text) {
+          this.edited = true;
+          // A text of its own: of two taken in at once one is shown, never both joined (#619).
+          const there = old.toString();
+          g = paras!.gone(m, b.id, 1, unseen, this.shadowItem.get(b.id));
+          // (The type goes with the version, no change of its own.)
+          if (g?.lost && typeTold) clashes.splice(typeAt, 1);
+          if (there !== shadow && !g?.lost) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
+          convertNotes(old);
+          const yt = new Y.Text();
+          m.set('text', yt);
+          if (spans) insertRuns(yt, 0, b.text, spans);
+          else if (b.text) yt.insert(0, b.text);
+          placeNotes(yt, spans, ctx);
+          paras!.back(b.id, yt, sw.taken.id);
+          this.moveChars(b, yt, shadow, 0);
+          this.shadowText.set(b.id, b.text);
+          this.shadowItem.set(b.id, itemKey(yt));
+        } else if (unseen && !writtenOver(shadow, b.text)) {
+          // (The next read shows it: what is written or formatted here until then belongs to the version it put away.)
+          const fmt = this.shadowFmt.get(b.id);
+          if (shadow !== b.text || (spans && fmt && !sameSpans(spans, fmt.s))) {
+            this.edited = true;
+            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene);
+            this.shadowText.set(b.id, b.text);
+            if (fmt) this.shadowFmt.set(b.id, { t: b.text, s: spans ? [...spans] : shiftMarks(fmt.s, fmt.t, b.text) });
+          }
+          continue;
+        } else if (shadow !== b.text) {
           this.edited = true;
           const yt = m.get('text');
           if (yt instanceof Y.Text) {
-            // An alternate taken into the script (its text put away as another one), or a text cleared or written over
-            // whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
+            // A text cleared or written over whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
             const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
             if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
             const wrapped = bracketed(shadow, b.text);
-            const thrown = !paras || cut || wrapped ? 0 : this.isAlternate(b.id, b.text, alts) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
+            const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
               const there = yt.toString();
               paras!.gone(m, b.id, thrown);
@@ -1336,12 +1473,19 @@ export class SyncEngine {
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));
+            this.shadowItem.set(b.id, itemKey(m.get('text')));
             placeNotes(m.get('text'), spans, ctx);
             this.shadowText.set(b.id, b.text);
             if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
           }
         }
         if (spans) this.pushFmt(b, m.get('text'), spans, ctx);
+        if (sw) {
+          const fm = spans ? spansRecord(spans, b.text.length) : sw.taken.fm;
+          const { fm: _fm, ...taken } = sw.taken;
+          paras!.took(g, m, { ...taken, type: b.type, ...(fm ? { fm } : {}) }, sw.p?.id, since, sw.saved);
+          this.swapAlts(sw, returned);
+        }
       }
       for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
@@ -1354,7 +1498,7 @@ export class SyncEngine {
         if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       }
       for (const done of clashes) done();
-      this.concurrent?.marks(tr);
+      this.concurrent?.marks(tr, returned);
     }, LOCAL_ORIGIN);
     if (!marks) return;
     const now = notesOf(marks, dom);
@@ -1390,20 +1534,81 @@ export class SyncEngine {
     } else was.r = undefined;
   }
 
-  /** Whether the document has `text` as an alternate of the paragraph. */
-  private isAlternate(id: string, text: string, alts?: () => readonly Alt[] | undefined): boolean {
-    for (const [key, raw] of this.map('alt').entries()) {
-      if (typeof raw !== 'string' || !raw.includes(JSON.stringify(id))) continue;
+  /** The alternates the project has and had not when it last agreed with the document, by their paragraph. */
+  private newAlts(alts?: () => readonly Alt[] | undefined): Map<string, Alt[]> {
+    const out = new Map<string, Alt[]>();
+    for (const a of alts?.() ?? []) if (!this.shadowKV.has(`alt/${a.id}`)) out.set(a.b, [...(out.get(a.b) ?? []), a]);
+    return out;
+  }
+
+  /**
+   * The alternate that became the text of the paragraph `b` here (gone from the project's list, #577, #619) and the one
+   * its text (`shadow`) was put away as; null = the text was changed in another way.
+   */
+  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean } | null {
+    // (Saved before the switch: it was there already.)
+    const p = added?.find((a) => wellFormed(a.text) === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && wellFormed(a.text) === shadow));
+    // (The same text in both: only its type or formatting tells the switch.)
+    if (shadow === b.text && !(p && (typed || (spans && !sameSpans(spans, this.shadowFmt.get(b.id)?.s ?? []))))) return null;
+    const have = new Set((alts?.() ?? []).map((a) => a.id));
+    // (As the project had it: a collaborator may have taken it or edited it meanwhile, not read here yet.)
+    const raws = new Map<string, unknown>();
+    if (p) for (const [k, raw] of this.shadowKV) if (k.startsWith('alt/')) raws.set(k.slice(4), raw);
+    // (Never one it does not show: that version is there already, typed again it is no switch.)
+    for (const [k, raw] of this.map('alt').entries()) if (!raws.has(k) && (this.docSeen.has(`alt/${k}`) || this.shadowKV.has(`alt/${k}`))) raws.set(k, raw);
+    let near: Alt | null = null;
+    let exact: Alt | null = null;
+    // (That very version saved before by the user, the one put away took its place.)
+    let saved = false;
+    for (const [id, raw] of raws) {
+      if (have.has(id) || typeof raw !== 'string' || !raw.includes(JSON.stringify(b.id))) continue;
+      let a: Alt | null = null;
       try {
-        const a = JSON.parse(raw) as { b?: unknown; text?: unknown };
-        // (Taken into the script it is no alternate any more: else only the same text typed again.)
-        // (`text` as the script holds it: half of an emoji an alternate from a file has is „\ufffd“ there, #614.)
-        if (a.b === id && typeof a.text === 'string' && wellFormed(a.text) === text) return !alts?.()?.some((x) => x.id === key);
+        a = cleanAlt(JSON.parse(raw));
+        // (As the script holds it: half of an emoji an alternate from a file has is „\ufffd“ there, #614.)
+        if (a) a = { ...a, text: wellFormed(a.text) };
       } catch {
         /* unreadable: none */
       }
+      // (In the project it is an alternate still: only the same text typed again.)
+      if (p && a?.b === b.id && a.type === p.type && a.text === wellFormed(p.text) && sameSpans(a.fm ?? [], p.fm ?? [])) saved = true;
+      if (exact || !a || a.b !== b.id || a.text !== b.text) continue;
+      if (a.type === b.type && (!spans || sameSpans(a.fm ?? [], spansRecord(spans, b.text.length) ?? []))) exact = a;
+      else near ??= a;
     }
-    return false;
+    const taken = exact ?? (shadow !== b.text ? near : null);
+    return taken && { taken, ...(p ? { p } : {}), ...(saved ? { saved } : {}) };
+  }
+
+  /**
+   * The two alternates of a switch in the same update as the text (#619): nobody ever sees one without the other. What
+   * a collaborator changed there meanwhile is left to `pushData`.
+   */
+  private swapAlts(sw: { taken: Alt; p?: Alt }, returned: Set<string>) {
+    if (!sw.p) return; // (only the text says so)
+    const map = this.map('alt');
+    const put = `alt/${sw.p.id}`;
+    if (!map.has(sw.p.id)) {
+      const v = stableStringify(sw.p);
+      if (!this.docSeen.has(put) && this.goneSeen.has(put)) returned.add(put);
+      map.set(sw.p.id, v);
+      this.wrote.add(put);
+      this.docSeen.set(put, v);
+      this.shadowKV.set(put, v);
+      this.altsRead.add(sw.p.id);
+      // (One of the same version left there by a switch that lost: thrown away with this one.)
+      const same = (this.altInScript.get(sw.p.b) ?? []).filter(([, raw]) => altVersion(raw) === altVersion(v));
+      if (same.length) this.altTwins.set(sw.p.id, same);
+    }
+    const k = `alt/${sw.taken.id}`;
+    const seen = this.docSeen.get(k);
+    this.dropTwins(sw.taken.id);
+    if (seen === undefined || map.get(sw.taken.id) !== seen) return;
+    map.delete(sw.taken.id);
+    this.shadowKV.delete(k);
+    this.wrote.delete(k);
+    this.goneSeen.set(k, seen);
+    this.docSeen.delete(k);
   }
 
   /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
@@ -1514,6 +1719,7 @@ export class SyncEngine {
         if (spans?.some((m) => m.k === 'footnote')) index = undefined; // they stand here now
         paras?.back(b.id, yt);
         this.shadowText.set(b.id, b.text);
+        this.shadowItem.set(b.id, itemKey(yt));
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])], r: yt instanceof Y.Text ? charRuns(yt) : undefined });
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
@@ -1662,6 +1868,7 @@ export class SyncEngine {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
+        if (col === 'alt' && this.altTwins.has(key) && altVersion(v) !== altVersion(this.shadowKV.get(k))) this.dropTwins(key);
         if (col === 'rnote') notesWritten.add(key);
         // A record already deleted in the document (an older list sent again) isn't written back.
         if (col === 'conflicts' && this.map('cgone').has(key)) continue;
@@ -1757,6 +1964,7 @@ export class SyncEngine {
         // file merge – the next read brings the item back, and the conflict list says why.
         const there = this.map(col).get(key);
         const seen = this.docSeen.get(k) ?? join?.get(k);
+        if (col === 'alt') this.dropTwins(key);
         // (A split item's pictures are apart: a picture changed there is an edit too.)
         const [refsWas, refsNow] = this.concurrent && isImageCollection(col) ? this.refsChanged(col, key) : ['', ''];
         if (this.concurrent && typeof there === 'string' && seen !== undefined && (there !== seen || refsWas !== refsNow)) {
@@ -2164,6 +2372,21 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/** The id of a shared text ('' = none). */
+const itemKey = (yt: unknown): string => (yt instanceof Y.Text && yt._item ? `${yt._item.id.client}:${yt._item.id.clock}` : '');
+/** Alternates not shown (id, as read), by the one shown instead of them. */
+type Twins = Map<string, [id: string, raw: string][]>;
+
+/** An alternate's version (its type, text, formatting and footnotes) in its record. */
+function altVersion(raw: string | undefined): string {
+  try {
+    const a = JSON.parse(raw ?? '') as Record<string, unknown>;
+    return stableStringify([a.type, a.text, a.fm ?? []]);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * The paragraph `dom[i]` (`was` in the document) split: the end of its text is the end of one of the new paragraphs right

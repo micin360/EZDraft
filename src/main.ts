@@ -40,11 +40,13 @@ import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
 import { authorTag, noteAccount } from './identity';
-import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
+import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged, settingsWithoutCloud } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
+import { cloudConfig } from './cloud/config';
+import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
@@ -1036,6 +1038,7 @@ async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null)
 
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
+  twinOf: (id) => cloud.altTwin(id),
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
@@ -1186,6 +1189,7 @@ function setStyleFromScript(style: CiteStyle) {
 }
 
 workApp = new WorkApp({
+  noCloud: !cloudConfig,
   project: () => state.project,
   scenes: () => state.scenes,
   readOnly: () => (isReadOnly() ? 'Projekt je jen pro čtení – úkoly a stavy nejde měnit.' : null),
@@ -1229,6 +1233,7 @@ function updateWorkStatus() {
 document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
 chatApp = new ChatApp({
+  noCloud: !cloudConfig,
   project: () => state.project,
   readOnly: () => (!isReadOnly() ? null : cloud.session?.role === 'viewer' ? 'Máte k projektu jen čtení – chat vidíte, psát mohou vlastník a lidé s právem úprav.' : 'Projekt je jen pro čtení – chat můžete číst, ale ne psát.'),
   user: () => cloud.user,
@@ -1276,7 +1281,7 @@ const colorsView = new ScriptColorsView({
  */
 function colorsLocked(): string | null {
   if (isReadOnly()) return 'Projekt je jen pro čtení – barvy nejde měnit.';
-  if (state.project.share && !state.project.scriptColors) return 'Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav (připojení k internetu a přihlášení).';
+  if (state.project.share && !state.project.scriptColors) return `Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav${cloudConfig ? ' (připojení k internetu a přihlášení).' : `. ${NO_CLOUD}`}`;
   return null;
 }
 
@@ -2414,6 +2419,7 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
   const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()).catch(() => undefined) };
   switch (why) {
     case 'signin':
+      if (!cloudConfig) return { text: `Plátno je zamčené, aby se kolegům nepřepsalo rozmístění kartiček. Text, osa a mazání fungují dál. ${NO_CLOUD}`, action: { label: 'Pracovat s kopií', run: () => void workOnCopy() } };
       return { text: `Plátno je zamčené, dokud se nepřihlásíte a nenačte se sdílená verze projektu – ${why1}`, action: signIn };
     case 'account':
       return {
@@ -2437,7 +2443,8 @@ async function workOnCopy() {
   // save is said, never dropped quietly.
   if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
-  if (cloud.canvasLock() !== 'account') return;
+  const lock = cloud.canvasLock();
+  if (lock !== 'account' && !(lock === 'signin' && !cloudConfig)) return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
   delete p.share;
   keepUnsaved(p, `${store.name || 'Projekt'} – kopie`, false);
@@ -2641,9 +2648,17 @@ const cloud = new CloudController({
   unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  asFileName: sanitizeName,
+  renameFile: (name) => {
+    if (cloud.isGuest || sanitizeName(name) === store.name) return;
+    if (store.readOnly) return flashLockBanner();
+    void renameProject(name);
+  },
+  say: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
+  putAway: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {
@@ -2829,6 +2844,7 @@ const hub = new ProjectsHub({
     return { name: projectName(), where };
   },
   sampleShown: () => writer.showingSample && !state.dirty,
+  cloudLast: () => backups.cloudLast,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -3396,6 +3412,7 @@ const backups = new WindowBackups({
   },
   // A project too big for localStorage (#652).
   big: bigBackups(),
+  noCloud: !cloudConfig,
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3415,6 +3432,7 @@ const writer: BackupWriter = new BackupWriter({
   attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
+  noCloud: !cloudConfig,
   store,
   backups,
   attempts,
@@ -3475,7 +3493,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
     scheduleAutosave();
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access), true);
+  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
@@ -3836,7 +3854,9 @@ async function importVersionFile(): Promise<string | null> {
   return r.kind === 'added' ? null : 'Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné.';
 }
 
+if (!cloudConfig) settingsWithoutCloud();
 const versionsDialog = new VersionsDialog({
+  noCloud: !cloudConfig,
   proj: () => versionProj(),
   list: (proj) => listVersions(currentAccount(), proj),
   blocks: () => editor.getBlocks(),
@@ -4177,6 +4197,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
 
 /** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
 async function cmdSaveAs(target: 'local' | 'drive') {
+  if (target === 'drive' && !cloudConfig) return cloud.explainNoCloud(); // #668
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
   }
@@ -4220,13 +4241,18 @@ async function cmdSaveAs(target: 'local' | 'drive') {
 
 /** Soubor → Přejmenovat projekt… (folder + file). */
 async function cmdRename() {
-  if (cloud.isGuest) return;
+  if (cloud.isGuest) return void cloud.renameShared(); // a Správce: only the shared title (D-183)
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
   const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
   if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
+  await renameProject(name);
+}
+
+async function renameProject(name: string) {
+  const old = store.name;
   try {
     await store.flush();
     const renamed = state.project;
@@ -4253,8 +4279,8 @@ async function cmdRename() {
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
-    // Shared by this account: its shared title follows (#566).
-    cloud.renamed(store.name);
+    // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
+    void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
@@ -4319,13 +4345,13 @@ function fileMenu(): MenuItem[] {
       submenu: [
         { label: 'Uložit na lokální disk…', action: () => void cmdSaveAs('local') },
         {
-          label: cloud.hasDrive ? 'Uložit na Google Disk' : 'Uložit na Google Disk (přihlaste se)',
-          disabled: !cloud.configured,
+          // Without the cloud it says why (#668).
+          label: cloud.hasDrive || !cloudConfig ? 'Uložit na Google Disk' : 'Uložit na Google Disk (přihlaste se)',
           action: () => void cmdSaveAs('drive'),
         },
       ],
     },
-    { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
+    { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest && !cloud.canRenameShared, action: () => void cmdRename() },
     { label: 'Verze projektu…', action: () => void versionsDialog.open() },
     {
       // Branches (#358, D-179).
@@ -5639,6 +5665,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
+    // A colleague's project: never one hidden under the Projects page, nor over a dialog (#660).
+    const c = keyContext(document, null);
+    if (cloud.isGuest && (c.hubOpen || c.modalOpen)) return;
     void cmdRename();
     return;
   }

@@ -3,8 +3,8 @@
 // transport, delivery and queue against an in-memory Firestore that confirms the writes one after another, slowly.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, auth, commitHook, denyRead, held, livePresence, pipe, put, rules, store, unavailable } from './fakes/firebase';
-import { FirestoreTransport, renameCloudProject } from '../src/cloud/firestore';
+import { afterGetFromServer, auth, commitHook, denyRead, firebase, held, livePresence, pipe, put, rules, store, unavailable } from './fakes/firebase';
+import { FirestoreTransport } from '../src/cloud/firestore';
 import { clientId, type Peer, type PresenceInfo, type TransportHandlers } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { writes } from '../src/cloud/writes';
@@ -241,11 +241,15 @@ await wait(700); // the constructors' own timers pass with an empty queue
   await A.close();
 }
 
+const { F, db: cloud } = await firebase();
+/** Another write of the app, in the same line. */
+const otherWrite = (pid: string, title: string) => void writes.follow(F.updateDoc(F.doc(cloud, 'projects', pid), { title }));
+
 // P4. A slow line is no limit: other writes of the app before the text, all of them confirmed, just slowly.
 await fast(async () => {
   const A = await open('p4');
   pipe.ms = 150;
-  for (let i = 0; i < 5; i++) void renameCloudProject('p4', `N${i}`);
+  for (let i = 0; i < 5; i++) otherWrite('p4', `N${i}`);
   A.type();
   await A.q.flush();
   eq('P4 slow writes before the text: waited for, delivered', [landed('p4'), await queued('p4'), A.st.some((s) => s.lastError || s.refused || !s.online)], [1, 0, false]);
@@ -260,7 +264,7 @@ for (const before of [false, true])
     const A = await open(pid);
     let free!: () => void;
     pipe.gate = new Promise((r) => (free = r));
-    if (before) void renameCloudProject(pid, 'N');
+    if (before) otherWrite(pid, 'N');
     A.type();
     await A.q.flush();
     const s = A.st.at(-1)!;
@@ -286,7 +290,7 @@ await fast(async () => {
   const A = await open('p5c');
   let free!: () => void;
   pipe.gate = new Promise((r) => (free = r));
-  void renameCloudProject('p5c', 'N');
+  otherWrite('p5c', 'N');
   A.type();
   setTimeout(() => ((pipe.gate = null), free()), 3_000);
   await A.q.flush();

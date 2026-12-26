@@ -1093,10 +1093,13 @@ let accountNow = false;
     mine.set('p645', s(true));
     await wait(5);
     got.push(await told());
+    mine.set('p645', { ...s(true), t: { queued: false } as never }); // this window's own lock is no other window
+    await wait(5);
+    got.push(await told());
     mine.delete('p645');
     await wait(5);
     got.push(await told());
-    eq('#672 the project in another window', got, ['project', 'window', 'window', 'project', 'window', 'project', 'project', 'sent', 'project']);
+    eq('#672 the project in another window', got, ['project', 'window', 'window', 'project', 'window', 'project', 'project', 'sent', 'project', 'project']);
   }
   let reason: 'merge' | 'window' = 'merge';
   V.q.register('drive-save', () => Promise.reject(new NotReady('x', reason)));

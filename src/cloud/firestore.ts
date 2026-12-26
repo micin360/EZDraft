@@ -51,12 +51,14 @@ export interface CloudProjectInfo {
   member: PersonRole | null;
 }
 
+/** Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120. */
+const titleOf = (v: unknown): string => stripInvisible(String(v ?? 'Bez názvu')).trim() || 'Bez názvu';
+
 /** The project's info from its document (and its team, when the account may read it) as `user` sees it. */
 function infoOf(id: string, x: Record<string, unknown>, user: CloudUser, team: Record<string, unknown> = {}): CloudProjectInfo {
   return {
     id,
-    // Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120.
-    title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
+    title: titleOf(x.title),
     owner: String(x.owner ?? ''),
     ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
     ownerEmail: typeof x.ownerEmail === 'string' ? normEmail(x.ownerEmail) : '',
@@ -808,9 +810,52 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
   }, SERVER_WAIT_MS, same);
 }
 
-export async function renameCloudProject(pid: string, title: string) {
+/** The shared project was renamed by somebody else meanwhile: `title` = its name now. */
+export class TitleTakenError extends Error {
+  constructor(readonly title: string) {
+    super('Projekt mezitím přejmenoval někdo jiný.');
+    this.name = 'TitleTakenError';
+  }
+}
+
+/** Only the owner and a Správce rename a shared project (D-183). */
+export class NotManagerError extends Error {
+  constructor() {
+    super('Sdílený projekt může přejmenovat jen vlastník a správce.');
+    this.name = 'NotManagerError';
+  }
+}
+
+/**
+ * The shared title (D-183, #660) – by the owner or a Správce as the server has them now, and only over one of `from`,
+ * the names `user` knew of: another one given meanwhile stays (TitleTakenError). The team is touched too: those who
+ * listen to it (the project document changes while people write) read the new title.
+ */
+export async function renameCloudProject(pid: string, title: string, from: readonly string[], user: CloudUser): Promise<void> {
   const { db, F } = await firebase();
-  await writes.follow(F.updateDoc(F.doc(db, 'projects', pid), { title, updatedAt: F.serverTimestamp() }));
+  const same = await sameAccount(user.uid);
+  const proj = F.doc(db, 'projects', pid);
+  const team = F.doc(db, 'teams', pid);
+  const done = writeNow(
+    async (tx) => {
+      const p = await tx.get(proj);
+      if (!p.exists()) throw new SharedGoneError();
+      const x = (p.data() ?? {}) as Record<string, unknown>;
+      const t = await tx.get(team);
+      if (x.owner !== user.uid && memberRole((t.data() ?? {}) as Record<string, unknown>, user) !== 'admin') throw new NotManagerError();
+      const now = titleOf(x.title);
+      if (now === title) return;
+      if (!from.includes(now)) throw new TitleTakenError(now);
+      tx.update(proj, { title, updatedAt: F.serverTimestamp() });
+      if (t.exists()) tx.update(team, { updatedAt: F.serverTimestamp() });
+    },
+    SERVER_WAIT_MS,
+    same,
+  );
+  await done.catch((e) => {
+    same(); // refused because of another account now: not an answer (D-215)
+    throw e;
+  });
 }
 
 export const shareLink = (pid: string) => `aidraft://project/${pid}`;
@@ -892,6 +937,7 @@ export class FirestoreTransport implements Transport {
     if (writes.of(this.user.uid)) writes.before(F.waitForPendingWrites(db));
     this.noCarry = false;
     // From the server: the project may have been deleted (sharing ended) while we were away.
+    const asked = Date.now();
     let proj;
     try {
       proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
@@ -918,6 +964,9 @@ export class FirestoreTransport implements Transport {
     const member = memberRole(team, this.user);
     if (roleNow !== 'owner') h.member?.(member);
     this.member = member;
+    // (Renamed between the two reads – both are written at once: read again below.)
+    const late = tsToMs((team as Record<string, unknown>).updatedAt) > tsToMs(pd.updatedAt);
+    if (!late) h.title?.(titleOf(pd.title), asked);
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -1073,6 +1122,30 @@ export class FirestoreTransport implements Transport {
         this.planPresence(); // the first one here: the position goes now
       }, () => void (this.dead = true)),
     );
+    // Renamed (#660): the team is written with the title, so whoever listens to it reads the project once. `updatedAt`
+    // as read above – a rename since then is seen too.
+    let teamAt = tsToMs((team as Record<string, unknown>).updatedAt);
+    let titleRead = 0;
+    const readTitle = () => {
+      const n = ++titleRead; // only the last one asked counts
+      const at = Date.now();
+      const now = () => this.h === h && n === titleRead;
+      F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(
+        (d) => now() && d.exists() && h.title?.(titleOf(d.data()?.title), at),
+        () => window.setTimeout(() => now() && readTitle(), RECHECK_RETRY_MS),
+      );
+    };
+    const renamed = (t: Record<string, unknown>) => {
+      const at = tsToMs(t.updatedAt);
+      if (at === teamAt) return;
+      teamAt = at;
+      readTitle();
+    };
+    if (late) readTitle();
+    // The owner: only for that (one read when it starts, one per change of the people or the title).
+    if (roleNow === 'owner') {
+      this.unsubs.push(F.onSnapshot(F.doc(db, 'teams', this.pid), (snap) => !snap.metadata.fromCache && snap.exists() && renamed((snap.data() ?? {}) as Record<string, unknown>), () => undefined));
+    }
     // 4. the account's place among the people (#559): a changed role, a removal or the end of sharing is seen
     // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
     // when it starts, then one per change of the people. A change that differs from the role the session has
@@ -1087,6 +1160,7 @@ export class FirestoreTransport implements Transport {
             // The team deleted: the sharing is ending (the project goes right after) – checked a moment later.
             if (!snap.exists()) return this.settle();
             const t = (snap.data() ?? {}) as Record<string, unknown>;
+            renamed(t);
             // Made a Správce or no longer one (the same role to the rules): only the menu changes, no read.
             const m = memberRole(t, this.user);
             const changed = !!m && m !== this.member;
@@ -1118,6 +1192,7 @@ export class FirestoreTransport implements Transport {
             if (snap.metadata.fromCache) return;
             if (!snap.exists()) return this.checkNow();
             const d = (snap.data() ?? {}) as Record<string, unknown>;
+            if (d.owner === pd.owner) h.title?.(titleOf(d.title), Date.now());
             if (roleOf({ owner: d.owner, link: d.link, visitors: d.visitors }, this.user) === this.role) return;
             if (d.link === 'off') this.settle();
             else this.checkNow();

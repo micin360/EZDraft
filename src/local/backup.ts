@@ -252,6 +252,11 @@ export interface BackupOptions {
   keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean>;
   /** Where contents too big for localStorage go (#652); missing = nowhere. */
   big?: BigStore | null;
+  /**
+   * A build without the cloud (#668): a Drive project or a colleague's can't be opened here. The start never takes
+   * its backup nor drops its mark – the version with the cloud restores it; `cloudLast` says it was the last one.
+   */
+  noCloud?: boolean;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
 }
@@ -380,6 +385,8 @@ export class WindowBackups {
   /** A content being stored in the database (closing the window waits a moment for it). */
   private storing: Promise<unknown> | null = null;
   private sweptAt = -Infinity;
+  /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
+  cloudLast = false;
 
   constructor(private o: BackupOptions) {}
 
@@ -396,6 +403,11 @@ export class WindowBackups {
   /** A colleague's project of another account than the signed-in one (D-204): never offered nor opened here. */
   private foreign(i: Pick<BackupInfo, 'owner'>): boolean {
     return i.owner !== null && !!this.o.account && (!i.owner || i.owner !== this.o.account());
+  }
+
+  /** Only the version with the cloud can open it (#668). */
+  private beyond(i: Pick<BackupInfo, 'kind' | 'owner'>): boolean {
+    return !!this.o.noCloud && (i.kind === 'drive' || i.owner !== null);
   }
 
   private clock(): number {
@@ -764,14 +776,17 @@ export class WindowBackups {
     this.lastRun = null;
     if (!last || !this.supported) return [];
     const chosen: string[] = [];
-    for (const e of await this.abandoned()) {
+    const all = await this.abandoned();
+    // They wait on for the version with the cloud (#668).
+    const beyond = new Set(all.filter((e) => this.beyond(e.info)).map((e) => e.info.id));
+    for (const e of all) {
       if (chosen.length >= max) break;
-      if (!last.has(e.info.id) || e.info.recent || this.isTold(e.info.id, e.info.at) || this.foreign(e.info)) continue;
+      if (!last.has(e.info.id) || beyond.has(e.info.id) || e.info.recent || this.isTold(e.info.id, e.info.at) || this.foreign(e.info)) continue;
       // Its content is gone and it has no file (#652): that window would have nothing to open.
       if (e.data.big && !e.info.locKey && (await this.full(e.info.id, e.data)).missing === 'gone') continue;
       chosen.push(e.info.id);
     }
-    for (const id of last) if (!chosen.includes(id)) this.unpend(id);
+    for (const id of last) if (!chosen.includes(id) && !beyond.has(id)) this.unpend(id);
     return chosen;
   }
 
@@ -788,7 +803,9 @@ export class WindowBackups {
 
   private noteClosed() {
     // The project it could not open (#656) was this window's: closed with it.
-    if (this.again && this.get(OPEN_PREFIX + this.again) === 'p') this.put(OPEN_PREFIX + this.again, `c${this.clock()}`);
+    // (One only the version with the cloud opens waits for it, #668.)
+    const left = this.again ? parseBackup(this.get(slotKey(this.again))) : null;
+    if (this.again && !(left && this.beyond(describe(this.again, left))) && this.get(OPEN_PREFIX + this.again) === 'p') this.put(OPEN_PREFIX + this.again, `c${this.clock()}`);
     // Closed before its project was there (a question unanswered, a slow drive): that is the window closed.
     if (this.o.track && this.restoringId) this.put(OPEN_PREFIX + this.restoringId, `c${this.clock()}`);
     const id = this.slot;
@@ -801,6 +818,11 @@ export class WindowBackups {
     void this.sweep();
     const data = parseBackup(this.get(LEGACY_KEY));
     this.singleOwn = !!data && !this.foreign(describe(LEGACY_ID, data));
+    if (data && this.beyond(describe(LEGACY_ID, data)) && !(this.singleOwn && describe(LEGACY_ID, data).unsaved)) {
+      // Unsaved work is opened unsaved instead: there is no list to find it in.
+      this.cloudLast = true;
+      return null;
+    }
     if (!data || !this.singleOwn) return null;
     const full = await this.full(LEGACY_ID, data);
     this.unread = full.missing === 'unread' ? (data.big ?? null) : null;
@@ -847,6 +869,8 @@ export class WindowBackups {
     // A reload: this tab's own backup. The page before may still hold its lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait and gets a new id.
     let hint: string | null = null;
+    /** This tab's own project needs the cloud (#668). */
+    let ownBeyond: string | null = null;
     try {
       hint = this.o.session?.getItem(WINDOW_HINT) ?? null;
     } catch {
@@ -861,8 +885,10 @@ export class WindowBackups {
       const data = parseBackup(raw);
       // A colleague's project of another account (signed out meanwhile, D-204): it waits for that account – this
       // window starts in a new backup.
-      if (release && data && this.foreign(describe(hint, data))) release();
-      else if (release) {
+      if (release && data && (this.foreign(describe(hint, data)) || this.beyond(describe(hint, data)))) {
+        release();
+        if (this.beyond(describe(hint, data))) ownBeyond = hint;
+      } else if (release) {
         this.bind(hint, release, raw);
         if (data) {
           void this.cleanup();
@@ -897,7 +923,9 @@ export class WindowBackups {
     // A reload of a window that continued in the old single key (no room for its copy – #103 – or a build
     // before it): its own work, recent or not. The page before may still hold the lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait.
-    if (hint === LEGACY_ID) {
+    const legacy = hint === LEGACY_ID ? parseBackup(this.get(LEGACY_KEY)) : null;
+    if (legacy && this.beyond(describe(LEGACY_ID, legacy))) ownBeyond = LEGACY_ID;
+    else if (hint === LEGACY_ID) {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), this.o.reloadWaitMs ?? 1000);
       const waited = await this.hold(lockName.backup(LEGACY_ID), { signal: ctl.signal });
@@ -910,6 +938,11 @@ export class WindowBackups {
     }
     // The project this tab could not open before the reload (#656): tried again, never another one instead.
     const again = this.unopenedHint();
+    if (!ownBeyond && again) {
+      const d = parseBackup(this.get(slotKey(again)));
+      if (d && this.beyond(describe(again, d))) ownBeyond = again;
+    }
+    if (ownBeyond) return this.leaveBeyond(ownBeyond);
     if (again) {
       const t = await this.takeFirst((await this.abandoned()).filter((e) => e.info.id === again && !e.info.elsewhere), true);
       if (t) {
@@ -933,12 +966,11 @@ export class WindowBackups {
     // This window is the one in front of them: it takes the one that was in front last (#629), else the best one.
     const last = this.lastRun;
     const rank = (id: string) => (this.lastFront.indexOf(id) + 1 || Infinity);
-    const taken = abandoned
-      ? await this.takeFirst(
-          (await this.abandoned()).filter((e) => (!last || last.has(e.info.id)) && !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)).sort((a, b) => (rank(a.info.id) === rank(b.info.id) ? 0 : rank(a.info.id) - rank(b.info.id))),
-          true,
-        )
-      : null;
+    const waiting = abandoned ? (await this.abandoned()).filter((e) => (!last || last.has(e.info.id)) && !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)).sort((a, b) => (rank(a.info.id) === rank(b.info.id) ? 0 : rank(a.info.id) - rank(b.info.id))) : [];
+    // The one worked on last (never one with older unsaved work, #668) needs the cloud: said, nothing else is opened instead.
+    const front = [...waiting].sort((a, b) => (rank(a.info.id) === rank(b.info.id) ? b.info.at - a.info.at : rank(a.info.id) - rank(b.info.id)))[0];
+    if (front && this.beyond(front.info)) return this.leaveBeyond(front.info.id);
+    const taken = await this.takeFirst(waiting.filter((e) => !this.beyond(e.info)), true);
     // The backup this window started on is never restored in another window too – kept, declined or opened (#369).
     if (taken) {
       this.lastRun?.delete(taken.info.id);
@@ -946,6 +978,14 @@ export class WindowBackups {
     }
     void this.cleanup();
     return taken;
+  }
+
+  /** The project worked on last needs the cloud (#668): its backup stays, marked for the next start as one not opened. */
+  private leaveBeyond(id: string): null {
+    this.cloudLast = true;
+    this.unopened(id, true);
+    void this.cleanup();
+    return null;
   }
 
   /**
@@ -1013,10 +1053,13 @@ export class WindowBackups {
     const loc = locKeyOf(data.loc);
     for (const x of loc ? this.unopenedIds : []) if (locKeyOf(parseBackup(this.get(slotKey(x)))?.loc) === loc) this.unopenedIds.delete(x);
     const id = this.again ?? this.unopenedHint();
+    this.cloudLast = false;
     if (!id) return;
     this.again = null;
     this.setUnopenedHint('');
-    if (id !== this.slot) this.unpend(id);
+    // One only the version with the cloud opens waits for it (#668).
+    const left = parseBackup(this.get(slotKey(id)));
+    if (id !== this.slot && !(left && this.beyond(describe(id, left)))) this.unpend(id);
   }
 
   /** A backup whose lock this window has just taken: read under it; null (the lock let go) when there is nothing. */
@@ -1306,7 +1349,7 @@ export class WindowBackups {
     if (!this.supported) return [];
     await this.leaving;
     const again = (e: { info: BackupInfo; data: BackupData }) =>
-      this.unopenedIds.has(e.info.id) && !e.info.here && !(e.info.kind === 'drive' && !!this.o.account && typeof e.data.uid === 'string' && e.data.uid !== this.o.account());
+      this.unopenedIds.has(e.info.id) && !e.info.here && !this.beyond(e.info) && !(e.info.kind === 'drive' && !!this.o.account && typeof e.data.uid === 'string' && e.data.uid !== this.o.account());
     // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
     return (await this.abandoned())
       .map((e) => (again(e) ? { ...e.info, unopened: true as const } : e.info))

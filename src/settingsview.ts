@@ -5,6 +5,7 @@
  */
 import { announce } from './announce';
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
+import { NO_CLOUD } from './cloud/nocloud';
 import { authorSlot, getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
 import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
@@ -38,6 +39,12 @@ export interface ProjectSettings {
 let projectSettings: ProjectSettings | null = null;
 export function registerProjectSettings(p: ProjectSettings) {
   projectSettings = p;
+}
+
+/** A build without the cloud (#668): what concerns Google Drive can't be set here (what is stored stays). */
+let noCloud = false;
+export function settingsWithoutCloud() {
+  noCloud = true;
 }
 
 /** A section another module adds (D-164: Knihovny projektů on the desktop): built once, refreshed at every opening. */
@@ -248,6 +255,10 @@ function build(): HTMLDialogElement {
   const focusFull = d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!;
   focusFull.addEventListener('change', () => stored(setSetting('focusFullscreen', focusFull.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
+  if (noCloud) {
+    driveVersions.disabled = true;
+    d.querySelector('#set-drive-versions-hint')!.textContent = NO_CLOUD;
+  }
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
     r.addEventListener('change', () => {
