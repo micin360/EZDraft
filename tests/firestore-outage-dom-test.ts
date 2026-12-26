@@ -641,7 +641,7 @@ await secs(2);
   }
   eq('X: every edit is sent at once', worst <= 1 ? 'ok' : worst, 'ok');
   eq('X: … Drive still down', [connectivity.up('drive'), drive.sent.includes('X-disk')], [false, false]);
-  eq('X: … and why', queue.lastError, 'error sending request');
+  eq('X: … and why, though the sharing goes', queue.lastError?.startsWith('Nepodařilo se spojit'), true);
   drive.how = 'hang';
   for (let i = 0; i < 6; i++) await save(`X-visí-${i}`);
   await secs(70);

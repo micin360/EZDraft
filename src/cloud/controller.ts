@@ -1683,6 +1683,7 @@ export class CloudController {
         return false;
       }
       if (e instanceof SharedGoneError) {
+        if (own) this.ownWaitOver(); // the server answered
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
