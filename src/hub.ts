@@ -271,7 +271,7 @@ export class ProjectsHub {
     window.addEventListener('focus', back);
     document.addEventListener('visibilitychange', back);
     // The invitations' answers follow the connection (#566 2): never pressable offline, read again when back.
-    connectivity.onChange((on) => {
+    connectivity.onChange('firebase', (on) => {
       if (!this.visible) return;
       this.syncInviteButtons();
       if (!on) return;

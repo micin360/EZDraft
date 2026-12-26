@@ -3,6 +3,20 @@ import { clipGraphemes, stripInvisible } from './shorttext';
 import type { QueueStatus, WaitWhy } from './local/syncqueue';
 import { pluralForm } from './plural';
 
+const waits = (n: number, one: string, few: string, many: string) => `${n} ${pluralForm(n, `${one} čeká`, `${few} čekají`, `${many} čeká`)}`;
+const changes = (n: number) => `${waits(n, 'změna', 'změny', 'změn')} na odeslání`;
+const versions = (n: number) => `${waits(n, 'verze', 'verze', 'verzí')} na uložení`;
+
+/** No connection (no service answers), or which service doesn't (#682) and what waits for it; '' = all answer. */
+export function downText(s: Pick<QueueStatus, 'down' | 'pending' | 'pendingOf' | 'versions'>): string {
+  if (!s.down.length) return '';
+  if (s.down.length > 1) return s.pending ? `⏸ Offline · ${changes(s.pending)}` : s.versions ? `⏸ Offline · ${versions(s.versions)} na Google Disk` : '⏸ Offline – pracujete lokálně';
+  const [service] = s.down;
+  const n = s.pendingOf[service];
+  const what = n ? changes(n) : service === 'drive' && s.versions ? versions(s.versions) : '';
+  return `⏸ ${service === 'drive' ? 'Google Disk' : 'Živé sdílení'} neodpovídá${what ? ` · ${what}` : ''}`;
+}
+
 const NAME_MAX = 40;
 
 /** `connect`: the shared project is open with the right to edit, its connection isn't there yet. */
@@ -12,10 +26,13 @@ const ORDER: readonly Why[] = ['project', 'update', 'account', 'window', 'device
 
 /**
  * Changes waiting for their target: what for (#672) and which project it is, when it isn't the open one. `open` = the
- * targets of the open project (its share, its Drive file), `editable` = it is open with the right to edit.
+ * targets of the open project (its share, its Drive file), `editable` = it is open with the right to edit. `connecting` =
+ * the shared project being opened or connected just now, also before it is shown as the open one (a colleague's one after
+ * the page was loaded again, #682).
  */
-export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, open: readonly (string | null | undefined)[], editable: boolean): string {
-  const whyOf = (w: QueueStatus['waitingFor'][number]): Why => (w.why === 'project' && editable && open.includes(w.key) ? 'connect' : w.why);
+export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, targets: readonly (string | null | undefined)[], editable: boolean, connecting: string | null = null): string {
+  const open = [...targets, connecting];
+  const whyOf = (w: QueueStatus['waitingFor'][number]): Why => (w.why === 'project' && ((editable && open.includes(w.key)) || w.key === connecting) ? 'connect' : w.why);
   const why = ORDER.find((x) => s.waitingFor.some((w) => whyOf(w) === x));
   const said = s.waitingFor.filter((w) => whyOf(w) === why);
   const n = said.length === s.waitingFor.length ? s.waiting : Math.min(s.waiting, said.reduce((a, w) => a + w.n, 0));

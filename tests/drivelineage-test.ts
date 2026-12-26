@@ -686,7 +686,10 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
     throw new DriveError('Chyba serveru.', 500);
   };
   let tries = 0;
+  const other = {};
+  connectivity.report(false, other, 'firebase'); // (#682: says nothing about Drive)
   while (tries < 20 && !(await a.deliver(io))) tries++;
+  connectivity.release(other);
   const v = await storeFor('u0', drive);
   eq('… the check keeps the file to be asked about after the next start', [await v.st.verifyDrive(id, 'u0'), !!(await getDoc(`verify:drive:u0:${id}`))], ['ok', true]);
   v.retire();
@@ -1216,6 +1219,52 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   for (let i = 0; i < 100 && (await getDoc(`verify:drive:u675:${id}`)); i++) await wait(10);
   eq('… asked again when a server answered', [asked, await getDoc(`verify:drive:u675:${id}`)], [2, undefined]);
   s.retire();
+}
+{
+  // #682: Firebase not answering says nothing about Drive: both checks go; Drive not answering: they wait for Drive only.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const row = `verify:drive:u682:${id}`;
+  await putDoc({ key: row, content: 'AAAAAAAA' });
+  const by = {};
+  connectivity.report(false, by, 'firebase');
+  const s = await storeFor('u682', drive, 60);
+  const real = s.io.state;
+  let asked = 0;
+  s.io.state = async () => {
+    asked++;
+    throw new DriveError('Soubor není.', 404);
+  };
+  for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
+  // (By this store or another one of the suite: any of them would wait.)
+  eq('#682 only Firebase down: the save left by an earlier run is asked about', [connectivity.up('firebase'), await getDoc(row)], [false, undefined]);
+  s.io.state = real;
+  await s.open(id);
+  await s.save('b2', 'SLUZBY');
+  await s.flush(id);
+  drive.calls = [];
+  connectivity.report(false, by, 'firebase'); // (saving here reported all of it up)
+  for (let i = 0; i < 100 && !drive.calls.includes('state'); i++) await wait(10);
+  eq('#682 … and the one just saved', [drive.calls, connectivity.up('firebase')], [['state'], false]);
+  s.retire();
+  connectivity.release(by);
+  connectivity.report(false, by, 'drive');
+  await putDoc({ key: row, content: 'AAAAAAAA' });
+  const later = await storeFor('u682', drive, 20);
+  asked = 0;
+  later.io.state = async () => {
+    asked++;
+    throw new DriveError('Soubor není.', 404);
+  };
+  await wait(100);
+  connectivity.report(false, by, 'firebase');
+  connectivity.report(true, by, 'firebase');
+  await wait(50);
+  eq('#682 only Drive down: not asked, also after an answer of Firebase', [asked, !!(await getDoc(row))], [0, true]);
+  connectivity.report(true, by, 'drive');
+  for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
+  eq('#682 … asked once Drive answers', await getDoc(row), undefined);
+  later.retire();
 }
 {
   // The check a while after the last save: one request; overwritten = brought back without any edit.
