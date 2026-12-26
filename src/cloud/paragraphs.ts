@@ -1945,9 +1945,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return wrote;
   };
 
-  const settleOne = (key: string, s: Shot, live: ReadonlyMap<string, Y.Map<unknown>>): boolean => {
+  const settleOne = (key: string, shot: Shot, live: ReadonlyMap<string, Y.Map<unknown>>): boolean => {
     const conflicts = doc.getMap<string>('conflicts');
     let wrote = false;
+    // (A footnote shown in an alternate that lost, of the text put away before it: it goes with that one, #631.)
+    const s: Shot = key.startsWith(`s${shot.m}|v`) && shot.fn?.some((n) => n.lone) ? { ...shot, fn: shot.fn.filter((n) => !n.lone) } : shot;
     // (One withdrawn because the paragraph was back, not by the user: told again under another id – the same one on every
     // device, as the records of `overwrites`.)
     const idNow = (id: string): string => {
