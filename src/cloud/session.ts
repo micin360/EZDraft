@@ -578,7 +578,8 @@ export class CollabSession {
         },
         status: (s, m) => {
           if (this.stopped) return;
-          connectivity.report(s !== 'offline');
+          // Down as long as this connection lives: Firestore itself finds out when the server is back (#675).
+          connectivity.report(s !== 'offline', this);
           if (s === 'online' && this.lastStatus !== 'online') writes.resumed();
           // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
@@ -677,13 +678,15 @@ export class CollabSession {
     this.noAccess = e.message;
     this.stopWriting();
     await this.transport.stop().catch(() => undefined);
+    connectivity.release(this); // asked again rarely now: the others don't wait for it
     if (this.stopped) return;
     this.ev.access?.(e.message);
     void this.connectInBackground(true);
   }
 
   /**
-   * Keeps trying to connect (online event, then backoff) while working on the local copy. `soon`: the access
+   * Keeps trying to connect (online event, then backoff) while working on the local copy – also when somebody else
+   * reports a server down (#675): the first attempt at once, then at most a minute apart. `soon`: the access
    * was just lost (#559) – the first attempt comes after half a minute (or when the connection comes back),
    * not at once (the loss was just checked), then as after no access.
    */
@@ -691,11 +694,12 @@ export class CollabSession {
     let delay = soon ? NO_ACCESS_SOON_MS : 2_000;
     let skip = soon;
     while (!this.stopped && !this.connected) {
-      if (connectivity.online && !skip) {
+      if (connectivity.mayAsk && !skip) {
         try {
           await this.start();
           return;
         } catch (e) {
+          connectivity.release(this); // no listener is left: the next attempt asks
           if (this.stopped) return; // left meanwhile: its errors concern nobody any more
           // Only a project that no longer exists ends the session (#60); no access now (link switched
           // off) is shown and tried again later – nothing is forgotten.
@@ -725,7 +729,7 @@ export class CollabSession {
       skip = false;
       await new Promise<void>((res) => {
         const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange((on) => on && done());
+        const off = connectivity.onChange((on, sure) => on && sure && done());
         function done() {
           clearTimeout(t);
           off();
@@ -805,6 +809,7 @@ export class CollabSession {
     } finally {
       // Even if writing the local copy failed: no listener / presence may stay behind.
       if (this.pid) live.delete(this.pid);
+      connectivity.release(this); // nobody would find out the server is back (#675)
       if (this.connected) await this.transport.stop();
       this.engine.doc.destroy();
     }
