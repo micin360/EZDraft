@@ -12,9 +12,9 @@ import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy } from './local/devicecopies';
-import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
+import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
-import { BackupData, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
+import { BackupData, type BackupInfo, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
 import { isForbidden, type AccessGate } from './local/access';
@@ -453,7 +453,27 @@ export interface BackupOpenOpts {
    * opened unsaved, the file untouched (#66).
    */
   onDiffers?: 'file' | 'unsaved';
+  /** Opened by the start of the window: another window is sending the project and it has to be waited for (D-242). */
+  sending?: () => void;
 }
+
+/** The project the start of this window is opening (D-242): „Pokračovat“ on the Projects page until it is open. */
+export interface StartOpening {
+  /** Its backup; null = which project it is isn't known yet. */
+  readonly id: string | null;
+  readonly title: string;
+  readonly kind: BackupInfo['kind'];
+  readonly fileName: string;
+  readonly guest: boolean;
+  /**
+   * 'finding' – what was open last is being found out; 'access' – access to its file is being confirmed; 'opening';
+   * 'sending' – another window is sending its changes, waited for.
+   */
+  readonly phase: 'finding' | 'access' | 'opening' | 'sending';
+  /** „Pokračovat v psaní“ was chosen meanwhile: the project is shown as soon as it is open. */
+  readonly go: boolean;
+}
+const FINDING: StartOpening = { id: null, title: '', kind: 'memory', fileName: '', guest: false, phase: 'finding', go: false };
 
 /**
  * Why a backup of a Drive project was opened unsaved instead of written into its file (D-077): the file
@@ -562,7 +582,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). */
@@ -578,6 +598,8 @@ export interface OpenerHost {
   rejoin?(): void;
   /** Another project is opened while the restore of the start still waits for a question (#629). */
   startLeft?(): void;
+  /** What the start is opening changed (`starting`, D-242). */
+  startChanged?(): void;
   setDirty(d: boolean): void;
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
@@ -614,6 +636,29 @@ export type BackupStart = { abandoned?: boolean; /** A window of the last run (#
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
 
+  private startNow: StartOpening | null = null;
+  /** The project the start of this window is opening (D-242); null = none (any more). */
+  get starting(): StartOpening | null {
+    return this.startNow;
+  }
+  private setStarting(s: StartOpening | null) {
+    if (s === this.startNow) return;
+    this.startNow = s;
+    this.h.startChanged?.();
+  }
+  private startPhase(phase: StartOpening['phase']) {
+    if (this.startNow && this.startNow.phase !== phase) this.setStarting({ ...this.startNow, phase });
+  }
+  /**
+   * „Pokračovat v psaní“ while the start is still opening the project (D-242): it goes on and the project is shown once
+   * it is open. False = nothing is being opened, what is open now is the choice.
+   */
+  continueStart(): boolean {
+    if (!this.startNow) return false;
+    if (!this.startNow.go) this.setStarting({ ...this.startNow, go: true });
+    return true;
+  }
+
   /** A script import runs (#536): no other opening now – said, nothing changes. */
   private importRuns(say = true): boolean {
     if (!this.h.importing?.()) return false;
@@ -624,14 +669,31 @@ export class ProjectOpener {
   /**
    * Startup: reopen the last project of this window (a reload) or of a window that ended (D-073). The saved
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
-   * `note`: what to tell once the Hub is left.
+   * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242).
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; go?: true }> {
+    this.setStarting(FINDING);
+    try {
+      const res = await this.restoreStart(before, start);
+      return this.startNow?.go ? { ...res, go: true } : res;
+    } finally {
+      this.setStarting(null);
+    }
+  }
+
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
     const release = this.h.writer.hold();
     const gen = this.h.attempts.generation;
+    // Another project opened meanwhile (D-242): that one is „Pokračovat“, the one left is offered at once.
+    let id: string | null = null;
+    const left = () => {
+      this.setStarting(null);
+      if (id) this.h.backups.leftOpening?.(id);
+    };
+    let off = this.h.attempts.onNext(left);
     try {
       // E.g. the signed-in account being known first (D-080): held from the very start, so a project the
       // user opens meanwhile is never replaced by the backup and nothing overwrites the backup (G4 C1).
@@ -645,16 +707,22 @@ export class ProjectOpener {
         taken = null;
       }
       if (!taken) return { r: false, note: null };
+      id = taken.info.id;
       // Another project opened while waiting: it stays – the backup is let go as it was (in the Hub).
       if (this.h.attempts.generation !== gen) {
         taken.abandon();
+        left();
         return { r: 'stale', note: null };
       }
+      const { title: named, kind, fileName, guest } = taken.info;
+      this.setStarting({ ...(this.startNow ?? FINDING), id, title: taken.data.name || named, kind, fileName, guest, phase: this.h.access && kind === 'local' ? 'access' : 'opening' });
       // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
       // (It may wait for a question of another window – #629: a project opened meanwhile is backed up at once.)
       const t = taken;
-      const off = this.h.attempts.onNext(() => {
+      off();
+      off = this.h.attempts.onNext(() => {
         t.abandon();
+        left();
         release();
         this.h.startLeft?.();
       });
@@ -669,11 +737,17 @@ export class ProjectOpener {
       }
       // From here on it doesn't wait for the next start: a project the app can't live through is not opened at every one.
       taken.opening?.();
+      this.startPhase('opening');
       // Without (working) Web Locks the single key is this window's backup: its first write would replace
       // changes that aren't in the file – the backup is opened unsaved instead (#66).
       const onDiffers = this.h.backups.supported === false ? 'unsaved' : 'file';
       const force = taken.foreign ? 'foreign' : access === 'denied' ? 'access' : undefined;
-      const o = await this.openBackup(taken, release, { force, onDiffers });
+      const overtakenNow = () => {
+        left();
+        release();
+      };
+      const o = await this.openBackup(taken, overtakenNow, { force, onDiffers, sending: () => this.startPhase('sending') });
+      if (o.r === 'stale') left();
       // Told now: the backup says it no more.
       if (o.r === true && o.lost) this.h.writer.schedule();
       // Offered again on the Projects page, and at the next start (#656).
@@ -692,6 +766,7 @@ export class ProjectOpener {
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
       return o.r === true && (o.detached || taken.foreign || o.lost) ? { r: o.r, note, stay: true } : { r: o.r, note };
     } finally {
+      off();
       release();
     }
   }
@@ -872,7 +947,7 @@ export class ProjectOpener {
           }
           this.h.load(p);
           o.done = true;
-        }, accept);
+        }, accept, undefined, opts.sending && { folderId: loc.folderId ?? null, sending: opts.sending });
         if (!o.still()) return res('stale');
         return res(true);
       }

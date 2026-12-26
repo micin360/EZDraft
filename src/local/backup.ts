@@ -197,6 +197,8 @@ export interface BackupInfo {
   place?: true;
   /** This window tried to open it and couldn't (#656): offered again, saved or not. */
   unopened?: true;
+  /** … it wasn't tried to the end: the user opened another project meanwhile (D-242). */
+  left?: true;
 }
 
 /** The old single key changed less than this ago may still be written by a running window without locks (#103). */
@@ -324,7 +326,7 @@ export function describe(id: string, d: BackupData): BackupInfo {
 /** The backup holds the project's content (itself or in its row), not only where it is. */
 const hasContent = (d: BackupData): boolean => !!d.project || typeof d.big === 'string';
 
-const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened'] as const satisfies readonly (keyof BackupInfo)[];
+const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
 
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
@@ -378,6 +380,8 @@ export class WindowBackups {
   private restoringId: string | null = null;
   /** Backups this window's start or „Obnovit“ could not open (#656): listed until their project is opened here. */
   private unopenedIds = new Set<string>();
+  /** … of these the ones the user left while they were being opened (D-242). */
+  private leftIds = new Set<string>();
   /** The one the start could not open (UNOPENED_KEY, its mark): given up once another project is backed up here. */
   private again: string | null = null;
   /** This window's own backup being left, locks being let go: the list waits for them. */
@@ -1038,6 +1042,7 @@ export class WindowBackups {
   unopened(id: string, atStart = false) {
     if (!ID_RE.test(id)) return;
     this.unopenedIds.add(id);
+    this.leftIds.delete(id);
     if (!atStart || id === LEGACY_ID) return;
     this.again = id;
     this.setUnopenedHint(id);
@@ -1045,6 +1050,12 @@ export class WindowBackups {
     this.leaving = this.leaving.then(() => {
       if (this.again === id && this.slot !== id) this.mark(id, 'p');
     });
+  }
+
+  /** The user opened another project while this one was being opened by the start (D-242): offered at once, saved or not. */
+  leftOpening(id: string) {
+    this.unopened(id);
+    this.leftIds.add(id);
   }
 
   /** Another project is backed up in this window: the next start is that one's. */
@@ -1352,7 +1363,7 @@ export class WindowBackups {
       this.unopenedIds.has(e.info.id) && !e.info.here && !this.beyond(e.info) && !(e.info.kind === 'drive' && !!this.o.account && typeof e.data.uid === 'string' && e.data.uid !== this.o.account());
     // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
     return (await this.abandoned())
-      .map((e) => (again(e) ? { ...e.info, unopened: true as const } : e.info))
+      .map((e) => (again(e) ? { ...e.info, unopened: true as const, ...(this.leftIds.has(e.info.id) ? { left: true as const } : {}) } : e.info))
       .filter((i) => (!i.locKey || i.unsaved || i.recent || i.unopened) && !this.foreign(i));
   }
 

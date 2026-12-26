@@ -275,6 +275,16 @@ body.hub-open #app {
   color: inherit;
   opacity: 0.85;
 }
+/* „Pokračovat v psaní“ chosen while the project is still being opened (D-242). */
+.hub-opening .btn[aria-disabled='true'],
+.hub-opening .btn[aria-disabled='true']:hover,
+.hub-opening .btn[aria-disabled='true']:active {
+  background: var(--bg-panel);
+  border-color: var(--border-ctl);
+  color: var(--text-2);
+  box-shadow: none;
+  cursor: progress;
+}
 /* „Pokračovat“ of a project that could not be opened (#656). */
 .hub-again .hub-kicker {
   color: inherit;
