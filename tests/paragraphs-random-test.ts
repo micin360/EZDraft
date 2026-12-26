@@ -258,6 +258,6 @@ for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
   eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
 }
 
-console.log(`${twice.length} orders ended with a letter twice (a known limit, D-238): ${[...new Set(twice)].join(', ')}`);
+console.log(`NOTE ${twice.length} orders ended with a letter twice (a known limit, D-238): ${[...new Set(twice)].join(', ')}`);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

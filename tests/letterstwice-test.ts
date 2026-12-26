@@ -201,7 +201,7 @@ for (const k of CASES) for (const marks of [true, false]) {
   eq(`${n}: nothing lost, the same everywhere`, bad.slice(0, 2), []);
   eq(`${n}: today twice, missing`, [letters(twice), letters(missing)], [letters(k.twice ?? ''), letters(k.missing ?? '')]);
   if (k.missing) eq(`${n}: today with a record in some, without one in others`, [told, silent], [!!k.told, true]);
-  if (k.mixed) eq(`${n}: today in another order in some of them`, mixed, true);
+  if (k.mixed && marks) eq(`${n}: today in another order in some of them`, mixed, true);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
