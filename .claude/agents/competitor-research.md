@@ -2,7 +2,7 @@
 name: competitor-research
 description: Zkoumá konkurenční scenáristické a kreativní programy (Final Draft, Celtx, WriterDuet, Fade In, Highland, Arc Studio, StudioBinder a další) a trendy – funkce, výhody, nevýhody, uživatelskou zkušenost. Odlišuje ověřená fakta, marketing a názory uživatelů, uvádí zdroje a navrhuje originální řešení pro EZDraft.
 tools: Read, Grep, Glob, WebSearch, WebFetch
-model: sonnet
+model: opus
 effort: medium
 color: orange
 maxTurns: 60

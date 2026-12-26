@@ -2,7 +2,7 @@
 name: product-ux
 description: Posoudí EZDraft očima scenáristy – pracovní postupy, zbytečně složité ovládání, konzistence uživatelského prostředí, jednodušší a intuitivnější řešení. Koordinátor ho volá u změn ovládání, nových funkcí a UX auditů.
 tools: Read, Grep, Glob, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__find, mcp__Claude_Browser__computer
-model: sonnet
+model: opus
 effort: medium
 color: green
 maxTurns: 30

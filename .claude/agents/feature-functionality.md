@@ -2,7 +2,7 @@
 name: feature-functionality
 description: Kontroluje správnost a úplnost funkcí EZDraft, návaznosti mezi částmi aplikace (editor, Beat Board, Bible, rozpis, plán, rozpočet, tisk, sync) a připravuje funkční specifikace nových funkcí včetně přijímacích kritérií a hraničních případů.
 tools: Read, Grep, Glob
-model: sonnet
+model: opus
 effort: medium
 color: blue
 maxTurns: 30
