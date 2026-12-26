@@ -626,6 +626,18 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     rest(a, b);
     eq('… taken back', [where(read(a), NEW).length, same(a, b)], [1, true]);
   }
+  // Told, then the paragraph is taken back from the stash: at one place still.
+  for (const [how, steps] of AWAY.filter(([x]) => /stash$|there$|already$/.test(x))) for (const [what, , edit] of EDITS.filter((x) => !x[1])) {
+    const [a, b] = devs(ca, cb);
+    change(b, edit);
+    for (const f of steps) change(a, f);
+    rest(a, b);
+    const told = where(read(a), NEW);
+    if (!read(a).stash?.paras.length) continue;
+    change(a, unstash);
+    rest(a, b);
+    eq(`${name}: ${what} × ${how}, taken back`, [told.length, where(read(a), NEW).length, same(a, b)], [1, 1, true]);
+  }
   // Told by a third device with an older text; its writer comes with a newer one.
   {
     const [a, b, c] = devs(ca, cb, cc);
