@@ -803,7 +803,9 @@ export class BibleView {
       // show it as it is now; the edited ones stay (in place – an image being read keeps its draft).
       this.orig ??= toDraft(e, this.bible);
       // (An edited field written in stays: what came into it is put together there – `showMerged` below.)
-      const own = held && (!sameField(this.draft, this.orig, held.f) || composingIn(held.x.el)) ? held.f : null;
+      // (The rate typed and put back doesn't show theirs while the focus is there: what was seen stays its beginning,
+      // or theirs would be written over silently; once the field shows theirs, it takes it over by itself.)
+      const own = held && (held.f === 'dayRate' || !sameField(this.draft, this.orig, held.f) || composingIn(held.x.el)) ? held.f : null;
       this.takeIn(DRAFT_FIELDS.filter((f) => f !== own));
     }
     const dr = this.draft;
