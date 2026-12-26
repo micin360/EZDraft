@@ -566,5 +566,5 @@ const near = async (edit: () => void, refresh: () => void) => {
   eq('… at the very top it stays at the top', top, 0);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nALL OK');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
