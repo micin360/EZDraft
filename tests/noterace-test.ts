@@ -334,7 +334,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     settle(a, b);
     const p = read(a);
     const at = [where(p, 'Okno A').concat(open(p).filter((x) => x.kept === 'Okno A').map(() => 'kept')), where(p, 'Okno B').concat(open(p).filter((x) => x.kept === 'Okno B').map(() => 'kept'))].map((l) => l.sort().join()).sort();
-    eq(`clients ${ca}/${cb}: two new texts of a footnote in ${col}`, [at, all(a) === all(b)], [['list footnote', col === 'the stash' ? 'kept,stash a2' : 'alternate a2,kept'], true]);
+    eq(`clients ${ca}/${cb}: two new texts of a footnote in ${col}`, [at, all(a) === all(b)], [[['list footnote', col === 'the stash' ? 'kept,stash a2' : 'alternate a2,kept'].sort(), true]);
   }
   // One formats the stash paragraph, the other one puts a footnote into it: both stay.
   {

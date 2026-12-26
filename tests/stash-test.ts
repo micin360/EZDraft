@@ -312,6 +312,28 @@ function project(): Project {
   eq('deleted here, edited there: the edit kept', merge3(base, l3, r3).project.stash!.paras.map((x) => x.text), ['Upraveno.']);
   eq('…and an item to show it in', merge3(base, l3, r3).project.stash!.items.map((x) => x.id), ['i1']);
   eq('a paragraph without its item gets one when read (never hidden)', cleanStash({ items: [], paras: [{ id: 'p', s: 'gone', text: 'x' }] })!.items.map((x) => x.id), ['gone']);
+  // Footnotes and formatting of a stash paragraph changed on both sides (#631): each footnote by its id, never the whole list as one value.
+  const fn = (s: number, id: string, text: string) => ({ s, e: s + 1, k: 'footnote' as const, n: { id, text } });
+  const withMarks = (f: (x: { text: string; fm?: unknown }) => void, of = base) => {
+    const p = clone(of);
+    f(p.stash!.paras[0]);
+    return p;
+  };
+  const marksOf = (r: ReturnType<typeof merge3>) => (r.project.stash!.paras[0].fm ?? []).map((x) => `${x.k} ${x.s} ${x.n?.text ?? ''}`.trim());
+  const both = merge3(base, withMarks((x) => (x.fm = [fn(4, 'f1', 'Naše')])), withMarks((x) => (x.fm = [{ s: 0, e: 5, k: 'bold' }, fn(10, 'f2', 'Jejich')])));
+  eq('a footnote on each side and bold: all there, no record', [marksOf(both), both.report.found.length], [['bold 0', 'footnote 4 Naše', 'footnote 10 Jejich'], 0]);
+  const same = merge3(base, withMarks((x) => (x.fm = [fn(4, 'f1', 'Naše')])), withMarks((x) => (x.fm = [fn(4, 'f2', 'Jejich')])));
+  eq('… at the same character: both, the second one next to it', marksOf(same), ['footnote 3 Jejich', 'footnote 4 Naše']);
+  const old = withMarks((x) => (x.fm = [fn(4, 'f1', 'Staré')]));
+  const gone = (f: (x: { text: string; fm?: unknown }) => void) => merge3(old, withMarks((x) => void delete x.fm, old), withMarks(f, old));
+  eq('… deleted here, its text new there: it stays', marksOf(gone((x) => (x.fm = [fn(4, 'f1', 'Nové')]))), ['footnote 4 Nové']);
+  eq('… deleted here, only the words around it changed there: it goes', marksOf(gone((x) => (x.text = 'Jedna krátká věta.'))), []);
+  const two = merge3(old, withMarks((x) => (x.fm = [fn(4, 'f1', 'Moje')]), old), withMarks((x) => (x.fm = [fn(4, 'f1', 'Jejich')]), old));
+  const rec = two.report.found[0];
+  eq('… a new text on both sides: one there, the other one in the list', [marksOf(two), two.report.found.length, rec?.place?.col, rec?.kept, rec?.other, rec && placeLabel(two.project, rec)], [['footnote 4 Moje'], 1, 'footnote', 'Moje', 'Jejich', 'Poznámka pod čarou']);
+  const marked = merge3(base, withMarks((x) => (x.text = 'Jedna věta. Moje.')), withMarks((x) => ((x.text = 'Jedna věta. Jejich.'), (x.fm = [fn(17, 'f1', 'Jejich')]))));
+  const mp = marked.project.stash!.paras[0];
+  eq('… its words in a conflict: the footnote stands outside the marker', [mp.fm?.length, mp.fm?.[0].n?.text, withoutMarkers(marked.project).stash!.paras[0].fm?.length], [1, 'Jejich', 1]);
   const noBase = project();
   eq('neither side knows the stash: stays unknown', merge3(noBase, clone(noBase), clone(noBase)).project.stash, undefined);
 }
