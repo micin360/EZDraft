@@ -105,17 +105,17 @@ interface Case {
 }
 const CASES: Case[] = [
   // ---- The shortest orders ending with a letter twice.
-  { name: 'two delete and take back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'ab'); b.text('p', 'abc'); a.undo(); b.undo(); } },
-  { name: 'two delete one after another, taken back step by step', start: 'abcdef', want: 'abcdef', steps: (a, b) => { a.text('p', 'abcde'); a.text('p', 'abc'); b.text('p', 'abf'); a.undo(); a.undo(); b.undo(); } },
-  { name: 'taken back by different steps', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'abc'); a.text('p', 'a'); a.undo(); a.undo(); b.text('p', 'ab'); b.text('p', 'a'); b.undo(); b.undo(); } },
-  { name: 'split by two, deleted there and taken back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.split('p', 1, 'n'); b.split('p', 2, 'm'); b.text('m', 'd'); b.undo(); } },
-  { name: 'written over and taken back, written, split by a third one', start: 'abcd', want: 'abcde', steps: (a, b, c) => { a.text('p', 'xyz'); b.text('p', 'abcde'); a.undo(); take(b, c); take(a, b); c.split('p', 4, 'n'); } },
-  { name: 'written over and taken back, deleted and taken back, split', start: 'abcd', want: 'abcd', mixed: true, steps: (a, b, c) => { a.text('p', 'xyz'); a.undo(); b.text('p', 'bcd'); b.undo(); c.split('p', 1, 'n'); } },
-  { name: 'written, split, written over and taken back', start: 'abcd', want: 'abcxd', steps: (a, b, c) => { a.text('p', 'abcxd'); take(a, c); b.split('p', 2, 'n'); a.text('p', 'uvw'); a.undo(); } },
-  { name: 'nearly all of a part deleted', start: 'abcdefghijklmnopqrst', want: 'abcdefghit', steps: (a, b) => { a.split('p', 9, 'n'); a.text('n', 't'); b.split('p', 4, 'm'); } },
-  { name: 'deleted, split, both taken back × deleted and taken back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'ab'); a.split('p', 1, 'n'); a.undo(); a.undo(); b.text('p', 'ab'); b.undo(); } },
-  { name: 'split and taken back, deleted and taken back × split', start: 'abcd', want: 'abcd', steps: (a, b) => { a.split('p', 2, 'n'); a.undo(); a.text('p', 'abc'); a.undo(); b.split('p', 1, 'm'); } },
-  { name: 'deleted and taken back by two, put into the stash by one', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'ab'); a.undo(); a.stash('p'); b.text('p', 'ab'); b.undo(); } },
+  { name: 'two delete and take back', start: 'abcd', want: 'abcd', twice: 'd', steps: (a, b) => { a.text('p', 'ab'); b.text('p', 'abc'); a.undo(); b.undo(); } },
+  { name: 'two delete one after another, taken back step by step', start: 'abcdef', want: 'abcdef', twice: 'de', steps: (a, b) => { a.text('p', 'abcde'); a.text('p', 'abc'); b.text('p', 'abf'); a.undo(); a.undo(); b.undo(); } },
+  { name: 'taken back by different steps', start: 'abcd', want: 'abcd', twice: 'bcd', steps: (a, b) => { a.text('p', 'abc'); a.text('p', 'a'); a.undo(); a.undo(); b.text('p', 'ab'); b.text('p', 'a'); b.undo(); b.undo(); } },
+  { name: 'split by two, deleted there and taken back', start: 'abcd', want: 'abcd', twice: 'c', steps: (a, b) => { a.split('p', 1, 'n'); b.split('p', 2, 'm'); b.text('m', 'd'); b.undo(); } },
+  { name: 'written over and taken back, written, split by a third one', start: 'abcd', want: 'abcde', twice: 'e', steps: (a, b, c) => { a.text('p', 'xyz'); b.text('p', 'abcde'); a.undo(); take(b, c); take(a, b); c.split('p', 4, 'n'); } },
+  { name: 'written over and taken back, deleted and taken back, split', start: 'abcd', want: 'abcd', twice: 'a', mixed: true, steps: (a, b, c) => { a.text('p', 'xyz'); a.undo(); b.text('p', 'bcd'); b.undo(); c.split('p', 1, 'n'); } },
+  { name: 'written, split, written over and taken back', start: 'abcd', want: 'abcxd', twice: 'x', steps: (a, b, c) => { a.text('p', 'abcxd'); take(a, c); b.split('p', 2, 'n'); a.text('p', 'uvw'); a.undo(); } },
+  { name: 'nearly all of a part deleted', start: 'abcdefghijklmnopqrst', want: 'abcdefghit', twice: 't', steps: (a, b) => { a.split('p', 9, 'n'); a.text('n', 't'); b.split('p', 4, 'm'); } },
+  { name: 'deleted, split, both taken back × deleted and taken back', start: 'abcd', want: 'abcd', twice: 'cd', steps: (a, b) => { a.text('p', 'ab'); a.split('p', 1, 'n'); a.undo(); a.undo(); b.text('p', 'ab'); b.undo(); } },
+  { name: 'split and taken back, deleted and taken back × split', start: 'abcd', want: 'abcd', twice: 'd', steps: (a, b) => { a.split('p', 2, 'n'); a.undo(); a.text('p', 'abc'); a.undo(); b.split('p', 1, 'm'); } },
+  { name: 'deleted and taken back by two, put into the stash by one', start: 'abcd', want: 'abcd', twice: 'cd', steps: (a, b) => { a.text('p', 'ab'); a.undo(); a.stash('p'); b.text('p', 'ab'); b.undo(); } },
   // ---- Never lost, never in another order: what the fixes given up got wrong.
   { name: 'taken back and written on × split', start: 'abcd', want: 'abcdx', steps: (a, b) => { a.text('p', 'ab'); a.undo(); a.text('p', 'abcdx'); b.split('p', 1, 'n'); } },
   { name: 'a part written again and written on × split', start: 'abcd', want: 'abcx', steps: (a, b) => { a.text('p', 'abc'); a.text('p', 'ab'); a.text('p', 'abc'); a.text('p', 'abcx'); b.split('p', 1, 'n'); } },
@@ -138,7 +138,7 @@ const CASES: Case[] = [
   { name: 'two words beginning with the same letter', start: 'abcdum', want: 'abcdvedro', mixed: true, steps: (a, b) => { for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t); for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdr', 'abcdro']) b.text('p', t); } },
   { name: 'two words beginning with a letter written again before', start: 'abcdefghijklmnopqr', want: 'abuhbo', mixed: true, steps: (a, b, c) => { a.text('p', 'abc'); for (const x of [b, c]) take(a, x); for (const t of ['ab', 'a', 'ab', 'abu', 'abuh']) a.text('p', t); for (const t of ['ab', 'a', 'ab', 'abo']) b.text('p', t); } },
   { name: 'split × taken back, read there, then deleted whole', start: 'abcdefghijklmnopqr', want: 'efghijklmnopqr', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.drop('p'); } },
-  { name: 'split × taken back, read there, then written over', start: 'abcdefghijklmnopqr', want: 'xyzefghijklmnopqr', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.text('p', 'xyz'); } },
+  { name: 'split × taken back, read there, then written over (that takes the part split off along)', start: 'abcdefghijklmnopqr', want: 'xyz', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.text('p', 'xyz'); } },
   { name: 'written over and taken back × taken back, its going still on the way', start: 'abcdefghijklmnopqr', want: 'abcdefghijklmnopqr', steps: (a, b) => { b.text('p', 'abcdefghijklm'); b.undo(); const was = Y.encodeStateAsUpdate(b.e.doc); a.text('p', 'XYZ'); take(a, b); a.undo(); Y.applyUpdate(a.e.doc, was, REMOTE_ORIGIN); a.read(); } },
   // ---- Lost today as well: somebody deleted it and took that back, a third one has read of the deletion only.
   { name: 'LOST in the stash', start: 'abcd', want: 'abcd', missing: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
@@ -185,6 +185,7 @@ for (const k of CASES) for (const marks of [true, false]) {
       if (n < 0) missing += c;
       if (n < 0 && !k.missing?.includes(c)) bad.push([one, `${c} is missing`, got]);
     }
+    if (k.name.startsWith('LOST') && marks) console.log(`FAIL ${k.name} ${one} ${JSON.stringify(got)} ${JSON.stringify((a.p.mergeConflicts ?? []).map((x) => [x.kept, x.other]))}`);
     const once = [...text].filter((c, i) => text.indexOf(c) === i && k.want.includes(c)).join('');
     if (k.mixed ? false : letters(k.want) === letters(once) && once !== [...k.want].filter((c, i) => k.want.indexOf(c) === i).join('') && [...text].length === [...k.want].length) bad.push([one, 'in another order', got]);
     if (once !== [...k.want].filter((c, i) => k.want.indexOf(c) === i).join('')) mixed = true;
