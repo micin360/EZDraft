@@ -582,13 +582,14 @@ export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, 
     for (let at = 0; at < theirs.length || !pairs.length; at += pairs[pairs.length - 1][1].length || 1) pairs.push([mine, clipText(theirs.slice(at), max)]);
   }
   let added = false;
-  for (const [k, o] of pairs) {
+  const now = Date.now(); // parts of one text stay in their order in the list
+  for (const [i, [k, o]] of pairs.entries()) {
     let id = valueConflictId('value', place, k, o);
     const has = () => p.mergeConflicts?.find((c) => c.id === id);
     // (A resolved or deleted record never opens again: the same versions met once more are a new one.)
     for (let c = has(); c && c.state !== 'open'; c = has()) id = conflictId([id, 'again']);
     if (has()) continue;
-    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date().toISOString(), ...(by ? { by } : {}) }]);
+    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date(now + i).toISOString(), ...(by ? { by } : {}) }]);
     added = true;
   }
   return added;

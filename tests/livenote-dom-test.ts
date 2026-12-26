@@ -245,7 +245,7 @@ const clashes: { kept: string; other: string }[] = [];
   const long = Array.from({ length: 9000 }, (_, i) => `s${i}`).join(' ');
   const place = { col: 'rnote', item: 'n2', field: 'text' };
   keepOverwritten(b.p, place, `X ${long}`, `Y ${long} Z`);
-  const parts = open(b.p).filter((c) => c.place?.item === 'n2');
+  const parts = open(b.p).filter((c) => c.place?.item === 'n2').sort((x, y) => (x.at! < y.at! ? -1 : 1));
   eq('a long text: the whole other version where they differ', [parts.length > 1, parts.map((c) => c.other).join('') === `Y ${long} Z`], [true, true]);
   root.remove();
 }
