@@ -6,8 +6,10 @@ export interface MergeFailedHost {
   ask(message: string, labels?: { ok: string; cancel: string }): Promise<boolean>;
   /** The name of the project in the window. */
   name(): string;
-  /** What the window holds now. */
+  /** What the window holds now (may throw: what is shown could be broken by the merge). */
   content(): Project;
+  /** What is being written in a field goes into the project now (some fields write it only when left). */
+  commit(): void;
   saveAs(): Promise<unknown>;
   /** Opens the project from Drive again (it asks `discard` before the window is left). */
   reopen(fileId: string, name: string): Promise<unknown>;
@@ -21,12 +23,18 @@ export interface MergeFailedHost {
 export class MergeFailed {
   /** What the window held when the user agreed to discard it; only while the project is being opened again. */
   private agreed: Project | null = null;
+  /** Something was typed since that question – also what is still only in its field. */
+  private typed = false;
 
   constructor(private h: MergeFailedHost) {}
 
   async offer(fileId: string, differs: boolean): Promise<void> {
     const { h } = this;
     const name = h.name() || 'Projekt';
+    // Written in a field and not in the project yet: the merged version lacks it.
+    const before = this.read();
+    h.commit();
+    if (!this.unchanged(before)) differs = true;
     if (differs) {
       const keep = await h.ask(
         `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
@@ -48,15 +56,33 @@ export class MergeFailed {
   /** Asked and opened again; false = the user does not want it. */
   private async reopen(fileId: string, name: string, question: string, cancel: string): Promise<boolean> {
     // As it is when asked about (a copy: the project shown is changed in place).
-    const seen = structuredClone(this.h.content());
-    if (!(await this.h.ask(question, { ok: 'Otevřít znovu z Disku', cancel }))) return false;
-    this.agreed = seen;
+    const seen = this.read();
+    const typing = () => void (this.typed = true);
+    this.typed = false;
+    document.addEventListener('input', typing, true);
     try {
+      if (!(await this.h.ask(question, { ok: 'Otevřít znovu z Disku', cancel }))) return false;
+      this.agreed = seen;
       await this.h.reopen(fileId, name);
     } finally {
       this.agreed = null;
+      document.removeEventListener('input', typing, true);
     }
     return true;
+  }
+
+  /** A copy of what the window holds; null = it can't be read. */
+  private read(): Project | null {
+    try {
+      return structuredClone(this.h.content());
+    } catch {
+      return null;
+    }
+  }
+
+  private unchanged(since: Project | null): boolean {
+    const now = this.read();
+    return !!since && !!now && sameContent(since, now);
   }
 
   /**
@@ -64,7 +90,7 @@ export class MergeFailed {
    * to it and the window has not changed since the question (#680).
    */
   async discard(): Promise<boolean> {
-    if (this.agreed && sameContent(this.agreed, this.h.content())) return true;
+    if (!this.typed && this.unchanged(this.agreed)) return true;
     return this.h.ask('Projekt není uložený. Opravdu ho chcete zavřít?');
   }
 }

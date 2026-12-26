@@ -904,6 +904,14 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   during = () => search().focus();
   await press('a');
   eq('#680 … the focus moved meanwhile: it stays there', [names(), document.activeElement === search()], [['b'], true]);
+  // Nothing has the focus (a menu closed): the card beside takes it.
+  list = ['a', 'b'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => (document.activeElement as HTMLElement).blur();
+  await press('a');
+  eq('#680 … the focus nowhere: on the card beside', [names(), document.activeElement === open('b')], [['b'], true]);
   // „Otevřít“ of its menu.
   during = null;
   cards()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));

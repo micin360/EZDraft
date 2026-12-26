@@ -206,6 +206,13 @@ const xmlOf = (nums: string[]) =>
     ['a tag in it', `<!DOCTYPE FinalDraft <a>${BODY}`],
     ['a plain one and an entity later', `${DT}<!ENTITY a "b">${BODY}`],
     ['an entity before it', `<!--<!ENTITY a "b">-->${DT}${BODY}`],
+    ['an entity in an instruction before it', `<?p <!ENTITY a "b">?>${DT}${BODY}`],
+    ['a second one in lower case', `${DT}<!doctype x>${BODY}`],
+    ['one in CDATA inside', DT + BODY.replace('>a<', `><![CDATA[${DT}]]><`)],
+    ['one in a comment inside', DT + BODY.replace('<Content>', `<!--${DT}--><Content>`)],
+    ['a bracket in its quotes', `<!DOCTYPE a SYSTEM "[">${BODY}`],
+    ['a tag in its quotes', `<!DOCTYPE a SYSTEM "<a">${BODY}`],
+    ['spaces and a comment never closed', `  <!-- ${DT}`],
     ['another in a comment before it', `<!--<!DOCTYPE a>-->${DT}${BODY}`],
     ['no space after the word', `<!DOCTYPEFinalDraft>${BODY}`],
     ['lower case', `<!doctype FinalDraft>${BODY}`],
@@ -221,6 +228,7 @@ const xmlOf = (nums: string[]) =>
   throws('#680 only in an .fdx (Word shares the reader)', () => parseXml(DT + BODY), 'DTD');
   const t0 = cpuMs();
   for (const s of [`<!DOCTYPE ${'"\''.repeat(5_000_000)}`, `<!DOCTYPE a${' '.repeat(10_000_000)}`, '<!-- -->'.repeat(2_000_000) + '<!DOCTYPE a [', '<!--'.repeat(4_000_000) + DT]) throws('#680 a huge crafted start is refused', () => parseFdx(s), 'DTD');
+  eq('#680 a long start that is fine is read', texts('<!-- -->'.repeat(1_000_000) + DT + BODY), ['a']);
   eq('#680 … quickly', cpuMs() - t0 < 4000, true);
   throws('ENTITY refused (lowercase too)', () => parseXml('<a><!entity x "y"></a>'), 'DTD');
   throws('unknown entity refused', () => parseXml('<a>&xxe;</a>'), 'neznámou entitu');

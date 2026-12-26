@@ -241,8 +241,13 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     await settle();
     eq('#680 „+ Oběd“ from a deleted day: added once, the day gone, the focus on the button', [q$(root, '[data-day="d7"]').querySelectorAll('.strip').length, pressed.isConnected, !!q$(root, '[data-day="dL"]'), document.activeElement === lunch()], [1, false, false, true]);
     // … also when nothing was deleted (the view is drawn again either way).
+    p.schedule.days.unshift({ ...day(5), id: 'd0' });
+    v.setVisible(true);
     lunch().click();
     eq('#680 … and again', [q$(root, '[data-day="d7"]').querySelectorAll('.strip').length, document.activeElement === lunch()], [2, true]);
+    const key = (repeat: boolean) => lunch().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }));
+    eq('#680 Enter held down adds no more of them', [key(false), key(true)], [true, false]);
+    p.schedule.days.shift();
     p.schedule.days.find((d) => d.id === 'd7')!.items = [];
     v.setVisible(true);
   }

@@ -141,8 +141,8 @@ function decode(s: string): string {
 export const DOCTYPE_MAX = 500;
 
 /**
- * The one harmless DOCTYPE of an .fdx (#680): before the root element (only the XML declaration, comments and white
- * space may precede it), short, without an internal subset. Passed over, never read: nothing it names is loaded.
+ * The one harmless DOCTYPE of an .fdx (#680): before the root element (only processing instructions, comments and
+ * white space may precede it), short, without an internal subset. Passed over, never read: nothing it names is loaded.
  * One step per character, never back; null = none, or one that is not harmless.
  */
 function plainDoctype(src: string, start: number): { from: number; to: number } | null {

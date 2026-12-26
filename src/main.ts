@@ -3004,6 +3004,11 @@ const mergeFailed = new MergeFailed({
   ask,
   name: () => store.name,
   content: () => currentProject(),
+  commit: () => {
+    footnotes.close(true);
+    const f = document.activeElement;
+    if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) f.blur();
+  },
   saveAs: () => cmdSaveAs('local'),
   reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
 });

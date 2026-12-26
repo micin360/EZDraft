@@ -427,6 +427,8 @@ export class Stripboard {
     if (!ro) {
       const lunch = btn('btn small-btn', '+ Oběd', 'Přidat pauzu na oběd na konec dne');
       lunch.dataset.lunch = d.id;
+      // It keeps the focus: Enter held down would add one lunch after another.
+      lunch.addEventListener('keydown', (e) => e.repeat && e.key === 'Enter' && e.preventDefault());
       lunch.addEventListener('click', () => {
         const day = this.dayNow(d.id);
         if (!day) return;
