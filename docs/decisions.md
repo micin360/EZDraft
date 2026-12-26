@@ -987,6 +987,14 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 **Papír:** soubor papír neuvádí, proto se i u A4 počítá s kratším Letterem (54 řádků, 2 volné). Strana se tak nerozlije v žádném programu; na A4 stojí kontakty asi o 1″ výš než v PDF.
 **Dlouhé údaje:** nejdřív se zmenší mezera nad kontakty, pak se posune název nahoru, pak zmizí prázdné řádky mezi údaji. Text se nevynechá nikdy. **Import** prázdné odstavce přeskakuje jako dřív. **Formát:** ne.
 
+**D-247 – Final Draft: mezera obecných odstavců na odstavci, vlastní záhlaví a zápatí v .fdx, import aktů, autorů a prázdného konce** · 2026-12-26 · platí (rozhodnuto za vlastníka v samostatném režimu k #697; **upřesňuje D-122, D-162, D-212, D-221 a D-237**) · `src/fdx.ts`, `src/acts.ts`, `src/layoutimport.ts`, `src/fountain.ts`, `src/exportdialog.ts`, `src/main.ts`, `index.html` · issue #697
+
+**Mezery:** typ General má v nastavení .fdx mezeru 0, stejně jako soubory uložené Final Draftem (verze souboru 1 až 6) i Fade In; Fade In podle něj skládá titulní stranu. Obecný odstavec a řádek za obrázek ve scénáři mají mezeru zapsanou přímo na odstavci, s celou sadou vlastností, jak ji Final Draft zapisuje u odstavce s vlastní úpravou.
+
+**Záhlaví a zápatí:** vlastní šablony projektu jdou do `HeaderAndFooter` jako jeden odstavec, vlevo, na střed a vpravo oddělené tabulátory. Číslo strany a datum tisku vyplňuje Final Draft sám (`DynamicLabel` „Page #“ a „Date“), název, revize a verze jsou text z doby exportu. Volba první strany platí pro obojí. Počet stran formát neumí: zapíše se pevné číslo a dialog exportu to řekne předem. Bez vlastních šablon zůstává číslo strany vpravo nahoře od druhé strany.
+
+**Import:** odstavec na střed velkými písmeny, který jmenuje akt, je akt (stejná pravidla jako PDF, `src/acts.ts`). Prázdné obecné odstavce a akce na konci souboru se vynechají, pokud nenesou poznámku. Podtitul se pozná jako v D-237, velikost písma a mezera se čtou z odstavce. Další autoři na vlastních řádcích hned pod prvním a ve stejném sloupci patří do pole Autor, když řádek vypadá jako celé jméno.
+
 **D-223 – Import titulní strany z FDX: vlastní export se pozná zpětným zápisem, jinak rozhodují prázdné řádky a zarovnání** · 2026-12-24 · platí (issue #627, samostatný režim; **upřesňuje D-122 a D-221**) · `src/fdx.ts` · issue #627
 
 **Vlastní export:** import hledá takové vyplnění polí, které po novém zápisu dá přesně tytéž odstavce. Když ho najde, vrátí se každý údaj do svého pole i s více řádky autora a námětu a s prázdnými řádky uvnitř kontaktů; prázdný titulek zůstane prázdný (nedoplní se „Scénář“). Datum je poslední řádek pravého bloku, jen když jako datum vypadá; jiný text zůstane v pravém kontaktu (prázdný řádek nad ním může patřit kontaktu).
