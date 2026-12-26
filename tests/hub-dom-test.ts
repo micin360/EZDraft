@@ -981,6 +981,19 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('#668 a new project in the cloud: reachable, says why, not chosen', [seg.disabled, seg.getAttribute('aria-disabled'), seg.title, seg.getAttribute('aria-pressed'), calls], [false, 'true', NO_CLOUD, 'false', ['explain']]);
   [...document.querySelectorAll<HTMLButtonElement>('.hub-nav .hub-seg-btn')].find((b) => b.textContent === 'Cloud')!.click();
   eq('#668 the „Cloud“ tab', texts(document.querySelector('.hub-lists'), '.hub-continue .muted'), [NO_CLOUD]);
+  // The tab clicked: its answer comes into view and is read, also under the cards of the backups (#690).
+  {
+    const views: string[] = [];
+    const into = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) { views.push(this.textContent ?? ''); };
+    const tab = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.hub-nav .hub-seg-btn')].find((b) => b.textContent === name)!.click();
+    tab('Všechno');
+    const quiet = views.length;
+    tab('Cloud');
+    await new Promise((r) => setTimeout(r, 400));
+    eq('#690 „Cloud“ clicked: the explanation brought into view and announced', [quiet, views.length, views[0]?.includes(NO_CLOUD), saidLines(NO_CLOUD)], [0, 1, true, ['polite']]);
+    Element.prototype.scrollIntoView = into;
+  }
   eq('#668 nothing on the page sends to a sign-in', /přihlaste|\.env|Přihlásit/i.test(document.querySelector('#hub')!.textContent ?? ''), false);
   [...document.querySelectorAll<HTMLButtonElement>('.hub-nav .hub-seg-btn')].find((b) => b.textContent === 'Všechno')!.click();
   host.sampleShown = () => false;

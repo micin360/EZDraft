@@ -743,6 +743,11 @@ export class ProjectsHub {
         this.filter = f.id;
         for (const x of Array.from(nav.children)) x.setAttribute('aria-pressed', String(x === b));
         this.renderLists();
+        // Without the cloud its section only says so, maybe under the cards of the backups (#690).
+        if (f.id === 'cloud' && !this.host.cloud.configured) {
+          this.body.querySelector('.hub-why-cloud')?.scrollIntoView({ block: 'nearest' });
+          announce(NO_CLOUD);
+        }
       });
       nav.append(b);
     }
@@ -1197,13 +1202,9 @@ export class ProjectsHub {
       }
       out.push(this.panel('Cloud (Google Disk)', cards, empty));
     } else if (showCloud && this.filter === 'cloud') {
-      out.push(
-        this.panel(
-          'Cloud (Google Disk)',
-          [],
-          NO_CLOUD,
-        ),
-      );
+      const why = this.panel('Cloud (Google Disk)', [], NO_CLOUD);
+      why.classList.add('hub-why-cloud');
+      out.push(why);
     }
 
     // Always there (hidden when there is nothing to say): it can be said also while the lists wait to be drawn.

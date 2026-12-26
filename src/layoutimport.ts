@@ -34,6 +34,9 @@ export interface LayoutLine {
   sceneNo?: string;
   /** Page (PDF): page 1 without a scene heading is the title page. */
   page?: number;
+  /** The height of its letters in points, and how many times higher the way from the line above is (the title page of a PDF). */
+  size?: number;
+  space?: number;
   /** Second column of dual dialogue (PDF): kept after the first column. */
   dual?: 'left' | 'right';
   /** The names of a new pair of a dual dialogue (PDF): the one before it ends. */
@@ -63,8 +66,30 @@ const hasLetter = (s: string) => /\p{L}/u.test(s);
 export const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 /** Longer lines are never matched by the patterns below (a hostile file must not make them slow, G4). */
 const SHORT = 200;
-/** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
-export const cueName = (t: string) => (t.length > SHORT ? t : t.replace(/\s*\^$/, '').replace(/(?:\s*\([^()]*\))+\s*$/, '')).trim();
+/** "PETR (V.O.)" / "PETR [CONT'D]" → "PETR" (short lines only). */
+export const cueName = (t: string) => {
+  if (t.length > SHORT) return t.trim();
+  const round = (x: string) => x.replace(/(?:\s*\([^()]*\))+\s*$/, '').trim();
+  const s = round(t.replace(/\s*\^$/, ''));
+  // Square brackets (#690) – a line of nothing else is no name.
+  const k = s.endsWith(']') ? s.lastIndexOf('[') : -1;
+  return k > 0 ? round(s.slice(0, k)) : s;
+};
+/** "VICTOR [CONT'D]" → "VICTOR (CONT'D)": the rest of the app knows an extension by its round brackets. */
+const roundExtension = (t: string) => {
+  if (t.length > SHORT || !t.includes(']')) return t;
+  let head = t.trimEnd();
+  let tail = '';
+  // The brackets at the end, one after another; „DR. [JAN] NOVÁK“ and brackets within brackets stay.
+  for (;;) {
+    const s = head.trimEnd();
+    const k = s.endsWith(']') ? s.lastIndexOf('[') : s.endsWith(')') ? s.lastIndexOf('(') : -1;
+    const inner = s.slice(k + 1, -1);
+    if (k < 1 || !inner || /[()[\]]/.test(inner)) return head + tail;
+    tail = `(${inner})${head.slice(s.length)}${tail}`;
+    head = s.slice(0, k);
+  }
+};
 /** „(CONT'D)“ alone: the name before it did not fit into its line. */
 export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
 const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
@@ -73,7 +98,7 @@ const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘE
 const ACT_LINE = new RegExp(`^(?:(?:END|START|BEGINNING) OF )?ACT ${ACT_NUMBER}(?:\\s?[:–—-]\\s?.{1,40})?$|^(?:END OF|KONEC|ZAČÁTEK) (?:THE )?(?:ACT|AKTU|DĚJSTVÍ|JEDNÁNÍ|TEASERU?|COLD OPEN|TAG|PROLOGUE?|PROLOGU|EPILOGUE?|EPILOGU)$|^(?:(?:KONEC|ZAČÁTEK|END OF) )?(?:${ACT_ORDER} (?:ACT|AKTU?|DĚJSTVÍ|JEDNÁNÍ)|(?:AKTU?|DĚJSTVÍ|JEDNÁNÍ) (?:${ACT_NUMBER}\\.?|${ACT_ORDER}))(?:\\s?[:–—-]\\s?.{1,40})?$`, 'u');
 /** Parts of an episode named by one word; with a line under them they may be somebody's name. */
 const ACT_WORD = /^(?:TEASER|COLD OPEN(?:ING)?|TAG|PROLOG(?:UE)?|EPILOG(?:UE)?)$/u;
-const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
+export const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
 /** A label of a title page, no transition although it ends with a colon. */
@@ -556,6 +581,80 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
   return 'action';
 }
 
+/** What a sentence in capitals begins with, never a name with a full stop. */
+const NO_CUE = /^(?:FADE|CUT|SMASH|MATCH|JUMP|DISSOLVE|STŘIH|ROZTMÍVAČKA|ZATMÍVAČKA|THE END|KONEC)(?=[^\p{L}]|$)/u;
+
+/**
+ * Names that end with a full stop („VIC JR.“, „S.“, #690): only in the column of the names, apart from what is
+ * above, with a line right under them that stands where the others say theirs, and an abbreviation or a name that
+ * comes again. In doubt none – „PRÁSK.“ and „MILÁ JANO.“ stay action.
+ */
+function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set<number> {
+  /** Where the line said under a name starts (an aside skipped); null = nothing is said. */
+  const under = (i: number): number | null => {
+    for (let k = i + 1, open = false; k < i + 6; k++) {
+      const l = lines[k];
+      if (!l || l.dual || l.hint || l.page !== lines[i].page || (l.blank && !l.para)) return null;
+      const t = l.text.trim();
+      if (!open && !t.startsWith('(')) return l.indent - m >= 4 && l.indent <= lines[i].indent - 2 && !SCENE_RE.test(t) ? l.indent : null;
+      open = !/\)\s*$/.test(t);
+    }
+    return null;
+  };
+  let names = 0;
+  /** Where they start, in tenths of a character: few places also in a hostile file. */
+  const places = new Set<number>();
+  const said = new Map<number, number>();
+  const dotted: { i: number; at: number; name: string }[] = [];
+  const times = new Map<string, number>();
+  for (let i = start; i < lines.length; i++) {
+    const l = lines[i];
+    const t = l.text.trim();
+    const r = l.indent - m;
+    if (l.dual || l.hint || l.scene || r < 15 || r >= 45 || t.length > 50 || !(l.caps || isAllCaps(cueName(t)))) continue;
+    const dot = t.endsWith('.');
+    if (dot && (t.endsWith('..') || t.split(/\s+/).length > 4 || NO_CUE.test(t) || !(l.blank || l.para || i === start || lines[i - 1].page !== l.page))) continue;
+    const at = under(i);
+    if (at === null) continue;
+    said.set(Math.round(at), (said.get(Math.round(at)) ?? 0) + 1);
+    const name = cueName(t).replace(/\.$/, '').toUpperCase();
+    times.set(name, (times.get(name) ?? 0) + 1);
+    if (dot) dotted.push({ i, at, name });
+    else {
+      names++;
+      places.add(Math.round(l.indent * 10));
+    }
+  }
+  let column = NaN;
+  let most = 0;
+  for (const [at, n] of said) if (n > most) [column, most] = [at, n];
+  const nameColumn = (x: number) => names < 3 || [...places].some((n) => Math.abs(n - x * 10) <= 30);
+  /** The only one in the script: at the distances every screenplay has. */
+  const usual = (d: { i: number; at: number }) => lines[d.i].indent - m >= 18 && d.at - m >= 8 && d.at - m <= 13;
+  /** „VIC JR.“, „MRS. K.“, or a whole word that is there more than once. */
+  const isName = (d: { name: string }) => /(?:^|[^\p{L}])\p{L}{1,3}$/u.test(d.name) || (times.get(d.name) ?? 0) > 1;
+  return new Set(dotted.filter((d) => isName(d) && nameColumn(lines[d.i].indent) && (most >= 2 ? Math.abs(d.at - column) <= 1.5 : usual(d))).map((d) => d.i));
+}
+
+/**
+ * Whether the title ends before line `i` of a PDF's title page and its subtitle begins (#690): smaller letters, or a
+ * space between them that says so. A title of two lines printed apart has the same letters and capitals: one title, as before.
+ */
+function subtitleAt(head: readonly LayoutLine[], i: number, centred: (l: LayoutLine) => boolean): boolean {
+  const [a, b] = [head[i - 1], head[i]];
+  if (!a?.size || !b.size || !centred(a) || !centred(b)) return false;
+  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
+  const after = head[i + 1];
+  if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
+  if (b.size <= a.size * 0.8) return true;
+  const spaced = (l: LayoutLine) => (l.space ?? 0) >= 1.6;
+  const caps = (l: LayoutLine) => isAllCaps(l.text);
+  if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
+  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !spaced(l) && centred(l) && centred(head[from + k - 1]));
+  // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
+  return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
+}
+
 /** What the import says about the page headers it left out. */
 function headersText(n: number, sample: string): string {
   const text = sample.length > 80 ? `${clipText(sample, 80).trimEnd()}…` : sample;
@@ -658,7 +757,10 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     // A title page has no dialogue: a cue followed by an indented line means the script starts here.
     const script = head.some((l, i) => !!l.dual || (!l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15));
     if (!script && head.length <= 40) {
-      meta = titleMeta(head.map((l) => ({ align: l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left', text: l.text.trim() })));
+      const alignOf = (l: LayoutLine) => (l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left');
+      const centred = (l: LayoutLine) => alignOf(l) === 'Center';
+      // An empty line tells the subtitle from the title (as in an FDX, #627).
+      meta = titleMeta(head.flatMap((l, i) => [...(subtitleAt(head, i, centred) ? [{ align: 'Center', text: '' }] : []), { align: alignOf(l), text: l.text.trim() }]));
       start = titleEnd;
     }
   }
@@ -698,7 +800,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
         }
         if (p === null && wrapped) c.text += ` ${column[++k].text}`;
         const type: ElementType = p === null ? 'character' : open || c.text.startsWith('(') ? 'parenthetical' : 'dialogue';
-        emit(type, type === 'character' ? c.text.replace(/\s+/g, ' ') : c.text, c.line, type === p && !c.line.blank && (type === 'dialogue' || open));
+        emit(type, type === 'character' ? roundExtension(c.text.replace(/\s+/g, ' ')) : c.text, c.line, type === p && !c.line.blank && (type === 'dialogue' || open));
         // The right column's cue: side by side again (#350, D-170).
         const cue = last as Block | null;
         if (type === 'character' && side === 'right' && cue) cue.dual = 1;
@@ -727,6 +829,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     }
     return false; // a column of names is a list
   };
+  const dotted = dottedCues(lines, start, m);
   for (let i = start; i < lines.length; i++) {
     const l = lines[i];
     if (l.dual) {
@@ -738,7 +841,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     const joined = !l.blank || !!l.para;
     let text = l.text.trim();
     const r = l.indent - m;
-    let type = classify(l, r, prev, joined, openParen);
+    let type: ElementType = dotted.has(i) ? 'character' : classify(l, r, prev, joined, openParen);
     // Capitals in the place of a name (#623): an act, or a caption („THE END“) when nobody speaks under them.
     let alone = false;
     if (!l.hint && text.length <= 60 && (l.caps || isAllCaps(text)) && (type === 'character' || (type === 'action' && !!l.blank && (!lines[i + 1] || !!lines[i + 1].blank || lines[i + 1].page !== l.page)))) {
@@ -765,7 +868,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     }
     // A wrapped line of the same element: joined (Word paragraphs never).
     const join = !alone && !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
-    if (type === 'character') text = text.replace(/\s+/g, ' ');
+    if (type === 'character') text = l.hint ? text.replace(/\s+/g, ' ') : roundExtension(text.replace(/\s+/g, ' '));
     emit(type, text, l, join);
     openParen = type === 'parenthetical' && !/\)\s*$/.test(text);
     prev = alone ? null : type;
