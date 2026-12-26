@@ -226,50 +226,6 @@ for (const k of CASES) {
   eq('everyday work: no marks', [...a.e.doc.getMap('pd').keys()].filter((k) => k.startsWith('w:')), []);
   eq('everyday work: nothing more kept on the device', devs.flatMap((x) => [...x.rows.keys()].filter((k) => k.startsWith('u'))), []);
 }
-// ---------------------------------------------------------------- marks: limits, another device's word
-{
-  const cut = (n: number, at: [Dev, Dev, Dev, Dev]) => {
-    const [a, b, c] = at;
-    a.text('ab', `p${n}`);
-    take(a, c);
-    b.stash(`p${n}`);
-    take(b, c);
-  };
-  const ps = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, 'abcd']));
-  const devs = start(ps, [1, 2, 3, 4]) as [Dev, Dev, Dev, Dev];
-  const pd = devs[2].e.doc.getMap<string>('pd');
-  const cuts = () => [...pd.keys()].filter((k) => k.includes('|cut|'));
-  cut(0, devs);
-  const [key] = cuts();
-  const m = key.slice(2, key.indexOf('|'));
-  const old = JSON.parse(pd.get(key)!) as object;
-  eq('a mark: numbers and a hash only', Object.keys(old).sort(), ['c', 'd', 'e', 'h', 'k']);
-  for (let i = 0; i < 500; i++) pd.set(`w:${m}|cut|3|${9_000_000 + i}`, JSON.stringify({ ...old, d: Math.floor(Date.now() / 60_000) - 10 - i }));
-  pd.set(`w:${m}|cut|3|1`, JSON.stringify({ ...old, d: 5 }));
-  cut(1, devs);
-  eq('marks: the oldest go, the new ones stay', [cuts().length <= 400, cuts().includes(key), cuts().includes(`w:${m}|cut|3|1`), cuts().some((k) => !k.startsWith(`w:${m}|`))], [true, true, false, true]);
-  // Marks no device writes: none of them tells anything, nor is in the way.
-  const [a, b, c] = start({ p: 'abcd', z: 'Konec.' }, [1, 2, 3]);
-  a.text('ab');
-  take(a, c);
-  b.stash();
-  a.undo();
-  take(b, a);
-  round([a, b, c], 2);
-  const bad = c.e.doc.getMap<unknown>('pd');
-  const map = [...bad.keys()].find((k) => !k.startsWith('w:'))!.split('|')[0];
-  const ok = { c: [[1, 0, 2]], h: 'abc', e: '', k: { 1: 5 }, d: 1 };
-  [7, 'x', '{', '[]', JSON.stringify({ ...ok, c: [[1, 0, 1e15]] }), JSON.stringify({ ...ok, c: [[1, 0, -2]] }), JSON.stringify({ ...ok, c: [['1', 0, 2]] }), JSON.stringify({ ...ok, k: { x: 1 } }), JSON.stringify({ ...ok, k: { 1: -1 } }), JSON.stringify({ ...ok, h: 'Text projektu' }), JSON.stringify({ ...ok, e: 'něco' }), JSON.stringify({ ...ok, d: 'x' }), JSON.stringify({ ...ok, c: Array.from({ length: 40_000 }, (_, i) => [1, i, 1]) })].forEach((raw, i) => bad.set(`w:${map}|cut|3|${i}`, raw));
-  bad.set(`w:${map}|cut|1|99`, JSON.stringify(ok)); // (in the name of another one)
-  bad.set(`w:${map}|text|1:99999999`, JSON.stringify({ n: 1, h: 7 }));
-  const errors: unknown[] = [];
-  const { error } = console;
-  console.error = (...x: unknown[]) => void errors.push(x);
-  settle([a, b, c]);
-  console.error = error;
-  eq('marks no device writes', [errors, a.p.stash?.paras.map((x) => x.text), records(a.p).length], [[], ['abcd'], 0]);
-}
-
 // ---------------------------------------------------------------- random orders: three devices, fixed seeds
 const rng = (seed: number) => () => {
   seed = (seed + 0x6d2b79f5) | 0;
@@ -353,5 +309,49 @@ for (const [name, from] of [['first', 0], ['second', 1], ['third', 2]] as const)
   eq(`random orders, the ${name} thousand`, [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 3)], [0, []]);
 }
 console.log(`NOTE ${toldOnce} random orders with a record`);
+// ---------------------------------------------------------------- marks: limits, another device's word
+{
+  const cut = (n: number, at: [Dev, Dev, Dev, Dev]) => {
+    const [a, b, c] = at;
+    a.text('ab', `p${n}`);
+    take(a, c);
+    b.stash(`p${n}`);
+    take(b, c);
+  };
+  const ps = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, 'abcd']));
+  const devs = start(ps, [1, 2, 3, 4]) as [Dev, Dev, Dev, Dev];
+  const pd = devs[2].e.doc.getMap<string>('pd');
+  const cuts = () => [...pd.keys()].filter((k) => k.includes('|cut|'));
+  cut(0, devs);
+  const [key] = cuts();
+  const m = key.slice(2, key.indexOf('|'));
+  const old = JSON.parse(pd.get(key)!) as object;
+  eq('a mark: numbers and a hash only', Object.keys(old).sort(), ['c', 'd', 'e', 'h', 'k']);
+  for (let i = 0; i < 500; i++) pd.set(`w:${m}|cut|3|${9_000_000 + i}`, JSON.stringify({ ...old, d: Math.floor(Date.now() / 60_000) - 10 - i }));
+  pd.set(`w:${m}|cut|3|1`, JSON.stringify({ ...old, d: 5 }));
+  cut(1, devs);
+  eq('marks: the oldest go, the new ones stay', [cuts().length <= 400, cuts().includes(key), cuts().includes(`w:${m}|cut|3|1`), cuts().some((k) => !k.startsWith(`w:${m}|`))], [true, true, false, true]);
+  // Marks no device writes: none of them tells anything, nor is in the way.
+  const [a, b, c] = start({ p: 'abcd', z: 'Konec.' }, [1, 2, 3]);
+  a.text('ab');
+  take(a, c);
+  b.stash();
+  a.undo();
+  take(b, a);
+  round([a, b, c], 2);
+  const bad = c.e.doc.getMap<unknown>('pd');
+  const map = [...bad.keys()].find((k) => !k.startsWith('w:'))!.split('|')[0];
+  const ok = { c: [[1, 0, 2]], h: 'abc', e: '', k: { 1: 5 }, d: 1 };
+  [7, 'x', '{', '[]', JSON.stringify({ ...ok, c: [[1, 0, 1e15]] }), JSON.stringify({ ...ok, c: [[1, 0, -2]] }), JSON.stringify({ ...ok, c: [['1', 0, 2]] }), JSON.stringify({ ...ok, k: { x: 1 } }), JSON.stringify({ ...ok, k: { 1: -1 } }), JSON.stringify({ ...ok, h: 'Text projektu' }), JSON.stringify({ ...ok, e: 'něco' }), JSON.stringify({ ...ok, d: 'x' }), JSON.stringify({ ...ok, c: Array.from({ length: 40_000 }, (_, i) => [1, i, 1]) })].forEach((raw, i) => bad.set(`w:${map}|cut|3|${i}`, raw));
+  bad.set(`w:${map}|cut|1|99`, JSON.stringify(ok)); // (in the name of another one)
+  bad.set(`w:${map}|text|1:99999999`, JSON.stringify({ n: 1, h: 7 }));
+  const errors: unknown[] = [];
+  const { error } = console;
+  console.error = (...x: unknown[]) => void errors.push(x);
+  settle([a, b, c]);
+  console.error = error;
+  eq('marks no device writes', [errors, a.p.stash?.paras.map((x) => x.text), records(a.p).length], [[], ['abcd'], 0]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
