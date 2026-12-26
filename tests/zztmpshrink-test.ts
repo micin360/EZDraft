@@ -224,7 +224,7 @@ for (const [seed, people, emoji] of seeds) {
   const g = gen(seed, people, emoji);
   const marks = seed % 2 === 0;
   let { ops, start } = g;
-  if (replay(start, g.order, marks, ops) !== 'twice') { if (tried <= 6) console.log('not again', seed); continue; }
+  if (replay(start, g.order, marks, ops) !== 'twice') { if (tried <= 6) console.log(`FAIL not again ${seed}`); continue; }
   found++;
   if (shapes.size > 40) continue;
   for (let again = true; again; ) {
@@ -239,7 +239,6 @@ for (const [seed, people, emoji] of seeds) {
   replay(start, g.order, marks, ops, (t) => lines.push(t));
   shapes.set(key, { n: 1, text: `seed ${seed} ${people}p${emoji ? ' emoji' : ''} marks ${marks} order ${g.order.join('')} [${start.slice(1).map((b) => `${b.id}=${b.text}`).join(' ')}] ${say(ops)}\n    ${lines.join('\n    ')}` });
 }
-console.log(`tried ${tried}, twice ${found}, shapes ${shapes.size}`);
-for (const { n, text } of [...shapes.values()].sort((a, b) => a.text.length - b.text.length)) console.log(`SHAPE ${n}x ${text}`);
-console.log('FAIL to show the log');
+console.log(`FAIL tried ${tried}, twice ${found}, shapes ${shapes.size}`);
+for (const { n, text } of [...shapes.values()].sort((a, b) => a.text.length - b.text.length)) console.log(`FAIL SHAPE ${n}x ${text.replace(/\n/g, ' // ')}`);
 process.exit(1);
