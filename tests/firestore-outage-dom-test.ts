@@ -127,12 +127,14 @@ signIn(ME);
 let queue!: import('../src/local/syncqueue').QueueStatus;
 syncQueue.subscribe((s) => (queue = s));
 /** What the outbox does with a Drive save. */
-const drive = { how: 'ok' as 'ok' | 'down' | 'mixed' | 'hang', sent: [] as string[], tries: 0, at: [] as number[], held: [] as (() => void)[] };
+const drive = { how: 'ok' as 'ok' | 'down' | 'mixed' | 'hang' | 'busy', sent: [] as string[], tries: 0, at: [] as number[], held: [] as (() => void)[] };
 syncQueue.register('drive-save', async (items) => {
   if (items[0].uid !== auth.uid) throw new NotReady('Jiný účet');
   drive.tries++;
   drive.at.push(clock.now());
   if (drive.how === 'hang') await new Promise<void>((r) => drive.held.push(r));
+  if (items[0].key.endsWith('plný')) throw new Refused('Disk je plný.', 30 * 60_000, 'plný Disk', 'drive-full');
+  if (drive.how === 'busy') throw new Error('Google Disk: 503');
   if (drive.how === 'down' || (drive.how === 'mixed' && drive.tries % 2)) throw new Error('error sending request');
   if (drive.how === 'mixed') throw new Error('Google Disk: 503');
   drive.sent.push(items[0].key);
@@ -700,6 +702,8 @@ await secs(2);
   for (let i = 0; i < 300; i++) {
     await save('Z-disk');
     await type(`Z-${i}`);
+    // The sharing's own connection coming and going says nothing about Drive.
+    if (i % 20 === 19) connectivity.report(false, drive, 'firebase'), connectivity.report(true, drive, 'firebase');
   }
   const gaps = drive.at.slice(1).map((t, i) => Math.round((t - drive.at[i]) / 1000));
   eq('Z: the gaps grow to a minute, typing never makes them shorter', [gaps.every((g, i) => !i || g + 1 >= gaps[i - 1]), gaps[0] <= 3, gaps.at(-1)! >= 58, gaps.length <= 9 ? 'ok' : gaps], [true, true, true, 'ok']);
@@ -723,6 +727,52 @@ await secs(2);
   drive.sent.length = 0;
   await within(() => drive.sent.includes('Z-disk'), 70);
   await done('Z');
+}
+
+// ---- #682 (1): both services fail for the outbox itself: each has its own reason, count, refusal and end
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  // Drive answers with an error: the sharing asking to be sent now is no reason to ask Drive again.
+  drive.how = 'busy';
+  await save('AK-disk');
+  await secs(100);
+  let tries = drive.tries;
+  for (let i = 0; i < 4; i++) {
+    syncQueue.flushSoon('firebase');
+    await secs(1);
+  }
+  eq('AK: the sharing’s own try doesn’t hurry Drive', drive.tries - tries <= 1, true);
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'network' : 'ok');
+  await type('AK-text');
+  await within(() => !connectivity.up('firebase'), 10);
+  await secs(20);
+  eq('AK: only the sharing is down: its reason, its count', [connectivity.up('drive'), queue.pendingOf, queue.lastError?.startsWith('Nepodařilo se spojit') || queue.lastError?.startsWith('Server sdílených')], [true, { drive: 1, firebase: 1 }, true]);
+  drive.how = 'down';
+  await within(() => !connectivity.up('drive'), 70);
+  eq('AK: both down', downText(queue), '⏸ Offline · 2 změny čekají na odeslání');
+  // The sharing answers for a moment, then fails again; then nothing is left for Drive: only its report is taken back.
+  connectivity.report(true, drive, 'firebase');
+  await within(() => !connectivity.up('firebase'), 70);
+  await syncQueue.discard('drive-save', 'AK-disk');
+  eq('AK: nothing left for Drive – not said to be down, the sharing still is', [await within(() => connectivity.up('drive'), 70), connectivity.up('firebase')], [true, false]);
+  // Drive refuses one file and doesn't answer for another; the sharing refuses for its limit: that is what is said.
+  drive.how = 'down';
+  await save('AK-plný');
+  await secs(1);
+  eq('AK: refused by Drive', queue.refused?.key, 'AK-plný');
+  await save('AK-druhý');
+  await within(() => !connectivity.up('drive'), 10);
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'quota' : 'ok');
+  await within(() => !!syncQueue.refusedAs('yjs', pid), 70);
+  eq('AK: Drive down, the sharing refused: the refusal of the one that answers', [queue.down, queue.refused?.kind], [['drive'], 'yjs']);
+  drive.how = 'ok';
+  commitHook.fn = null;
+  syncQueue.limitOver();
+  await syncQueue.discard('drive-save', 'AK-plný');
+  eq('AK: all goes', await within(() => drive.sent.includes('AK-druhý') && has(pid, 'AK-text'), 70), true);
+  await done('AK');
 }
 
 // ---- #682 (2): another window wrote and left at once – this one, idle, sends it
@@ -789,12 +839,14 @@ await secs(2);
   outage(true);
   await start(own(shared(ME.uid)));
   await another();
+  eq('AC: another project – not said at once', shown(), '');
   tries = [];
   let asked = serverAsks.n + serverAsks.vain;
   await secs(300);
   eq('AC: another project – nobody asks, nothing said', [tries.length, serverAsks.n + serverAsks.vain - asked, shown()], [0, 0, '']);
   await start(own(shared(ME.uid)));
   signIn(null);
+  eq('AC: signed out – not said at once', shown(), '');
   tries = [];
   asked = serverAsks.n + serverAsks.vain;
   await secs(300);
@@ -845,6 +897,8 @@ await secs(2);
   net.how = 'silent';
   tries = [];
   await within(() => tries.length > 0, 10);
+  await secs(3);
+  eq('AG: tried by itself without a word', document.body.textContent!.includes('Otevírám sdílený projekt'), false);
   const vain = ctrl.openCloud(foreign());
   await secs(1);
   answer();
