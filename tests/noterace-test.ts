@@ -448,6 +448,45 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     settle(a, b);
     eq(`clients ${ca}/${cb}: its place, ${how}`, [pos(read(a)), all(a) === all(b)], [[text], true]);
   }
+  {
+    const [a, b] = devs(ca, cb);
+    a.out.length = 0;
+    change(b, note(9, NEW));
+    for (const f of [type('Usne.'), next, next]) change(a, f);
+    for (const u of a.out) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: written over, two alternates taken in: at the first one it was shown in`, read(a).alts!.filter((x) => x.fm?.length).map((x) => x.text), ['Usne.']);
+  }
+  // Shown in the text taken in over the one it was put into, that one deleted by who does not know it.
+  {
+    const [a, b] = devs(ca, cb);
+    change(b, note(9, NEW));
+    change(a, type('Usne.'));
+    change(a, next);
+    send(a, b);
+    const seen = where(read(b), NEW);
+    change(a, drop);
+    send(a, b);
+    read(b);
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: shown at another text, that one deleted`, [seen, where(read(a), NEW), all(a) === all(b)], [['script a2'], ['list footnote'], true]);
+  }
+  // Put into an alternate taken in by both; one hears of it together with the move of the third one, its writer is away.
+  {
+    const [a, b, c] = devs(ca, cb, 3);
+    change(b, next);
+    send(b, c);
+    read(c);
+    change(b, note(8, NEW));
+    change(a, down);
+    send(b, c);
+    send(a, c);
+    settle(a, c);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: in an alternate, moved, its writer away`, [blk(p).text, where(p, NEW)], ['Usne v křesle.', ['script a2']]);
+    settle(a, b, c);
+    eq('… and back', [where(read(a), NEW).length, all(a) === all(b) && all(a) === all(c)], [1, true]);
+  }
   // Two alternates taken in before a read: it belongs to the text it was put into.
   {
     const [a, b] = devs(ca, cb);
@@ -503,6 +542,11 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     settle(a, b);
     const p = read(a);
     eq(`clients ${ca}/${cb}: put back over ${what}${late ? ' come, not read' : ''}`, [blk(p).text, p.stash?.paras.length ?? 0, open(p).filter((x) => String(x.other).includes('pomalu')).length, all(a) === all(b)], [T, 0, 1, true]);
+    // (Another conflict later looks at the records again: it stays.)
+    change(a, (x) => void (x.meta.title = 'Dům A'));
+    change(b, (x) => void (x.meta.title = 'Byt B'));
+    settle(a, b);
+    eq('… still told', [open(read(a)).filter((x) => String(x.other).includes('pomalu')).length, open(read(a)).length], [1, 2]);
   }
   // Only made bold there, deleted by the other one: the edit wins, as before (D-199).
   {

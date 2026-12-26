@@ -929,7 +929,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             for (const id of others) {
               const other = r.others.get(id);
               const base = baseOf(r, got, id);
-              const same = (v: unknown) => v !== undefined && !editedFields(where.col, where.item, parse(v), parse(other)).filter((c) => !stands(c)).length;
+              const same = (v: unknown) => v !== undefined && !editedFields(where.col, where.item, parse(v), parse(other)).length;
               if (same(base ? base.value : last) || same(last)) continue;
               const m = value !== undefined && base ? mergeVersions(where, base.value, value, other) : null;
               for (const c of m ? m.found : value === undefined ? [] : fieldsOf(where, value, other)) found.push({ c, of: [got.length > 1 ? holder(c, c.kept) : curId, id] });

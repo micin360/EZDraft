@@ -339,7 +339,7 @@ function project(): Project {
   eq('… another text in the copy: told', [marksOf(other), other.report.found.map((c) => c.other)], [['footnote 4 Staré'], ['Jiné']]);
   const boldOld = withMarks((x) => (x.fm = [{ s: 0, e: 5, k: 'bold' }]));
   eq('… and the formatting stays', marksOf(merge3(boldOld, clone(boldOld), base, { unsure: true })), ['bold 0']);
-  const marked = merge3(base, withMarks((x) => (x.text = 'Jedna věta. Moje.')), withMarks((x) => ((x.text = 'Jedna věta. Jejich.'), (x.fm = [fn(17, 'f1', 'Jejich')]))));
+  const marked = merge3(base, withMarks((x) => (x.text = 'Jedna věta. Moje.')), withMarks((x) => ((x.text = 'Jedna věta. Jejich je ta druhá.'), (x.fm = [fn(23, 'f1', 'Jejich')]))));
   const mp = marked.project.stash!.paras[0];
   eq('… its words in a conflict: the footnote stands outside the marker', [mp.fm?.length, mp.fm?.[0].n?.text, mp.fm![0].s < mp.text.search(/\{\{|⟦/), withoutMarkers(marked.project).stash!.paras[0].fm?.length], [1, 'Jejich', true, 1]);
   const empty = merge3(base, withMarks((x) => (x.text = '')), withMarks((x) => (x.fm = [fn(4, 'f1', 'Jejich')])));
