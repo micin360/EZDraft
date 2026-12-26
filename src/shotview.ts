@@ -36,8 +36,9 @@ import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
-import { fieldPlace, followProject, syncActive } from './livefield';
-import { afterClick, focusView, LeftBehind } from './leftbehind';
+import { fieldPlace, followProject } from './livefield';
+import { holdScroll, redrawKeeping } from './redraw';
+import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -179,8 +180,8 @@ export class ShotView {
         };
         if (!left()) return;
         this.history.seal();
-        // (Never under the button being pressed: its click would be lost, #636.)
-        if (this.pending) afterClick(() => this.pending && left() && this.render());
+        // What waited for a field of a deleted shot.
+        if (this.pending) this.refresh();
       }, 0),
     );
   }
@@ -193,7 +194,7 @@ export class ShotView {
   load() {
     this.history.clear();
     this.selected = null;
-    this.refresh();
+    if (this.visible) this.render();
   }
 
   setVisible(v: boolean) {
@@ -201,19 +202,15 @@ export class ShotView {
     if (v) this.render();
   }
 
-  /** Data changed elsewhere (the script, sync). Typing in a field is never interrupted. */
+  /** Data changed elsewhere (the script, sync): shown at once, what has the focus stays as it is (#696, D-246). */
   refresh() {
     if (!this.visible) return;
+    this.pending = true;
+    // A field just left: once the focus is where it goes (#636).
+    if (onceLeft(this.root, () => this.refresh())) return;
     if (this.left.mark()) return;
-    const a = typingTarget();
-    // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
-    if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
-      this.pending = true;
-      syncActive(this.root);
-      this.paintNumbers();
-      return;
-    }
-    this.render();
+    // Never under the button being pressed or an open menu.
+    afterClick(() => this.pending && this.visible && this.render(true));
   }
 
   /** Shows a scene's shots (from the Rozpis scény, a conflict …). */
@@ -417,7 +414,8 @@ export class ShotView {
 
   // ------------------------------------------------------------------ render
 
-  private render() {
+  /** `around` = a change from elsewhere: what has the focus stays, all around it is drawn again (when it can't be, later). */
+  private render(around = false) {
     this.pending = false;
     const ro = this.host.readOnly();
     const p = this.host.project();
@@ -425,7 +423,7 @@ export class ShotView {
     const shots = shotsOf(p);
     const nums = shotNumbers(shots, scenes);
     const cur = this.current();
-    const scroll = this.root.querySelector('.shots-main')?.scrollTop ?? 0;
+    const scroll = [holdScroll(this.root, '.shots-main', '[data-shot]'), holdScroll(this.root, '.shots-scenes', '[data-scene]')];
     // The focus comes back to the same control after the view is drawn again (a scene, a shot's button).
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const back = f ? { scene: f.dataset.scene, shot: f.closest<HTMLElement>('[data-shot]')?.dataset.shot, cls: f.classList[0] ?? '', label: f.getAttribute('aria-label') } : null;
@@ -491,6 +489,7 @@ export class ShotView {
       if (group.scene) {
         const open = btn('btn small-btn', 'Ukázat ve scénáři', 'Ukázat scénu v Editoru');
         const id = group.scene.id;
+        open.dataset.key = `open-${id}`;
         open.addEventListener('click', () => this.host.openScene(id));
         head.append(open);
       }
@@ -506,13 +505,20 @@ export class ShotView {
 
     const layout = h('div', 'shots-layout');
     layout.append(nav, main);
-    if (this.bar) {
-      this.bar.replaceChildren(...Array.from(tools.childNodes));
-      this.root.replaceChildren(layout);
-    } else this.root.replaceChildren(tools, layout);
+    const fresh = h('div');
+    fresh.append(...(this.bar ? [layout] : [tools, layout]));
+    const home = () => focusView(this.root, 'Záběry');
+    if (around) {
+      if (this.bar) redrawKeeping(this.bar, tools, home);
+      this.pending = !redrawKeeping(this.root, fresh, home);
+      if (this.pending) this.paintNumbers();
+    } else {
+      this.bar?.replaceChildren(...Array.from(tools.childNodes));
+      this.root.replaceChildren(...fresh.childNodes);
+    }
     this.root.classList.toggle('read-only', ro);
-    main.scrollTop = scroll;
-    if (back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
+    for (const put of scroll) put();
+    if (!around && back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const esc = (x: string) => CSS.escape(x);
       const el =
         (back.scene !== undefined ? this.root.querySelector<HTMLElement>(`.shots-scene[data-scene="${esc(back.scene)}"]`) : null) ??
@@ -522,7 +528,7 @@ export class ShotView {
     }
   }
 
-  /** Numbers only (while a field has the focus – the rows stay). */
+  /** Numbers only (a field of a deleted shot is written in – the rows stay). */
   private paintNumbers() {
     const nums = shotNumbers(shotsOf(this.host.project()), this.host.scenes());
     for (const el of Array.from(this.root.querySelectorAll<HTMLElement>('[data-shot]'))) {

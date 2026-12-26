@@ -40,8 +40,9 @@ import {
 import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
-import { fieldPlace, followProject, syncActive } from './livefield';
-import { afterClick } from './leftbehind';
+import { fieldPlace, followProject } from './livefield';
+import { holdScroll, redrawKeeping } from './redraw';
+import { afterClick, focusView } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
   applyMt,
@@ -157,8 +158,9 @@ export class TranslationView {
     root.addEventListener('focusin', (e) => {
       const row = (e.target as Element | null)?.closest?.<HTMLElement>('.tr-row');
       if (row?.dataset.id) this.lastRow = row.dataset.id;
-      // Another field while a redraw waits (a collaborator's change): it shows the project's text before typing.
-      if (row && this.pending && e.target instanceof HTMLTextAreaElement) this.syncRow(row, e.target);
+      // Another field while a redraw waits, or one whose original changed under the caret (a collaborator's change):
+      // it shows the project's text before typing.
+      if (row && e.target instanceof HTMLTextAreaElement && (this.pending || row.dataset.orig !== this.blockNow(row.dataset.id!)?.text)) this.syncRow(row, e.target);
     });
     bar?.addEventListener('keydown', (e) => this.onKey(e));
     // Keys pressed outside the workspace's fields while it is shown (the page after Alt+0).
@@ -172,8 +174,7 @@ export class TranslationView {
         };
         if (!left()) return;
         this.history.seal();
-        // (Never under the button being pressed: its click would be lost, #636.)
-        if (this.pending) afterClick(() => this.pending && left() && this.render());
+        if (this.pending) this.refresh();
       }, 0),
     );
     root.addEventListener('scroll', () => this.more(), { passive: true });
@@ -192,7 +193,7 @@ export class TranslationView {
     this.lang = '';
     this.shown = CHUNK;
     this.lastRow = null;
-    this.refresh();
+    if (this.visible) this.render();
   }
 
   setVisible(v: boolean) {
@@ -211,16 +212,12 @@ export class TranslationView {
     return this.visible;
   }
 
-  /** Data changed elsewhere (sync, the Editor). Typing in a field is never interrupted. */
+  /** Data changed elsewhere (sync, the Editor): shown at once, what has the focus stays as it is (#696, D-246). */
   refresh() {
     if (!this.visible) return;
-    const a = typingTarget();
-    if (a && this.root.contains(a) && a.matches('textarea')) {
-      this.pending = true;
-      syncActive(this.root); // the translation being written shows a colleague's change too (#679)
-      return;
-    }
-    this.render();
+    this.pending = true;
+    // Never under the button being pressed or an open menu.
+    afterClick(() => this.pending && this.visible && this.render(true));
   }
 
   /** Read-only switched (another device's lock, a shared project's role): the fields follow at once. */
@@ -712,7 +709,8 @@ export class TranslationView {
     return row;
   }
 
-  private render() {
+  /** `around` = a change from elsewhere: what has the focus stays, all around it is drawn again (when it can't be, later). */
+  private render(around = false) {
     this.pending = false;
     const ro = this.host.readOnly();
     const p = this.host.project();
@@ -720,7 +718,11 @@ export class TranslationView {
     const src = this.host.sourceLang();
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const back = f ? { id: f.closest<HTMLElement>('.tr-row')?.dataset.id, label: f.getAttribute('aria-label'), sel: f instanceof HTMLTextAreaElement ? [f.selectionStart, f.selectionEnd] : null } : null;
-    const scroll = this.root.scrollTop;
+    const scroll = holdScroll(this.root, '', '.tr-row');
+    // The paragraph being translated: it stays in the list also when the filter would leave it out by now.
+    const a = around ? typingTarget() : null;
+    const at = a instanceof HTMLTextAreaElement && this.root.contains(a) ? a.closest<HTMLElement>('.tr-row') : null;
+    const atOrig = at?.dataset.orig;
 
     const tools = this.renderBar(p);
 
@@ -731,7 +733,13 @@ export class TranslationView {
     const list = h('div', 'tr-list');
     list.setAttribute('role', 'list');
     list.setAttribute('aria-label', `Odstavce scénáře a jejich překlad do jazyka ${langLabel(l)}`);
-    const rows = trRows(p, l, this.filter);
+    let rows = trRows(p, l, this.filter);
+    if (at && !rows.some((r) => r.block.id === at.dataset.id)) {
+      const ids = new Set([...rows.map((r) => r.block.id), at.dataset.id]);
+      rows = trRows(p, l).filter((r) => ids.has(r.block.id));
+    }
+    // (Never fewer than down to it: paragraphs may have been added above.)
+    if (at) this.shown = Math.max(this.shown, rows.findIndex((r) => r.block.id === at.dataset.id) + 1);
     const scenes = new Map(this.host.scenes().map((s) => [s.id, s]));
     for (const r of rows.slice(0, this.shown)) list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, l));
     const body: HTMLElement[] = [head, list];
@@ -740,17 +748,23 @@ export class TranslationView {
       body.push(h('p', 'sn-empty', !all.length ? 'Scénář zatím nemá text k překladu – napište ho v Editoru (Alt+1).' : this.filter === 'stale' ? 'Žádný přeložený odstavec nemá změněný originál.' : `Všechny odstavce jsou přeložené (${langLabel(l)}).`));
     } else if (rows.length > this.shown) body.push(h('p', 'tr-more-rows muted', `Další odstavce se ukážou při posunu dolů (${rows.length - this.shown}).`));
 
-    if (this.bar) {
-      this.bar.replaceChildren(...tools);
-      this.root.replaceChildren(...body);
+    const bar = h('div', 'tr-tools');
+    bar.append(...tools);
+    const fresh = h('div');
+    fresh.append(...(this.bar ? [] : [bar]), ...body);
+    if (around) {
+      const home = () => focusView(this.root, 'Překlad');
+      if (this.bar) redrawKeeping(this.bar, bar, home);
+      this.pending = !redrawKeeping(this.root, fresh, home);
+      // What is typed on still belongs to the original it was begun for: the paragraph stays marked as changed.
+      if (at?.isConnected && atOrig !== undefined) at.dataset.orig = atOrig;
     } else {
-      const bar = h('div', 'tr-tools');
-      bar.append(...tools);
-      this.root.replaceChildren(bar, ...body);
+      this.bar?.replaceChildren(...tools);
+      this.root.replaceChildren(...fresh.childNodes);
     }
     this.root.classList.toggle('read-only', ro);
-    this.root.scrollTop = scroll;
-    if (back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
+    scroll();
+    if (!around && back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const el =
         (back.id ? this.rowEl(back.id)?.querySelector<HTMLTextAreaElement>('.tr-text') : null) ??
         (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${CSS.escape(back.label)}"]`) : null);

@@ -27,8 +27,8 @@ import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
-import { typingTarget } from './focusreturn';
-import { fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { fieldPlace, followProject, keepWith } from './livefield';
+import { holdScroll, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -85,6 +85,8 @@ export class Stripboard {
   private facts = new Map<string, SceneFacts>();
   /** A day / strip deleted (a strip sent back to the bank) by a collaborator under the caret (#620). */
   private left: LeftBehind;
+  /** The strip whose length is being written, and its field. */
+  private editing: { id: string; input: HTMLInputElement } | null = null;
   /** The scene of the script's caret (see `follow`). */
   private current: string | null = null;
 
@@ -116,13 +118,8 @@ export class Stripboard {
       draw: () => this.render(),
       home: () => focusView(root, 'Natáčení'),
     });
-    // Re-render postponed while someone typed in a field of the board.
-    root.addEventListener('focusout', () =>
-      setTimeout(() => {
-        const draw = () => this.pending && !this.root.contains(typingTarget()) && this.render();
-        if (this.pending) afterClick(draw);
-      }, 0),
-    );
+    // What waited for a field of a deleted day.
+    root.addEventListener('focusout', () => setTimeout(() => this.pending && this.refresh(), 0));
   }
 
   private get schedule() {
@@ -151,16 +148,21 @@ export class Stripboard {
     for (const el of els.slice(1)) flash(el);
   }
 
-  /** Script / data changed elsewhere. */
+  /** Script / data changed elsewhere: shown at once, what has the focus stays as it is (#696, D-246). */
   refresh() {
     if (!this.visible) return;
-    if (this.dnd.isDragging() || this.root.contains(typingTarget())) {
-      this.pending = true;
-      if (!this.dnd.isDragging() && this.left.mark()) return;
-      syncActive(this.root);
-      return;
-    }
-    this.render();
+    this.pending = true;
+    // A field just left (its `change` saves it): once the focus is where it goes (#636).
+    if (onceLeft(this.root, () => this.refresh())) return;
+    if (!this.dnd.isDragging() && this.left.mark()) return;
+    // Never under the button being pressed, an open menu or a strip being dragged.
+    afterClick(() => this.arrive());
+  }
+
+  private arrive() {
+    if (!this.pending || !this.visible) return;
+    if (this.dnd.isDragging()) setTimeout(() => this.arrive(), 200);
+    else this.render(true);
   }
 
   // ------------------------------------------------------------------ data helpers
@@ -223,8 +225,8 @@ export class Stripboard {
 
   // ------------------------------------------------------------------ render
 
-  /** `keep` = the element with the focus: it stays, all around it is drawn again (when it can't be, later). */
-  private render(keep: Element | null = null) {
+  /** `around` = a change from elsewhere: what has the focus stays, all around it is drawn again (when it can't be, later). */
+  private render(around = false) {
     this.pending = false;
     const ro = this.host.readOnly();
     const scenes = this.host.scenes();
@@ -233,9 +235,7 @@ export class Stripboard {
     this.facts.clear();
     for (const s of scenes) this.facts.set(s.id, this.factsOf(s));
 
-    // Keep scroll positions across re-renders.
-    const bankScroll = this.bankEl?.scrollTop ?? 0;
-    const daysScroll = this.daysEl?.scrollTop ?? 0;
+    const scroll = [holdScroll(this.root, '.sched-bank-list', '.strip'), holdScroll(this.root, '.sched-days', '.sched-day, .strip')];
 
     // --- top bar
     const top = h('div', 'sched-top');
@@ -298,25 +298,25 @@ export class Stripboard {
 
     const body = h('div', 'sched-body');
     body.append(bankZone, this.daysEl);
-    if (this.bar) {
-      this.bar.replaceChildren(...Array.from(top.childNodes));
-    }
-    // Known by their day / strip: a kept field never gets into another day (a collaborator moved them, #636).
-    for (const el of body.querySelectorAll<HTMLElement>('input, button')) {
-      const at = el.closest<HTMLElement>('.strip, .sched-day');
-      if (at) el.dataset.key = at.dataset.id ?? at.dataset.day;
-    }
     const fresh = h('div');
     fresh.append(...(this.bar ? [body] : [top, body]));
-    if (!keep) this.root.replaceChildren(...fresh.childNodes);
+    const home = () => focusView(this.root, 'Natáčení');
+    if (this.bar) {
+      if (around) redrawKeeping(this.bar, top, home);
+      else this.bar.replaceChildren(...Array.from(top.childNodes));
+    }
+    if (!around) this.root.replaceChildren(...fresh.childNodes);
     else {
-      this.pending = !redrawAround(this.root, fresh, keep);
+      // The length being written has its place in the new drawing too.
+      const e = this.editing;
+      const cell = e?.input.isConnected && [...body.querySelectorAll<HTMLElement>('.sched-day .strip')].find((x) => x.dataset.id === e.id)?.querySelector('.strip-pages');
+      if (cell) cell.replaceChildren(h('input', 'strip-pages-input'));
+      this.pending = !redrawKeeping(this.root, fresh, home);
       this.bankEl = this.root.querySelector<HTMLElement>('.sched-bank-list')!;
       this.daysEl = this.root.querySelector<HTMLElement>('.sched-days')!;
     }
     this.root.classList.toggle('read-only', ro);
-    this.bankEl.scrollTop = bankScroll;
-    this.daysEl.scrollTop = daysScroll;
+    for (const back of scroll) back();
     this.filterBank();
     this.markCurrent();
   }
@@ -630,12 +630,14 @@ export class Stripboard {
     input.setAttribute('aria-label', 'Délka scény ve stránkách (např. 1 3/8)');
     input.title = 'Délka v osminách stránky, např. 1 3/8, 5/8 nebo 2. Prázdné = podle scénáře.';
     cell.replaceChildren(input);
+    this.editing = { id: item.id, input };
     input.focus();
     input.select();
     let done = false;
     const commit = (save: boolean) => {
       if (done) return;
       done = true;
+      if (this.editing?.input === input) this.editing = null;
       if (save && input.value !== shown) {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
@@ -651,11 +653,8 @@ export class Stripboard {
       const later = () => {
         // (The same length opened again from the menu meanwhile: its field stays.)
         if (input.isConnected) cell.textContent = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
-        if (this.dnd.isDragging()) return void setTimeout(later, 200);
-        const a = typingTarget();
         // The totals of the day at once, not only when the focus leaves the board.
-        if (!this.visible || !a || !this.root.contains(a)) this.refresh();
-        else this.render(a.matches('input, button') ? a : null);
+        this.refresh();
       };
       if (onceLeft(this.root, later)) return;
       input.blur();
