@@ -784,6 +784,43 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     rest(a, b);
     eq(`${name}: deleted, taken back, deleted without a read`, [where(read(a), NEW), same(a, b)], [['list footnote'], true]);
   }
+  // … and its record withdrawn by the other one, who saw it back.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    const p = read(a);
+    const push = (blocks: Project['blocks'], marks: Project['textMarks']) => a.e.pushBlocks(blocks, groupMarks(marks ?? []), () => p.alts);
+    send(b, a);
+    const less = p.blocks.filter((x) => x.id !== 'a2');
+    push(less, []);
+    push(p.blocks, p.textMarks);
+    send(a, b);
+    const back = where(read(b), NEW);
+    push(less, []);
+    rest(a, b);
+    eq(`${name}: … its record withdrawn meanwhile`, [back, where(read(a), NEW), same(a, b)], [['script a2'], ['list footnote'], true]);
+  }
+  // Told with a word, put into an alternate by a third one: withdrawn once, nothing goes round.
+  {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(b, (p) => (type('Jde pomalu k oknu.')(p), note(6, NEW)(p)));
+    send(b, c);
+    read(c);
+    change(c, next);
+    change(a, drop);
+    rest(a, b);
+    const told = where(read(a), NEW);
+    rest(a, b, c);
+    const size = () => [a.e.doc.getMap('cgone').size, open(read(a)).length];
+    const was = size();
+    for (let i = 0; i < 4; i++) {
+      change(a, (p) => void (blk(p, 'a4').text += '!'));
+      rest(a, b, c);
+    }
+    eq(`${name}: told, in an alternate of a third one`, [told, where(read(a), NEW), JSON.stringify(size()) === JSON.stringify(was), same(a, b, c)], [['list footnote'], ['alternate a2'], true, true]);
+  }
   // Told by a third device with an older text; its writer comes with a newer one.
   {
     const [a, b, c] = devs(ca, cb, cc);

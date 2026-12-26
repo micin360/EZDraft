@@ -138,6 +138,8 @@ interface Shot {
   at: number;
   /** Told already: the record's ids. */
   told?: string[];
+  /** Its footnotes (`<id> <text>`) told and then standing somewhere again: never told once more (#631). */
+  back?: string[];
   /** Written here into a paragraph gone from the document: what it was, and its text now. */
   over?: string;
   text?: string;
@@ -1880,16 +1882,25 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (let n = 0; n < 50 && doc.getMap('cgone').has(id) && doc.getMap(MERGED_MAP).has(`x:${id}`); n++) id = conflictId([id, 'again']);
     return id;
   };
+  /** A record withdrawn, not by the user. */
+  const withdrawn = (id: string) => {
+    doc.getMap('conflicts').delete(id);
+    doc.getMap<string>('cgone').set(id, '{}');
+    doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
+  };
   /** Footnotes of a paragraph that is no more, which its deletion or whoever wrote them did not know: told by this device. */
   const droppedNotes = (id: string, list: readonly { id: string; text: string }[]) => {
     readAll();
     const by = [...(byId.get(id) ?? [])].map(mapOf).sort().pop() ?? '';
-    // (Told already with that text, and nobody closed it: deleted, taken back and deleted again.)
-    const open = new Set([...doc.getMap<string>('conflicts').entries()].flatMap(([id, raw]) => {
+    // (Told already with that text – deleted, taken back and deleted again: this one in its place, that one may be being
+    // withdrawn by who saw it back.)
+    const conflicts = doc.getMap<string>('conflicts');
+    for (const [id, raw] of [...conflicts.entries()]) {
       const x = str(raw).includes('"footnote"') && !doc.getMap('cres').has(id) ? obj(raw) : null;
-      return x?.kind === 'deleted' ? [`${str((x.place as { item?: unknown } | undefined)?.item)} ${str(x.other)}`] : [];
-    }));
-    engine.addRecords(new Map(list.filter((n) => !open.has(`${n.id} ${n.text}`)).map((n) => {
+      const item = (x?.place as { item?: unknown } | undefined)?.item;
+      if (x?.kind === 'deleted' && list.some((n) => n.id === item && n.text === x.other)) withdrawn(id);
+    }
+    engine.addRecords(new Map(list.map((n) => {
       const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, `${by}:${valueHash(n.text)}`);
       return [idNow(rid), stableStringify(rec)] as [string, string];
     })));
@@ -1958,11 +1969,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (One in a cleared text: shown as soon as something is written there.)
     if ([...noteIndex(doc)].some(([yt, list]) => !yt.length && list.some((x) => told.some((y) => y.is === `${x.n.id} ${x.n.text}`)))) recheck = true;
     const gone = told.filter((x) => there.has(x.is));
-    for (const { id } of gone) {
-      conflicts.delete(id);
-      doc.getMap<string>('cgone').set(id, '{}');
-      doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
-    }
+    for (const { id } of gone) withdrawn(id);
     return wrote || gone.length > 0;
   };
   let looked = false;
@@ -2257,7 +2264,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const standing = untold.length && missing.length ? notesThere() : null;
     for (const x of untold) {
       const now = noteNow(doc, x.key, x.text);
-      if (!now || standing?.has(`${now.id} ${now.text}`)) continue;
+      if (!now) continue;
+      const is = `${now.id} ${now.text}`;
+      if (standing?.has(is)) s.back = [...(s.back ?? []), is];
+      if (s.back?.includes(is)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
         others ||= !own;
@@ -2440,6 +2450,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       } else if (!asIs) {
         const rest = notes.filter(([id]) => col === 'stash' || !inStash(x, noteOf.get(id)));
         if (rest.length) set(rest);
+        // (In the list now: never there again with the paragraph taken back from the stash, #631.)
+        const listed = new Set(rest.map(([id]) => noteOf.get(id)?.id));
+        if (col === 'sblk') leave((s.fn ?? []).filter((n) => listed.has(n.key.split('~')[0])));
         // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
         const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
         if (was !== text && (own || again) && !isPut()) {
