@@ -9,6 +9,7 @@
  * closes, Ctrl/⌘+K closes. ARIA: a combobox with a listbox (aria-activedescendant), the focus stays in
  * the field. The palette runs commands only – the edits are theirs, with their own Zpět / Znovu.
  */
+import { announce, unannounce } from './announce';
 import { availableCommands, allCommands, displayKeys, pushRecent, type Command, type CommandContext } from './commands';
 import { searchCommands, searchHelp, type HelpTopic } from './commandsearch';
 import { helpTopics } from './helptopics';
@@ -33,8 +34,14 @@ export interface PaletteHost {
 type Row = { kind: 'cmd'; cmd: Command } | { kind: 'help'; query: string } | { kind: 'topic'; topic: HelpTopic };
 type Mode = 'commands' | 'help';
 
+/** The count is said this long after the last change of the text: only the last one, not one for every letter (#694). */
+export const COUNT_DELAY = 600;
+
 /** Rows shown at most (the list stays quick to draw; a narrower query finds the rest). */
 const MAX_ROWS = 300;
+
+/** The kind of the count among the messages: a new one takes the place of the old (announce.ts). */
+const COUNT = 'palette-count';
 
 let seq = 0;
 
@@ -55,6 +62,7 @@ export class CommandPalette {
   private topics: HelpTopic[] = [];
   /** The open topic, or null (the list is shown). */
   private topic: HelpTopic | null = null;
+  private countTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly id = `pal${++seq}`;
   /** Where the mouse was seen last over the list since it opened. */
   private mouse: { x: number; y: number } | null = null;
@@ -62,6 +70,8 @@ export class CommandPalette {
   constructor(private readonly host: PaletteHost) {
     const dlg = document.createElement('dialog');
     dlg.className = 'palette';
+    // Named, and a dialog by its attribute too: in a bare <dialog> NVDA reads all its plain text with the name (#694).
+    dlg.setAttribute('role', 'dialog');
     dlg.setAttribute('aria-label', 'Paleta příkazů');
     const head = document.createElement('div');
     head.className = 'pal-head';
@@ -94,7 +104,6 @@ export class CommandPalette {
     list.setAttribute('aria-label', 'Příkazy');
     const status = document.createElement('p');
     status.className = 'pal-status';
-    status.setAttribute('role', 'status'); // always in the document (a live region shown from hidden is often not read)
     const topicEl = document.createElement('div');
     topicEl.className = 'pal-topic';
     topicEl.hidden = true;
@@ -166,14 +175,17 @@ export class CommandPalette {
     // reader then reads the focused field – NVDA read a row selected in the field's list even before it (#598).
     this.els.clear();
     this.render(false);
+    clearTimeout(this.countTimer); // just opened: the field is read, not a count
     this.dlg.showModal();
     this.list.scrollTop = 0;
-    this.input.focus();
+    if (document.activeElement !== this.input) this.input.focus(); // (showModal() focuses it as the first control)
   }
 
   /** Closes; `closed` runs at once (not on the dialog's later `close` event) – before a chosen command. */
   close(ran = false): void {
     if (!this.dlg.open) return;
+    clearTimeout(this.countTimer);
+    unannounce(COUNT);
     this.dlg.close();
     this.input.removeAttribute('aria-activedescendant'); // nothing of it changes as it opens the next time
     this.host.closed?.(ran);
@@ -322,6 +334,7 @@ export class CommandPalette {
     }
     this.rows = rows;
     this.status.textContent = status;
+    this.sayCount(status);
     const recent = new Set(this.host.recent());
     // The rows in their order first, then the active one, and only then the rows no longer found go: the active
     // descendant is never missing, not even for a moment – screen readers would read the dialog instead (#598).
@@ -344,6 +357,13 @@ export class CommandPalette {
     this.els = els;
     this.setActive(0, true, tell);
     for (const x of stale) x.remove();
+  }
+
+  /** The line under the field is seen at once, heard after a pause in the typing – the last one only (#694). */
+  private sayCount(text: string): void {
+    clearTimeout(this.countTimer);
+    unannounce(COUNT);
+    if (text) this.countTimer = setTimeout(() => announce(text, { kind: COUNT }), COUNT_DELAY);
   }
 
   private rowEl(r: Row, recent: boolean): HTMLLIElement {
@@ -386,6 +406,7 @@ export class CommandPalette {
     this.input.removeAttribute('aria-description');
     this.input.setAttribute('aria-expanded', 'false');
     this.status.textContent = '';
+    this.sayCount('');
     const h = document.createElement('h3');
     h.textContent = t.title;
     const ul = document.createElement('ul');

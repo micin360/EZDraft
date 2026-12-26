@@ -9,7 +9,7 @@
  *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
-import { announce, OnceSaid, unannounce } from '../announce';
+import { announce, describeDialog, OnceSaid, unannounce } from '../announce';
 import { titleKind } from '../notices';
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
@@ -2873,6 +2873,19 @@ export class CloudController {
     const form = h('form');
     form.method = 'dialog';
     build(form);
+    // Named by its heading, whose words may change while it is open (a shared project renamed); a heading that has
+    // more to say (`aria-label`) says that itself as it gets the focus.
+    const head = form.querySelector('h2');
+    if (head) head.id = 'cloud-dlg-title';
+    if (head && !head.hasAttribute('aria-label')) {
+      this.dlg.setAttribute('aria-labelledby', head.id);
+      this.dlg.removeAttribute('aria-label');
+    } else {
+      this.dlg.setAttribute('aria-label', head?.textContent || 'Účet a sdílení');
+      this.dlg.removeAttribute('aria-labelledby');
+    }
+    // One without a field is a message („Zkontrolujte e-mail“): its text is read, the focus is on a button.
+    describeDialog(this.dlg, form.querySelector('input, textarea, select') ? [] : form.querySelectorAll(':scope > p'));
     this.dlg.replaceChildren(form);
     if (!this.dlg.open) this.dlg.showModal();
   }

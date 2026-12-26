@@ -3,7 +3,8 @@
 // Esc steps back, Ctrl/⌘+K closes. Real layout and screen readers: /browser.
 import './dom-setup';
 const { registerCommands } = await import('../src/commands');
-const { CommandPalette } = await import('../src/palette');
+const { CommandPalette, COUNT_DELAY } = await import('../src/palette');
+const { SAY_DELAY } = await import('../src/announce');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -220,6 +221,46 @@ localStorage.setItem('aidraft.commands.recent', '["p.open"]');
 storageChanged('aidraft.commands.recent');
 eq('as read after a restart', getSetting('recentCommands'), ['p.open']);
 localStorage.removeItem('aidraft.commands.recent');
+
+// ---------------------------------------------------------------- what a screen reader hears (#694)
+{
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const heard = COUNT_DELAY + SAY_DELAY * 2 + 80;
+  const said = () => [...pal.dlg.querySelectorAll('[data-say="polite"] > div')].map((x) => x.textContent);
+  const status = pal.dlg.querySelector('.pal-status')!;
+  if (pal.isOpen) pal.close();
+  await wait(heard);
+  for (const x of pal.dlg.querySelectorAll('.sr-say')) x.remove();
+  let focused = 0;
+  const showModal = pal.dlg.showModal;
+  pal.dlg.showModal = () => (showModal.call(pal.dlg), input().focus()); // as browsers do: the first control
+  const count = () => void focused++;
+  pal.dlg.addEventListener('focusin', count);
+  pal.open('commands', 'otevrit');
+  pal.dlg.removeEventListener('focusin', count);
+  pal.dlg.showModal = showModal;
+  eq('#694 a named dialog with its role written out (NVDA adds no plain text of it to the name)', [pal.dlg.getAttribute('role'), pal.dlg.getAttribute('aria-label'), pal.dlg.hasAttribute('aria-describedby')], ['dialog', 'Paleta příkazů', false]);
+  eq('#694 opening: the focus comes into the palette once', [focused, document.activeElement === input()], [1, true]);
+  await wait(heard);
+  eq('#694 … and only the field is read, no count', [said(), status.textContent !== ''], [[], true]);
+  for (const q of ['u', 'ul', 'ulo', 'uloz', 'ulozit paleta']) {
+    type(q);
+    await wait(40);
+  }
+  const last = status.textContent;
+  eq('#694 typing: the count is seen at once, not heard yet; the line is no live region', [/^Nalezeno příkazů: /.test(last ?? ''), said(), status.hasAttribute('role'), status.hasAttribute('aria-live')], [true, [], false, false]);
+  await wait(COUNT_DELAY / 2);
+  eq('#694 … nor in the middle of the pause', said(), []);
+  await wait(heard);
+  eq('#694 … after the pause only the last one, once', said(), [last]);
+  type('qxzqxzq');
+  await wait(heard);
+  eq('#694 the next one takes its place', said(), ['Žádný příkaz neodpovídá „qxzqxzq“.']);
+  type('ulozit');
+  pal.close();
+  await wait(heard);
+  eq('#694 closed before the pause ended: nothing said', [said(), document.querySelectorAll('body > .sr-say [data-say] > div').length], [[], 0]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
