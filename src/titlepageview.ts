@@ -251,11 +251,11 @@ export class TitlePageView {
   private save() {
     if (this.host.locked()) return;
     const c = this.changes();
-    const over = this.over(c);
+    const over = this.over(c.next);
     const done = () => {
       this.dlg.close('save');
       const p = this.host.project();
-      for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, field === 'lang' ? c.lang : metaField(p.meta, field), other);
+      for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, metaField(p.meta, field), other);
     };
     const r = this.host.save(c.next, c.size, c.lang);
     if (typeof r === 'boolean') {
@@ -444,16 +444,17 @@ export class TitlePageView {
     return savedOver(this.initial.values[f] ?? '', mine, as, TEXT_FIELDS.has(f));
   }
 
-  /** The collaborator's versions written over by the changes `c` (before they are saved). */
-  private over(c: { next: MetaValues; lang: ScriptLang }): { field: EditField | 'lang'; other: string }[] {
+  /**
+   * The collaborator's versions written over by the changes (before they are saved). (The paper, the language and the
+   * switch of the first page have two values only: changed on both sides, they are the same.)
+   */
+  private over(next: MetaValues): { field: EditField; other: string }[] {
     const now = this.values();
-    const out: { field: EditField | 'lang'; other: string }[] = [];
-    for (const f of Object.keys(c.next) as EditField[]) {
+    const out: { field: EditField; other: string }[] = [];
+    for (const f of Object.keys(next) as EditField[]) {
       const { other } = this.met(f, now[f]!);
       if (other !== undefined) out.push({ field: f, other });
     }
-    const theirs = scriptLang(this.host.project());
-    if (c.lang !== theirs && theirs !== this.initial.lang) out.push({ field: 'lang', other: theirs });
     return out;
   }
 

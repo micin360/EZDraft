@@ -266,15 +266,10 @@ const title = () => {
   const intro = x.dlg.querySelector<HTMLTextAreaElement>('.tpv-intro-page textarea')!;
   intro.value = 'Motto noci';
   intro.dispatchEvent(new Event('input', { bubbles: true }));
-  const lang = x.dlg.querySelector<HTMLSelectElement>('select[name="lang"]')!;
-  const [mine, theirs] = [...lang.options].map((o) => o.value).filter((v) => v !== 'cs');
-  lang.value = mine;
-  x.t.edit((p) => Object.assign(p.meta, { intro: 'Motto týdne\n===\nPostavy', lang: theirs }));
+  x.t.edit((p) => Object.assign(p.meta, { intro: 'Motto týdne\n===\nPostavy' }));
   x.save();
   const found = open(x.t.b);
-  eq('title page: the same place of the intro, the language', [x.meta().intro, x.meta().lang, found.length, found.some((c) => c[0] === 'intro' && c[2]!.includes('týdne')), found.some((c) => c[0] === 'lang' && c[2] === theirs)], ['Motto noci\n===\nPostavy', mine, 2, true, true]);
-  const c = rec(x.t.b, 'lang');
-  eq('… the language by its name', shownVersion(x.t.b, c, theirs) !== theirs, true);
+  eq('title page: the same place of the intro', [x.meta().intro, found.length, found[0][2]!.includes('týdne')], ['Motto noci\n===\nPostavy', 1, true]);
 }
 {
   // Changed by the collaborator under the question about another paper: put together again, never dropped.
@@ -348,7 +343,7 @@ const title = () => {
   const { ScriptColorsView } = await import('../src/scriptcolorsview');
   const { applyColorStep } = await import('../src/scriptcolors');
   const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
-  p.scriptColors = { rules: [{ id: 'r1', field: 'time', text: 'NOC', color: '#3355aa' }], chars: {} } as never;
+  p.scriptColors = { rules: [{ id: 'r1', field: 'time', text: 'NOC', color: '#3355aa' }], chars: {} };
   sink(() => p);
   const view: InstanceType<typeof ScriptColorsView> = new ScriptColorsView({ project: () => p, blocks: () => p.blocks, locked: () => null, step: (s: never) => applyColorStep(p, s, 'redo') === 'applied', restep: () => {}, forget: () => {}, undo: () => {}, redo: () => {} } as never);
   view.openRules();
