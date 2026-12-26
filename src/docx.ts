@@ -324,7 +324,7 @@ export function flatToFountain(paras: string[]): string {
   let sooner = false;
   if (isTitleField(body[0])) {
     const end = body.findIndex((p) => !p.trim());
-    const heading = body.findIndex((p) => isHeading(p.trim()));
+    const heading = body.findIndex((p) => isHeading(p.trim()) && !/^\p{Lu}\p{Ll}|^\p{Ll}/u.test(p.trim())); // „Ext. 204“ is a phone
     sooner = heading > 0 && heading < end;
     at = sooner ? heading : end > 0 ? end : body.findIndex((p) => !isTitleField(p));
     if (at < 0) return paras.join('\n');

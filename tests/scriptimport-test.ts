@@ -664,8 +664,9 @@ const STYLES = enc(
   eq('#690 a speech that only looks like a heading or a transition', ['Cinematic gold!', 'Est modus in rebus.', 'POZOR:'].map((x) => types(['INT. BYT - DEN', 'PETR', x, 'EVA', 'Kde?'])), Array.from({ length: 3 }, () => ['scene', 'character', 'dialogue', 'character', 'dialogue']));
   eq('#690 a field without a value never takes the script', ['Notes:', 'Contact:', 'Copyright:'].map((x) => types(['Title: Film', x, 'INT. BYT - DEN', 'Petr sedí.'])), Array.from({ length: 3 }, () => ['scene', 'action']));
   eq('#690 … nor a name and a speech', types(['Title: Film', 'Draft date:', 'PETR', 'Ahoj.']), ['character', 'dialogue']);
-  const studio = ['Title: Film', 'Contact:', 'Cinematic Studio', 'Praha 5', ''];
+  const studio = ['Title: Film', 'Contact:', 'Cinematic Studio', 'Tel. 555 1234', 'Ext. 204', 'Praha 5', ''];
   eq('#690 a contact that only looks like a heading', parseFountain(flatToFountain([...studio, 'INT. BYT - DEN', '', 'Petr sedí.'])).meta.contact, parseFountain(studio.join('\n')).meta.contact);
+  eq('#690 a text between the title page and the first heading', types(['Title: Film', '', 'Úvodní text.', 'Další text.', ...talk, '']), ['action', 'action', ...talkTypes]);
   const contact = ['Title: Můj film', 'Contact:', 'Jana Nováková', 'Dlouhá 1', 'Praha', ''];
   eq('#690 a contact of more lines', [parseFountain(flatToFountain([...contact, ...talk, ''])).meta.contact, types([...contact, ...talk, ''])], [parseFountain(contact.join('\n')).meta.contact, talkTypes]);
   eq('#690 the fields right above the text', [parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', ...talk])).meta.author, types(['Title: Můj film', 'Author: Jana', ...talk])], ['Jana', talkTypes]);
@@ -707,6 +708,7 @@ const STYLES = enc(
   eq('#690 … texts under captions do not hide the column of the speeches', read(others, talk(604, 'S.', 'Kde?'), signs).slice(4, 6), [['character', 'S.'], ['dialogue', 'Kde?']]);
   eq('#690 … two extensions', read(others, talk(600, 'VIC (V.O.) [CONT’D]', 'Já.'), talk(564, 'VIC [V.O.] (CONT’D)', 'Já.')).filter((b) => b[1].startsWith('VIC')).map((b) => b[1]), ['VIC (V.O.) (CONT’D)', 'VIC (V.O.) (CONT’D)']);
   eq('#690 … brackets inside a name, within others', ['DR. [JAN] NOVÁK', 'VIC (V.O. [FILTERED])'].map((n) => read(others, talk(600, n, 'Já.'))[4]), [['character', 'DR. [JAN] NOVÁK'], ['character', 'VIC (V.O. [FILTERED])']]);
+  eq('#690 … nothing but the brackets', read(others, talk(600, '[TMA]', 'Já.'))[4], ['character', '[TMA]']);
   eq('#690 … brackets within brackets stay', read(others, talk(600, 'VIC [(A)]', 'Já.'))[4], ['character', 'VIC [(A)]']);
   eq('#690 … the only name in it', read(talk(676, 'S.', 'Kdy?')), [['character', 'S.'], ['dialogue', 'Kdy?']]);
   eq('#690 an extension in square brackets', read(others, talk(600, 'VICTOR [CONT’d]', 'Tady.'), talk(564, 'S. [V.O.]', 'Kde?')), [...known, ['character', 'VICTOR (CONT’d)'], ['dialogue', 'Tady.'], ['character', 'S. (V.O.)'], ['dialogue', 'Kde?']]);
