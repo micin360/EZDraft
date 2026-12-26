@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { answer, auth, bytes, commitHook, net, outage, rules, serverAsks, store } from './fakes/firebase';
+import { answer, auth, bytes, cachedFirst, commitHook, net, outage, rules, serverAsks, store } from './fakes/firebase';
 import { FakeLockHub } from './fakes/locks';
 import type { Project } from '../src/types';
 
@@ -58,11 +58,11 @@ Object.defineProperty(globalThis.navigator, 'locks', { value: lockHub.client('to
 
 const { connectivity } = await import('../src/local/connectivity');
 const { lockName } = await import('../src/local/projectlock');
-const { db } = await import('../src/local/db');
+const { db, putDoc, shareKey } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady, Refused } = await import('../src/local/syncqueue');
 const { SyncEngine } = await import('../src/cloud/engine');
 const { NoAccessError } = await import('../src/cloud/transport');
-const { downText } = await import('../src/statuswords');
+const { downText, waitingText } = await import('../src/statuswords');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 
@@ -681,6 +681,58 @@ await secs(2);
   await done('Y');
 }
 
+// ---- #682 (5): a colleague's project with edits not sent yet, the page loaded again: what the status bar and the sharing say
+{
+  const pid = await cut('AM');
+  const kept = open;
+  await go(ctrl.leaveForSwitch());
+  // Shown from the backup, the project to join known – as main.ts does at the start.
+  open = { ...kept, share: undefined };
+  ctrl.noteLoaded(open);
+  outage(false);
+  cachedFirst.ms = 800;
+  const bar: string[] = [];
+  const line: string[] = [];
+  const look = () => {
+    if (queue.down.length) bar.push(downText(queue));
+    else if (queue.waiting) bar.push(waitingText(queue, [ctrl.info?.pid, open.share?.pid, null], false, ctrl.connectingPid));
+    if (statusText().includes('synchronizováno') && !document.getElementById('cloud-status')!.hidden && !has(pid, 'AM-výpadek')) line.push(statusText());
+  };
+  await within(() => queue.waiting > 0, 70);
+  eq('AM: not being opened: it waits for that', waitingText(queue, [null], false, ctrl.connectingPid), `⏸ ${queue.waiting === 1 ? '1 změna' : `${queue.waiting} změny`} v jiném projektu „${ctrl.info ? '' : queue.waitingFor[0].title}“ ${queue.waiting === 1 ? 'čeká – odešle' : 'čekají – odešlou'} se, až ho otevřete s právem úprav`);
+  const off = syncQueue.subscribe(look);
+  bar.length = 0;
+  const render = (ctrl as unknown as { renderStatus(): void }).renderStatus;
+  (ctrl as unknown as { renderStatus(): void }).renderStatus = () => (render.call(ctrl), look());
+  ctrl.pendingShared = pid;
+  eq('AM: the bar is told at once', bar.length > 0, true);
+  await secs(6); // the queue looks again meanwhile
+  await go(ctrl.reconnect());
+  const sent = await within(() => (look(), has(pid, 'AM-výpadek')), 20);
+  await secs(5);
+  off();
+  delete (ctrl as unknown as { renderStatus?: () => void }).renderStatus;
+  cachedFirst.ms = 0;
+  eq('AM: … only that it waits for the connection, never another project nor offline', [sent, [...new Set(bar)].filter((t) => !/^⏸ \d+ změn[ay]? (čeká|čekají) – odešl(e|ou) se, až se sdílený projekt připojí$/.test(t))], [true, []]);
+  eq('AM: never „synchronizováno“ before the edits are sent', line, []);
+  eq('AM: … then it is', [statusText().includes('synchronizováno'), ctrl.connectingPid], [true, null]);
+  await done('AM');
+}
+
+// ---- the first documents come from the device's cache and the server's answer never does: an outage after all
+{
+  const pid = shared();
+  cachedFirst.ms = 600_000;
+  await go(ctrl.openCloud(pid));
+  await secs(1);
+  eq('AO: not known yet', connectivity.up('firebase'), true);
+  await secs(5);
+  eq('AO: said to be offline', [connectivity.up('firebase'), statusText().includes('offline')], [false, true]);
+  cachedFirst.ms = 0;
+  outage(false);
+  await done('AO');
+}
+
 // ---- #682 (4): long without a network, then the first try fails: the next one comes from the shortest gap
 {
   const pid = shared();
@@ -881,6 +933,16 @@ await secs(2);
   eq('AD: back – connected at once', await within(() => ctrl.active, 5), true);
   await done('AD');
 
+  // The project's info is known here, only its content isn't (the server went silent in between); Firestore's error then
+  // says nothing of „offline“.
+  outage(true);
+  const half = shared(ME.uid);
+  await putDoc({ key: shareKey(ME.uid, half), info: { info: { id: half, title: 'Film', owner: ME.uid, ownerName: 'Marie', ownerEmail: '', link: 'edit', updatedAt: 5, people: [], member: null }, role: 'owner' } });
+  eq('AN: not opened, waiting', [await start(own(half)), alerts.length, shown()], [false, 1, WAITS]);
+  outage(false);
+  eq('AN: connected by itself', await within(() => ctrl.active && ctrl.info?.pid === half, 70), true);
+  await done('AN');
+
   // The gaps have grown, then the network drops for a moment and the first try fails: from the shortest gap again.
   outage(true);
   const again = shared(ME.uid);
@@ -951,8 +1013,10 @@ await secs(2);
   tries = [];
   await secs(300);
   eq('AI: edited in another window – not tried from here, nothing promised', [tries.length, shown()], [0, '']);
+  // … which failed after all: edited here again, connected by itself.
   delete (host as { mayOpenOwn?: () => boolean }).mayOpenOwn;
   outage(false);
+  eq('AI: the handover failed – connected by itself', await within(() => ctrl.active, 70), true);
   await done('AI');
 
   // The server refuses it (no outage): said, not tried again.

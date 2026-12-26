@@ -86,6 +86,8 @@ const RECONNECTS_MS = 10 * 60_000;
 const CONTENT_WAIT_MS = 120_000;
 /** A tidying write nobody needs the result of is not waited for longer. */
 const LEFT_OVER_MS = 2_000;
+/** The server's answer to a new listener comes this soon after what the device remembers. */
+const CACHE_FIRST_MS = 3_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 /** The own announcement is written again this often while somebody else is here … */
@@ -1007,10 +1009,19 @@ export class FirestoreTransport implements Transport {
       }
     };
     // Offline wins: a damaged document never hides that this device is offline (it shows again online).
-    const report = (fromCache: boolean) =>
+    const say = (fromCache: boolean) =>
       !fromCache && (this.unreadable || this.asm.hasBad())
         ? h.status('error', 'Některou změnu sdíleného projektu nejde přečíst – ostatní se používají dál.')
         : h.status(fromCache ? 'offline' : 'online');
+    // The server answered just now and the first documents come from the device's cache, its answer right behind them:
+    // an outage only when that doesn't come (#682).
+    let sayCached = 0;
+    this.unsubs.push(() => clearTimeout(sayCached));
+    const report = (fromCache: boolean) => {
+      if (fromCache && !serverUpdates) return void (sayCached ||= window.setTimeout(() => say(true), CACHE_FIRST_MS));
+      clearTimeout(sayCached);
+      say(fromCache);
+    };
     let updateIds: string[] = [];
     let firstUpdates = true;
     let firstParts = true;

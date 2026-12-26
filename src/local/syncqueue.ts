@@ -386,6 +386,11 @@ export class SyncQueue {
     void this.pass(only ?? true);
   }
 
+  /** Says the status again: something it is told together with has changed (which project is being connected, #682). */
+  tell() {
+    this.emit();
+  }
+
   /** Something may be queued by another window (#682): looked at; what failed here waits for its time. */
   look() {
     this.wakes++;

@@ -26,10 +26,13 @@ const ORDER: readonly Why[] = ['project', 'update', 'account', 'window', 'device
 
 /**
  * Changes waiting for their target: what for (#672) and which project it is, when it isn't the open one. `open` = the
- * targets of the open project (its share, its Drive file), `editable` = it is open with the right to edit.
+ * targets of the open project (its share, its Drive file), `editable` = it is open with the right to edit. `connecting` =
+ * the shared project being opened or connected just now, also before it is shown as the open one (a colleague's one after
+ * the page was loaded again, #682).
  */
-export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, open: readonly (string | null | undefined)[], editable: boolean): string {
-  const whyOf = (w: QueueStatus['waitingFor'][number]): Why => (w.why === 'project' && editable && open.includes(w.key) ? 'connect' : w.why);
+export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, targets: readonly (string | null | undefined)[], editable: boolean, connecting: string | null = null): string {
+  const open = [...targets, connecting];
+  const whyOf = (w: QueueStatus['waitingFor'][number]): Why => (w.why === 'project' && ((editable && open.includes(w.key)) || w.key === connecting) ? 'connect' : w.why);
   const why = ORDER.find((x) => s.waitingFor.some((w) => whyOf(w) === x));
   const said = s.waitingFor.filter((w) => whyOf(w) === why);
   const n = said.length === s.waitingFor.length ? s.waiting : Math.min(s.waiting, said.reduce((a, w) => a + w.n, 0));

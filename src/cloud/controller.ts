@@ -453,7 +453,30 @@ export class CloudController {
   private listeners: (() => void)[] = [];
   private watching = false;
   /** A colleague's shared project was open before a restart – reconnect after sign-in. */
-  pendingShared: string | null = null;
+  get pendingShared(): string | null {
+    return this.pending;
+  }
+  set pendingShared(pid: string | null) {
+    this.pending = pid;
+    this.tellConnecting();
+  }
+  private pending: string | null = null;
+
+  /** The shared project being opened now (`openCloud`; the latest one asked for). */
+  private openingPid: string | null = null;
+  /** The shared project whose connection is only being made (#682): its edits wait for that, not for being opened. */
+  get connectingPid(): string | null {
+    const i = this.info;
+    if (this.session && i && !i.local) return i.role === 'viewer' || this.session.noAccess || this.session.isConnected ? null : i.pid;
+    return this.openingPid ?? this.pending;
+  }
+  private connectingTold: string | null = null;
+  /** The status bar speaks of it: told when it changes. */
+  private tellConnecting() {
+    if (this.connectingPid === this.connectingTold) return;
+    this.connectingTold = this.connectingPid;
+    syncQueue.tell();
+  }
 
   constructor(private host: CloudHost) {
     prepareWaiting();
@@ -484,7 +507,7 @@ export class CloudController {
 
   /** Its own live copy again, unless something is being opened already. */
   reconnectIdle() {
-    if (!this.openings) void this.reconnect();
+    if (!this.openings) void this.reconnect(true);
   }
 
   /** Openings running (`openCloud`). */
@@ -502,10 +525,15 @@ export class CloudController {
    */
   private ownWait: { pid: string; loads: number; gap: number; /** The network came back: from the shortest gap again. */ back?: boolean } | null = null;
   private ownTimer = 0;
-  /** … and it is still the open one. */
+  /** … it is still the open one, and edited here. */
   private ownWaits(pid = this.host.project().share?.pid): boolean {
+    return this.ownWait?.pid === pid && !this.ownWaitEnds() && this.host.mayOpenOwn?.() !== false;
+  }
+  /** Nothing to wait for any more. (Edited in another window: only not tried – a handover may still fail.) */
+  private ownWaitEnds(): boolean {
     const w = this.ownWait;
-    return !!w && w.pid === pid && w.loads === this.loads && this.host.project().share?.pid === pid && !!this.user && this.host.mayOpenOwn?.() !== false;
+    if (!w || w.loads !== this.loads || this.host.project().share?.pid !== w.pid || !this.user) return true;
+    return !!this.session || this.sharingEnds === this.loads;
   }
   private waitForOwn(pid: string) {
     this.ownWait = { pid, loads: this.loads, gap: this.ownWaits(pid) && !this.ownWait!.back ? Math.min(60_000, this.ownWait!.gap * 2) : 2_000 };
@@ -517,15 +545,16 @@ export class CloudController {
     this.ownTimer = window.setTimeout(() => {
       this.ownTimer = 0;
       if (this.openings) return; // it goes on once that ends
-      if (!this.ownWaits() || !this.ownNotLive()) return this.ownWaitOver();
-      if (!connectivity.mayAsk) return this.ownAgain(); // no network at all
+      if (this.ownWaitEnds()) return this.ownWaitOver();
+      // Edited in another window, or no network at all.
+      if (!this.ownNotLive() || !connectivity.mayAsk) return this.ownAgain();
       void this.reconnect(true).catch(() => undefined);
     }, this.ownWait!.gap);
   }
   /** An opening ended, whichever (also one the user cancelled, or another project's in vain): waited on, or not any more. */
   private ownWaitOn() {
     if (!this.ownWait || this.openings) return;
-    if (!this.ownWaits() || !this.ownNotLive()) this.ownWaitOver();
+    if (this.ownWaitEnds()) this.ownWaitOver();
     else if (!this.ownTimer) this.ownAgain();
   }
   private ownWaitOver() {
@@ -1362,7 +1391,7 @@ export class CloudController {
     this.accessNotice = null;
     const s = this.session;
     if (!s) {
-      if (this.ownWait && !this.ownWaits()) this.ownWaitOver(); // another window took over the editing
+      if (this.ownWait) this.renderStatus(); // (another window took over the editing: nothing is promised here)
       return;
     }
     clearTimeout(this.dataTimer);
@@ -1461,11 +1490,14 @@ export class CloudController {
    */
   async openCloud(pid: string, own = false, byItself = false): Promise<boolean> {
     this.openings++;
+    this.openingPid = pid;
+    this.tellConnecting();
     try {
       return await this.openLive(pid, own, byItself);
     } finally {
-      this.openings--;
+      if (!--this.openings) this.openingPid = null;
       this.ownWaitOn();
+      this.tellConnecting();
     }
   }
 
@@ -1541,6 +1573,8 @@ export class CloudController {
         ({ info, role } = cached);
         asked = false;
       }
+      // Known before anything is said about the session: never „synchronizováno“ while they wait (#682).
+      const unsent = await this.unsentFor(pid);
       if (!live()) return false;
 
       let mine: CollabSession | null = null;
@@ -1556,6 +1590,7 @@ export class CloudController {
       this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, local: false, ownerName: info.ownerName, member: info.member ?? null };
+      this.unsentHere = unsent;
       this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
@@ -2651,6 +2686,7 @@ export class CloudController {
   }
 
   private renderStatus() {
+    this.tellConnecting();
     const el = this.statusEl;
     if (!this.info) {
       const waits = this.ownWaits();

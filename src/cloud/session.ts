@@ -151,7 +151,7 @@ export class OtherWindows {
       // Only counted (offline, the other window's edits may wait here for hours); null = not known now.
       const waiting = await db.sync_queue.where('key').equals(pid).count().catch(() => null);
       // (Told a moment ago: its edit may be only being stored.)
-      if (waiting === 0 && Date.now() - at >= OTHERS_MS) this.wrote.delete(pid);
+      if (waiting === 0 && Date.now() - at >= OTHERS_MS && this.wrote.get(pid)?.at === at) this.wrote.delete(pid);
       if (!waiting || !held) continue;
       for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
       if (wins.size) continue; // it sends them itself
@@ -775,52 +775,61 @@ export class CollabSession {
   async connectInBackground(soon = false) {
     let delay = soon ? NO_ACCESS_SOON_MS : 2_000;
     let skip = soon;
-    while (!this.stopped && !this.connected) {
-      if (connectivity.mayAsk && !skip) {
-        try {
-          await this.start();
-          return;
-        } catch (e) {
-          connectivity.release(this); // no listener is left: the next attempt asks
-          if (this.stopped) return; // left meanwhile: its errors concern nobody any more
-          // Only a project that no longer exists ends the session (#60); no access now (link switched
-          // off) is shown and tried again later – nothing is forgotten.
-          if (e instanceof SharedGoneError) {
-            this.ev.gone?.();
+    // The network back, also while an attempt runs (#682).
+    let back = false;
+    let wake: () => void = () => undefined;
+    const off = connectivity.onChange('firebase', (on, sure) => on && sure && ((back = true), wake()));
+    try {
+      while (!this.stopped && !this.connected) {
+        if (connectivity.mayAsk && !skip) {
+          try {
+            await this.start();
             return;
-          }
-          if (e instanceof RoleChangedError) {
-            this.ev.roleChanged?.(e.role);
-            return;
-          }
-          if (e instanceof NoAccessError) {
-            // Found when (re)connecting – e.g. opened offline from the local copy (#559): read-only and said
-            // once, as when lost while connected; afterwards only the status.
-            if (!this.noAccess) {
-              this.noAccess = e.message;
-              this.stopWriting();
-              this.ev.access?.(e.message);
+          } catch (e) {
+            connectivity.release(this); // no listener is left: the next attempt asks
+            if (this.stopped) return; // left meanwhile: its errors concern nobody any more
+            // Only a project that no longer exists ends the session (#60); no access now (link switched
+            // off) is shown and tried again later – nothing is forgotten.
+            if (e instanceof SharedGoneError) {
+              this.ev.gone?.();
+              return;
             }
-            this.ev.status('error', e.message);
-            // The owner switched the link off: tried again rarely (each check reads the visited
-            // projects, G4 F3) – or right away when the connection comes back.
-            delay = Math.max(delay, NO_ACCESS_RETRY_MS);
-          } else this.ev.status('offline');
+            if (e instanceof RoleChangedError) {
+              this.ev.roleChanged?.(e.role);
+              return;
+            }
+            if (e instanceof NoAccessError) {
+              // Found when (re)connecting – e.g. opened offline from the local copy (#559): read-only and said
+              // once, as when lost while connected; afterwards only the status.
+              if (!this.noAccess) {
+                this.noAccess = e.message;
+                this.stopWriting();
+                this.ev.access?.(e.message);
+              }
+              this.ev.status('error', e.message);
+              // The owner switched the link off: tried again rarely (each check reads the visited
+              // projects, G4 F3) – or right away when the connection comes back.
+              delay = Math.max(delay, NO_ACCESS_RETRY_MS);
+            } else this.ev.status('offline');
+          }
         }
+        skip = false;
+        // The network is back: from the shortest gap again – not after the access was lost (each check costs reads).
+        if (back && !this.noAccess) delay = 2_000;
+        back = false;
+        await new Promise<void>((res) => {
+          const t = window.setTimeout(done, delay);
+          wake = done;
+          function done() {
+            clearTimeout(t);
+            wake = () => undefined;
+            res();
+          }
+        });
+        delay = Math.min(Math.max(60_000, delay), delay * 2);
       }
-      skip = false;
-      let back = false;
-      await new Promise<void>((res) => {
-        const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange('firebase', (on, sure) => on && sure && ((back = true), done()));
-        function done() {
-          clearTimeout(t);
-          off();
-          res();
-        }
-      });
-      // The network is back: from the shortest gap again (#682) – not after the access was lost (each check costs reads).
-      delay = back && !this.noAccess ? 2_000 : Math.min(Math.max(60_000, delay), delay * 2);
+    } finally {
+      off();
     }
   }
 

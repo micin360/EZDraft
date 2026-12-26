@@ -67,6 +67,8 @@ export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; 
 export const held: { release: () => void } = { release: () => undefined };
 /** Snapshots say they come from the local cache (the device is offline). */
 export const cache = { on: false };
+/** A new listener of a project's content first gets what the device remembers, the server's answer after this many ms (0 = at once, as the server's). */
+export const cachedFirst = { ms: 0 };
 
 const isBytes = (v: unknown) => !!v && typeof (v as { toUint8Array?: unknown }).toUint8Array === 'function';
 const strSize = (x: string) => new TextEncoder().encode(x).length + 1;
@@ -359,7 +361,10 @@ const F = {
     setTimeout(() => {
       if (!listeners.has(l)) return;
       const s = qsnap(c.col, [], c.where);
-      l.fn(qsnap(c.col, s.docs.map((d) => d.ref.path), c.where));
+      const first = qsnap(c.col, s.docs.map((d) => d.ref.path), c.where);
+      if (!cachedFirst.ms) return l.fn(first);
+      l.fn({ ...first, metadata: { fromCache: true } });
+      setTimeout(() => listeners.has(l) && l.fn(qsnap(c.col, [], c.where)), cachedFirst.ms);
     }, 0);
     return () => void listeners.delete(l);
   },

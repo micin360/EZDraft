@@ -39,6 +39,12 @@ eq('a long name of more lines: one line, cut', say(1, [at('a', `A\n${'b'.repeat(
 eq('a name of just the length: whole', say(1, [at('a', 'c'.repeat(40))]).includes(`„${'c'.repeat(40)}“`), true);
 eq('more other projects', say(3, [at('a', 'Film'), at('b')]), '⏸ 3 změny v jiných projektech čekají – odešlou se, až je otevřete s právem úprav');
 eq('this one and another', say(2, [at('here'), at('b', 'Film')]), '⏸ 2 změny čekají v tomto a v jiném projektu – odešlou se, až je otevřete s právem úprav');
+// #682: a colleague's project being opened (after the page was loaded again): not „another one“, though nothing says yet it is the open one
+{
+  const c = (waitingFor: ReturnType<typeof at>[], connecting: string | null, open: string[] = []) => waitingText({ waiting: waitingFor.length, waitingFor }, open, false, connecting);
+  eq('#682 the one being opened', c([at('a', 'Film')], 'a'), '⏸ 1 změna čeká – odešle se, až se sdílený projekt připojí');
+  eq('#682 another one is being opened, or none', [c([at('a', 'Film')], 'b'), c([at('a', 'Film')], null)], Array(2).fill('⏸ 1 změna v jiném projektu „Film“ čeká – odešle se, až ho otevřete s právem úprav'));
+}
 // #682: which service doesn't answer and what waits for it
 {
   const d = (down: ('drive' | 'firebase')[], drive: number, firebase: number, versions = 0) => downText({ down, pending: drive + firebase, pendingOf: { drive, firebase }, versions });
@@ -148,7 +154,7 @@ eq('the window that handed editing over: every wording says the text may be old'
 {
   eq('a reason inside a question or a sentence', [readProjectFile('src/seasonview.ts').includes('teď nejde přečíst:\\n${known.error}\\n\\nVytvořit nový soubor?'), readProjectFile('src/branchview.ts').includes('nepodařilo uložit (${inBrackets(errText(e))})`')], [true, true]);
   const main = readProjectFile('src/main.ts');
-  eq('main.ts: the banner and the status bar say these', [/store\.lockNote === 'handed' \|\| store\.lockNote === 'lost'\n\s*\? takenText\(store\.lockNote, store\.lostCopy, isTauri\(\)\)/.test(main), /: s\.waiting\n[^\n]*\n\s*waitingText\(s, \[cloud\.info\?\.pid, state\.project\.share\?\.pid, store\.loc\.kind === 'drive' \? store\.loc\.fileId : null\], !isReadOnly\(\)\)/.test(main)], [true, true]);
+  eq('main.ts: the banner and the status bar say these', [/store\.lockNote === 'handed' \|\| store\.lockNote === 'lost'\n\s*\? takenText\(store\.lockNote, store\.lostCopy, isTauri\(\)\)/.test(main), /: s\.waiting\n[^\n]*\n\s*waitingText\(s, \[cloud\.info\?\.pid, state\.project\.share\?\.pid, store\.loc\.kind === 'drive' \? store\.loc\.fileId : null\], !isReadOnly\(\), cloud\.connectingPid\)/.test(main)], [true, true]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

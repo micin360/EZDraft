@@ -2780,7 +2780,7 @@ syncQueue.subscribe((s) => {
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59), or for another reason (#672).
-          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly())
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly(), cloud.connectingPid)
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
@@ -2889,7 +2889,7 @@ const hub = new ProjectsHub({
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
     void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -3477,7 +3477,7 @@ const opener: ProjectOpener = new ProjectOpener({
   startLeft: () => startOver(true),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
   },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
@@ -3725,7 +3725,7 @@ async function beforeSwitch(): Promise<boolean> {
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
   // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(), ask });
+  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask });
 }
 
 /** After a project was loaded from somewhere. */
