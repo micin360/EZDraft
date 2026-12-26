@@ -646,6 +646,7 @@ const STYLES = enc(
   for (const cue of ['PETR', 'PETR (mimo obraz)', '@Vypravěč']) same(`a long speech of ${cue}`, ['INT. DŮM - DEN', '', cue, ...long7]);
   const slugs = ['INT. DŮM - DEN', 'KUCHYŇ', 'Jana vaří.', 'LOŽNICE', 'Petr hledá klíče.', 'KUCHYŇ', 'Jana jí.', 'LOŽNICE', 'Petr spí.'];
   same('places that come again', slugs.flatMap((p) => [p, '']));
+  same('one name with a question', ['INT. DŮM - DEN', '', 'PETR', '', 'Jdeš?', '', 'PETR', '', 'Jo.']);
   // A line in capitals before a heading or a transition never takes it for its speech.
   const types = (ps: string[]) => read(ps).map((x) => x[0]);
   const talk = ['INT. DŮM - DEN', 'Petr jde.', 'PETR', 'Ahoj.', 'JANA', 'Čau.'];
@@ -654,6 +655,13 @@ const STYLES = enc(
   for (const end of ['ZATMÍVAČKA', 'FADE OUT', 'ZAVŘENO', 'DLOUHÉ TICHO', 'NE!', '> ZATMÍVAČKA'])
     eq(`#690 „${end}“ at the end of a scene`, [types([...talk, end, '', 'EXT. ULICE - NOC', 'Prší.']).slice(7), types([...talk, end, 'EXT. ULICE - NOC', 'Prší.']).slice(7), types([...talk, end, '', 'STŘIH NA:', 'INT. SKLEP - DEN']).slice(7), types([...talk, 'Ticho.', end, '', 'Petr jde.', 'Sedne si.']).slice(-2)], [['scene', 'action'], ['scene', 'action'], ['transition', 'scene'], ['action', 'action']]);
   eq('#690 only the fields and an empty one, a name with @', [parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', ''])).meta.author, types(['INT. DŮM - DEN', '@Petr', 'Ahoj.', ''])], ['Jana', ['scene', 'character', 'dialogue']]);
+  eq('#690 a transition, a forced action, an inscription right above a text or a cut', [types(['Tma.', 'ZATMÍVAČKA', 'Petr jde.']), types(['Tma.', '!PRÁSK', 'Petr padá.']), types(['Tma.', 'ZAVŘENO', 'STŘIH NA:'])], [['action', types(['Tma.', '', 'ZATMÍVAČKA', '', 'Petr jde.'])[1], 'action'], ['action', 'action', 'action'], ['action', 'action', 'transition']]);
+  eq('#690 a field of more lines', [parseFountain(flatToFountain(['Title: Můj film', 'Author:', 'Jana Nováková', '', ...talk, ''])).meta.author, types(['Title: Můj film', 'Author:', 'Jana Nováková', '', ...talk, ''])], [parseFountain('Title: Můj film\nAuthor:\nJana Nováková\n').meta.author, talkTypes]);
+  eq('#690 a title page that runs into the script', [
+    types(['Title: Film', 'Author: Jan', 'INT. BYT - DEN', 'Petr sedí.', '', 'PETR', 'Ahoj.', 'EVA', 'Čau.']), types(['Title: Film', '\tINT. BYT - DEN', '\tPetr sedí.', '\tPETR', '\tAhoj.']),
+    types(['Title: Film', 'INT. BYT - DEN', '', 'Petr sedí.', '', 'Prší.']),
+  ], [['scene', 'action', 'character', 'dialogue', 'character', 'dialogue'], ['scene', 'action', 'character', 'dialogue'], ['scene', 'action', 'action']]);
+  eq('#690 a speech that only looks like a heading or a transition', ['Cinematic gold!', 'Est modus in rebus.', 'POZOR:'].map((x) => types(['INT. BYT - DEN', 'PETR', x, 'EVA', 'Kde?'])), Array.from({ length: 3 }, () => ['scene', 'character', 'dialogue', 'character', 'dialogue']));
   eq('#690 the fields right above the text', [parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', ...talk])).meta.author, types(['Title: Můj film', 'Author: Jana', ...talk])], ['Jana', talkTypes]);
   eq('#690 empty at the end: two lines without a full stop stay two', read(['Petr jde domů', 'Nikoho nevidí', '']).length, 2);
   eq('#690 one empty paragraph in a short talk', types(['INT. DŮM - DEN', 'Petr jde.', '', 'PETR', 'Ahoj.', 'JANA', 'Čau.']), talkTypes);
@@ -687,6 +695,10 @@ const STYLES = enc(
   ], [2, 2, 2, 3]);
   const pair = (y: number, a: string, b: string, x: number) => [...line(y, [cueAt, a]), ...line(y - 12, [x, b])];
   eq('#690 … captions with a text under them are no names', [15, cueAt].map((x) => read(pair(676, 'NÁPIS', 'Dveře.', x), pair(640, 'NÁPIS', 'Okno.', x), pair(604, 'TMA.', 'Ticho.', x)).some((b) => b[0] === 'character' && b[1].startsWith('TMA'))), [false, false]);
+  eq('#690 … the end, a sentence of short words', [count(others, talk(600, 'THE END.', 'Hrál Petr.')), count(others, talk(600, 'TADY NIKDO NENÍ ANI JÁ.', 'Ticho.'))], [2, 2]);
+  const signs = [580, 556, 532].flatMap((y) => pair(y, 'NÁPIS', 'Dveře.', 15));
+  eq('#690 … texts under captions do not hide the column of the speeches', read(others, talk(604, 'S.', 'Kde?'), signs).slice(4, 6), [['character', 'S.'], ['dialogue', 'Kde?']]);
+  eq('#690 … two extensions', read(others, talk(600, 'VIC (V.O.) [CONT’D]', 'Já.'), talk(564, 'VIC [V.O.] (CONT’D)', 'Já.')).filter((b) => b[1].startsWith('VIC')).map((b) => b[1]), ['VIC (V.O.) (CONT’D)', 'VIC (V.O.) (CONT’D)']);
   eq('#690 … brackets within brackets stay', read(others, talk(600, 'VIC [(A)]', 'Já.'))[4], ['character', 'VIC [(A)]']);
   eq('#690 … the only name in it', read(talk(676, 'S.', 'Kdy?')), [['character', 'S.'], ['dialogue', 'Kdy?']]);
   eq('#690 an extension in square brackets', read(others, talk(600, 'VICTOR [CONT’d]', 'Tady.'), talk(564, 'S. [V.O.]', 'Kde?')), [...known, ['character', 'VICTOR (CONT’d)'], ['dialogue', 'Tady.'], ['character', 'S. (V.O.)'], ['dialogue', 'Kde?']]);
@@ -714,8 +726,8 @@ const STYLES = enc(
     of([500, 'MŮJ FILM'], [488, 'Příběh z hor']), of([500, 'MŮJ FILM'], [476, 'O HORÁCH']), of([500, 'Můj film'], [476, 'o horách']), of([500, 'Můj'], [484, 'FILM', 24]),
   ].map((x) => x.slice(0, 2)), [['MŮJ FILM Příběh z hor', ''], ['MŮJ FILM O HORÁCH', ''], ['Můj film o horách', ''], ['Můj FILM', '']]);
   eq('#690 in doubt one title: a studio above it, two lines in large letters, a small word within, capitals under', [
-    of([500, 'Studio Alfa uvádí'], [470, 'MŮJ FILM', 24]), of([500, 'Cesta do hlubin', 24], [472, 'Študákovy duše', 24]), of([500, 'PÁN', 36], [476, 'A', 18], [440, 'PRSTENU', 36]), of([500, 'Studio uvádí'], [476, 'MŮJ FILM']),
-  ].map((x) => x[1]), ['', '', '', '']);
+    of([500, 'Studio Alfa uvádí'], [470, 'MŮJ FILM', 24]), of([500, 'Cesta do hlubin', 24], [472, 'Študákovy duše', 24]), of([500, 'PÁN', 36], [476, 'A', 18], [440, 'PRSTENU', 36]), of([500, 'Studio uvádí'], [476, 'MŮJ FILM']), of([500, 'Studio uvádí'], [460, 'Můj film', 24]), of([500, 'CESTA DO', 24], [476, 'PRAVĚKU', 20]),
+  ].map((x) => x[1]), ['', '', '', '', '', '']);
   const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
   eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
 }

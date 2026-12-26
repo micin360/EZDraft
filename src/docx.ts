@@ -316,15 +316,19 @@ export function flatToFountain(paras: string[]): string {
   while (!paras[to - 1].trim()) to--;
   const body = paras.slice(from, to);
   const out: string[] = [];
-  // The fields of a title page („Title: …“) end with the first empty paragraph, or with the first other text.
+  // The fields of a title page („Title: …“) end with the first empty paragraph; where the script begins sooner,
+  // with the first text that is no field (nor right under one without a value).
   let at = 0;
+  let sooner = false;
   if (isTitleField(body[0])) {
     const end = body.findIndex((p) => !p.trim());
-    at = end > 0 ? end : body.findIndex((p) => !isTitleField(p) && !/^\s/.test(p));
+    const heading = body.findIndex((p) => SCENE_RE.test(p.trim()));
+    sooner = end < 0 || (heading > 0 && heading < end);
+    at = sooner ? body.findIndex((p, i) => i > 0 && !isTitleField(p) && !(isTitleField(body[i - 1]) && body[i - 1].trimEnd().endsWith(':'))) : end;
     if (at < 0) return paras.join('\n');
   }
   const script = body.slice(body.findIndex((p, i) => i >= at && !!p.trim()));
-  if (script.some((p) => !p.trim()) && !ownElements(script)) return paras.join('\n');
+  if (script.some((p) => !p.trim()) && !ownElements(script)) return (sooner ? [...body.slice(0, at), '', ...script] : paras).join('\n');
   for (let i = 0; i < at; i++) out.push(body[i]);
   if (at) out.push('');
   /** How many times each name is there. */
@@ -339,8 +343,8 @@ export function flatToFountain(paras: string[]): string {
   script.forEach((p, i) => {
     const t = p.trim();
     if (!t) return;
-    // A heading and a transition are never said.
-    if (SCENE_RE.test(t) || isCut(t)) {
+    // A heading and a transition are never said (but „Cinematic!“ and „POZOR:“ right under a name are).
+    if (SCENE_RE.test(t) ? !inDialogue || isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t) : isCut(t) && (!inDialogue || TRANSITION.test(t))) {
       inDialogue = false;
       alone(t);
       return;
@@ -349,7 +353,6 @@ export function flatToFountain(paras: string[]): string {
       // With an empty paragraph under it: a name only when it comes again, or an aside follows (else a caption, a title).
       const next = script[i + 1]?.trim() === '' ? script.slice(i + 1, i + 9).find((x) => x.trim())?.trim() : undefined;
       inDialogue = script[i + 1]?.trim() !== '' || !!next?.startsWith('(') || (names.get(nameOf(t)) ?? 0) > 1;
-      if (!inDialogue) return alone(t);
       if (out.length && out[out.length - 1] !== '') out.push('');
       out.push(t);
       return;

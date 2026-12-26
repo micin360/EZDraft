@@ -361,7 +361,7 @@ Ctrl/⌘+K (písmeno podle rozložení, D-134) nebo tlačítko s lupou v horním
 
 **Jméno s tečkou z PDF a textu** („VIC JR.“, „S.“) je postava, jen když stojí ve sloupci jmen odděleně od řádku nad ním hned pod ním je text ve sloupci replik a končí zkratkou nebo se opakuje; jinak zůstává akcí („PRÁSK.“, „KONEC.“). Rozšíření v hranaté závorce se převede na kulatou: „VICTOR [CONT’d]“ → „VICTOR (CONT’d)“.
 
-**Podtitul z PDF:** nový blok pod názvem začíná menším písmem (nejvýš 85 %), nebo mezerou, když se liší i velká a malá písmena, název má víc řádků těsně pod sebou, nebo strana není celá tištěná ob řádek; nikdy větším písmem ani velkými písmeny pod malými. V pochybnosti patří řádek k názvu jako dřív.
+**Podtitul z PDF:** nový blok pod názvem začíná menším písmem (nejvýš 80 %), nebo mezerou, když se liší i velká a malá písmena, název má víc řádků těsně pod sebou, nebo strana není celá tištěná ob řádek; nikdy větším písmem ani velkými písmeny pod malými. V pochybnosti patří řádek k názvu jako dřív.
 
 **Přípona jména** (Jr., Sr., III, ml., st.) na konci křestních jmen má v APA, MLA a Chicagu před sebou čárku („King, M. L., Jr.“) a u dalších autorů je za příjmením („Martin Luther King, Jr.“), ČSN ISO 690 se nemění.
 

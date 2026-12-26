@@ -69,17 +69,14 @@ const SHORT = 200;
 /** "PETR (V.O.)" / "PETR [CONT'D]" → "PETR" (short lines only). */
 export const cueName = (t: string) => {
   if (t.length > SHORT) return t.trim();
-  const s = t.replace(/\s*\^$/, '').replace(/(?:\s*\([^()]*\))+\s*$/, '').trim();
+  const round = (x: string) => x.replace(/(?:\s*\([^()]*\))+\s*$/, '').trim();
+  const s = round(t.replace(/\s*\^$/, ''));
   // Square brackets (#690) – a line of nothing else is no name.
   const k = s.endsWith(']') ? s.lastIndexOf('[') : -1;
-  return k > 0 ? s.slice(0, k).trim() : s;
+  return k > 0 ? round(s.slice(0, k)) : s;
 };
 /** "VICTOR [CONT'D]" → "VICTOR (CONT'D)": the rest of the app knows an extension by its round brackets. */
-const roundExtension = (t: string) => {
-  const k = t.length <= SHORT && t.endsWith(']') ? t.lastIndexOf('[') : -1;
-  const inner = t.slice(k + 1, -1);
-  return k > 0 && inner && !/[()[\]]/.test(inner) ? `${t.slice(0, k)}(${inner})` : t;
-};
+const roundExtension = (t: string) => (t.length <= SHORT && !t.startsWith('[') ? t.replace(/\[([^()[\]]+)\]/g, '($1)') : t);
 /** „(CONT'D)“ alone: the name before it did not fit into its line. */
 export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
 const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
@@ -636,7 +633,7 @@ function subtitleAt(head: readonly LayoutLine[], i: number, centred: (l: LayoutL
   // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
   const after = head[i + 1];
   if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
-  if (b.size <= a.size * 0.85) return true;
+  if (b.size <= a.size * 0.8) return true;
   const spaced = (l: LayoutLine) => (l.space ?? 0) >= 1.6;
   const caps = (l: LayoutLine) => isAllCaps(l.text);
   if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
