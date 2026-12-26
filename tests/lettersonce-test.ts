@@ -3,6 +3,7 @@
 // script once, at its place, on every device alike. The shortest orders of steps found by random series.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { cycleAlt } from '../src/alts';
 import { watchOverwrites } from '../src/cloud/overwrites';
 import { type Block, newProject, type Project } from '../src/types';
 
@@ -45,6 +46,26 @@ class Dev {
       l.splice(i + 1, 0, { id: as, type: 'action', text: l[i].text.slice(at) });
       l[i].text = l[i].text.slice(0, at);
     });
+  }
+  move(id: string, to: number) {
+    this.step((l) => void l.splice(to, 0, l.splice(l.findIndex((b) => b.id === id), 1)[0]));
+  }
+  join(id: string) {
+    this.step((l) => {
+      const i = l.findIndex((b) => b.id === id);
+      l[i - 1].text += l.splice(i, 1)[0].text;
+    });
+  }
+  stash(id: string) {
+    const [b] = this.p.blocks.splice(this.p.blocks.findIndex((x) => x.id === id), 1);
+    this.p.stash = { items: [{ id: 'st', title: '', at: 1, o: 1 }], paras: [{ id: b.id, s: 'st', type: b.type, text: b.text, o: 0 }] } as unknown as Project['stash'];
+    this.send();
+  }
+  alt(id: string) {
+    const b = this.p.blocks.find((x) => x.id === id)!;
+    const v = cycleAlt(this.p, b, 1, 1000, 'x1')!;
+    Object.assign(b, { type: v.type, text: v.text });
+    this.send();
   }
   undo() {
     this.undone.push(clone(this.p.blocks));
@@ -134,6 +155,66 @@ const CASES: Case[] = [
     b.split('p', 1, 'n');
   }, 'aXcf'],
 ];
+// (Found by an independent reading.)
+CASES.push(
+  ['taken back and written on, split by the other one', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    a.text('p', 'abcdx');
+    b.split('p', 1, 'n');
+  }, 'abcdx'],
+  ['taken back step by step, the other one at once', 'abcd', (a, b) => {
+    a.text('p', 'abc');
+    a.text('p', 'ab');
+    a.undo();
+    a.undo();
+    b.text('p', 'ab');
+    b.undo();
+  }, 'abcd'],
+  ['taken back step by step, split by the other one', 'abcdef', (a, b) => {
+    a.text('p', 'abcde');
+    a.text('p', 'abcd');
+    a.text('p', 'abc');
+    a.undo();
+    a.undo();
+    a.undo();
+    b.split('p', 1, 'n');
+  }, 'abcdef'],
+  ['a part written again and written on', 'abcd', (a, b) => {
+    a.text('p', 'abc');
+    a.text('p', 'ab');
+    a.text('p', 'abc');
+    a.text('p', 'abcx');
+    b.split('p', 1, 'n');
+  }, 'abcx'],
+  ['deleted from the front, taken back step by step', 'abcd', (a, b) => {
+    a.text('p', 'acd');
+    a.text('p', 'ad');
+    a.undo();
+    a.undo();
+    b.split('p', 2, 'n');
+  }, 'abcd'],
+  ['taken back × moved', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    b.move('p', 0);
+    b.move('p', 1);
+  }, 'abcd'],
+  ['taken back and written on × split and moved', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    a.text('p', 'abcdx');
+    b.split('p', 1, 'n');
+    b.move('n', 0);
+    b.move('n', 2);
+  }, 'abcdx'],
+  ['split and joined × taken back', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    b.split('p', 1, 'n');
+    b.join('n');
+  }, 'abcd'],
+);
 const NAMES = 'ABC';
 for (const [name, start, steps, joined] of CASES) for (const marks of [true, false]) {
   const bad: unknown[] = [];
@@ -161,6 +242,26 @@ for (const [name, start, steps, joined] of CASES) for (const marks of [true, fal
     if (got.join('') !== joined || all.some((x, i) => JSON.stringify(shown(x)) !== JSON.stringify(got) || whole(x) !== still[i] || JSON.stringify(other(x)) !== JSON.stringify(['INT. BYT - DEN', 'Konec.', 0]))) bad.push([ids.map((n, i) => `${NAMES[i]}${n}`).join(' '), order, all.map(shown), other(a)]);
   }
   eq(`${name}${marks ? '' : ', without the formatting'}: each letter once`, bad.slice(0, 3), []);
+}
+// Taken back by one, the paragraph put elsewhere by the other one: joined to the one before, in the stash, an alternate.
+for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) for (const how of ['join', 'stash', 'alt'] as const) for (const on of ['', 'x']) {
+  const [a, b] = [new Dev(x, marks), new Dev(y, marks)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'q', type: 'action', text: 'Q' }, { id: 'p', type: 'action', text: 'abcd' }]);
+  if (how === 'alt') p.alts = [{ id: 'a1', b: 'p', type: 'action', text: 'uvw', at: 1, o: 0 }];
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  a.text('p', 'ab');
+  a.undo();
+  if (on) a.text('p', `abcd${on}`);
+  b[how]('p');
+  for (let i = 0; i < 4; i++) {
+    take(a, b);
+    take(b, a);
+  }
+  const at = { join: a.p.blocks.find((q) => q.id === 'q')?.text.slice(1), stash: a.p.stash?.paras.map((q) => q.text).join('|'), alt: a.p.alts?.map((q) => q.text).join('|') }[how];
+  eq(`taken back × ${how}${on && ', written on'}, ${x}/${y}${marks ? '' : ', without the formatting'}`, [at, JSON.stringify([b.p.blocks, b.p.stash, b.p.alts]) === JSON.stringify([a.p.blocks, a.p.stash, a.p.alts]), (a.p.mergeConflicts ?? []).length], [`abcd${on}`, true, 0]);
 }
 // Nearly all of a long part deleted, the last letter left: in one of the two parts only.
 for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
@@ -206,6 +307,7 @@ for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
   a.read();
   take(a, b);
   const pd = b.e.doc.getMap<unknown>('pd');
+  a.e.doc.getMap<unknown>('pd').set(`u:${[...a.e.doc.getArray<Y.Map<unknown>>('blocks')].filter((q) => q.get('id') === 'p').map((q) => `${q._item!.id.client}:${q._item!.id.clock}`)[0]}|1`, '{"u":[5,[1],null]}');
   for (const [i, v] of ['{', '{"u":5}', '{"u":[[1,2]]}', '{"u":[[1,0,99999999,0]]}', '{"u":[[2,0,1,0],[1,-1,1,0]]}', '{"u":[["x",0,1,0]]}', 7, null].entries()) pd.set(`u:9:${i}|2`, v);
   for (let i = 0; i < 300; i++) {
     a.text('p', 'abd');
