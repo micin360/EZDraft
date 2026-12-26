@@ -10,6 +10,8 @@ const { watchOverwrites } = await import('../src/cloud/overwrites');
 const { applySharedConflicts, CLASH_MSG, CLASH_THEIRS_MSG, dropReplaced, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { fieldPlace, followProject, movedCaret, onClash } = await import('../src/livefield');
 const { samePlace, WRITING_MS } = await import('../src/writingplace');
+const { applySharedBoard, newBeat } = await import('../src/story');
+const { newShot } = await import('../src/shots');
 const { newItem } = await import('../src/budget');
 const { newNote } = await import('../src/research');
 const { SamePlace } = await import('../src/sameplace');
@@ -28,6 +30,25 @@ const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 const NOTE = 'Kavárna má dva vchody. Do sálu se chodí dvorem.';
 const AT = 'Kavárna má dva vchody'.length;
 const NOTE_PLACE: ConflictPlace = { col: 'rnote', item: 'n1', field: 'text' };
+/** The texts written in: where they are in the project and in a record. */
+interface Field {
+  name: string;
+  place: ConflictPlace;
+  get(p: Project): string;
+  set(p: Project, v: string): void;
+}
+const field = (name: string, place: ConflictPlace, of: (p: Project) => Record<string, unknown>, key = place.field): Field => ({ name, place, get: (p) => (of(p)[key] as string | undefined) ?? '', set: (p, v) => void (of(p)[key] = v) });
+const obj = (x: unknown) => x as Record<string, unknown>;
+const NOTES = field('Rešerše', NOTE_PLACE, (p) => obj(p.research!.notes[0]));
+const FIELDS: Field[] = [
+  field('Záběry, popis', { col: 'shots', item: 'z1', field: 'description' }, (p) => obj(p.shots!.find((x) => x.id === 'z1'))),
+  field('Beat Board, text kartičky', { col: 'beats', item: 'k1', field: 'text' }, (p) => obj(p.beatBoard.beats.find((x) => x.id === 'k1'))),
+  field('Beat Board, název kartičky', { col: 'beats', item: 'k1', field: 'title' }, (p) => obj(p.beatBoard.beats.find((x) => x.id === 'k1'))),
+  field('synopse scény', { col: 'blocks', item: 's1', field: 'synopsis' }, (p) => obj(p.blocks[0])),
+  field('Alternativy', { col: 'alt', item: 'l1', field: 'text' }, (p) => obj(p.alts!.find((x) => x.id === 'l1'))),
+  field('Překlad', { col: 'tr', item: 'en:s1', field: 'text' }, (p) => obj(p.translations!.find((x) => x.id === 'en:s1'))),
+  field('název projektu', { col: 'f', item: 'meta', field: 'title' }, (p) => obj(p.meta)),
+];
 const RATE_PLACE: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
@@ -85,8 +106,10 @@ class Device {
       if (origin !== REMOTE_ORIGIN && this.other) this.clock.at(this.delay, () => this.other!.receive(u));
     });
   }
-  get note() {
-    return this.p.research!.notes[0];
+  /** The text it writes in. */
+  field = NOTES;
+  get text() {
+    return this.field.get(this.p);
   }
   get rate() {
     return this.p.budget.items[0].rate;
@@ -119,12 +142,13 @@ class Device {
     this.writing = { place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now };
   }
   key(ch: string) {
-    this.at(NOTE_PLACE);
-    const t = this.note.text;
-    this.note.text = t.slice(0, this.caret) + ch + t.slice(this.caret);
-    this.note.updated = this.clock.now;
-    this.caret += ch.length;
-    this.writing!.value = this.note.text;
+    this.at(this.field.place);
+    const t = this.text;
+    // („<" = Backspace.)
+    const del = ch === '<' ? 1 : 0;
+    this.field.set(this.p, t.slice(0, this.caret - del) + (del ? '' : ch) + t.slice(this.caret));
+    this.caret += del ? -1 : ch.length;
+    this.writing!.value = this.text;
     this.changed();
   }
   digits(v: string) {
@@ -144,6 +168,7 @@ class Device {
   }
   /** As a session does (session.ts). */
   push() {
+    this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
     this.trace('push');
     dropReplaced(this.p, this.watch.replaced());
@@ -155,19 +180,20 @@ class Device {
   }
   read() {
     const next = this.e.read(this.p);
-    const was = this.p.research?.notes[0]?.text;
-    [this.p.research, this.p.budget] = [next.research, next.budget];
+    const was = this.p.research ? this.text : undefined;
+    for (const k of ['blocks', 'meta', 'research', 'budget', 'shots', 'alts', 'translations'] as const) (this.p as unknown as Record<string, unknown>)[k] = next[k];
+    applySharedBoard(this.p.beatBoard, next.beatBoard);
     applySharedConflicts(this.p, next);
     this.together.look();
     this.trace('read');
-    if (was !== undefined) this.caret = movedCaret(was, this.note.text, this.caret);
-    this.markers = Math.max(this.markers, findMarkers(this.note.text).length);
+    if (was !== undefined) this.caret = movedCaret(was, this.text, this.caret);
+    this.markers = Math.max(this.markers, findMarkers(this.text).length);
   }
   trace(what: string) {
     if (!TRACE.on || !TRACE.want) return;
     const m = this.e.doc.getMap('conflicts');
     const f = (x: string) => x.replace('Kavárna má dva vchody', '~').replace('. Do sálu se chodí dvorem.', '.');
-    console.log(`FAIL T ${this.clock.now} ${this.e.doc.clientID} ${what} p=${f(this.note.text)}/${this.rate} doc=${f(String((JSON.parse(this.e.doc.getMap('rnote').get('n1') as string) as { text: string }).text))}/${(JSON.parse(this.e.doc.getMap('budget').get('r1') as string) as { rate: number }).rate} recs=${[...m.entries()].map(([id, r]) => { const c = JSON.parse(r as string); return `${id.slice(-4)}(${f(c.kept)}|${f(c.other)}) ${this.e.doc.getMap('mv').get(`r:${id}`)}`; }).join(' ; ')}`);
+    console.log(`FAIL T ${this.clock.now} ${this.e.doc.clientID} ${what} p=${f(this.text)}/${this.rate} doc=${f(String((JSON.parse(this.e.doc.getMap('rnote').get('n1') as string) as { text: string }).text))}/${(JSON.parse(this.e.doc.getMap('budget').get('r1') as string) as { rate: number }).rate} recs=${[...m.entries()].map(([id, r]) => { const c = JSON.parse(r as string); return `${id.slice(-4)}(${f(c.kept)}|${f(c.other)}) ${this.e.doc.getMap('mv').get(`r:${id}`)}`; }).join(' ; ')}`);
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
@@ -176,12 +202,19 @@ class Device {
 
 const TRACE = { on: false, want: false };
 /** One shared project on two devices; `ids` = which of two concurrent versions the document shows depends on them. */
-const pair = (ids: readonly [number, number], delay: number) => {
+const pair = (ids: readonly [number, number], delay: number, at = NOTES) => {
   const clock = new Clock();
   const [a, b] = [new Device(clock, ids[0], delay), new Device(clock, ids[1], delay)];
   a.p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]);
   a.p.research = { notes: [{ ...newNote({ text: NOTE }), id: 'n1' }], refs: [], cites: [] } as never;
   a.p.budget.items.push({ ...newItem('crew', { unit: 'day', rate: 100, quantity: 1, description: 'Osvětlovač' }), id: 'r1' });
+  a.p.shots = [newShot('s1', { id: 'z1', name: '1A', description: NOTE })];
+  newBeat(a.p.beatBoard, a.p.beatBoard.lanes[0]?.id ?? '', 0, { id: 'k1', title: NOTE, text: NOTE });
+  a.p.alts = [{ id: 'l1', b: 's1', text: NOTE, type: 'scene', at: 1 }] as never;
+  a.p.translations = [{ id: 'en:s1', b: 's1', l: 'en', text: NOTE }] as never;
+  a.p.blocks[0].synopsis = NOTE;
+  a.p.meta.title = NOTE;
+  a.field = b.field = at;
   a.e.seed(a.p);
   Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
   b.read();
@@ -216,14 +249,57 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     write(clock, b, B, eb, 90);
     clock.run();
     const name = `Rešerše, klienti ${ids.join('/')}, zpoždění ${delay} ms`;
-    eq(`${name}: both have the same text`, a.note.text, b.note.text);
+    eq(`${name}: both have the same text`, a.text, b.text);
     eq(`${name}: one record on both devices`, [a.open.length, b.open.length], [1, 1]);
-    const all = [a.note.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])];
+    const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])];
     eq(`${name}: both texts whole, in the note or in the list`, [A, B].map((t) => all.some((x) => x.includes(t))), [true, true]);
     eq(`${name}: at most one marker of the other version in the text`, [a.markers <= 1, b.markers <= 1], [true, true]);
     eq(`${name}: „Použít druhou“ goes on both`, [usable(a), usable(b)], [true, true]);
     eq(`${name}: told once, by what is in the note`, [truth(a, (v) => v.includes(A)), truth(b, (v) => v.includes(B))], [true, true]);
   }
+}
+
+TRACE.on = false;
+// ---- … and the other texts saved while they are written, the pictures and formatting of none of them in the way
+for (const f of FIELDS) {
+  const { clock, a, b } = pair([2, 1], 300, f);
+  write(clock, a, A, 170);
+  write(clock, b, B, 210, 90);
+  clock.run();
+  const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])];
+  eq(`${f.name}: one record, both texts whole, the same on both devices, usable`, [a.text === b.text, a.open.length, b.open.length, [A, B].map((t) => all.some((x) => x.includes(t))), a.markers, usable(a), usable(b)], [true, 1, 1, [true, true], 0, true, true]);
+}
+
+// ---- Nothing is ever lost: pauses, letters taken back, any delay and speed – every word is in the text or in the list
+{
+  let seed = 7;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const lost: string[] = [];
+  let most = 0;
+  const N = 120;
+  for (let k = 0; k < N; k++) {
+    const from = seed;
+    const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], 60 + rnd(900), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
+    for (const [d, t] of [[a, A], [b, B]] as const) {
+      let at = rnd(1500);
+      for (const ch of t) {
+        // A letter wrong, taken back; a pause between words.
+        if (rnd(12) === 0 && ch !== ' ') {
+          clock.at((at += 90 + rnd(200)), () => d.key('x'));
+          clock.at((at += 90 + rnd(200)), () => d.key('<'));
+        }
+        if (ch === ' ' && rnd(5) === 0) at += rnd(6000);
+        clock.at((at += 90 + rnd(250)), () => d.key(ch));
+      }
+    }
+    clock.run();
+    const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
+    const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w));
+    if (words.length || a.text !== b.text || a.open.length !== b.open.length || a.markers + b.markers) lost.push(`${from}: ${JSON.stringify([words, a.text === b.text, a.open.length, b.open.length, a.markers, a.text])}`);
+    most = Math.max(most, a.open.length);
+  }
+  eq(`${N} random writings at one place: every word of both is there, the same on both devices, no marker`, lost, []);
+  eq('… and at most a few records in the worst of them', most <= 4 || most, true);
 }
 
 // ---- Rozpočet: the rate of one item, digit by digit

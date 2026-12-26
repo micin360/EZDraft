@@ -91,7 +91,9 @@ export class SamePlace {
       }
     }
     const rest = c.kept === now ? c.other! : c.kept!;
-    const text = mine === undefined || now === mine ? CLASH_MSG : rest === mine ? CLASH_THEIRS_MSG : writtenOn(mine, now) === 'whole' ? CLASH_MSG : writtenOn(mine, rest) === 'whole' ? CLASH_THEIRS_MSG : CLASH_OTHER_MSG;
+    // (An earlier or a later form of the user's text is theirs too.)
+    const own = (t: string) => writtenOn(mine!, t) === 'whole' || writtenOn(t, mine!) === 'whole';
+    const text = mine === undefined || now === mine ? CLASH_MSG : rest === mine ? CLASH_THEIRS_MSG : own(now) === own(rest) ? CLASH_OTHER_MSG : own(now) ? CLASH_MSG : CLASH_THEIRS_MSG;
     const had = this.said.get(key);
     if (had && had.text === text && this.host.now() - had.at < RECENT_MS) return;
     this.said.set(key, { at: this.host.now(), text });
