@@ -309,7 +309,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in (`copies`), as read last; null = to be read again. */
   let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string>; from: ReadonlyMap<string, string> } | null = null;
   /** Which characters are the same ones (`lineage`); null = to be read again. */
-  let lines: { root: (key: string) => string; twice: [number, number][][] } | null = null;
+  let lines: { root: (key: string) => string; twice: [number, number][][]; retyped: Map<string, string[]> } | null = null;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
   /** Of every writer: where its characters are in the entries (null = to be read again). */
@@ -1383,8 +1383,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
     // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
     // for the second copy in the other one, it would be nowhere.)
-    const { root } = s.x ? lineage() : { root: (x: string) => x };
-    const again = s.x ? copies().again : new Set<string>();
+    const { root, retyped } = s.x ? lineage() : { root: (x: string) => x, retyped: new Map<string, string[]>() };
+    const put = s.x ? copies().again : new Set<string>();
+    // (Deleted and put back by its user: not deleted – unless deleted here once more.)
+    const again = (key: string) => put.has(key) || !!retyped.get(key)?.some((x) => !cutHere.has(x));
     const twin = new Set(s.x ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
     const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
@@ -1401,7 +1403,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again.has(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
@@ -1451,7 +1453,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * The same characters by whatever way they got a new id (#686): put in by a device (`copies`), taken elsewhere by a
    * split or a text put back (`splitsOf`), deleted and put back by the user (`typedOver`, `rest`). `root` = the first one;
    * `twice` = the places of each that has more, the one it stays in first – by numbers that never change, so every
-   * device leaves the same one, whatever it has heard of so far.
+   * device leaves the same one, whatever it has heard of so far. `retyped` = what was deleted and put back, as what.
    */
   const lineage = () => {
     if (lines) return lines;
@@ -1460,6 +1462,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     interface Up { of: string; rank: number; len: number }
     const up = new Map<string, Up>();
     const add = (copy: string, of: string, rank = Infinity, len = 0) => void (copy === of || up.has(copy) || up.set(copy, { of, rank, len }));
+    const retyped = new Map<string, string[]>();
     let whole = true;
     for (const [copy, of] of copies().from) add(copy, of);
     for (const [key, raw] of pd().entries()) {
@@ -1475,7 +1478,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           whole = false;
           continue;
         }
-        for (let i = 0; i < len; i++) add(`${by}:${to + i}`, `${c}:${k + i}`, Infinity, len);
+        for (let i = 0; i < len; i++) {
+          const [copy, of] = [`${by}:${to + i}`, `${c}:${k + i}`];
+          add(copy, of, Infinity, len);
+          retyped.set(of, [...(retyped.get(of) ?? []), copy]);
+        }
       }
     }
     // (One split alone, and nothing put in anywhere: no character is in two places.)
@@ -1508,7 +1515,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       ...l.sort((x, y) => (x.rank === y.rank ? 0 : x.rank - y.rank) || y.len - x.len || x.at[0] - y.at[0] || x.at[1] - y.at[1]).map((x) => x.at),
       ...(l.every((x) => x.rank === Infinity) ? [of.split(':').map(Number) as [number, number]] : []),
     ]);
-    const now = { root: (key: string) => origin(key).of, twice };
+    const now = { root: (key: string) => origin(key).of, twice, retyped };
     // (Characters a mark speaks of are still to come: read again then.)
     lines = whole ? now : null;
     return now;
