@@ -3,6 +3,13 @@
 // engines (SyncEngine, D-198 / D-199) and the Rešerše workspace of one of them; the other device writes its project.
 import { settle } from './dom-setup';
 import * as Y from 'yjs';
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _d = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
 const { ResearchView } = await import('../src/researchview');
@@ -184,6 +191,20 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     deliver(a, b);
   }
   eq('delivered again and again: nothing doubled, the caret stays', [ed().value, textOf(a.p), ed().selectionStart], [all, all, all.length]);
+  // The palette open over the note (it holds the focus): the change shows, the caret comes back to its place.
+  const { captureFocus, restoreFocus } = await import('../src/focusreturn');
+  ed().setSelectionRange(all.length - 1, all.length - 1);
+  const back = captureFocus();
+  const other = document.body.appendChild(document.createElement('input'));
+  other.focus();
+  updateNote(a.p, 'n1', { text: `P ${all}` });
+  deliver(a, b);
+  const under = ed().value;
+  restoreFocus(back);
+  eq('under the open palette too, the caret back between the same letters', [under, ed().selectionStart, document.activeElement === ed().el], [`P ${all}`, all.length + 1, true]);
+  other.remove();
+  updateNote(a.p, 'n1', { text: all });
+  deliver(a, b);
   view.undo();
   eq('Zpět: the last typing', textOf(b.p), 'A-dulezite. Zaklad. B-prvni.');
   view.undo();
