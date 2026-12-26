@@ -78,6 +78,7 @@ import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
+import { wrote } from './writingplace';
 import { clashed, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
@@ -1538,6 +1539,7 @@ export class ResearchView {
           // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
           if (step) this.history.seal();
           this.edit((q) => updateNote(q, id, { text: d.text, fm: d.spans.length ? d.spans : undefined }), `text:${id}`);
+          wrote({ col: 'rnote', item: id, field: 'text' }, noteById(this.host.project(), id)?.text);
           if (step) this.history.seal();
           this.paintTextLinks(links2, id);
           this.caret = { id, pos: text.selectionStart };

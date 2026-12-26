@@ -1,0 +1,36 @@
+import type { ConflictPlace } from './types';
+
+/**
+ * Where the user is writing right now (#695, D-248): the last places typed into and the project's value there after the
+ * last letter. While a place is being written in, a collaborator's version of it never takes the place of the user's
+ * own (cloud/overwrites.ts); once both are done, the app says which version is there (sameplace.ts).
+ */
+export interface Written {
+  place: ConflictPlace;
+  /** When the last letter came (Unix ms). */
+  at: number;
+  /** The place's value then, as a record has it; undefined = not known. */
+  value?: string;
+}
+
+/** A place counts as being written in for this long after the last letter. */
+export const WRITING_MS = 2_000;
+/** Places kept at most. */
+const PLACES_MAX = 50;
+
+export const samePlace = (a: ConflictPlace | undefined, b: ConflictPlace | undefined): boolean => !!a && !!b && a.col === b.col && a.item === b.item && a.field === b.field;
+
+let last: Written[] = [];
+
+export function wrote(place: ConflictPlace, value?: string, at = Date.now()): void {
+  last = [{ place, at, ...(value === undefined ? {} : { value }) }, ...last.filter((x) => !samePlace(x.place, place))].slice(0, PLACES_MAX);
+}
+
+/** What was last written at a place in this window. */
+export const writtenAt = (place: ConflictPlace): Written | undefined => last.find((x) => samePlace(x.place, place));
+
+/** The place being written in now. */
+export const writingNow = (now = Date.now()): ConflictPlace | undefined => (last[0] && now - last[0].at < WRITING_MS ? last[0].place : undefined);
+
+/** Another project: nothing was written in it yet. */
+export const forgetWritten = (): void => void (last = []);

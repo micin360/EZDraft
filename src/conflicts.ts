@@ -560,6 +560,13 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   return true;
 }
 
+/** Records the shared document withdrew when this project's edit was sent (a later one took their place, #695). */
+export function dropReplaced(p: Project, ids: readonly string[]): void {
+  if (!ids.length || !p.mergeConflicts) return;
+  const gone = new Set(ids);
+  p.mergeConflicts = p.mergeConflicts.map((c) => (gone.has(c.id) && c.state === 'open' ? { id: c.id, state: 'gone' } : c));
+}
+
 /** The value at a place of the project as a record has it (undefined = the place is gone). */
 export const placeValue = (p: Project, place: ConflictPlace): string | undefined => current(p, { place } as MergeConflict)?.repr;
 
@@ -568,6 +575,17 @@ export const CLASH_MSG = 'Totéž místo mezitím změnil kolega. V poli zůstal
 
 /** Characters around the difference kept in a record of a text too long for it. */
 const AROUND = 200;
+
+/** Two versions too long for one record: only the part where they differ; null = that is too long as well. */
+export function aroundDifference(kept: string, other: string): [string, string] | null {
+  const d = textDiff(kept, other);
+  const part = (t: string, end: number) => {
+    const at = (i: number) => (inPair(t, i) ? i - 1 : i);
+    return t.slice(at(Math.max(0, d.p - AROUND)), at(Math.min(t.length, end + AROUND)));
+  };
+  const [k, o] = [part(kept, d.oldEnd), part(other, d.newEnd)];
+  return k.length <= CONFLICT_LIMITS.value && o.length <= CONFLICT_LIMITS.value ? [k, o] : null;
+}
 
 /**
  * Two versions of one place met in a field being written in (#679, D-240): `kept` is in the project now, `other` was

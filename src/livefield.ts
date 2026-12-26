@@ -2,6 +2,7 @@ import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
 import { inPair, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
+import { wrote } from './writingplace';
 
 /**
  * Fields of a view whose redraw waits while the focus is inside it (#572): a collaborator's edit is in the
@@ -44,7 +45,7 @@ export function movedCaret(was: string, is: string, at: number, right = false): 
 
 /** Where the text of a field is in the project (as in a conflict's record); unknown = the user is told the other version. */
 const places = new WeakMap<Element, ConflictPlace>();
-export function fieldPlace<T extends LiveField>(el: T, col: string, item: string, field: string): T {
+export function fieldPlace<T extends Element>(el: T, col: string, item: string, field: string): T {
   places.set(el, { col, item, field });
   return el;
 }
@@ -81,6 +82,14 @@ if (typeof document !== 'undefined') for (const t of ['input', 'change']) docume
 
 /** Whether something in `root` is being composed (its redraw would break it off). */
 export const composingIn = (root: Element): boolean => !!composing?.isConnected && root.contains(composing);
+
+// What is typed and saved: where the user is writing (writingplace.ts) – after the field's own save, on the way up.
+if (typeof document !== 'undefined') {
+  document.addEventListener('input', (e) => {
+    const place = places.get(e.target as Element);
+    if (place) wrote(place, sink?.value(place));
+  });
+}
 
 /** A field of plain text: a change of another part of it can be merged into it. */
 const isText = (el: LiveField): el is HTMLInputElement | HTMLTextAreaElement =>
