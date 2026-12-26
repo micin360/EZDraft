@@ -832,6 +832,11 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const shown = hub.show();
   await settle();
   eq('#683 the last project not known yet: said so, the sample isn’t offered', [texts(top(), '.hub-title'), why(), cur()!.hidden], [['Poslední projekt'], ['Zjišťuji, co bylo naposledy otevřené…'], true]);
+  now = o({ id: null, title: '', kind: 'memory', fileName: '', phase: 'finding', go: true });
+  hub.startChanged();
+  eq('#683 … chosen already then: no project is promised (there may be none)', why(), ['Zjišťuji, co bylo naposledy otevřené…']);
+  now = { ...now, go: false };
+  hub.startChanged();
   const first = top()!;
   first.querySelector<HTMLElement>('.btn')!.focus();
   set(o());

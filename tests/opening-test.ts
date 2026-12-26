@@ -2610,10 +2610,6 @@ eq('no network request was made', network, 0);
     const early = await soon(p);
     eq('#683 the change being sent: the second window shows its project before it ends, editable', [early, S.store.locKey, texts(S.w.shown), S.store.lockState, drive.get(c.file)!.uploads.length], [true, `drive:${c.file}`, ['původní', 'připsáno'], 'own', 0]);
     S.type('psáno během odesílání');
-    // Editing being handed over just then, but it stays here: the merge is shown all the same
-    const st = S.store as unknown as { handing: boolean };
-    st.handing = true;
-    setTimeout(() => (st.handing = false), 100);
     up.end();
     const sent = await up.done;
     await p;
@@ -2639,6 +2635,26 @@ eq('no network request was made', network, 0);
     const left = (await queued(c.file)).map((i) => texts(JSON.parse(i.payload as string)));
     await S.store.deliverQueued(await queued(c.file));
     eq('#683 saved during the sending: waits in the outbox, then reaches Drive', [left, texts(JSON.parse(drive.get(c.file)!.content)), texts(S.w.shown)], [[['původní', 'připsáno', 'uloženo během odesílání']], ['původní', 'připsáno', 'uloženo během odesílání'], ['původní', 'připsáno', 'uloženo během odesílání']]);
+  }
+  {
+    // Nothing typed there (no save that would find it): what was merged is shown all the same
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    const up = await sending(F, c.file, 'read');
+    await S.opener.restoreLast(undefined, start);
+    const before = texts(S.w.shown);
+    // Editing being handed over just then, but it stays here
+    const st = S.store as unknown as { handing: boolean };
+    st.handing = true;
+    setTimeout(() => (st.handing = false), 100);
+    up.end();
+    await up.done;
+    for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
+    eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
   }
   for (const who of ['the same window', 'another window']) {
     // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
@@ -2726,6 +2742,7 @@ eq('no network request was made', network, 0);
     end();
     const r = await p;
     S.w.onLoad = null;
+    eq(`#683 (${at}) … once its turn comes, it is being opened`, /sending opening( opening)* -$/.test(S.w.phases.map((x) => x.split(':')[0]).join(' ')), true);
     eq(`#683 „Pokračovat v psaní“ at the ${at} of the waiting: the project opens, never the sample`, [r.r, r.go, S.store.locKey, texts(S.w.shown), S.backups.id, S.w.phases.slice(-1)], [true, true, `drive:${c.file}`, ['původní', 'připsáno'], c.ids.drive, ['-']]);
   }
   {
@@ -2734,6 +2751,7 @@ eq('no network request was made', network, 0);
     onDrive('dXjiny', proj('Jiný', 'jiný'));
     const { S, start } = await started(c);
     const end = await busy(c.k, c.file);
+    (S.store as unknown as { startIoWaitMs: number }).startIoWaitMs = 5000; // only leaving can end the waiting
     const p = S.opener.restoreLast(undefined, start);
     for (let i = 0; i < 100 && !hub.waiters(lockName.io(`drive:${c.file}`)); i++) await wait(10);
     await S.opener.openDrive({ id: 'dXjiny', name: 'Jiný.aidraft.json' });

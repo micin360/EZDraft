@@ -316,7 +316,7 @@ export class ProjectsHub {
   /** „Pokračovat v psaní“ (Escape too): of a project still being opened it is said that it will be shown by itself. */
   private chooseCurrent() {
     const o = this.host.opening?.();
-    if (o && !o.go) announce('Projekt se ukáže, jakmile bude otevřený.');
+    if (o && !o.go) announce(o.id ? 'Projekt se ukáže, jakmile bude otevřený.' : 'Zjišťuji, co bylo naposledy otevřené.');
     this.host.continueCurrent();
   }
 
@@ -984,7 +984,7 @@ export class ProjectsHub {
       : o.phase === 'sending' ? 'Čeká na odeslání v jiném okně…'
       : o.phase === 'access' ? 'Otevírá se… Možná bude potřeba potvrdit přístup k souboru.'
       : 'Otevírá se…';
-    put('.hub-opening-why', o.go ? `${what} Jakmile to půjde, ukáže se sám.` : what);
+    put('.hub-opening-why', o.go && o.id ? `${what} Jakmile to půjde, ukáže se sám.` : what);
     const go = card.querySelector<HTMLElement>('.btn')!;
     if (o.go) go.setAttribute('aria-disabled', 'true');
     else go.removeAttribute('aria-disabled');
