@@ -306,7 +306,7 @@ const random = (seed: number): string | null => {
 };
 for (const [name, from] of [['first', 0], ['second', 1], ['third', 2]] as const) {
   const bad = Array.from({ length: 1000 }, (_, i) => random((3 * i + from) * 7919 + 1)).filter((x) => x !== null);
-  eq(`random orders, the ${name} thousand`, [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 3)], [0, []]);
+  eq(`random orders, the ${name} thousand`, [bad.map((x) => /^.*?seed \d+/.exec(x)![0]), bad.sort((x, y) => x.length - y.length).slice(0, 2)], [[], []]);
 }
 console.log(`NOTE ${toldOnce} random orders with a record`);
 // ---------------------------------------------------------------- marks: limits, another device's word
