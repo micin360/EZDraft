@@ -198,7 +198,7 @@ export class Ancestors {
       if (r.id.startsWith('c')) this.mine.add(r.id.slice(1));
       else if (r.t < Date.now() - ANC_DAYS * 86_400_000) old.push(r.id);
       else if (r.id.startsWith('d')) this.removed.add(r.id.slice(1));
-      else if (/^[st]/.test(r.id)) this.extra.set(r.id, r);
+      else if (/^[nst]/.test(r.id)) this.extra.set(r.id, r);
       else if (!this.rows.has(r.id)) this.add(r);
     }
     if (old.length) this.store?.del(old);

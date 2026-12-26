@@ -650,8 +650,9 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     eq(`${name}: ${old ? 'a new text' : 'a footnote'} over a switch, its text thrown away`, [where(read(a), NEW), where(read(a), 'Staré okno'), same(a, c)], [['list footnote'], [], true]);
   }
   // Shown at the alternate taken in, given a place there by an edit elsewhere before its writer comes back.
-  for (const [how, steps] of [['an alternate', [next]], ['two alternates', [next, prev]]] as [string, Step[]][]) for (const mode of ['at once', 'one by one']) {
-    const [a, b, c] = devs(ca, cb, cc);
+  for (const [how, steps] of [['an alternate', [next]], ['two alternates', [next, prev]]] as [string, Step[]][]) for (const mode of ['at once', 'one by one', 'restarted']) {
+    const [a, b0, c] = devs(ca, cb, cc);
+    let b = b0;
     change(b, note(9, NEW));
     c.out.length = 0;
     change(c, steps[0]);
@@ -661,7 +662,12 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     for (const f of steps.slice(1)) change(c, f);
     for (const u of c.out) {
       Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
-      if (mode === 'one by one') read(b);
+      if (mode !== 'at once') read(b);
+      if (mode !== 'restarted') continue;
+      const n = dev(b.e.doc.clientID + 10, b.rows);
+      Y.applyUpdate(n.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+      read(n);
+      b = n;
     }
     rest(a, b, c);
     eq(`${name}: given a place at ${how}, ${mode}`, [where(read(a), NEW).length, same(a, b, c)], [1, true]);
