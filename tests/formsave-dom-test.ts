@@ -141,7 +141,7 @@ for (const inField of [true, false]) {
   x.a((e) => (e.description = 'Hana je archivářka v Olomouci.'));
   x.a((e) => (e.description = 'Hana je archivářka v Olomouci.  '));
   x.view.save();
-  eq(`Bible: the same place (${inField ? 'the caret in it' : 'the entry drawn again'}) – mine in the text, theirs among the conflicts`, [x.e().description.trim(), open(x.t.b).length > 0 && open(x.t.b).every((c) => c[2]!.includes('Olomouci'))], ['Hana je archivářka v Praze.', true]);
+  eq(`Bible: the same place (${inField ? 'the caret in it' : 'the entry drawn again'}) – mine in the text, theirs among the conflicts`, [x.e().description.trim(), open(x.t.b).length, open(x.t.b)[0]?.[2]?.trim()], ['Hana je archivářka v Praze.', 1, 'Hana je archivářka v Olomouci.']);
   const c = rec(x.t.b, 'description');
   eq('… and can be used', [viewConflict(x.t.b, c).canUseOther, resolveConflict(x.t.b, c.id, 'other').ok, x.e().description.trim()], [true, true, 'Hana je archivářka v Olomouci.']);
   x.root.remove();
@@ -210,6 +210,106 @@ for (const inField of [true, false]) {
   x.view.save();
   eq('Bible: pictures of both', x.e().images, [IMG(1), IMG(2)]);
   x.root.remove();
+}
+
+{
+  // The caret in the middle of the text, a selection made backwards.
+  const x = await bible();
+  const el = x.type('description', 'Hana je archivářka v Brně. Bojí se výšek.') as HTMLTextAreaElement;
+  el.setSelectionRange(27, 31, 'backward');
+  x.a((e) => (e.description = 'Starší Hana je archivářka v Brně.'));
+  eq('Bible: a selection stays with its words', [el.value.slice(el.selectionStart, el.selectionEnd), el.selectionDirection], ['Bojí', 'backward']);
+  x.type('aliases', 'HANKA, HANIČKA, HANINKA');
+  x.a((e) => (e.aliases = ['HANIČKA']));
+  // Under the question nothing is drawn: what comes then counts too.
+  const done = x.view.confirmLeave();
+  await settle();
+  x.a((e) => (e.description = 'Starší Hana je hlavní archivářka v Brně.'));
+  const d = document.querySelector<HTMLDialogElement>('.choose-dialog')!;
+  const e = new Event('submit', { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'submitter', { value: d.querySelector('button[value="save"]') });
+  d.querySelector('form')!.dispatchEvent(e);
+  d.close();
+  await done;
+  eq('Bible: changed under the question „Uložit změny?“ – both; a name taken away there is gone', [x.e().description, x.e().aliases, open(x.t.b)], ['Starší Hana je hlavní archivářka v Brně. Bojí se výšek.', ['HANIČKA', 'HANINKA'], []]);
+  x.root.remove();
+}
+{
+  // The same place changed on both sides, then another part by the collaborator; own word taken back.
+  for (const back of [false, true]) {
+    const x = await bible();
+    const el = x.type('description', 'Hana je archivářka v Praze.');
+    x.a((e) => (e.description = 'Hana je archivářka v Olomouci.'));
+    x.a((e) => (e.description = 'Hana je archivářka v Olomouci. Má psa.'));
+    if (back) x.type('description', el.value.replace('Praze', 'Brně'));
+    x.view.save();
+    if (back) eq('Bible: own word taken back after a clash – theirs stays, no conflict', [x.e().description, open(x.t.b), x.view.isDirty()], ['Hana je archivářka v Olomouci. Má psa.', [], false]);
+    else eq('Bible: one record of theirs as it is now', [x.e().description, open(x.t.b)], ['Hana je archivářka v Praze. Má psa.', [['description', 'Hana je archivářka v Praze. Má psa.', 'Hana je archivářka v Olomouci. Má psa.']]]);
+    x.root.remove();
+  }
+}
+{
+  // A name half written in the list is never joined with one that came; Enter saves; a field that can't be saved.
+  const x = await bible();
+  const el = x.type('aliases', 'HANKA, HANIČKA, HANI') as HTMLInputElement;
+  x.a((e) => e.aliases.push('HANČA'));
+  eq('Bible: the list written in stays as it is', el.value, 'HANKA, HANIČKA, HANI');
+  x.type('aliases', `${el.value}NKA`);
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  eq('… Enter: the names of both', [x.e().aliases, x.view.isDirty()], [['HANKA', 'HANIČKA', 'HANINKA', 'HANČA'], false]);
+  x.type('aliases', 'HANKA');
+  x.a((e) => e.aliases.push('HANULE'));
+  x.input('name').focus();
+  x.view.refresh();
+  eq('… left: put together in the field', (x.input('aliases') as HTMLInputElement).value, 'HANKA, HANULE');
+  x.type('name', '');
+  x.type('dayRate', 'abc');
+  x.a((e) => Object.assign(e, { name: 'HANA STARÁ', dayRate: 2000, category: 'Hlavní' }));
+  x.view.save();
+  eq('Bible: an empty name is not saved, nothing lost', [x.e().name, x.e().dayRate, x.view.isDirty(), open(x.t.b)], ['HANA STARÁ', 2000, true, []]);
+  x.view.finish();
+  eq('… the project closed: theirs, the rest saved', [x.e().name, x.e().dayRate, x.e().aliases, x.e().category, open(x.t.b)], ['HANA STARÁ', 2000, ['HANKA', 'HANULE'], 'Hlavní', []]);
+  x.root.remove();
+}
+{
+  // Under a composition the field is not touched; what came shows when it ends.
+  const x = await bible();
+  const el = x.type('description', 'Hana je archivářka v Brně. ni') as HTMLTextAreaElement;
+  el.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  x.a((e) => (e.description = 'Starší Hana je archivářka v Brně.'));
+  eq('Bible: composing – the field is not touched', el.value, 'Hana je archivářka v Brně. ni');
+  el.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  eq('… then the words of both', el.value, 'Starší Hana je archivářka v Brně. ni');
+  // The focus lent to another window (the command palette): the caret keeps its place.
+  el.setSelectionRange(7, 11);
+  const { captureFocus, releaseFocus } = await import('../src/focusreturn');
+  captureFocus();
+  el.blur();
+  x.a((e) => (e.description = 'O něco starší Hana je archivářka v Brně.'));
+  eq('… and with the focus lent away', el.isConnected ? el.value.slice(el.selectionStart, el.selectionEnd) : 'drawn again', 'Hana');
+  releaseFocus();
+  x.root.remove();
+}
+{
+  // Pictures: the order the collaborator gave them stays when it wasn't changed here; else the user's.
+  const add = async (own: boolean) => {
+    const x = await bible();
+    x.a((e) => e.images.push(IMG(1), IMG(2)));
+    const btns = x.root.querySelectorAll<HTMLButtonElement>(own ? '.bible-thumb-btn.avatar-btn' : '.bible-thumb-btn.del');
+    btns[own ? 1 : 2].click();
+    x.a((e) => (e.images = own ? [IMG(0), IMG(2), IMG(1)] : [IMG(1), IMG(0), IMG(2), IMG(3)]));
+    x.view.save();
+    x.root.remove();
+    return x.e().images;
+  };
+  eq('Bible: the collaborator’s avatar stays, or the one chosen here', [await add(false), await add(true)], [[IMG(1), IMG(0), IMG(3)], [IMG(1), IMG(0), IMG(2)]]);
+}
+{
+  // A citation in the description is one whole for the merge.
+  const { savedOver } = await import('../src/formsave');
+  const { mergeTyped } = await import('../src/local/mergetext');
+  const [b, m, o] = ['Hana [[@r1|s. 12 a]] zde.', 'Hana [[@r1|s. 13 a]] zde.', 'Hana [[@r1|s. 12 b]] zde.'];
+  eq('texts with citations merge as in the shared document', [savedOver(b, m, o, 'marks').value, savedOver(b, m, o, 'marks').other], [mergeTyped(b, m, o, true).text, mergeTyped(b, m, o, true).other]);
 }
 
 // ---- „Titulní strana a dokument“
@@ -285,6 +385,26 @@ const title = () => {
   await settle();
   eq('title page: changed under the question – saved with both', [x.meta().contact, x.dlg.open, asked], ['Agentura Praha\n123 456\njana@film', false, 2]);
 }
+{
+  // The project closed with the dialog open: saved with both; nothing written = nothing saved.
+  const x = title();
+  x.type('contact', 'Praha\n123 456\njana@film');
+  x.type('author', 'Jana Nová');
+  x.t.edit((p) => Object.assign(p.meta, { contact: 'Agentura Praha\n123 456', author: 'Petr Starý' }));
+  x.view.finish();
+  eq('title page: the project closed', [x.meta().contact, x.meta().author, open(x.t.b), x.dlg.open], ['Agentura Praha\n123 456\njana@film', 'Jana Nová', [['author', 'Jana Nová', 'Petr Starý']], false]);
+  x.view.finish();
+  const y = title();
+  y.view.finish();
+  eq('… nothing written: no step', [x.steps.length, y.steps.length], [1, 0]);
+}
+{
+  // main.ts (not loadable here): what the host does around it.
+  const src = (await import('node:fs')).readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  const has = (s: string) => src.includes(s);
+  eq('main.ts: the dialog is saved when the project closes, without a question; the language only when chosen', [/function finishEditing\(\) \{[^}]*titleView\.finish\(\);[^}]*d\.close\(\)/.test(src), has("if (closing) return titleStep(next, state.project.pageSize);"), has('ok === true && chosen && setProjectLang(lang)'), has("titleStepNow(s) || 'changed'")], [true, true, true, true]);
+  eq('main.ts: another version of a footnote goes into the script', [has("const marksToo = JSON.stringify(p.textMarks ?? []) !== JSON.stringify(before.textMarks ?? []);"), has('const marksDiffer = marksToo ||'), has('side || marksToo ? (p.textMarks ?? []) : undefined')], [true, true, true]);
+}
 
 // ---- the other forms of the kind
 {
@@ -309,14 +429,39 @@ const title = () => {
   await settle();
   const now = p.research!.cites.find((x) => x.id === c.id)!;
   eq('a citation: the last save, theirs among the conflicts', [now.ref, now.locator, open(p).sort()], [r2, '34', [['locator', '34', '56'], ['ref', r2, r3]]]);
+  // The page belongs to its source: another source with the page shown here; a page under a source changed there.
+  const again = async (own: { ref?: string; locator?: string }, theirs: { ref?: string; locator?: string }) => {
+    updateCite(p, c.id, { ref: r1, locator: '12' });
+    p.mergeConflicts = [];
+    (marks as unknown as { openDialog(c: unknown): void }).openDialog(p.research!.cites.find((x) => x.id === c.id));
+    const d2 = document.querySelector<HTMLDialogElement>('dialog.cite-dialog')!;
+    if (own.locator) d2.querySelectorAll<HTMLInputElement>('input')[1].value = own.locator;
+    if (own.ref) d2.querySelector('select')!.value = own.ref;
+    updateCite(p, c.id, theirs);
+    const e2 = new Event('submit', { bubbles: true, cancelable: true });
+    Object.defineProperty(e2, 'submitter', { value: d2.querySelector('button[value="ok"]') });
+    d2.querySelector('form')!.dispatchEvent(e2);
+    d2.close();
+    await settle();
+    const n = p.research!.cites.find((x) => x.id === c.id)!;
+    return [n.ref, n.locator, open(p)];
+  };
+  eq('… another source: its page as shown here', await again({ ref: r2 }, { locator: '56' }), [r2, '12', [['locator', '12', '56']]]);
+  eq('… a page under a source changed there: both mine', await again({ locator: '34' }, { ref: r3 }), [r1, '34', [['ref', r1, r3]]]);
+  eq('… a page removed there: its place is known', await again({ locator: '34' }, { locator: '' }), [r1, '34', [['locator', '34', '']]]);
+  resolveConflict(p, rec(p, 'locator').id, 'other');
+  eq('… nothing changed here: theirs', await again({}, { ref: r3, locator: '7' }), [r3, '7', []]);
 }
 {
   // The page target.
-  const { PageTargetView } = await import('../src/pagetargetview');
+  const { PageTargetView, TARGET_CHANGED } = await import('../src/pagetargetview');
   const { applyLayoutStep, targetStep } = await import('../src/pagelayout');
   const p = newProject([{ id: 'a1', type: 'action', text: 'x' }]);
   sink(() => p);
-  const view = new PageTargetView({ project: () => p, pages: () => 1, locked: () => null, step: (s) => applyLayoutStep(p, s, 'redo') === 'applied', say: () => {}, openSettings: () => {}, flush: () => {}, undo: () => {}, redo: () => {} });
+  const heard: string[] = [];
+  let asked: (() => void) | null = null;
+  const step = (s: Parameters<typeof applyLayoutStep>[1]) => applyLayoutStep(p, s, 'redo') === 'applied';
+  const view = new PageTargetView({ project: () => p, pages: () => 1, locked: () => null, step: (s) => (asked ? Promise.resolve(asked()).then(() => step(s)) : step(s)), say: (m) => heard.push(m), openSettings: () => {}, flush: () => {}, undo: () => {}, redo: () => {} });
   const set = (n: number) => {
     applyLayoutStep(p, targetStep(p, n)!, 'redo');
     view.refresh();
@@ -336,6 +481,32 @@ const title = () => {
   eq('… typed over theirs: mine, theirs among the conflicts once', [p.pageLayout?.target, open(p)], [100, [['target', '100', '110']]]);
   resolveConflict(p, rec(p, 'target').id, 'other');
   eq('… used: a number', p.pageLayout?.target, 110);
+  view.refresh();
+  input.focus();
+  input.value = '120';
+  set(130);
+  input.value = '110';
+  ok();
+  eq('… written back to what was there: theirs stays', [p.pageLayout?.target, input.value, open(p)], [130, '130', []]);
+  input.value = '';
+  set(140);
+  ok();
+  const gone = rec(p, 'target');
+  eq('… cleared over theirs: the place is there', [p.pageLayout, gone.other, viewConflict(p, gone).canUseOther, resolveConflict(p, gone.id, 'other').ok, p.pageLayout?.target], [undefined, '140', true, true, 140]);
+  view.refresh();
+  input.focus();
+  input.value = '150';
+  applyLayoutStep(p, targetStep(p, null)!, 'redo');
+  view.refresh();
+  ok();
+  resolveConflict(p, rec(p, 'target').id, 'other');
+  eq('… and the other way: none again', p.pageLayout, undefined);
+  view.refresh();
+  asked = () => set(160);
+  input.value = '155';
+  ok();
+  await settle();
+  eq('… changed under the question about locked pages: said', [p.pageLayout?.target, input.value, heard], [160, '160', [TARGET_CHANGED]]);
   view.dlg.close();
 }
 {
@@ -348,20 +519,27 @@ const title = () => {
   const view: InstanceType<typeof ScriptColorsView> = new ScriptColorsView({ project: () => p, blocks: () => p.blocks, locked: () => null, step: (s: never) => applyColorStep(p, s, 'redo') === 'applied', restep: () => {}, forget: () => {}, undo: () => {}, redo: () => {} } as never);
   view.openRules();
   const input = () => document.querySelector<HTMLInputElement>('#dlg-hrules input[data-text]')!;
-  const remote = (text: string) => {
-    p.scriptColors = { ...p.scriptColors!, rules: [{ ...p.scriptColors!.rules[0], text }] };
+  const remote = (text: string, color = '#3355aa') => {
+    p.scriptColors = { ...p.scriptColors!, rules: [{ ...p.scriptColors!.rules[0], text, color }] };
     view.refresh();
   };
   input().focus();
   input().value = 'VEČER';
   remote('RÁNO');
   remote('SVÍTÁNÍ');
+  remote('SVÍTÁNÍ', '#aa3355');
   said.length = 0;
   input().dispatchEvent(new Event('change', { bubbles: true }));
   eq('a heading rule: mine saved, theirs said once', [p.scriptColors!.rules[0].text, said], ['VEČER', ['SVÍTÁNÍ']]);
   input().value = 'NOC';
   input().dispatchEvent(new Event('change', { bubbles: true }));
   eq('… nothing said without their change', said.length, 1);
+  input().focus();
+  input().value = 'DEN';
+  remote('ÚSVIT');
+  input().value = 'NOC';
+  input().dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… written back to what was there: theirs stays', [p.scriptColors!.rules[0].text, input().value, said.length], ['ÚSVIT', 'ÚSVIT', 1]);
   document.querySelector<HTMLDialogElement>('#dlg-hrules')!.close();
 }
 {
@@ -383,12 +561,24 @@ const title = () => {
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   await settle();
   eq('a strip: mine, theirs among the conflicts in words', [item().pageCountEighths, open(p), shownVersion(p, rec(p, 'pageCountEighths'), '3'), shownVersion(p, rec(p, 'pageCountEighths'), '')], [5, [['pageCountEighths', '5', '3']], '3/8', 'podle scénáře']);
+  // Emptied (by the script) over theirs; the very same length as theirs: nothing to tell.
+  for (const [mine, other, now] of [['', 4, undefined], ['6/8', 6, 6]] as const) {
+    p.mergeConflicts = [];
+    v.refresh();
+    (v as unknown as { editPages(c: HTMLElement, i: unknown, f: unknown): void }).editPages(root.querySelector<HTMLElement>('.strip')!.appendChild(document.createElement('span')), item(), { eighths: 1 });
+    const field = root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+    field.value = mine;
+    item().pageCountEighths = other;
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    eq(`… „${mine}“ over ${other}`, [item().pageCountEighths, open(p)], [now, now === undefined ? [['pageCountEighths', '', '4']] : []]);
+  }
   root.remove();
 }
 {
   // The bubble of a footnote, saved when it closes.
   const { ScriptEditor } = await import('../src/editor');
-  const { FootnoteBubble, FOOTNOTE_CHANGED } = await import('../src/footnoteview');
+  const { FootnoteBubble, FOOTNOTE_CHANGED, FOOTNOTE_DELETE_CHANGED } = await import('../src/footnoteview');
   const p = newProject([{ id: 'a1', type: 'action', text: 'Petr sedí.' }]);
   sink(() => p);
   const root = document.body.appendChild(document.createElement('div'));
@@ -428,6 +618,22 @@ const title = () => {
   eq('a footnote: the words of both', [edit('Petr je soused Jany.', 'Starý Petr je soused.'), mark().text], [[], 'Starý Petr je soused Jany.']);
   eq('… the same place: mine, theirs among the conflicts', [edit('Starý Petr je bratr Jany.', 'Starý Petr je strýc Jany.'), mark().text], [[['footnote', 'Starý Petr je bratr Jany.', 'Starý Petr je strýc Jany.']], 'Starý Petr je bratr Jany.']);
   eq('… emptied here, changed there: it stays and it is said', [edit('', 'Petr.'), mark().text, notes], [[], 'Petr.', [FOOTNOTE_CHANGED]]);
+  const { FOOTNOTE_MAX } = await import('../src/textmarks');
+  const long = 'a'.repeat(FOOTNOTE_MAX - 10);
+  eq('… both together too long: mine, theirs whole among the conflicts', [edit(`Petr. ${long}`, 'Starý a velmi vážený Petr.'), mark().text === `Petr. ${long}`], [[['footnote', `Petr. ${long}`, 'Starý a velmi vážený Petr.']], true]);
+  // „Použít druhou“ of its record, as main.ts puts it into the script.
+  const q = { ...p, blocks: ed.getBlocks(), textMarks: JSON.parse(JSON.stringify(ed.getTextMarks())), mergeConflicts: [] } as Project;
+  keepOverwritten(q, { col: 'footnote', item: id, field: 'text' }, mark().text, 'Petr je soused.');
+  eq('… theirs used', [resolveConflict(q, rec(q, 'text').id, 'other').ok, (ed.replaceBlocks(q.blocks, undefined, true, undefined, q.textMarks), mark().text)], [true, 'Petr je soused.']);
+  // Deleted here, changed there: their text first, the second click deletes.
+  notes.length = 0;
+  const del = [...bubble.el.querySelectorAll('button')].find((b) => b.textContent === 'Smazat poznámku')!;
+  bubble.open(id, mark().text, false);
+  ed.setFootnote(id, 'Petr je kolega.');
+  del.click();
+  eq('… deleted here, changed there: shown first', [mark()?.text, input.value, bubble.isOpen, notes], ['Petr je kolega.', 'Petr je kolega.', true, [FOOTNOTE_DELETE_CHANGED]]);
+  del.click();
+  eq('… then deleted', [root.querySelector('.fm-fn'), bubble.isOpen], [null, false]);
 }
 onClash(null);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

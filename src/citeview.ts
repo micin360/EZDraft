@@ -182,10 +182,12 @@ export class CiteMarks {
       if (r && !refById(p, r.ref)) this.host.say('Zdroj mezitím někdo smazal – citace se nezměnila.');
       else if (r && c) {
         if (!researchOf(p).cites.some((x) => x.id === c.id)) this.host.say('Citaci mezitím někdo odstranil – nic se nezměnilo.');
-        // Only what was changed here: the other field may be a collaborator's.
+        // Only what was changed here: the place in the source may be a collaborator's. With another source (chosen here,
+        // or there under a place written here) both are the user's – a page belongs to its source (#688).
         else {
-          const mine = { ...(r.ref !== c.ref ? { ref: r.ref } : {}), ...(r.locator !== (c.locator ?? '') ? { locator: r.locator } : {}) };
           const now = researchOf(p).cites.find((x) => x.id === c.id)!;
+          const place = r.locator !== (c.locator ?? '');
+          const mine: { ref?: string; locator?: string } = r.ref !== c.ref || (place && now.ref !== c.ref) ? r : place ? { locator: r.locator } : {};
           // The same field changed by a collaborator under the open dialog (#688): theirs is not lost.
           const over = (['ref', 'locator'] as const).flatMap((f) => {
             const theirs = now[f] ?? '';

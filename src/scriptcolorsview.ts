@@ -271,6 +271,12 @@ export class ScriptColorsView {
       // going down on ✕ / ↑ / ↓ (the field loses focus), and a redrawn row would swallow that click.
       const commit = () => {
         if (this.ro()) return;
+        // Written back to what it was: no change – the collaborator's text stays (#688).
+        if (text.dataset.base !== undefined && text.value === text.dataset.base) {
+          text.value = text.dataset.saved!;
+          delete text.dataset.base;
+          return;
+        }
         const theirs = this.rules().find((x) => x.id === r.id)?.text;
         const over = text.dataset.base !== undefined && theirs !== undefined && theirs !== text.dataset.base ? theirs : undefined;
         delete text.dataset.base;

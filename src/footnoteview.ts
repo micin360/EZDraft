@@ -29,6 +29,9 @@ export interface FootnoteHost {
 /** Said when a footnote can't go where the caret is. */
 export const FOOTNOTE_NOT_HERE = 'Poznámku pod čarou vložte za slovo v textu scénáře (ne do pracovní poznámky).';
 
+/** Said when a footnote being deleted was changed by a collaborator meanwhile: their text is shown first. */
+export const FOOTNOTE_DELETE_CHANGED = 'Poznámku pod čarou mezitím změnil kolega. Teď vidíte jeho text; smažete ji dalším kliknutím na Smazat poznámku.';
+
 /** Said when a footnote emptied here was changed by a collaborator meanwhile: it stays. */
 export const FOOTNOTE_CHANGED = 'Poznámku pod čarou mezitím změnil kolega, proto zůstala s jeho textem.';
 
@@ -190,6 +193,11 @@ export class FootnoteBubble {
   private remove() {
     const c = this.cur;
     if (!c || this.host.readOnly()) return;
+    const theirs = this.host.editor.footnoteAt(this.markOf(c.id))?.text;
+    if (theirs !== undefined && theirs !== c.text) {
+      this.input.value = c.text = theirs; // never deleted unseen (#688)
+      return this.host.notify(FOOTNOTE_DELETE_CHANGED);
+    }
     this.cur = null;
     this.el.hidden = true;
     this.host.editor.removeFootnote(c.id);

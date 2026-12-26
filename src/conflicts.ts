@@ -6,7 +6,7 @@
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
 import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
-import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+import { Block, cleanPageLayout, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project, STANDARD_GEOMETRY } from './types';
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
 import { inPair, textDiff } from './textdiff';
@@ -621,7 +621,7 @@ function footnoteOf(p: Project, id: string) {
 /** Numbers left out of the project when there is none (a rate, a target, a length by the script). */
 const OPTIONAL_NUMBERS: ReadonlySet<string> = new Set(['bible.dayRate', 'strips.pageCountEighths', 'f.target']);
 /** … and the other values that may be missing: their place is there all the same (#688). */
-const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator']);
+const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'bible.bd']);
 
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
@@ -672,7 +672,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     else if (item === 'budgetCur') return { obj: p.budget as unknown as Record<string, unknown>, key: 'currency' };
     else if (item === 'pageSize') return { obj: p as unknown as Record<string, unknown>, key: 'pageSize' };
     else if (item === 'rstyle') return p.research ? { obj: p.research as unknown as Record<string, unknown>, key: 'style' } : null;
-    else if (item === 'pageLayout') root = p.pageLayout as unknown as Record<string, unknown> | undefined;
+    else if (item === 'pageLayout') root = (p.pageLayout ?? (place.field === 'target' ? {} : undefined)) as unknown as Record<string, unknown> | undefined; // (no target = no layout at all)
     else if (item === 'plotLines') {
       // A record of the old list of plot lines (D-132): that list is only a mirror now – the line it names
       // (by id or alias) is changed, never the mirror (rebuilt from the lines on the next validation).
@@ -1069,6 +1069,11 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       const act = c.place?.col === 'acts' && cur.at.key === 'length' && typeof next === 'number' ? p.beatBoard.acts.findIndex((a) => a.id === c.place!.item) : -1;
       if (act >= 0) resizeAct(p.beatBoard, act, next as number);
       else if (cat) setCategory(p.bible, c.place!.item, v.other); // (the kind follows, as in the entry)
+      else if (c.place?.col === 'f' && c.place.item === 'pageLayout' && optional) {
+        const layout = cleanPageLayout({ ...STANDARD_GEOMETRY, ...p.pageLayout, target: next });
+        if (layout) p.pageLayout = layout;
+        else delete p.pageLayout;
+      }
       else if (next === undefined && optional) delete cur.at.obj[cur.at.key];
       else cur.at.obj[cur.at.key] = next;
       chosen = v.other;

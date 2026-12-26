@@ -56,6 +56,10 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 
 /** Images chosen here, with those a collaborator added or took away since the entry was opened (#575). */
 function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
+  // The order not changed here: the project's (its first one = the avatar), the pictures added here after them.
+  const added = mine.filter((x) => !was.includes(x));
+  if (JSON.stringify(mine) === JSON.stringify([...was.filter((x) => mine.includes(x)), ...added]))
+    return [...now.filter((x) => !was.includes(x) || mine.includes(x)), ...added.filter((x) => !now.includes(x))];
   return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
 }
 
@@ -136,8 +140,8 @@ export class BibleView {
   /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
   private draft: Draft | null = null;
   private orig: Draft | null = null;
-  /** Collaborators' descriptions of the places written differently here (recorded when it is saved, #688). */
-  private others = new WeakMap<Draft, string[]>();
+  /** The description both sides started from when they first changed the same place of it (told when it is saved, #688). */
+  private clashBase = new WeakMap<Draft, string>();
   /** The drawn fields of the entry and what shows their content beside them. */
   private shown = new Map<Exclude<DraftField, 'images'>, { el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; after?: () => void }>();
   /** The project the draft is of. */
@@ -206,6 +210,8 @@ export class BibleView {
     this.detailEl.addEventListener('focusout', (ev) => {
       this.noteField(ev.target as HTMLElement);
     });
+    // What came during a composition is shown once it ends (not with the next change).
+    this.detailEl.addEventListener('compositionend', () => this.showMerged());
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;
@@ -323,15 +329,15 @@ export class BibleView {
         continue;
       }
       if (edited && f === 'description') {
-        const m = savedOver(o.description, d.description, now.description, true);
+        const m = savedOver(o.description, d.description, now.description, 'marks');
         d.description = m.value;
-        const list = this.others.get(d) ?? [];
-        if (m.other !== undefined && !list.includes(m.other)) this.others.set(d, [...list, m.other]);
+        if (m.other !== undefined && !this.clashBase.has(d)) this.clashBase.set(d, o.description);
       } else if (edited && f === 'aliases') {
         const both = savedList(names(o.aliases), names(d.aliases), names(now.aliases)).join(', ');
         if (both !== names(d.aliases).join(', ')) d.aliases = both; // (else as it is typed, a comma at its end too)
       } else if (edited && !sameField(d, now, f)) continue; // (its base stays: what is written over is known by it)
       else d[f] = now[f];
+      if (!edited && f === 'description') this.clashBase.delete(d);
       o[f] = now[f];
     }
   }
@@ -341,17 +347,18 @@ export class BibleView {
     for (const f of ['description', 'aliases'] as const) {
       const x = this.shown.get(f);
       if (!x || !this.draft || !this.orig || sameField(this.draft, this.orig, f) || composingIn(x.el)) continue;
+      // A name half written would grow together with one put after it: the list is put together once it is left.
+      if (f === 'aliases' && x.el === typingTarget()) continue;
       this.takeIn([f]);
       const el = x.el as HTMLInputElement | HTMLTextAreaElement;
       const [was, is] = [el.value, this.draft[f]];
       if (was === is) continue;
       const [s, e, dir, top] = [el.selectionStart ?? 0, el.selectionEnd ?? 0, el.selectionDirection ?? undefined, el.scrollTop];
       el.value = is;
-      if (el === document.activeElement) {
-        const from = movedCaret(was, is, s, s !== e);
-        el.setSelectionRange(from, Math.max(from, movedCaret(was, is, e)), dir);
-        el.scrollTop = top;
-      }
+      // (Also without the focus: the open command palette gives it back there.)
+      const from = movedCaret(was, is, s, s !== e);
+      el.setSelectionRange(from, Math.max(from, movedCaret(was, is, e)), dir);
+      el.scrollTop = top;
       x.after?.();
     }
     this.updateSaveBar();
@@ -402,6 +409,11 @@ export class BibleView {
       return;
     }
     this.takeIn();
+    // The same place of the description changed on both sides: once more from what both started from – one record of
+    // theirs as it is now; own words taken back meanwhile are no change (theirs stay).
+    const base = sameField(d, o, 'description') ? undefined : this.clashBase.get(d);
+    const text = base === undefined ? undefined : savedOver(base, d.description, o.description, 'marks');
+    if (text) d.description = text.value;
     if (!this.isDirty()) {
       // (A collaborator wrote the very same.)
       this.draft = this.orig = null;
@@ -413,7 +425,6 @@ export class BibleView {
     const over = (['name', 'category', 'dayRate', 'bd'] as const)
       .filter((f) => !sameField(d, o, f) && !sameField(now, o, f))
       .map((f) => ({ f, other: f === 'bd' ? now.bd : (placeValue(this.host.project(), place(f)) ?? '') }));
-    const texts = sameField(d, o, 'description') ? [] : (this.others.get(d) ?? []);
     if (!sameField(d, o, 'name')) e.name = name;
     if (!sameField(d, o, 'category')) e.category = stripInvisible(d.category).trim();
     if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
@@ -431,7 +442,7 @@ export class BibleView {
     this.host.change();
     const p = this.host.project();
     for (const { f, other } of over) tellOver(p, place(f), placeValue(p, place(f)) ?? '', other);
-    for (const other of texts) tellOver(p, place('description'), e.description, other);
+    if (text?.other !== undefined) tellOver(p, place('description'), e.description, text.other);
     this.render();
   }
 

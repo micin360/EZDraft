@@ -7,14 +7,15 @@ import type { ConflictPlace, Project } from './types';
  * Forms that write into the project only once confirmed (Uložit, OK, a bubble closed – #688, D-243). What the user
  * changed there meets the project as it is at that moment; `base` = what the form got from the project.
  *
- * `text`: both sides' words, the same place changed differently = the user's, `other` = theirs. Else a short value
+ * `text`: both sides' words ('marks': a citation in them whole), the same place changed differently = the user's,
+ * `other` = theirs. Else a short value
  * (a name, a number, a header): the last save holds whole, `other` = theirs written over.
  */
-export function savedOver(base: string, mine: string, theirs: string, text = false): { value: string; other?: string } {
+export function savedOver(base: string, mine: string, theirs: string, text: boolean | 'marks' = false): { value: string; other?: string } {
   if (theirs === base || theirs === mine) return { value: mine };
   if (mine === base) return { value: theirs };
   if (!text) return { value: mine, other: theirs };
-  const m = mergeTyped(base, mine, theirs);
+  const m = mergeTyped(base, mine, theirs, text === 'marks');
   return m.other === undefined ? { value: m.text } : { value: m.text, other: m.other };
 }
 

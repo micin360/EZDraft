@@ -20,9 +20,10 @@ export interface TitleHost {
    * Applies the values and records one step of Zpět / Znovu (the script's language #303 as before); false = not
    * done (the dialog stays open). Another paper adding A-pages to locked pages (#345) is asked first: a Promise
    * of the answer – declined = the paper back to the project's, the dialog open; 'changed' = a collaborator changed
-   * one of the fields under the question, to be put together again.
+   * one of the fields under the question, to be put together again. `closing`: nothing is asked (another paper that
+   * would need it is left out).
    */
-  save(next: MetaValues, size: PageSize, lang: ScriptLang): boolean | Promise<boolean | 'changed'>;
+  save(next: MetaValues, size: PageSize, lang: ScriptLang, closing?: boolean): boolean | Promise<boolean | 'changed'>;
   /** The current revision's name and the script's page count (for the preview of {{rev}} / {{pages}}). */
   revName(): string;
   pages(): number;
@@ -248,7 +249,14 @@ export class TitlePageView {
     });
   }
 
-  private save() {
+  /** The project is being closed with the dialog open (#688): what is written there is saved first, without asking. */
+  finish() {
+    if (!this.dlg.open) return;
+    const now = this.values();
+    if (this.size() !== this.initial.size || this.lang() !== this.initial.lang || EDIT_FIELDS.some((f) => now[f] !== this.initial.values[f])) this.save(true);
+  }
+
+  private save(closing = false) {
     if (this.host.locked()) return;
     const c = this.changes();
     const over = this.over(c.next);
@@ -257,7 +265,7 @@ export class TitlePageView {
       const p = this.host.project();
       for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, metaField(p.meta, field), other);
     };
-    const r = this.host.save(c.next, c.size, c.lang);
+    const r = this.host.save(c.next, c.size, c.lang, closing);
     if (typeof r === 'boolean') {
       if (r) done();
       return;

@@ -60,6 +60,9 @@ export function statusTargetLabel(pages: number, target: number | undefined): st
   return target === undefined ? `${now} – cílový počet stran nastavíte kliknutím` : `${now}, cíl ${target} – ${targetDiff(pages, target)}`;
 }
 
+/** Said when a collaborator set another target under the question about locked pages: theirs stays. */
+export const TARGET_CHANGED = 'Cílový počet stran mezitím změnil kolega, zůstal ten jeho.';
+
 export class PageTargetView {
   readonly dlg: HTMLDialogElement;
   private input: HTMLInputElement;
@@ -220,11 +223,19 @@ export class PageTargetView {
     this.err.hidden = true;
     this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
+    // Written back to what the field showed: no change – the collaborator's target stays.
+    if (over && (n ?? undefined) === this.base) {
+      this.base = was;
+      this.input.value = String(was ?? '');
+      return this.refresh();
+    }
     const s = targetStep(this.host.project(), n);
     settled(s ? this.host.step(s) : true, (ok) => {
       // Declined: the field back to the target the project keeps.
-      if (!ok) this.input.value = String((this.base = layoutFields(this.host.project()).target) ?? '');
-      else {
+      if (!ok) {
+        this.input.value = String((this.base = layoutFields(this.host.project()).target) ?? '');
+        if (this.base !== was) this.host.say(TARGET_CHANGED);
+      } else {
         if (n === null) this.input.value = '';
         this.base = n ?? undefined;
         if (over) tellOver(this.host.project(), { col: 'f', item: 'pageLayout', field: 'target' }, String(n ?? ''), String(was ?? ''));

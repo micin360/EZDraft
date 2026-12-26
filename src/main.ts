@@ -2240,11 +2240,13 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   }
   const now = editor.getBlocks();
   // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
-  const marksDiffer = side !== undefined && JSON.stringify(p.textMarks ?? []) !== JSON.stringify(editor.getTextMarks(now));
+  // Changed by the panel itself (another version of a footnote's text, #688): so too.
+  const marksToo = JSON.stringify(p.textMarks ?? []) !== JSON.stringify(before.textMarks ?? []);
+  const marksDiffer = marksToo || (side !== undefined && JSON.stringify(p.textMarks ?? []) !== JSON.stringify(editor.getTextMarks(now)));
   if (JSON.stringify(p.blocks) !== JSON.stringify(now) || marksDiffer) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
     // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
-    editor.replaceBlocks(p.blocks, focus, true, side, side ? (p.textMarks ?? []) : undefined);
+    editor.replaceBlocks(p.blocks, focus, true, side, side || marksToo ? (p.textMarks ?? []) : undefined);
     state.noRevision = !revision;
     try {
       refresh();
@@ -3138,6 +3140,7 @@ function projectName(): string {
 function finishEditing() {
   footnotes.close(true);
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
+  titleView.finish();
   document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
   bibleView.finish();
   refresh();
@@ -5241,9 +5244,11 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   project: () => state.project,
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
   // The script's language (#303) is a setting outside the step, stored only when changed (as before).
-  save: (next, size, lang) => {
-    const done = <T extends boolean | 'changed'>(ok: T) => (ok === true && setProjectLang(lang), ok);
-    const r = titleStep(next, size);
+  save: (next, size, lang, closing) => {
+    // (Not chosen here: another one a collaborator chose under the question stays.)
+    const chosen = lang !== scriptLang(state.project);
+    const done = <T extends boolean | 'changed'>(ok: T) => (ok === true && chosen && setProjectLang(lang), ok);
+    const r = titleStep(next, size, closing);
     return typeof r === 'boolean' ? done(r) : r.then(done);
   },
   revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
@@ -5265,13 +5270,14 @@ function titleChanged() {
  * Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). Another
  * paper adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
  */
-function titleStep(next: MetaValues, size: PageSize): boolean | Promise<boolean | 'changed'> {
+function titleStep(next: MetaValues, size: PageSize, closing = false): boolean | Promise<boolean | 'changed'> {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
   const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
   if (!q) return titleStepNow(s);
+  if (closing) return titleStep(next, state.project.pageSize); // (no question when the project closes: the paper stays)
   return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s) || 'changed'));
 }
 
