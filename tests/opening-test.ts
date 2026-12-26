@@ -2658,6 +2658,35 @@ eq('no network request was made', network, 0);
     for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
     eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
   }
+  {
+    // The storage refuses the base after the upload (#693): the merge stays the device's newest version – the second
+    // window never takes its own text for deleted because the other device's version is all that is left
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    const f = drive.get(c.file)!;
+    const other = JSON.parse(f.content) as Project;
+    f.content = JSON.stringify({ ...other, rev: { ...other.rev, version: 99 }, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    f.version++;
+    const { F, S, start } = await started(c);
+    let full = true;
+    const refuse = (_m: unknown, k: unknown) => {
+      if (full && f.uploads.length && String(k) === `base:drive:uT:${c.file}`) throw new Error('QuotaExceededError');
+    };
+    db.docs.hook('updating', refuse as never);
+    const up = await sending(F, c.file, 'read');
+    await S.opener.restoreLast(undefined, start);
+    up.end();
+    const sent = await up.done;
+    for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
+    const all = ['z jiného zařízení', 'původní', 'připsáno'];
+    eq('#693 the base refused after the upload: said, still in the outbox, both texts in the second window', [/plné/.test(sent ?? ''), texts(JSON.parse((await queued(c.file)).pop()?.payload as string)), texts(S.w.shown)], [true, all, all]);
+    full = false;
+    db.docs.hook('updating').unsubscribe(refuse as never);
+    S.type('potom');
+    await S.store.saveCurrent();
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#693 … then sent: nothing lost, nothing twice', [texts(JSON.parse(f.content)), (await queued(c.file)).length], [[...all, 'potom'], 0]);
+  }
   for (const who of ['the same window', 'the same window, opening it as the delivery begins', 'another window']) {
     // The delivery adds something (no base: Drive's version kept as a copy, its record joins the upload) and the
     // project was shown meanwhile – that window learns of it, the record isn't lost (#693)

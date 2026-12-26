@@ -17,6 +17,9 @@ export function downText(s: Pick<QueueStatus, 'down' | 'pending' | 'pendingOf' |
   return `⏸ ${service === 'drive' ? 'Google Disk' : 'Živé sdílení'} neodpovídá${what ? ` · ${what}` : ''}`;
 }
 
+/** A refused delivery that goes once the user makes room or fixes the file (#185, D-244): „Zkusit znovu“ – else the way out is in the Hub. */
+export const canRetry = (code: string): boolean => code === 'device-full' || code.startsWith('drive-');
+
 const NAME_MAX = 40;
 
 /** `connect`: the shared project is open with the right to edit, its connection isn't there yet. */
