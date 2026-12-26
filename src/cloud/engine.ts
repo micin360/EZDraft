@@ -1455,6 +1455,7 @@ export class SyncEngine {
             const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
               const there = yt.toString();
+              const ids = charRuns(yt).map((x): [number, number, number] => [...x]);
               paras!.gone(m, b.id, thrown);
               if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
             }
@@ -1468,13 +1469,19 @@ export class SyncEngine {
               // (Its footnotes stand on the new letters.)
               placeNotes(yt, spans, ctx);
               paras!.back(b.id, yt);
+              // (Only taken away from: what is left is no new text, #686.)
+              const L = textDiff(there, b.text);
+              if (L.newEnd === L.p && yt.toString() === b.text) paras!.rest(m, yt, ids, L.p, there.length - L.oldEnd);
             } else {
               const there = yt.toString();
               const unseen = this.concurrent && there !== shadow ? this.unseenChars(b.id, yt, shadow) : [];
+              const ids = charRuns(yt).map((x): [number, number, number] => [...x]);
               if (wrapped) applyLocalEdit(yt, shadow, wrapped, spans);
               p = applyLocalEdit(yt, wrapped ?? shadow, b.text, spans);
               // (The text it had before it was cleared or written over put back.)
               paras?.back(b.id, yt);
+              const typed = textDiff(wrapped ?? shadow, b.text);
+              if (!wrapped) paras?.typedOver(m, yt, { text: there, ids }, p, typed.newEnd - typed.p);
               // A collaborator's words not read here yet, taken away with the ones around them: told.
               if (unseen.length) {
                 const now = new Set(charIds(charRuns(yt)).map(charKey));
