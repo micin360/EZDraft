@@ -615,6 +615,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const cameFrom = (r: Ids, n: Ids) => {
     const was = each(r).map((c) => c.join(':'));
     each(n).forEach((c, i) => c.join(':') !== was[i] && backHere.set(c.join(':'), was[i]));
+    trimHere();
+  };
+  const trimHere = () => {
+    for (const map of [cutHere, backHere]) for (const key of map.keys()) {
+      if (map.size <= CUT_MAX) break;
+      map.delete(key);
+    }
   };
   /** Of an edit written here: `was` = the text and the characters before it, `len` new ones are at `at` of `yt` now. */
   const typedOver = (m: Y.Map<unknown>, yt: Y.Text, was: { text: string; ids: Ids }, at: number, len: number) => {
@@ -629,9 +636,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const shown = units.flatMap((x, i) => (x.there ? [i] : []));
       const isBack = new Set(shown.slice(at, at + len));
       // (New ones stand after everything deleted there: what was next to one put back before starts where that one was.)
-      let was = -1;
-      for (let key = at > 0 ? backHere.get(units[shown[at - 1]].key) : undefined, n = 0; key && was < 0 && n < 100; key = backHere.get(key), n++) was = units.findIndex((x) => x.key === key);
-      const [from, to] = [was >= 0 ? was + 1 : at > 0 ? shown[at - 1] + 1 : 0, shown[at + len] ?? units.length];
+      let start = -1;
+      for (let key = at > 0 ? backHere.get(units[shown[at - 1]].key) : undefined, n = 0; key && start < 0 && n < 100; key = backHere.get(key), n++) start = units.findIndex((x) => x.key === key);
+      const [from, to] = [start >= 0 ? start + 1 : at > 0 ? shown[at - 1] + 1 : 0, shown[at + len] ?? units.length];
       const gap = units.slice(from, to).flatMap((x, i) => (isBack.has(from + i) || x.there || !cutHere.has(x.key) ? [] : [{ key: x.key, ...cutHere.get(x.key)! }]));
       const text = yt.toString().slice(at, at + len);
       for (const n of [...new Set(gap.map((x) => x.n))].sort((x, y) => y - x)) {
@@ -646,10 +653,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const there = new Set(units.flatMap((x) => (x.there ? [x.key] : [])));
     cuts++;
     each(was.ids).forEach((c, i) => !there.has(c.join(':')) && cutHere.set(c.join(':'), { s: was.text[i], n: cuts }));
-    for (const map of [cutHere, backHere]) for (const key of map.keys()) {
-      if (map.size <= CUT_MAX) break;
-      map.delete(key);
-    }
+    trimHere();
   };
   /** Says that the characters `to`, written here, are the ones `of` was. */
   const same = (m: Y.Map<unknown>, of: readonly string[], to: readonly string[]) => {
