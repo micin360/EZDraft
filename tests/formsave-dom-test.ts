@@ -359,6 +359,41 @@ for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
   eq('Bible: the collaborator’s avatar stays, or the one chosen here', [await add(false), await add(true)], [[IMG(1), IMG(0), IMG(3)], [IMG(1), IMG(0), IMG(2)]]);
 }
 {
+  // The collaborator's changes one after another while a picture was added here.
+  const add = async (start: string[], ...theirs: string[][]) => {
+    const x = await bible();
+    x.a((e) => (e.images = start));
+    x.view.refresh();
+    (x.view as unknown as { draft: { images: string[] } }).draft.images.push(IMG(9));
+    for (const t of theirs) {
+      x.a((e) => (e.images = t));
+      x.view.refresh();
+    }
+    x.view.save();
+    x.root.remove();
+    return x.e().images;
+  };
+  eq('Bible: pictures – their avatar set by a second change stays; with none before, theirs is first', [await add([IMG(0)], [IMG(0), IMG(1)], [IMG(1), IMG(0)]), await add([], [IMG(1)])], [[IMG(1), IMG(0), IMG(9)], [IMG(1), IMG(9)]]);
+}
+{
+  // Agreed while the caret was in another field, then changed there again.
+  const x = await bible();
+  x.type('description', 'Hana je archivářka v Praze.');
+  x.type('aliases', 'HANKA, HANIČKA, HANČA');
+  x.input('name').focus();
+  x.a((e) => Object.assign(e, { description: 'Hana je archivářka v Praze.', aliases: ['HANKA', 'HANIČKA', 'HANČA'] }));
+  x.a((e) => Object.assign(e, { description: 'Hana je archivářka v Olomouci.', aliases: ['HANKA'] }));
+  for (const [f, v] of [['description', 'Hana je archivářka v Olomouci.'], ['aliases', 'HANKA']]) {
+    x.input(f).focus();
+    x.input(f).dispatchEvent(new Event('focus'));
+    eq(`Bible: agreed without the caret, then changed there – ${f} shows it`, x.input(f).value, v);
+  }
+  x.type('description', 'Hana je archivářka v Olomouci. Má psa.');
+  x.view.save();
+  eq('… written on: no conflict', [x.e().description, x.e().aliases, open(x.t.b)], ['Hana je archivářka v Olomouci. Má psa.', ['HANKA'], []]);
+  x.root.remove();
+}
+{
   // A citation in the description is one whole for the merge.
   const { savedOver } = await import('../src/formsave');
   const { mergeTyped } = await import('../src/local/mergetext');

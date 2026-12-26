@@ -14,7 +14,7 @@ import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
-import { composingIn, followProject, movedCaret, syncActive } from './livefield';
+import { composingIn, followProject, inStep, movedCaret, syncActive } from './livefield';
 import { savedList, savedOver, tellOver } from './formsave';
 import { placeValue } from './conflicts';
 import { focusView, LeftBehind } from './leftbehind';
@@ -58,10 +58,11 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
   // The order not changed here: the project's (its first one = the avatar), the pictures added here after those of before.
   const added = mine.filter((x) => !was.includes(x));
-  if (JSON.stringify(mine) === JSON.stringify([...was.filter((x) => mine.includes(x)), ...added]))
-  {
+  const [known, before] = [mine.filter((x) => was.includes(x)), was.filter((x) => mine.includes(x))];
+  if (JSON.stringify(known) === JSON.stringify(before) && !(known.length && added.includes(mine[0]))) {
     const out = now.filter((x) => !was.includes(x) || mine.includes(x));
-    out.splice(out.map((x) => was.includes(x)).lastIndexOf(true) + 1, 0, ...added.filter((x) => !now.includes(x)));
+    const last = out.map((x) => was.includes(x)).lastIndexOf(true);
+    out.splice(last < 0 ? out.length : last + 1, 0, ...added.filter((x) => !now.includes(x)));
     return out;
   }
   return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
@@ -362,13 +363,17 @@ export class BibleView {
       // A name half written would grow together with one put after it: the list is put together once it is left.
       if (f === 'aliases' && x.el === typingTarget()) continue;
       this.takeIn([f]);
-      // (Both wrote the same: nothing is edited any more, the field follows the project from this text on.)
-      if (sameField(this.draft, this.orig, f)) syncActive(this.detailEl);
       const el = x.el as HTMLInputElement | HTMLTextAreaElement;
       const [was, is] = [el.value, this.draft[f]];
-      if (was === is) continue;
+      // (Both wrote the same: nothing is edited any more.)
+      const same = sameField(this.draft, this.orig, f);
+      if (was === is) {
+        if (same) inStep(el);
+        continue;
+      }
       const [s, e, dir, top] = [el.selectionStart ?? 0, el.selectionEnd ?? 0, el.selectionDirection ?? undefined, el.scrollTop];
       el.value = is;
+      if (same) inStep(el);
       if (el !== typingTarget()) {
         x.after?.();
         continue;
