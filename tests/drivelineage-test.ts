@@ -1218,6 +1218,50 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   s.retire();
 }
 {
+  // #682: Firebase not answering says nothing about Drive: both checks go; Drive not answering: they wait for Drive only.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const row = `verify:drive:u682:${id}`;
+  await putDoc({ key: row, content: 'AAAAAAAA' });
+  const by = {};
+  connectivity.report(false, by, 'firebase');
+  const s = await storeFor('u682', drive, 60);
+  const real = s.io.state;
+  let asked = 0;
+  s.io.state = async () => {
+    asked++;
+    throw new DriveError('Soubor není.', 404);
+  };
+  for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
+  eq('#682 only Firebase down: the save left by an earlier run is asked about', [asked, connectivity.up('firebase'), await getDoc(row)], [1, false, undefined]);
+  s.io.state = real;
+  await s.open(id);
+  await s.save('b2', 'SLUZBY');
+  await s.flush(id);
+  drive.calls = [];
+  for (let i = 0; i < 100 && !drive.calls.includes('state'); i++) await wait(10);
+  eq('#682 … and the one just saved', [drive.calls, connectivity.up('firebase')], [['state'], false]);
+  s.retire();
+  connectivity.release(by);
+  connectivity.report(false, by, 'drive');
+  await putDoc({ key: row, content: 'AAAAAAAA' });
+  const later = await storeFor('u682', drive, 20);
+  asked = 0;
+  later.io.state = async () => {
+    asked++;
+    throw new DriveError('Soubor není.', 404);
+  };
+  await wait(100);
+  connectivity.report(false, by, 'firebase');
+  connectivity.report(true, by, 'firebase');
+  await wait(50);
+  eq('#682 only Drive down: not asked, also after an answer of Firebase', asked, 0);
+  connectivity.report(true, by, 'drive');
+  for (let i = 0; i < 100 && (await getDoc(row)); i++) await wait(10);
+  eq('#682 … asked once Drive answers', [asked, await getDoc(row)], [1, undefined]);
+  later.retire();
+}
+{
   // The check a while after the last save: one request; overwritten = brought back without any edit.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));

@@ -29,6 +29,8 @@ const bus = new FakeBusHub();
 let sent: { win: string; text: string }[] = [];
 /** The next write waits for this / ends with this error. */
 const server = { gate: null as Promise<void> | null, fail: null as unknown };
+/** The project's text on the server. */
+let onServer = new Y.Doc();
 let queries = 0;
 
 const session = (win: string, uid = 'u1', canWrite = true): LiveSession => {
@@ -39,12 +41,15 @@ const session = (win: string, uid = 'u1', canWrite = true): LiveSession => {
       server.gate = null;
       await g;
       if (server.fail) throw server.fail;
-      for (const d of docs) sent.push({ win, text: textOf(d.update) });
+      for (const d of docs) {
+        sent.push({ win, text: textOf(d.update) });
+        Y.applyUpdate(onServer, d.update);
+      }
     },
   };
   return { t, doc: new Y.Doc(), canWrite, uid } as unknown as LiveSession;
 };
-/** The words an update brings (each edit has a client of its own: readable apart from the others). */
+/** The words an update brings ('' = it follows one that came earlier by itself). */
 const textOf = (u: Uint8Array) => {
   const d = new Y.Doc();
   Y.applyUpdate(d, u);
@@ -93,6 +98,8 @@ const left = (pid: string) => db.sync_queue.where('key').equals(pid).count();
 const start = async (pid: string, a = {}, b = {}) => {
   author = new Y.Doc();
   sent = [];
+  onServer = new Y.Doc();
+  await db.sync_queue.clear(); // (what waits for its window makes every queue look again after 5 s)
   const A = windowOf('A', pid, a);
   const B = windowOf('B', pid, b);
   await secs(20); // idle: nothing is planned any more
@@ -161,7 +168,7 @@ const start = async (pid: string, a = {}, b = {}) => {
     ],
     0,
   ]);
-  eq('4 … the whole text is here', A.live.get('p4')!.doc.getArray('t').toArray(), ['první', 'druhá']);
+  eq('4 … the whole text is there', onServer.getArray('t').toArray(), ['první', 'druhá']);
   A.leave();
 }
 
