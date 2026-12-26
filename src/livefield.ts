@@ -2,6 +2,7 @@ import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
 import { inPair, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
+import { parseAmount } from './budget';
 import { wrote } from './writingplace';
 
 /**
@@ -138,7 +139,9 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
   /** A value's record of this visit (it goes on with the value until the field is left). */
   let told: Clash | null = null;
 
-  const dirty = () => (text ? el.value !== clean && el.value !== (base ?? '') : el.value.trim() !== clean.trim() && el.value.trim() !== (base ?? '').trim());
+  /** Another way to write the project's number („1000“ for „1 000“): nothing of the user's to keep. */
+  const sameNumber = () => (el.inputMode === 'decimal' || el.inputMode === 'numeric') && ((n) => n !== null && n === parseAmount(base ?? ''))(parseAmount(el.value));
+  const dirty = () => (text ? el.value !== clean && el.value !== (base ?? '') : el.value.trim() !== clean.trim() && el.value.trim() !== (base ?? '').trim() && !sameNumber());
   const put = (v: string, entering = false) => {
     if (el.value === v || el instanceof HTMLSelectElement) return;
     const was = el.value;

@@ -51,6 +51,8 @@ interface Writing {
   at: number;
   /** The records of this writing. */
   ids: Set<string>;
+  /** There were some. */
+  had: boolean;
   tidied: number;
   cancel: () => void;
 }
@@ -74,7 +76,7 @@ export class SamePlace {
   private at(place: ConflictPlace): Writing {
     const key = keyOf(place);
     let w = this.writing.get(key);
-    if (!w) this.writing.set(key, (w = { place, texts: [], typed: 0, at: 0, ids: new Set(), tidied: 0, cancel: () => {} }));
+    if (!w) this.writing.set(key, (w = { place, texts: [], typed: 0, at: 0, ids: new Set(), had: false, tidied: 0, cancel: () => {} }));
     return w;
   }
   private mine(w: Writing, value: string): void {
@@ -148,6 +150,7 @@ export class SamePlace {
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);
+      w.had = true;
       w.at = now;
       // (Saved at once – a form, a field left: nothing more is coming.)
       if (own) this.wait(key);
@@ -195,17 +198,22 @@ export class SamePlace {
     };
     const pairs = this.open(w).map((c) => {
       const [k, o] = [side(c.kept!), side(c.other!)];
-      return { c, kept: o === now ? o : k, other: o === now ? k : o };
+      const same = k === c.kept && o === c.other;
+      return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
+    // (Those right already first: another one put right may become the very same record.)
+    pairs.sort((a, b) => Number(b.same) - Number(a.same));
     const done: string[] = [];
     for (const x of pairs) {
       const id = JSON.stringify([x.kept, x.other].sort());
       // (One with a part of the other text only, beside one with all of it.)
-      const less = x.kept === now && pairs.some((y) => y.kept === now && y.other !== x.other && this.inside(w, x.other, y.other));
+      const rest = (y: { kept: string; other: string }) => (y.kept === now ? y.other : y.other === now ? y.kept : null);
+      const [part, all] = [rest(x), pairs.map(rest)];
+      const less = part !== null && all.some((y) => y !== null && y !== part && this.inside(w, part, y));
       if (x.kept === x.other || done.includes(id) || less) put('', '', x.c);
       else {
         done.push(id);
-        if (x.kept !== x.c.kept || x.other !== x.c.other) put(x.kept, x.other, x.c);
+        if (!x.same) put(x.kept, x.other, x.c);
       }
     }
     for (const t of new Set(lasts.map(whole))) if (t !== now && !this.open(w).some((c) => this.inside(w, t, c.kept!) || this.inside(w, t, c.other!))) put(now, t);
@@ -217,7 +225,7 @@ export class SamePlace {
   private over(key: string): void {
     const w = this.writing.get(key)!;
     const now = placeValue(this.host.project(), w.place);
-    if (now === undefined || !this.open(w).length) return;
+    if (now === undefined || !w.had) return;
     this.tidy(w, now);
     const recs = this.open(w);
     if (!recs.length) return; // (all of it is in the place)
