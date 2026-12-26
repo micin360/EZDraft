@@ -183,7 +183,7 @@ export class Ancestors {
   private mine = new Set<string>();
   /** Versions this device deleted itself. */
   private removed = new Set<string>();
-  /** What `paragraphs.ts` keeps: `t<paragraph>` this device's last text of it, `s<…>` a paragraph whose text went. */
+  /** What `paragraphs.ts` keeps: `t<paragraph>` this device's last text of it, `s<…>` a paragraph whose text went, `u<…>` a text somebody may cut. */
   private extra = new Map<string, AncestorRow>();
   private chars = 0;
   /** The device's rows could not be read: who wrote what is not known (every replaced version counts). */
@@ -198,7 +198,7 @@ export class Ancestors {
       if (r.id.startsWith('c')) this.mine.add(r.id.slice(1));
       else if (r.t < Date.now() - ANC_DAYS * 86_400_000) old.push(r.id);
       else if (r.id.startsWith('d')) this.removed.add(r.id.slice(1));
-      else if (/^[nst]/.test(r.id)) this.extra.set(r.id, r);
+      else if (/^[nstu]/.test(r.id)) this.extra.set(r.id, r);
       else if (!this.rows.has(r.id)) this.add(r);
     }
     if (old.length) this.store?.del(old);
@@ -1331,7 +1331,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     settle: () => {
       readKeys();
       const script = paras.settle();
-      if (!pending.size && !revived.size && !parts.size && !arrived.size && !marked) return script;
+      if (!pending.size && !revived.size && !parts.size && !arrived.size && !marked) return paras.tellCuts() || script;
       const s = settle();
       // The versions merged stay known: they are a later concurrent edit's common versions.
       const keep: { id: string; k: string; v: unknown }[] = [];
@@ -1374,7 +1374,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
-      return script || s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
+      const cuts = paras.tellCuts();
+      return script || cuts || s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => {
       const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };
