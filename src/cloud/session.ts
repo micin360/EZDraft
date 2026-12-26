@@ -393,6 +393,7 @@ export class CollabSession {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
+            this.queuedCount++;
             others.tell('wrote', this.pid!, this.uid);
             const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
@@ -530,6 +531,8 @@ export class CollabSession {
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
   private unqueued = 0;
   /** Edits on their way into the queue. */
+  /** How many edits this session has queued (sent meanwhile or not). */
+  queuedCount = 0;
   private queueing: Promise<void> = Promise.resolve();
 
   private async persist(): Promise<boolean> {
@@ -831,11 +834,6 @@ export class CollabSession {
     } finally {
       off();
     }
-  }
-
-  /** The edits made so far are in the outbox. */
-  stored(): Promise<void> {
-    return this.queueing;
   }
 
   read(base: Project): Project {
