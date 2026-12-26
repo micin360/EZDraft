@@ -458,6 +458,7 @@ const near = async (edit: () => void, refresh: () => void) => {
   const host = div();
   const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, div());
   board.load(p.beatBoard);
+  board.setContext({ scenes: scenes(), blocks: p.blocks, pageSize: 'a4' as never });
   board.setVisible(true);
   await settle();
   board.revealBeat(id);
@@ -469,16 +470,14 @@ const near = async (edit: () => void, refresh: () => void) => {
   beat.sceneId = 's1';
   board.refreshExternal();
   await settle();
-  const at = labels().findIndex((x) => !without.includes(x));
+  const at = [...ins.querySelectorAll<HTMLButtonElement>('button')].findIndex((x, i) => !x.disabled && !without.includes(labels()[i]));
   const b = ins.querySelectorAll<HTMLButtonElement>('button')[at];
   b?.focus();
-  eq('(a linked card has a button of its own)', [at >= 0, document.activeElement === b, b?.outerHTML.slice(0, 0)], [true, true, '']);
-  if (process.env.GITHUB_ACTIONS) console.log('dbg', b?.outerHTML.slice(0, 200));
+  eq('(a linked card has a button of its own)', [at >= 0, document.activeElement === b], [true, true]);
   delete beat.sceneId;
   beat.title = 'K1 od kolegy';
   board.refreshExternal();
   await settle();
-  console.log('dbg2', (document.activeElement as HTMLElement)?.outerHTML.slice(0, 200));
   eq('Nástěnka: the button gone – the inspector is drawn, the focus stays in it', [b?.isConnected, host.querySelector<HTMLInputElement>('.bb-title-input')!.value, ins.contains(document.activeElement)], [false, 'K1 od kolegy', true]);
   host.remove();
 }
