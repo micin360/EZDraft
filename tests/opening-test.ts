@@ -2656,7 +2656,7 @@ eq('no network request was made', network, 0);
     for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
     eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
   }
-  for (const who of ['the same window', 'another window']) {
+  for (const who of ['the same window', 'the same window, opening it as the delivery begins', 'another window']) {
     // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
     // upload) and the project was shown meanwhile – the window that shows it sends it, the record isn't lost
     const c = await crashed('memory');
@@ -2666,8 +2666,20 @@ eq('no network request was made', network, 0);
     drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
     drive.get(c.file)!.version++;
     const { F, S, start } = await started(c);
+    let p: ReturnType<typeof S.opener.restoreLast> | null = null;
+    if (who.includes('begins')) {
+      const L = (S.store as unknown as { locks: InstanceType<typeof ProjectLocks> }).locks;
+      const real = L.heldElsewhere.bind(L);
+      L.heldElsewhere = async (k) => {
+        L.heldElsewhere = real;
+        const r = await real(k);
+        p = S.opener.restoreLast(undefined, start);
+        for (let i = 0; i < 100 && !L.holds(k); i++) await wait(5);
+        return r;
+      };
+    }
     const up = await sending(who === 'another window' ? F : S, c.file, 'read');
-    const p = S.opener.restoreLast(undefined, start);
+    p ??= S.opener.restoreLast(undefined, start);
     const early = await soon(p);
     up.end();
     const done = await up.done;

@@ -3738,7 +3738,7 @@ export class ProjectStore {
       const queued = await driveQueued(fileId, a);
       const newest = queued[queued.length - 1];
       if (!newest) return; // delivered meanwhile (with an earlier group)
-      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a);
+      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a, false);
       await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
       return;
     }
@@ -3749,15 +3749,16 @@ export class ProjectStore {
       if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.', 'opening');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       // … and only when it was opened under the account delivering now (G4 Z5).
-      const mine = L.holds(key) && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
-      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+      const had = L.holds(key); // (now: it may be taken by an opening here during what is waited for below)
+      const mine = had && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
+      if (!had && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       // One line of saves per file for the signed-in account: its own snapshots and those without an
       // account together – only the newest is uploaded, the older ones go with it (G4 C1).
       const mineQueued = await driveQueued(fileId, a);
       const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
-      await this.deliverDrive(fileId, newest.payload as string, mine, a);
+      await this.deliverDrive(fileId, newest.payload as string, mine, a, had);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
       await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
@@ -3765,9 +3766,9 @@ export class ProjectStore {
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.', 'soon');
   }
 
-  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
-  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
-    await this.deliverDriveMerged(fileId, content, shown, a).then(
+  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge; `had`: it edited the project as the delivery began). */
+  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
+    await this.deliverDriveMerged(fileId, content, shown, a, had).then(
       () => {
         refusalTold.delete(`${a.uid}:full`);
         for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
@@ -3809,9 +3810,8 @@ export class ProjectStore {
     );
   }
 
-  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
     const key = `drive:${fileId}`;
-    const had = !!this.locks?.holds(key);
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report, recorded) => {
       // … made from a snapshot this window knows (#117): another window's (no locks) would be merged against
       // as if this window had removed what only that one wrote – merged here when it saves (takeMissed).
