@@ -59,10 +59,10 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { announce, OnceSaid, startAnnouncer } from './announce';
+import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
 import { blockNativeMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
-import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
+import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
@@ -117,7 +117,7 @@ import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './title
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
 import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
-import { CloudController, type CanvasLockWhy } from './cloud/controller';
+import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
@@ -1872,6 +1872,18 @@ const np = <T extends HTMLElement = HTMLElement>(sel: string): T => barPart<T>(n
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 np('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 np('#notice-close').addEventListener('click', () => hideNotice());
+// Another message came under the user's hand – a shared project's name changed elsewhere (#678): a click at that moment
+// was for the one before, so it does nothing (closed unread, it would never be told again).
+let noticeSwapped = -Infinity;
+noticeBar.addEventListener(
+  'click',
+  (e) => {
+    if (performance.now() - noticeSwapped >= TITLE_SEEN_MS) return;
+    e.stopPropagation();
+    e.preventDefault();
+  },
+  true,
+);
 // How to update (#127): the page of the app's versions – in the system browser on the desktop.
 function openUpdatePage() {
   if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
@@ -1951,9 +1963,9 @@ function noticeCountdown() {
 // The bar over a modal dialog (#320): moved into it while it is open – seen and closable there.
 const noticeHost = new NoticeHost(noticeBar, { modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()) });
 /** The bar's words, seen and said – once, wherever the bar is or moves to (#598). */
-function noticeSay(text: string, urgent = false) {
+function noticeSay(text: string, urgent = false, kind?: string) {
   np('#notice-text').textContent = text;
-  announce(text, { urgent });
+  announce(text, { urgent, ...(kind ? { kind } : {}) });
 }
 /**
  * A sprint's message while the app starts or on the start page (a window after a restart begins there – #532)
@@ -1975,9 +1987,25 @@ function sprintUnsay() {
   sprintPending = null;
   if (notices.forget('sprint')) hideNotice();
 }
+/**
+ * A message about a shared project's name is no longer true (#678): taken back, the next one shown. True = the user
+ * had not closed it. Under the Projects page it is only hidden, the next one is shown when the page is left: it would
+ * pass unseen there.
+ */
+function unsay(kind: string): boolean {
+  unannounce(kind);
+  const had = notices.has(kind);
+  const shown = notices.shown?.kind === kind;
+  if (notices.unsay(kind, hub.visible)) {
+    hideNotice();
+    noticeSwapped = performance.now();
+  } else if (shown) noticeBar.hidden = true;
+  return had;
+}
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string, urgent = !!download) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
   // (one of the same kind, #491: the newer one replaces it).
+  if (isTitleKind(kind) && notices.shown && !noticeBar.hidden && (notices.shown.kind === kind || !sticky(notices.shown))) noticeSwapped = performance.now();
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}), ...(urgent ? { urgent } : {}) }) === 'show') renderNotice(notices.shown!);
 }
 /** Work not saved or data lost: as any message, read out at once by screen readers (#598). */
@@ -2016,7 +2044,7 @@ function renderNotice(n: Notice) {
   // One main action per bar: the download when there is one.
   show.classList.toggle('primary', !n.download && !n.backup);
   noticeBar.hidden = false;
-  noticeSay(n.text, !!n.urgent);
+  noticeSay(n.text, !!n.urgent, isTitleKind(n.kind) ? n.kind : undefined);
   // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
   noticeBar.classList.toggle('keep', sticky(n));
   noticeCountdown();
@@ -2030,6 +2058,7 @@ function hideNotice() {
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
+  cloud.noticesDropped();
   notices.drop();
   olderPending.dropped();
   clearTimeout(noticeTimer);
@@ -2654,7 +2683,9 @@ const cloud = new CloudController({
     if (store.readOnly) return flashLockBanner();
     void renameProject(name);
   },
-  say: (text) => showNotice(text, 0, 0, undefined, undefined, true),
+  say: (text, kind) => showNotice(text, 0, 0, undefined, undefined, true, false, kind),
+  unsay,
+  saying: (kind) => notices.has(kind),
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
@@ -2847,13 +2878,17 @@ const hub = new ProjectsHub({
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
     sprintSayPending();
-    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+    // The open project shown again, however the Projects page was left (#566). A name told now comes in the place of
+    // the older one (#678).
+    void cloud.projectShown().finally(() => {
+      if (!hub.visible && notices.uncover()) hideNotice();
+    });
   },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
-    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
+    void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
@@ -3104,6 +3139,7 @@ function updateTitle() {
   if (store.error) {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
+  cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */

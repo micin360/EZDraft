@@ -1,5 +1,5 @@
 // The message bar's order (D-064, D-085, #115): a message that stays is never replaced unread.
-import { newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL } from '../src/notices';
+import { isTitleKind, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, titleKind, UPDATE_URL } from '../src/notices';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -46,6 +46,25 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   eq('#555 the waiting sprint message dropped, the shown copy stays', [q.forget('sprint'), q.shown?.text, q.pending, q.close()?.text], [false, 'kopie', 1, 'jiná']);
   q.offer({ ...plain('sprint 2'), kind: 'sprint', stay: true });
   eq('#555 a shown sprint message: to be closed', [q.forget('sprint'), q.shown?.text], [true, 'sprint 2']);
+}
+
+{
+  // #678: a shared project's name no longer true – under the Projects page the bar changes when the page is left.
+  const name = (text: string) => ({ ...plain(text), stay: true, kind: titleKind('p') });
+  const q = new NoticeQueue();
+  q.offer(name('n1'));
+  q.offer(plain('jiná'));
+  eq('#678 seen: to be closed now', [q.has(titleKind('p')), q.has(titleKind('x')), q.unsay(titleKind('p'), false), q.uncover()], [true, false, true, false]);
+  eq('… covered: later, counted as gone', [q.unsay(titleKind('p'), true), q.shown?.text, q.has(titleKind('p')), q.uncover(), q.uncover()], [false, 'n1', false, true, false]);
+  q.unsay(titleKind('p'), true);
+  eq('… a newer name meanwhile: that one stays', [q.offer(name('n2')), q.has(titleKind('p')), q.uncover(), q.shown?.text, q.pending], ['show', true, false, 'n2', 1]);
+  q.offer(withConflicts('k'));
+  q.close();
+  q.offer(copy('kopie'));
+  q.close();
+  q.offer(name('n3'));
+  eq('… waiting: dropped at once also when covered', [q.has(titleKind('p')), q.unsay(titleKind('p'), true), q.has(titleKind('p')), q.uncover()], [true, false, false, false]);
+  eq('#678 a kind of names, not a sprint’s', [isTitleKind(titleKind('p')), isTitleKind('sprint'), isTitleKind()], [true, false, false]);
 }
 
 // #491: messages of one kind (a writing sprint's) – a newer one replaces the older one at once, shown or
