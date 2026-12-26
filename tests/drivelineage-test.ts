@@ -1032,6 +1032,34 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   s3.retire();
 }
 {
+  // #672: while the overwritten texts are being brought back, the open project's changes never „wait until it is opened“.
+  const { waitingText } = await import('../src/statuswords');
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const s = await storeFor('u15', drive);
+  await s.open(id);
+  await s.save('b2', 'MOJE');
+  await s.flush(id);
+  await writeOver(drive, start, 'b3', 'CIZI');
+  const said: string[] = [];
+  const off = s.queue.subscribe((q) => q.waiting && said.push(waitingText(q, [id], true)));
+  // Something is typed and saved whenever Drive's version is being read, and another device writes once more.
+  const read = s.io.read;
+  let typed = 0;
+  s.io.read = async (...a) => {
+    const c = await read(...a);
+    if (typed < 2) await s.save('b2', `MOJE A${++typed}`);
+    return c;
+  };
+  await s.save('b2', 'MOJE A');
+  await s.flush(id);
+  off();
+  eq('#672 a save overwritten at the same moment: what is said while it is repaired', [said.length > 0, said.filter((t) => !/^⏸ \d změn[ay]? ček(á|ají) – slučují se změny z jiného zařízení, odešl(e|ou) se za chvíli$/.test(t))], [true, []]);
+  eq('#672 … and it is repaired', [missing(['MOJE A2', 'CIZI'], drive.content), missing(['MOJE A2', 'CIZI'], JSON.stringify(s.shown)), await db.sync_queue.where('key').equals(id).count()], [[], [], 0]);
+  s.retire();
+}
+{
   // The first start after an update: the base has no line, others saved without and then with marks.
   for (const unsent of [false, true]) {
     const id = file(++fileN);
@@ -1161,6 +1189,32 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   };
   for (let i = 0; i < 100 && (await getDoc(`verify:drive:u12:${id}`)); i++) await wait(10);
   eq('the check of a file that is gone isn’t repeated', await getDoc(`verify:drive:u12:${id}`), undefined);
+  s.retire();
+}
+{
+  // #675: online may be only a guess (an outage's report taken back) – a check that failed for the network is asked again.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  await putDoc({ key: `verify:drive:u675:${id}`, content: 'AAAAAAAA' });
+  const by = {};
+  connectivity.report(false, by);
+  const s = await storeFor('u675', drive, 20);
+  let asked = 0;
+  s.io.state = async () => {
+    if (++asked === 1) throw new Error('error sending request');
+    throw new DriveError('Soubor není.', 404);
+  };
+  await wait(150);
+  eq('down: the check waits', asked, 0);
+  connectivity.release(by);
+  await wait(100);
+  eq('the report taken back: asked, in vain', asked, 1);
+  // (The suite's other stores asked too – theirs answered and the row was done.)
+  await putDoc({ key: `verify:drive:u675:${id}`, content: 'AAAAAAAA' });
+  connectivity.report(false, by); // (another queue of this suite may have had an answer already)
+  connectivity.report(true);
+  for (let i = 0; i < 100 && (await getDoc(`verify:drive:u675:${id}`)); i++) await wait(10);
+  eq('… asked again when a server answered', [asked, await getDoc(`verify:drive:u675:${id}`)], [2, undefined]);
   s.retire();
 }
 {

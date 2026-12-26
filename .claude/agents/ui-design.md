@@ -2,7 +2,7 @@
 name: ui-design
 description: Vizuální podoba EZDraft – rozložení obrazovek, komponenty, typografie, barvy, vizuální hierarchie, jednotný design, responzivita, přístupnost (WCAG) a použitelnost na různých platformách. Navrhuje zlepšení současného UI i nové obrazovky.
 tools: Read, Grep, Glob, mcp__Claude_Browser__navigate, mcp__Claude_Browser__read_page, mcp__Claude_Browser__find, mcp__Claude_Browser__computer, mcp__Claude_Browser__resize_window
-model: sonnet
+model: opus
 effort: medium
 color: pink
 maxTurns: 30

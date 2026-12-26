@@ -618,6 +618,192 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   host.restoreBackup = none;
 }
 
+// ---- #672: a file ready to be saved („Uložit soubor“) stays when the lists are drawn again
+{
+  hub.hide();
+  const C = cloud as unknown as { user: unknown; listShared: (ear: { told: (l: unknown[], why: string | null) => void }) => Promise<unknown[]> };
+  const wasUser = C.user;
+  const wasList = C.listShared;
+  const wasProject = currentProject;
+  currentProject = { name: 'Otevřený', where: 'Google Disk' };
+  C.user = { uid: 'uH', name: 'Já', email: 'ja@example.com' };
+  let late!: (l: unknown[]) => void;
+  C.listShared = async (ear) => {
+    late = (l) => ear.told(l, null);
+    ear.told([], 'silent'); // the server hasn't answered: what the device remembers
+    return [];
+  };
+  const sh = (id: string) => ({ id, title: `Pozdní ${id}`, owner: 'u2', ownerName: 'Kolega', link: 'view', updatedAt: 1, people: [], member: null });
+  const old: DeviceCopy = { ...copy, key: 'ccopy:~:local:k672', title: 'Stažený' };
+  kept = [old];
+  contents[old.key] = '{"blocks":[1]}';
+  await hub.show();
+  await settle(30);
+  const main = () => card(old)!.querySelector<HTMLElement>('.hub-backup-actions')!;
+  const button = () => [...main().querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Stáhnout');
+  const link = () => main().querySelector<HTMLAnchorElement>('a[download]');
+  button()!.focus();
+  button()!.click();
+  await settle();
+  const a = link();
+  late([sh('s1')]);
+  await settle(30);
+  const shown = () => texts(document.querySelector('.hub-lists'), '.hub-card.shared .hub-title').length;
+  eq('#672 a late answer of the cloud: the link stays, with its focus and what was said', [!!a, shown(), link() === a, document.activeElement === a, card(old)!.querySelector('.hub-dl-msg')?.textContent, texts(card(old), '.hub-backup-actions .btn')], [true, 1, true, true, 'Soubor je připravený. Klikněte na Uložit soubor.', ['Otevřít jako neuložený', 'Uložit soubor (14 B)', 'Zahodit']]);
+  document.querySelector<HTMLInputElement>('.hub-search')!.focus();
+  late([sh('s1'), sh('s2')]);
+  await settle(30);
+  eq('#672 … the focus elsewhere: the link stays, the focus not taken', [shown(), link() === a, (document.activeElement as HTMLElement).className.includes('hub-search')], [2, true, true]);
+  a?.focus();
+  await hub['reload']();
+  await settle(30);
+  eq('#672 … the whole page read again: the same link, its focus', [link() === a, document.activeElement === a], [true, true]);
+  // … expired after all that: the button again, in the card shown now.
+  timers.runHeld();
+  eq('#672 … expired: the button again, focused, said', [link(), document.activeElement === button(), card(old)!.querySelector('.hub-dl-msg')?.textContent], [null, true, 'Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.']);
+  // The lists drawn while the file is being prepared.
+  let ready!: () => void;
+  const read = host.readDeviceCopy;
+  host.readDeviceCopy = (key) => new Promise((r) => (ready = () => r(contents[key] ?? null)));
+  button()!.click();
+  const busy = button()!.disabled;
+  hub['renderLists']();
+  const still = button()!.disabled;
+  ready();
+  await settle();
+  eq('#672 drawn while the file is prepared: it goes on, the link comes with the focus', [busy, still, !!link(), document.activeElement === link()], [true, true, true, true]);
+  // … and the focus is in the search by then.
+  timers.runHeld();
+  button()!.click();
+  const search = () => document.querySelector<HTMLInputElement>('.hub-search')!;
+  search().focus();
+  hub['renderLists']();
+  ready();
+  await settle();
+  eq('#672 the file ready while the user types elsewhere: the link comes, the focus stays', [!!link(), document.activeElement === search()], [true, true]);
+  host.readDeviceCopy = read;
+  // „Zahodit“ asked and taken back: the same card; another content of the copy: a link of its own.
+  main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  hub['redrawLists']();
+  card(old)!.querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+  await settle(30);
+  eq('#672 „Zahodit“, „Zpět“: the link is there', !!link(), true);
+  const l0 = link();
+  main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  hub['renderLists'](); // (searching)
+  eq('#672 drawn again with „Zahodit“ asked: the question is over, the link is there', [link() === l0, !!card(old)!.querySelector('.hub-backup-confirm')], [true, false]);
+  main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  timers.runHeld(); // the link expires behind the question
+  card(old)!.querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+  eq('#672 expired behind the question: „Zpět“ shows the button, never a dead link', [link(), !!button(), card(old)!.querySelector('.hub-dl-msg')?.textContent], [null, true, '']);
+  for (let i = 0; i < 5; i++) hub['renderLists']();
+  eq('#672 the cards drawn before are let go', hub['downloads'].length, 1);
+  button()!.click();
+  await settle();
+  kept = [{ ...old, updatedAt: 8 }];
+  await hub['reload']();
+  await settle(30);
+  eq('#672 another version in the card: its own button, never the file of the earlier one', [link(), !!button()], [null, true]);
+  // „Pokračovat“ (drawn apart from the lists)
+  const wasDownload = host.downloadBackup;
+  host.downloadBackup = async () => ({ name: 'z.aidraft.json', content: '{}' });
+  const b1: BackupInfo = { id: 'k672', at: AT, title: 'Neotevřený', kind: 'drive', locKey: 'drive:k672', fileName: 'Neotevřený', unsaved: true, guest: false, owner: null, elsewhere: false, here: false, recent: false, unopened: true };
+  let backups = [b1, { ...b1, id: 'k673', title: 'Jiná', unopened: undefined }];
+  host.backups = async () => backups;
+  currentProject = null;
+  await hub.show();
+  await settle(30);
+  const cards = () => ['.hub-top .hub-again', '.hub-recovery .hub-backup'].map((s) => document.querySelector<HTMLElement>(s)!);
+  for (const [i, name] of ['„Pokračovat“', 'a backup of another window'].entries()) {
+    const c = () => cards()[i];
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    const l = c().querySelector('a[download]');
+    late([sh(`t${i}`)]);
+    await settle(30);
+    const one = c().querySelector('a[download]') === l && document.activeElement === l;
+    backups = backups.map((b, j) => (j === 1 - i ? { ...b, elsewhere: !b.elsewhere } : b));
+    await hub['refreshBackups']();
+    const two = c().querySelector('a[download]') === l && document.activeElement === l;
+    await hub['reload']();
+    await settle(30);
+    eq(`#672 ${name}: the link and its focus stay too – a late answer, the backups read again, all read again`, [!!l, one, two, c().querySelector('a[download]') === l, document.activeElement === l], [true, true, true, true, true]);
+  }
+  {
+    const c = () => cards()[0];
+    backups = backups.map((b) => ({ ...b, elsewhere: false })); // („Zahodit“ asks)
+    await hub['refreshBackups']();
+    const l = c().querySelector('a[download]');
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    await hub['reload']();
+    await settle(30);
+    const asked = !!c().querySelector('.hub-backup-confirm');
+    c().querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+    await settle(30);
+    const back = c().querySelector('a[download]') === l;
+    hub['renderLists']();
+    eq('#672 „Zahodit“ asked in „Pokračovat“ while all is read again, „Zpět“: the link is there and stays', [!!l, asked, back, c().querySelector('a[download]') === l], [true, true, true, true]);
+    // … a file prepared only after a question was taken back.
+    timers.runHeld();
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    await hub['reload']();
+    await settle(30);
+    c().querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    const l2 = c().querySelector('a[download]');
+    hub['renderLists']();
+    eq('#672 … a file prepared after „Zpět“ stays too', [!!l2, c().querySelector('a[download]') === l2], [true, true]);
+    // Its content changed: the card of now, never the earlier file; the focus stays in it.
+    (l2 as HTMLElement).focus();
+    backups = backups.map((b, j) => (j ? b : { ...b, at: AT + 60_000 }));
+    await hub['reload']();
+    await settle(30);
+    eq('#672 „Pokračovat“ with another content: its own button, the focus in the card', [c().querySelector('a[download]'), !!c().querySelector('[data-act="download"]'), (document.activeElement as HTMLElement).dataset.act], [null, true, 'restore']);
+    // … while „Zahodit“ is asked over a link: the question about the earlier content goes with it.
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    backups = backups.map((b, j) => (j ? b : { ...b, at: AT + 120_000 }));
+    await hub['reload']();
+    await settle(30);
+    eq('#672 … also with „Zahodit“ asked', [c().querySelector('a[download], .hub-backup-confirm'), !!c().querySelector('[data-act="download"]'), !!document.activeElement?.closest('.hub-again')], [null, true, true]);
+    // A time that is not known tells nothing about the content.
+    backups = backups.map((b, j) => (j ? b : { ...b, at: 0 }));
+    await hub['refreshBackups']();
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    hub['renderLists']();
+    eq('#672 a backup of an unknown time: its own button after a redraw', [c().querySelector('a[download]'), !!c().querySelector('[data-act="download"]')], [null, true]);
+  }
+  // Unsent and discarded changes
+  {
+    const was = { u: host.unsentDamaged, d: host.droppedVersions, du: host.downloadUnsent, dd: host.downloadDropped };
+    let at = AT;
+    host.unsentDamaged = async () => [{ fileId: 'f672', title: 'Neodeslaný', at, count: 1, content: '{}', token: {}, why: 'damaged', shared: false }] as never;
+    host.droppedVersions = async () => [{ key: 'k', fileId: 'f673', title: 'Zahozený', at }];
+    host.downloadUnsent = host.downloadDropped = async () => ({ name: 'n.aidraft.json', content: '{}' });
+    await hub['reload']();
+    const links = () => ['un-f672', `dr-${at}-f673`].map((id) => document.getElementById(id)!.closest('.hub-backup')!.querySelector('a[download]'));
+    for (const id of ['un-f672', `dr-${at}-f673`]) [...document.getElementById(id)!.closest('.hub-backup')!.querySelectorAll('button')].find((b) => b.textContent === 'Stáhnout')!.click();
+    await settle();
+    const before = links();
+    await hub['reload']();
+    const after = links();
+    at += 1000;
+    await hub['reload']();
+    eq('#672 unsent and discarded changes: the links stay, another content has none', [before.every(Boolean), after.every((a, i) => a === before[i]), links()], [true, true, [null, null]]);
+    [host.unsentDamaged, host.droppedVersions, host.downloadUnsent, host.downloadDropped] = [was.u, was.d, was.du, was.dd];
+  }
+  host.downloadBackup = wasDownload;
+  host.backups = async () => [];
+  C.user = wasUser;
+  C.listShared = wasList;
+  currentProject = wasProject;
+  kept = [];
+  hub.hide();
+}
+
 // ---- #668: a build without the cloud (`configured` false) – one sentence, never a sign-in
 {
   const { NO_CLOUD, NO_CLOUD_LAST } = await import('../src/cloud/nocloud');

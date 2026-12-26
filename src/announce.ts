@@ -20,7 +20,7 @@ const SAY_KEEP = 8000;
 
 const modals = new ModalStack();
 const lastAt = new Map<string, number>();
-let waiting: { text: string; urgent: boolean }[] = [];
+let waiting: { text: string; urgent: boolean; kind?: string }[] = [];
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function region(kind: 'polite' | 'assertive'): HTMLElement {
@@ -48,8 +48,9 @@ function regions(): { polite: Element; assertive: Element; fresh: boolean } {
   return { polite: box.children[0], assertive: box.children[1], fresh };
 }
 
-function put(to: Element, text: string) {
+function put(to: Element, text: string, kind?: string) {
   const line = document.createElement('div');
+  if (kind) line.dataset.kind = kind;
   line.textContent = text;
   to.append(line);
   setTimeout(() => line.remove(), SAY_KEEP);
@@ -71,19 +72,36 @@ function flush() {
   // Urgent ones together: an assertive message would cut the one before it.
   const urgent = now.filter((m) => m.urgent).map((m) => m.text);
   if (urgent.length) put(r.assertive, urgent.join(' '));
-  for (const m of now) if (!m.urgent) put(r.polite, m.text);
+  for (const m of now) if (!m.urgent) put(r.polite, m.text, m.kind);
 }
 
-/** Says `text` once. `urgent`: work not saved or data lost – read at once; anything else waits for its turn. */
-export function announce(text: string, o: { urgent?: boolean } = {}): void {
+/** Messages of `kind` that are no longer true (#678): not said if they wait, not found in the page if they were said. */
+export function unannounce(kind: string, but?: string): void {
+  const old = (m: { kind?: string; text: string }) => m.kind === kind && m.text !== but;
+  for (const m of waiting) if (old(m)) lastAt.delete(m.text);
+  waiting = waiting.filter((m) => !old(m));
+  for (const line of document.querySelectorAll<HTMLElement>('.sr-say [data-kind]')) {
+    const text = line.textContent ?? '';
+    if (!old({ kind: line.dataset.kind, text })) continue;
+    lastAt.delete(text); // true again later: said again
+    line.remove();
+  }
+}
+
+/**
+ * Says `text` once. `urgent`: work not saved or data lost – read at once; anything else waits for its turn.
+ * `kind`: takes the place of the one of the same kind said before (#678).
+ */
+export function announce(text: string, o: { urgent?: boolean; kind?: string } = {}): void {
   const t = text.replace(/\s+/g, ' ').trim();
   if (!t || typeof document === 'undefined') return;
+  if (o.kind) unannounce(o.kind, t);
   const now = performance.now();
   for (const [k, at] of lastAt) if (now - at >= SAY_REPEAT) lastAt.delete(k);
   const again = lastAt.has(t);
   lastAt.set(t, now);
   if (again) return;
-  waiting.push({ text: t, urgent: !!o.urgent });
+  waiting.push({ text: t, urgent: !!o.urgent, ...(o.kind ? { kind: o.kind } : {}) });
   timer ??= setTimeout(flush, SAY_DELAY);
 }
 
