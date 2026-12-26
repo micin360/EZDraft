@@ -2333,6 +2333,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       } else if (!asIs) {
         const rest = notes.filter(([id]) => col === 'stash' || !inStash(x, noteOf.get(id)));
         if (rest.length) set(rest);
+        // (In the list now: never there again with the paragraph taken back from the stash, #631.)
+        const told = new Set(rest.map(([id]) => noteOf.get(id)?.id));
+        if (col === 'sblk') leave((s.fn ?? []).filter((n) => told.has(n.key.split('~')[0])));
         // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
         const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
         if (was !== text && (own || again) && !isPut()) {
