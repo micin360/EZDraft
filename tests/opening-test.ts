@@ -2686,9 +2686,15 @@ eq('no network request was made', network, 0);
     S.type('psáno');
     await S.store.saveCurrent();
     const n0 = drive.get(c.file)!.uploads.length;
-    await S.store.deliverQueued(await queued(c.file));
+    // Busy for a moment (the window looks what the first delivery left): tried again, as the outbox does
+    let last: unknown = null;
+    for (let i = 0; i < 50; i++) {
+      last = await S.store.deliverQueued(await queued(c.file)).then(() => null, (e: unknown) => e);
+      if (!(last instanceof NotReady && last.why === 'soon')) break;
+      await wait(20);
+    }
     const fin = JSON.parse(drive.get(c.file)!.content) as Project;
-    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
+    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
   }
   {
     // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins
