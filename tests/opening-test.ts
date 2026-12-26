@@ -2528,6 +2528,8 @@ eq('no network request was made', network, 0);
     (x.store as unknown as { startIoWaitMs: number }).startIoWaitMs = 30;
     return x;
   };
+  // The message about a conflict copy (a browser has it)
+  (globalThis as unknown as { alert: (m: string) => void }).alert = () => undefined;
   let n = 0;
   /** Two windows, an unsaved project and one on Drive with a change not sent yet, then a crash. `sent`: nothing waits. */
   const crashed = async (front: 'memory' | 'drive', sent = false) => {
