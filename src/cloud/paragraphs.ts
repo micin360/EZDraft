@@ -1353,7 +1353,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return at;
     });
   };
-  const mergeOf = (s: Shot, e: Entry): Merge => {
+  /** `anew` = what is left of the other one's text goes there written anew: the characters put back by the user too. */
+  const mergeOf = (s: Shot, e: Entry, anew = false): Merge => {
     const out: Merge = { put: new Map(), cut: [], same: new Map(), retyped: new Set(), done: new Set(), fmt: new Map() };
     // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
     // Taken to a place that is gone without a word: not known to be deleted, never cut out. (Taken away from here
@@ -1374,7 +1375,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const line = s.x ? lineage() : null;
     // (Deleted here and put back: the ones the other one had, never written a second time – as long as those are there.)
-    if (line) {
+    if (line && !anew) {
       const byRoot = new Map<string, number>();
       let n = 0;
       for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (within(s.x!, c, k) && !byRoot.has(line.root(`${c}:${k}`))) byRoot.set(line.root(`${c}:${k}`), n);
@@ -2325,7 +2326,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (replayed) wrote = true;
       }
     }
-    const m = e && mergeOf(s, e);
+    let m = e && mergeOf(s, e);
     // Thrown away: where the paragraph is now with its new text (it may have moved on since).
     const on = thrown && !there ? live.get(s.id) : undefined;
     const away = thrown && !there && !on ? obj(doc.getMap<string>('sblk').get(s.id)) : null;
@@ -2346,6 +2347,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const first = over.length && e?.n ? [...Array(total(e.n)).keys()].find(stands) : undefined;
     const dest = first === undefined ? null : paraOf(stands(first)!.yt);
     if (over.length && !dest && !doc.getMap('sblk').has(s.id)) over.length = 0;
+    if (over.length && m?.retyped.size) m = mergeOf(s, e!, true);
     const theirs: number[] = [];
     /** All of the text there, also what was typed into it after the move (joined to a neighbour: its part, from its first to its last character). */
     let whole: [number, number][] = [];

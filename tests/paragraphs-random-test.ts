@@ -30,6 +30,8 @@ class Person {
   p: Project = newProject([]);
   /** Its script before its last step (Zpět). */
   was: Block[] | null = null;
+  /** Letters it took away and did not bring back. */
+  readonly gone = new Set<string>();
   constructor(
     readonly client: number,
     /** With the formatting, as the app sends it (the ids of the characters are known then). */
@@ -106,6 +108,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       w.was = null;
       const stay = new Set(was.map((x) => x.text).join(''));
       forget(blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
+      for (const c of stay) w.gone.delete(c);
       w.p.blocks = was;
       w.push();
       log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
@@ -127,6 +130,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       did(`píše ${t} do ${b.id}`);
     } else if (op < 0.72) {
       forget(b.text.slice(x, y));
+      for (const c of b.text.slice(x, y)) w.gone.add(c);
       const pic = R() < 0.5 && emoji ? PICS[int(PICS.length)] : '';
       // (At most a fifth left = written over by a new text: a letter both have is the new one's own.)
       const left = b.text.slice(0, x) + b.text.slice(y);
@@ -147,6 +151,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       did(`spojí ${b.id} s předchozím`);
     } else if (op < 0.94) {
       forget(b.text);
+      for (const c of b.text) w.gone.add(c);
       b.text = words(3);
       did(`přepíše ${b.id}`);
     } else if (op < 0.97 && !once) {
@@ -187,8 +192,9 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   // Nothing twice: in the script and the stash together.
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
   for (let c = 0x4e00; once && c < next; c++) if (!own.has(String.fromCharCode(c)) && text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
-  // What stood in one paragraph at the beginning stands in the same order (nothing moved, nothing written over).
-  const order = once ? (text.match(LETTER) ?? []).filter((c) => first.includes(c) && !own.has(c)) : [];
+  // What stood in one paragraph at the beginning stands in the same order (nothing moved; but for a
+  // letter one of them took away: it may be back from the other one's part).
+  const order = once ? (text.match(LETTER) ?? []).filter((c) => first.includes(c) && !own.has(c) && !all.some((x) => x.gone.has(c))) : [];
   const wrong = order.findIndex((c, i) => i > 0 && c < order[i - 1]);
   if (wrong > 0) return bad(`přehozené ${order[wrong - 1]}${order[wrong]}`);
   return null;
