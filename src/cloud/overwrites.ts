@@ -905,21 +905,38 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
   };
-  /** The open records of the document the new record `id` takes the place of. */
-  const earlier = (c: Candidate, of: readonly string[] | undefined, id: string): string[] => {
-    const p = c.place;
-    if (c.kind !== 'value' || p.col === 'footnote' || of?.length !== 2 || of[0] === of[1]) return [];
+  interface Told {
+    c: Candidate;
+    of: readonly string[];
+  }
+  /**
+   * A new record `id` among the open ones of its place (the document's but for `gone`, and `batch` = others being
+   * written now): `skip` = one of them tells it already, `gone` = those it takes the place of. A record is only ever
+   * withdrawn for one that has both its versions, and of two with the very same ones each device picks the same – two
+   * devices at once never withdraw each other's last one.
+   */
+  const among = (n: Told, id: string, batch: ReadonlyMap<string, Told>, gone?: ReadonlySet<string>): { skip: boolean; gone: string[] } => {
+    const p = n.c.place;
+    const out = { skip: false, gone: [] as string[] };
+    if (n.c.kind !== 'value' || p.col === 'footnote' || n.of.length !== 2 || n.of[0] === n.of[1]) return out;
     const where = whereOf(p);
-    const now = sidesOf(where, p.field, of, c.kept, c.other);
-    const out: string[] = [];
+    const now = sidesOf(where, p.field, n.of, n.c.kept, n.c.other);
+    if (!now) return out;
+    const check = (x: string, was: Sides | null) => {
+      if (!was || out.skip) return;
+      const texts = (y: Sides) => JSON.stringify([y[0].text, y[1].text].sort());
+      if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : sameWriting(where, p.field, now, was)) out.skip = true;
+      else if (sameWriting(where, p.field, was, now)) out.gone.push(x);
+    };
     for (const [x, raw] of doc.getMap<string>('conflicts').entries()) {
-      if (x === id || typeof raw !== 'string' || !raw.includes(JSON.stringify(p.item)) || doc.getMap('cgone').has(x) || doc.getMap('cres').has(x)) continue;
+      if (x === id || gone?.has(x) || typeof raw !== 'string' || !raw.includes(JSON.stringify(p.item)) || doc.getMap('cgone').has(x) || doc.getMap('cres').has(x)) continue;
       const rec = recordOf(raw);
       if (rec?.kind !== 'value' || !samePlace(rec.place, p)) continue;
       const v = versionsOf(x);
-      const was = v.length === 2 ? sidesOf(where, p.field, v, rec.kept, rec.other) : null;
-      if (was && now && sameWriting(where, p.field, was, now)) out.push(x);
+      check(x, v.length === 2 ? sidesOf(where, p.field, v, rec.kept, rec.other) : null);
     }
+    for (const [x, o] of batch) if (x !== id && o.of.length === 2 && samePlace(o.c.place, p)) check(x, sidesOf(where, p.field, o.of, o.c.kept, o.c.other));
+    if (out.skip) out.gone = [];
     return out;
   };
   const withdraw = (ids: Iterable<string>) => {
@@ -961,7 +978,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * item with it) as the other version of a record; what they changed elsewhere in the text is there too. null = the
    * place is not being written in, or has the user's text already.
    */
-  const stays = (where: Where, into: unknown, there: unknown): { value: unknown; c?: Candidate } | null => {
+  const stays = (where: Where, into: unknown, there: unknown, by: string | null): { value: unknown; c?: Candidate } | null => {
     const b = burstAt(where);
     if (!b) return null;
     const f = b.place.field;
@@ -980,7 +997,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     let value = withField(where, into, f, own !== undefined && fieldOf(where, own, f) === b.own ? own : into);
     if (value !== undefined && fieldOf(where, value, f) !== m.text) value = withText(where, value, f, m.text);
     if (value === undefined || fieldOf(where, value, f) !== m.text) return null;
-    if (m.other === undefined) return { value };
+    // (An earlier form of the user's own text, in a version the other device wrote: nothing of theirs.)
+    if (m.other === undefined || (by && isOwn(originOf(where, by, f, there)))) return { value };
     const c: Candidate = { kind: 'value', place: b.place, kept: m.text, other: m.other };
     // (Never without their version in the list.)
     return conflictRecord(c, '')[1].includes('"cut":true') ? null : { value, c };
@@ -1263,7 +1281,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // The collaborator's version of the place being written in: the one shown, or the one merged with it.
       const theirs = b && (isOwn(curId) ? others.filter((id) => !isOwn(id)) : [curId]).find((id) => fieldOf(where, id === curId ? shown : r.others.get(id), b.place.field) !== undefined);
       // (Shown again a few times at most without another letter: two devices would go on for ever.)
-      const kept = theirs && b.back < BACK_MAX ? stays(where, value, theirs === curId ? shown : r.others.get(theirs)) : null;
+      const kept = theirs && b.back < BACK_MAX ? stays(where, value, theirs === curId ? shown : r.others.get(theirs), theirs) : null;
       let mine: typeof b = null;
       if (b && theirs && kept) {
         const text = fieldOf(where, kept.value, b.place.field)!;
@@ -1275,7 +1293,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         [value, b.own, mine] = [kept.value, text, b];
       }
       let fresh = false;
-      const told: { id: string; c: Candidate; of: string[] }[] = [];
+      // One writing at one place: one record, the latest form of both versions (#695).
+      const told = new Map<string, Told>();
       for (const { c, of } of found) {
         const [own, rec] = conflictRecord(c, at);
         // (The versions that brought the two values: another device may have the same conflict in other merged ones.)
@@ -1283,28 +1302,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const versions = of[2] ? of : [at0(of[0]), at0(of[1])];
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
         if (goneMap.has(id)) continue;
-        told.push({ id, c, of: versions });
+        const n = among({ c, of: versions }, id, told, out.gone);
+        for (const x of n.gone) {
+          if (!told.delete(x) || recs.has(x)) out.gone.add(x);
+          out.records.delete(x);
+        }
+        if (n.skip) {
+          if (recs.has(id)) out.gone.add(id);
+          continue;
+        }
+        told.set(id, { c, of: versions });
         if (recs.has(id)) continue;
         out.records.set(id, { rec, of: versions });
         fresh = true;
-      }
-      // One writing at one place: one record, the latest form of both versions – first the one with what is shown.
-      const lost = new Set<string>();
-      for (const n of told.sort((x, y) => Number(fieldOf(where, value, fieldAt(y.c.place)) === y.c.kept) - Number(fieldOf(where, value, fieldAt(x.c.place)) === x.c.kept))) {
-        if (lost.has(n.id) || resolved.has(n.id)) continue;
-        for (const x of earlier(n.c, n.of, n.id)) {
-          lost.add(x);
-          out.gone.add(x);
-        }
-        const now = n.of.length === 2 ? sidesOf(where, n.c.place.field, n.of, n.c.kept, n.c.other) : null;
-        for (const o of told) {
-          if (o.id === n.id || lost.has(o.id) || o.c.kind !== 'value' || o.of.length !== 2 || !samePlace(o.c.place, n.c.place)) continue;
-          const was = sidesOf(where, o.c.place.field, o.of, o.c.kept, o.c.other);
-          if (!was || !now || !sameWriting(where, n.c.place.field, was, now)) continue;
-          lost.add(o.id);
-          out.records.delete(o.id);
-          if (recs.has(o.id)) out.gone.add(o.id);
-        }
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
       if (value !== shown || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1), item: itemOf(where), ...(mine ? { typing: true } : {}) });
@@ -1556,16 +1566,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
     const at = new Date().toISOString();
     const records: Settled['records'] = new Map();
+    const told = new Map<string, Told>();
+    const drop: string[] = [];
     for (const c of found) {
       const [own, rec] = conflictRecord(c, at);
       const of = there ? [now ?? there, there] : undefined;
       const id = recordId(own, of);
+      const n = among({ c, of: of ?? [] }, id, told);
+      drop.push(...n.gone);
+      for (const x of n.gone) if (told.delete(x)) records.delete(x);
+      if (n.skip) continue;
+      told.set(id, { c, of: of ?? [] });
       records.set(id, { rec, ...(of ? { of } : {}) });
-      const gone = earlier(c, of, id);
-      withdraw(gone);
-      replaced.push(...gone);
     }
     writeRecords(records);
+    replaced.push(...drop);
+    withdraw(drop);
   };
 
   const writeAbout = (told: ReadonlyMap<string, string>, col: string, key: string, by: string, now: string) => {
@@ -1588,7 +1604,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const there = [...closure([tip]).set].find((v) => v !== tip && !isOwn(v) && fieldOf(where, rawAt(v), p.field) === rec.other);
     if (!there) return;
     mv().set(`r:${id}`, `${tip} ${there}`);
-    const gone = earlier({ kind: 'value', place: p, kept: rec.kept, other: rec.other }, [tip, there], id);
+    const n = among({ c: { kind: 'value', place: p, kept: rec.kept, other: rec.other }, of: [tip, there] }, id, new Map());
+    const gone = n.skip ? [id] : n.gone;
     withdraw(gone);
     replaced.push(...gone);
   };
@@ -1659,7 +1676,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       /** The place being written in: the user's text there (`stays`). */
       const writing = (m: { value: string; found: Candidate[] }): { value: string; found: Candidate[] } => {
         const b = burstAt(where);
-        const s = b && stays(where, m.value, there);
+        const s = b && stays(where, m.value, there, over);
         if (!b || !s || typeof s.value !== 'string') return m;
         b.own = fieldOf(where, s.value, b.place.field) ?? b.own;
         return { value: s.value, found: [...m.found.filter((c) => !samePlace(c.place, b.place)), ...(s.c ? [s.c] : [])] };
