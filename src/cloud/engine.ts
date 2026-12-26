@@ -1479,7 +1479,8 @@ export class SyncEngine {
               // (The text it had before it was cleared or written over put back.)
               paras?.back(b.id, yt);
               const typed = textDiff(wrapped ?? shadow, b.text);
-              if (!wrapped) paras?.typedOver(m, yt, { text: there, ids }, p, typed.newEnd - typed.p);
+              // (A split is known by its own entry, taken back too.)
+              if (!wrapped && !cut) paras?.typedOver(m, yt, { text: there, ids }, p, typed.newEnd - typed.p);
               // A collaborator's words not read here yet, taken away with the ones around them: told.
               if (unseen.length) {
                 const now = new Set(charIds(charRuns(yt)).map(charKey));

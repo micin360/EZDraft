@@ -219,7 +219,7 @@ const shapes = new Map<string, { n: number; text: string }>();
 let tried = 0;
 let found = 0;
 const seeds: [number, number, boolean][] = [[885101832, 3, false], [413307465, 3, false], [11242736541, 3, false], [59605086690, 3, false], [81548554560, 2, true], [1801396677, 3, true]];
-for (let i = 1; i < 60_000; i++) for (const people of [2, 3]) seeds.push([i * 9_999_991 * 3, people, i % 4 === 0]);
+for (let i = 1; i < 60_000; i++) for (const people of [2, 3]) seeds.push([(i + 40_000) * 9_999_991 * 3, people, i % 4 === 0]);
 for (const [seed, people, emoji] of seeds) {
   if (Date.now() > until) break;
   tried++;
