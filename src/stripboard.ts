@@ -29,6 +29,7 @@ import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { tellOver } from './formsave';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -625,7 +626,8 @@ export class Stripboard {
   private editPages(cell: HTMLElement, item: StripItem, f: SceneFacts) {
     const input = h('input', 'strip-pages-input');
     // The length as it is now (#572); left unchanged, nothing is written over a collaborator's.
-    const shown = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
+    const own = (this.stripNow(item.id) ?? item).pageCountEighths;
+    const shown = formatEighths(own ?? f.eighths);
     input.value = shown;
     input.setAttribute('aria-label', 'Délka scény ve stránkách (např. 1 3/8)');
     input.title = 'Délka v osminách stránky, např. 1 3/8, 5/8 nebo 2. Prázdné = podle scénáře.';
@@ -640,12 +642,15 @@ export class Stripboard {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
         const now = this.stripNow(item.id);
+        const theirs = now?.pageCountEighths;
         if (!now) {
           // Deleted meanwhile (#564): a length really changed is kept in the conflict list (#571).
           if (t && t !== formatEighths(item.pageCountEighths ?? f.eighths)) this.lost('strips', item, 'pageCountEighths', t);
         } else if (!t || v === f.eighths) delete now.pageCountEighths;
         else if (v && v > 0) now.pageCountEighths = v;
         this.host.change();
+        // Written over a length a collaborator set meanwhile (#688).
+        if (now && theirs !== own && theirs !== now.pageCountEighths) tellOver(this.host.project(), { col: 'strips', item: item.id, field: 'pageCountEighths' }, String(now.pageCountEighths ?? ''), String(theirs ?? ''));
       }
       // Left by a click or Tab: the focus is still on its way to another field (#636).
       const later = () => {

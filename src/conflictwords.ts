@@ -6,7 +6,7 @@
 import { BIBLE_LABELS } from './bible';
 import { catInfo } from './breakdowntags';
 import { itemThere } from './conflicts';
-import { BANNER_LABELS } from './schedule';
+import { BANNER_LABELS, formatEighths } from './schedule';
 import { formatSpec } from './scriptformats';
 import {
   BUDGET_CATEGORIES,
@@ -102,6 +102,8 @@ function fieldWords(p: Project, col: string, field: string, v: string): string |
       return v ? (STORED_FORMATS.includes(v as StoredFormat) ? formatSpec(v as StoredFormat).name : undefined) : 'Film';
     case 'f.width':
       return v === '61' ? '61 znaků (Modern)' : v ? undefined : '60 znaků (Standard)';
+    case 'strips.pageCountEighths':
+      return v ? (Number(v) > 0 ? formatEighths(Number(v)) : undefined) : 'podle scénáře';
     case 'beats.laneId':
       return v ? nameOr(p.beatBoard.lanes.find((x) => x.id === v), 'smazaná linka') : undefined;
     case 'beats.color':

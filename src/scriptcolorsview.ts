@@ -7,6 +7,7 @@
 import { showNote } from './announce';
 import { openColorPop } from './colorpop';
 import { shortcutLetter } from './keys';
+import { clashed } from './livefield';
 import { HEADING_FIELDS, type Block, type HeadingField, type Project } from './types';
 import { charIndex, charStep, emptyStep, HEADING_FIELD_LABELS, newRule, ruleColor, ruleMatches, rulesStep, scriptCharacters, type ColorStep } from './scriptcolors';
 
@@ -181,11 +182,11 @@ export class ScriptColorsView {
     if (!force && this.sig(d) === this.shown) return;
     const keep = document.activeElement as HTMLElement | null;
     const sel = keep && d.contains(keep) ? keep.dataset.focus : undefined;
-    const typed = keep instanceof HTMLInputElement && keep.dataset.text !== undefined && keep.value !== keep.dataset.saved ? keep.value : null;
+    const typed = keep instanceof HTMLInputElement && keep.dataset.text !== undefined && keep.value !== keep.dataset.saved ? { value: keep.value, base: keep.dataset.base ?? keep.dataset.saved } : null;
     if (d === this.rulesDlg) this.renderRules();
     else this.renderChars();
     const el = sel ? d.querySelector<HTMLElement>(`[data-focus="${CSS.escape(sel)}"]`) : null;
-    if (el && typed !== null && el instanceof HTMLInputElement) el.value = typed;
+    if (el && typed !== null && el instanceof HTMLInputElement) [el.value, el.dataset.base] = [typed.value, typed.base];
     el?.focus();
   }
 
@@ -270,6 +271,15 @@ export class ScriptColorsView {
       // going down on ✕ / ↑ / ↓ (the field loses focus), and a redrawn row would swallow that click.
       const commit = () => {
         if (this.ro()) return;
+        // Written back to what it was: no change – the collaborator's text stays (#688).
+        if (text.dataset.base !== undefined && text.value === text.dataset.base) {
+          text.value = text.dataset.saved!;
+          delete text.dataset.base;
+          return;
+        }
+        const theirs = this.rules().find((x) => x.id === r.id)?.text;
+        const over = text.dataset.base !== undefined && theirs !== undefined && theirs !== text.dataset.base ? theirs : undefined;
+        delete text.dataset.base;
         this.inPlace = true;
         let ok: boolean;
         try {
@@ -282,6 +292,8 @@ export class ScriptColorsView {
         if (!now) return;
         text.value = now.text;
         text.dataset.saved = now.text;
+        // Written over a collaborator's (#688): the rules have no place in the list of conflicts (D-147), so it is said.
+        if (over !== undefined) clashed({ kept: now.text, other: over });
         count.textContent = now.text.trim() ? scenesWord(heads.filter((t) => ruleMatches(now, t)).length) : '—';
         this.shown = this.sig(this.rulesDlg);
       };

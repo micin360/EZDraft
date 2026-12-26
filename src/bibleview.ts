@@ -14,7 +14,9 @@ import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
-import { followProject, syncActive } from './livefield';
+import { composingIn, followProject, inStep, movedCaret, syncActive } from './livefield';
+import { savedList, savedOver, tellOver } from './formsave';
+import { placeValue } from './conflicts';
 import { focusView, LeftBehind } from './leftbehind';
 import { initialsOf, iso, stripInvisible } from './shorttext';
 
@@ -54,6 +56,15 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 
 /** Images chosen here, with those a collaborator added or took away since the entry was opened (#575). */
 function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
+  // The order not changed here: the project's (its first one = the avatar), the pictures added here after those of before.
+  const added = mine.filter((x) => !was.includes(x));
+  const [known, before] = [mine.filter((x) => was.includes(x)), was.filter((x) => mine.includes(x))];
+  if (JSON.stringify(known) === JSON.stringify(before) && !(was.length && added.includes(mine[0]))) {
+    const out = now.filter((x) => !was.includes(x) || mine.includes(x));
+    const last = out.map((x) => was.includes(x)).lastIndexOf(true);
+    out.splice(last < 0 ? out.length : last + 1, 0, ...added.filter((x) => !now.includes(x)));
+    return out;
+  }
   return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
 }
 
@@ -83,6 +94,9 @@ interface Draft {
   bd: string;
 }
 
+/** The names in the script as typed: one after another, each once. */
+const names = (s: string) => [...new Set(s.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
+
 type DraftField = Exclude<keyof Draft, 'id'>;
 const DRAFT_FIELDS: DraftField[] = ['name', 'category', 'description', 'aliases', 'images', 'dayRate', 'bd'];
 
@@ -97,7 +111,9 @@ const toDraft = (e: BibleEntity, bible?: ProjectBible): Draft => ({
   dayRate: e.dayRate ? formatNumber(e.dayRate) : '',
 });
 
-const sameField = (a: Draft, b: Draft, f: DraftField) => JSON.stringify(a[f]) === JSON.stringify(b[f]);
+/** (A rate is a number however it is written: „1000“ = „1 000“.) */
+const sameField = (a: Draft, b: Draft, f: DraftField) =>
+  JSON.stringify(a[f]) === JSON.stringify(b[f]) || (f === 'dayRate' && parseAmount(a.dayRate) !== null && parseAmount(a.dayRate) === parseAmount(b.dayRate));
 
 const KIND_COLOR: Record<BibleKind, string> = { character: '#8e4ec6', location: '#12a594', prop: '#d4a20a' };
 
@@ -131,6 +147,11 @@ export class BibleView {
   /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
   private draft: Draft | null = null;
   private orig: Draft | null = null;
+  /** Once both sides changed the same place of the description: what they started from there, with all else the
+   *  collaborator changed (taken in already) – told when it is saved (#688). */
+  private clashBase = new WeakMap<Draft, string>();
+  /** The drawn fields of the entry and what shows their content beside them. */
+  private shown = new Map<Exclude<DraftField, 'images'>, { el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; after?: () => void }>();
   /** The project the draft is of. */
   private draftOf: Project | null = null;
   /** The draft the open question of `confirmLeave` is about. */
@@ -196,6 +217,12 @@ export class BibleView {
     // The field written in last and its caret: „Zrušit“ of the question about unsaved edits goes back there (#655).
     this.detailEl.addEventListener('focusout', (ev) => {
       this.noteField(ev.target as HTMLElement);
+    });
+    // What came during a composition is shown once it ends (not with the next change).
+    this.detailEl.addEventListener('compositionend', (ev) => {
+      // (A browser may send the last `input` only after this: the draft has the field's text first.)
+      for (const f of ['description', 'aliases'] as const) if (this.draft && this.shown.get(f)?.el === ev.target) this.draft[f] = this.shown.get(f)!.el.value;
+      this.showMerged();
     });
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
@@ -265,7 +292,10 @@ export class BibleView {
       this.renderDetail();
       this.backToField();
     } else if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
-    else syncActive(this.detailEl);
+    else {
+      syncActive(this.detailEl);
+      this.showMerged();
+    }
   }
 
   /** The entry being edited was given another kind (a collaborator, the breakdown): its tab follows, the edits stay (#655). */
@@ -292,6 +322,69 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     return !!d && !!o && DRAFT_FIELDS.some((f) => !sameField(d, o, f));
+  }
+
+  /**
+   * The draft brought up to the entry as it is now (#688): a field not edited here shows it, the texts of an edited one
+   * are put together. A short value (a name, a rate) stays as written: it meets the entry's when it is saved.
+   */
+  private takeIn(fields: readonly DraftField[] = DRAFT_FIELDS) {
+    const [d, o, e] = [this.draft, this.orig, this.entityOf(this.draft)];
+    if (!d || !o || !e) return;
+    const now = toDraft(e, this.bible);
+    for (const f of fields) {
+      if (sameField(now, o, f)) continue;
+      const edited = !sameField(d, o, f);
+      if (f === 'images') {
+        d.images = edited ? mergeImages(o.images, d.images, now.images) : [...now.images];
+        o.images = now.images;
+        continue;
+      }
+      if (edited && f === 'description') {
+        const m = savedOver(o.description, d.description, now.description, 'marks');
+        const from = this.clashBase.get(d) ?? (m.other !== undefined ? o.description : undefined);
+        if (from !== undefined) this.clashBase.set(d, savedOver(d.description, from, m.value, 'marks').value);
+        d.description = m.value;
+      } else if (edited && f === 'aliases') {
+        const both = savedList(names(o.aliases), names(d.aliases), names(now.aliases)).join(', ');
+        if (both !== names(d.aliases).join(', ')) d.aliases = both; // (else as it is typed, a comma at its end too)
+      } else if (edited && !sameField(d, now, f)) continue; // (its base stays: what is written over is known by it)
+      else d[f] = now[f];
+      o[f] = now[f];
+      if (f === 'description' && d.description === o.description) this.clashBase.delete(d); // (nothing apart any more)
+    }
+  }
+
+  /** Edited texts with a collaborator's change put into them shown in their fields (not under a composition), the caret in its place. */
+  private showMerged() {
+    for (const f of ['description', 'aliases'] as const) {
+      const x = this.shown.get(f);
+      if (!x || !this.draft || !this.orig || sameField(this.draft, this.orig, f) || composingIn(x.el)) continue;
+      // A name half written would grow together with one put after it: the list is put together once it is left.
+      if (f === 'aliases' && x.el === typingTarget()) continue;
+      this.takeIn([f]);
+      const el = x.el as HTMLInputElement | HTMLTextAreaElement;
+      const [was, is] = [el.value, this.draft[f]];
+      // (Both wrote the same: nothing is edited any more.)
+      const same = sameField(this.draft, this.orig, f);
+      if (was === is) {
+        if (same) inStep(el);
+        continue;
+      }
+      const [s, e, dir, top] = [el.selectionStart ?? 0, el.selectionEnd ?? 0, el.selectionDirection ?? undefined, el.scrollTop];
+      el.value = is;
+      if (same) inStep(el);
+      if (el !== typingTarget()) {
+        x.after?.();
+        continue;
+      }
+      // (Also while the focus is in the open command palette: it gives it back there.)
+      const from = movedCaret(was, is, s, s !== e);
+      el.setSelectionRange(from, Math.max(from, movedCaret(was, is, e)), dir);
+      el.scrollTop = top;
+      x.after?.();
+    }
+    this.updateSaveBar();
   }
 
   private entityOf(d: Draft | null): BibleEntity | undefined {
@@ -338,12 +431,28 @@ export class BibleView {
       this.detailEl.querySelector<HTMLInputElement>('input[name="dayRate"]')?.focus();
       return;
     }
+    this.takeIn();
+    // The same place of the description changed on both sides: once more from what both started from – one record of
+    // theirs as it is now; own words taken back meanwhile are no change (theirs stay).
+    const base = sameField(d, o, 'description') ? undefined : this.clashBase.get(d);
+    const text = base === undefined ? undefined : savedOver(base, d.description, o.description, 'marks');
+    if (text) d.description = text.value;
+    if (!this.isDirty()) {
+      // (A collaborator wrote the very same.)
+      this.draft = this.orig = null;
+      return this.render();
+    }
+    // What a collaborator changed meanwhile and is written over now (#688).
+    const place = (field: string) => ({ col: 'bible', item: e.id, field });
+    const now = toDraft(e, this.bible);
+    const over = (['name', 'category', 'dayRate', 'bd'] as const)
+      .filter((f) => !sameField(d, o, f) && !sameField(now, o, f))
+      .map((f) => ({ f, other: f === 'bd' ? now.bd : (placeValue(this.host.project(), place(f)) ?? '') }));
     if (!sameField(d, o, 'name')) e.name = name;
     if (!sameField(d, o, 'category')) e.category = stripInvisible(d.category).trim();
     if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
-    if (!sameField(d, o, 'aliases'))
-      e.aliases = [...new Set(d.aliases.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
-    if (!sameField(d, o, 'images')) e.images = mergeImages(o.images, d.images, e.images);
+    if (!sameField(d, o, 'aliases')) e.aliases = names(d.aliases);
+    if (!sameField(d, o, 'images')) e.images = [...d.images];
     if (!sameField(d, o, 'dayRate')) {
       if (rate > 0) e.dayRate = rate;
       else delete e.dayRate;
@@ -354,6 +463,9 @@ export class BibleView {
     e.updatedAt = Date.now();
     this.draft = this.orig = null;
     this.host.change();
+    const p = this.host.project();
+    for (const { f, other } of over) tellOver(p, place(f), placeValue(p, place(f)) ?? '', other);
+    if (text?.other !== undefined) tellOver(p, place('description'), e.description, text.other);
     this.render();
   }
 
@@ -629,17 +741,15 @@ export class BibleView {
     } else {
       // The entity changed meanwhile (a merge of duplicates, a colleague – #522): the fields not edited here
       // show it as it is now; the edited ones stay (in place – an image being read keeps its draft).
-      const now = toDraft(e, this.bible);
-      const d = this.draft;
-      const o = this.orig ?? now;
-      for (const f of DRAFT_FIELDS) if (sameField(d, o, f)) (d as unknown as Record<DraftField, unknown>)[f] = f === 'images' ? [...now.images] : now[f];
-      this.orig = now;
+      this.orig ??= toDraft(e, this.bible);
+      this.takeIn();
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
     // A field not edited here, entered after a collaborator's change, shows it (#572); an edited one stays.
     const follow = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, f: Exclude<DraftField, 'images'>, after?: () => void) => {
       el.dataset.field = f;
+      this.shown.set(f, { el, after });
       const theirs = () => {
         // An edited one is never overwritten, also after it was drawn again with the edit in it (#655).
         const x = this.draft === dr && this.orig && sameField(dr, this.orig, f) ? this.entityOf(dr) : undefined;
@@ -718,6 +828,7 @@ export class BibleView {
       e.kind === 'character' ? 'Věk, povaha, motivace, oblouk postavy…' : e.kind === 'location' ? 'Jak místo vypadá, atmosféra, kde se točí…' : 'Popis, kde se používá, kdo ji má…';
     desc.addEventListener('input', () => {
       dr.description = desc.value;
+      if (dr.description === this.orig?.description) this.clashBase.delete(dr); // (theirs taken over by hand)
       edited();
     });
     let citesOf: ReturnType<typeof citeField> | undefined;
