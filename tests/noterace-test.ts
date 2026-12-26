@@ -737,7 +737,7 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     eq(`${name}: saved as an alternate, deleted unread, the saved one thrown away`, [where(read(a), NEW), same(a, b)], [['list footnote'], true]);
   }
   // … a new text of it, saved too, the paragraph put away by the other one at the same time.
-  for (const [how, step, at] of [['put into the stash', stash, 'stash a2'], ['an alternate taken in', next, 'alternate a2']] as [string, Step, string][]) {
+  for (const [how, step, at] of [['put into the stash', stash, 'stash a2'], ['an alternate taken in', next, '']] as [string, Step, string][]) {
     const [a, b] = devs(ca, cb);
     change(a, note(9, 'Staré okno'));
     settle(a, b);
@@ -745,7 +745,7 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     change(b, save);
     change(a, step);
     rest(a, b);
-    eq(`${name}: a new text saved as an alternate too, ${how}`, [where(read(a), NEW).sort(), where(read(a), 'Staré okno'), same(a, b)], [['alternate a2', at].sort(), [], true]);
+    eq(`${name}: a new text saved as an alternate too, ${how}`, [where(read(a), NEW).sort(), where(read(a), 'Staré okno'), same(a, b)], [['alternate a2', at].filter(Boolean).sort(), [], true]); // (the same alternate twice is shown once)
   }
   // A word and a new text told, both back with the paragraph while their writer is away.
   {
@@ -847,6 +847,20 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     });
     rest(a, b, c);
     eq(`${name}: ${old ? 'a new text' : 'a footnote'} in the alternate ${how} over the switch`, [where(read(a), NEW).length, where(read(a), NEW)[0] === to || how === 'its word deleted', where(read(a), 'Staré okno'), same(a, b, c)], [1, true, [], true]);
+  }
+  // A footnote known here deleted, or its text written here too, over a switch not read.
+  for (const [how, step, at] of [['deleted', without, []], ['its text written too', note(9, 'Okno A'), ['alternate a2']]] as [string, Step, string[]][]) {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b, c);
+    if (at.length) change(b, note(9, NEW));
+    change(c, next, () => send(b, c));
+    change(a, step, () => {
+      send(b, a);
+      send(c, a);
+    });
+    rest(a, b, c);
+    eq(`${name}: a footnote ${how} over a switch`, [where(read(a), 'Okno A'), where(read(a), NEW), where(read(a), 'Staré okno'), same(a, b, c)], [at, at.length ? ['list footnote'] : [], [], true]);
   }
   // The text put away was saved as an alternate before.
   {
