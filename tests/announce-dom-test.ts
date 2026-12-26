@@ -5,7 +5,7 @@
 import { settle } from './dom-setup';
 import { readdirSync } from 'node:fs';
 import { readProjectFile } from './css-util';
-const { announce, LiveLine, OnceSaid, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
+const { announce, unannounce, LiveLine, OnceSaid, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
 const { blockNativeMenu, hasTextMenu, onSelection } = await import('../src/nativemenu');
 const { Board } = await import('../src/board');
 const { showContextMenu } = await import('../src/contextmenu');
@@ -80,6 +80,36 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   o.tell('jiná');
   await said();
   eq('… one said another way (a dialog): not again', n('jiná'), 0);
+}
+
+// ---- #678: only the last one of a kind (a shared project's name) is said and found in the page
+{
+  const kind = 'title:p';
+  const now = () => lines(polite).filter((t) => t?.startsWith('Název'));
+  announce('Název n1.', { kind });
+  announce('Jiná zpráva.');
+  announce('Název n2.', { kind });
+  await said();
+  eq('#678 two in a moment: the last one only, others stay', [now(), lines(polite).includes('Jiná zpráva.')], [['Název n2.'], true]);
+  announce('Název n3.', { kind });
+  await said();
+  eq('… the older one is no longer in the page', now(), ['Název n3.']);
+  announce('Název n4.', { kind });
+  announce('Název n3.', { kind });
+  await said();
+  eq('… back to the one before at once: that one', now(), ['Název n3.']);
+  announce('Název n3.', { kind });
+  const node = [...polite.children].find((x) => x.textContent === 'Název n3.');
+  await said();
+  eq('… the same at once again: not read twice', [now().length, node?.isConnected], [1, true]);
+  announce('Název n5.', { kind });
+  announce('Název cizí.', { kind: 'title:q' });
+  unannounce(kind);
+  await said();
+  eq('… no longer true: not said, another project’s is', now(), ['Název cizí.']);
+  announce('Název n5.', { kind });
+  await said();
+  eq('… true again at once: said', now(), ['Název cizí.', 'Název n5.']);
 }
 
 // ---- a modal dialog: its own regions, the message there and only there
