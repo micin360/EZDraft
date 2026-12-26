@@ -141,6 +141,14 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
   const sync = (entering = false) => {
     const n = now();
     if (n === undefined || n === base || el.validity?.badInput || composing === el) return;
+    if (text && el.value === n && !others.length) {
+      // The project has the very text of the field: the field is in step with it, nothing of the user's is left to save.
+      const was = base ?? '';
+      base = clean = n;
+      merged = false;
+      after?.(was);
+      return;
+    }
     if (dirty()) {
       if (!text) return; // a value half written: a later save tells about the collaborator's
       const m = mergeTyped(base ?? '', el.value, n);

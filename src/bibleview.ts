@@ -358,12 +358,12 @@ export class BibleView {
   private showMerged() {
     for (const f of ['description', 'aliases'] as const) {
       const x = this.shown.get(f);
-      if (!x || !this.draft || !this.orig || composingIn(x.el)) continue;
-      // Not edited: the field follows by itself – unless both wrote the same in it (it is no more told apart there).
-      if (sameField(this.draft, this.orig, f) && x.el !== typingTarget()) continue;
+      if (!x || !this.draft || !this.orig || sameField(this.draft, this.orig, f) || composingIn(x.el)) continue;
       // A name half written would grow together with one put after it: the list is put together once it is left.
       if (f === 'aliases' && x.el === typingTarget()) continue;
       this.takeIn([f]);
+      // (Both wrote the same: nothing is edited any more, the field follows the project from this text on.)
+      if (sameField(this.draft, this.orig, f)) syncActive(this.detailEl);
       const el = x.el as HTMLInputElement | HTMLTextAreaElement;
       const [was, is] = [el.value, this.draft[f]];
       if (was === is) continue;
