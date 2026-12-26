@@ -338,6 +338,8 @@ export interface NoteContext {
   now?: () => ReadonlySet<string>;
   /** The footnotes the user removed in this step (`removeNote`); the others gone went with their paragraph. */
   removed?: Set<string>;
+  /** A footnote removed (`removeNote`) with a collaborator's new text the user had not seen yet (#631). */
+  unread?: (block: string, n: FootNote) => void;
 }
 
 /**
@@ -465,11 +467,6 @@ export function unseenText(doc: Y.Doc, key: string): { id: string; text: string;
   const text = it && !it.deleted ? texts(doc).get(key) : undefined;
   return it && typeof text === 'string' ? { id: idOf(key), text: cleanFootNote({ id: idOf(key), text })?.text ?? '', client: it.id.client } : null;
 }
-/** The text a living footnote has in the document when it is not the one known here (`seen`): a collaborator's, not read yet (#631); null = none. */
-export function unreadText(doc: Y.Doc, id: string, seen: string): string | null {
-  const text = textOf(doc, liveKey(doc, id));
-  return text && text !== seen ? text : null;
-}
 /** … it has been seen to. */
 export const forgetText = (doc: Y.Doc, key: string) => texts(doc).delete(key);
 /** The two maps that say so, and all the keys deleted. */
@@ -506,6 +503,8 @@ export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
   if (ctx.now?.().has(n.id)) return false; // taken to another element (its record follows from there)
   ctx.removed?.add(n.id);
   if (!known(doc, key)) return false; // deleted by a collaborator already
+  const text = textOf(doc, key);
+  if (text && text !== n.text) ctx.unread?.(blockOf(yt), { id: n.id, text });
   gone(doc).set(key, '1');
   for (const k of [key, key + BASE]) {
     anchors(doc).delete(k);

@@ -31,7 +31,7 @@ import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans, unreadText } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1307,7 +1307,7 @@ export class SyncEngine {
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
     const removed = new Set<string>();
-    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
+    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())), unread: (b, n) => this.concurrent?.paras.droppedNotes(b, [n]) };
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
@@ -1640,12 +1640,7 @@ export class SyncEngine {
         if (!ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
         continue;
       }
-      // (Its new text by a collaborator, not read here yet: the deletion holds, the text is told, #631.)
-      const text = ctx.now?.().has(m.n.id) ? null : unreadText(this.doc, m.n.id, m.n.text);
-      if (removeNote(yt, m.n, ctx)) {
-        this.edited = true;
-        if (text) this.concurrent?.paras.droppedNotes(b.id, [{ id: m.n.id, text }]);
-      }
+      if (removeNote(yt, m.n, ctx)) this.edited = true;
     }
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text, this.idsOf(was.r, b.text), ctx)) this.edited = true;
   }

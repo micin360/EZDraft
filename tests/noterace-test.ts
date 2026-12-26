@@ -403,6 +403,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: an old rest: opening writes nothing`, [c.out.length, where(read(c), NEW)], [0, []]);
   }
 }
+console.log('FAIL places');
 for (const [k, m] of places) console.log(`     @ ${k} -> ${[...m].map(([x, l]) => `${x}${m.size > 1 ? ` (${l.join(', ')})` : ''}`).join(' | ')}`);
 for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
 console.log(`${checks} checks`);
