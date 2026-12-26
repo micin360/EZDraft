@@ -34,8 +34,9 @@ export interface LayoutLine {
   sceneNo?: string;
   /** Page (PDF): page 1 without a scene heading is the title page. */
   page?: number;
-  /** The height of its letters in points (the title page of a PDF). */
+  /** The height of its letters in points, and how many times higher the way from the line above is (the title page of a PDF). */
   size?: number;
+  space?: number;
   /** Second column of dual dialogue (PDF): kept after the first column. */
   dual?: 'left' | 'right';
   /** The names of a new pair of a dual dialogue (PDF): the one before it ends. */
@@ -575,7 +576,8 @@ const NO_CUE = /^(?:FADE|CUT|SMASH|MATCH|JUMP|DISSOLVE|STŘIH|ROZTMÍVAČKA|ZATM
 
 /**
  * Names that end with a full stop („VIC JR.“, „S.“, #690): only in the column of the names, apart from what is
- * above, and with a line right under them that stands where the others say theirs. In doubt none – „PRÁSK.“ stays action.
+ * above, with a line right under them that stands where the others say theirs, and an abbreviation or a name that
+ * comes again. In doubt none – „PRÁSK.“ and „MILÁ JANO.“ stay action.
  */
 function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set<number> {
   /** Where the line said under a name starts (an aside skipped); null = nothing is said. */
@@ -589,9 +591,12 @@ function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set
     }
     return null;
   };
-  const names: number[] = [];
+  let names = 0;
+  /** Where they start, in tenths of a character: few places also in a hostile file. */
+  const places = new Set<number>();
   const said = new Map<number, number>();
-  const dotted: { i: number; at: number }[] = [];
+  const dotted: { i: number; at: number; name: string }[] = [];
+  const times = new Map<string, number>();
   for (let i = start; i < lines.length; i++) {
     const l = lines[i];
     const t = l.text.trim();
@@ -602,16 +607,23 @@ function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set
     const at = under(i);
     if (at === null) continue;
     said.set(Math.round(at), (said.get(Math.round(at)) ?? 0) + 1);
-    if (dot) dotted.push({ i, at });
-    else names.push(l.indent);
+    const name = cueName(t).replace(/\.$/, '').toUpperCase();
+    times.set(name, (times.get(name) ?? 0) + 1);
+    if (dot) dotted.push({ i, at, name });
+    else {
+      names++;
+      places.add(Math.round(l.indent * 10));
+    }
   }
   let column = NaN;
   let most = 0;
   for (const [at, n] of said) if (n > most) [column, most] = [at, n];
-  const nameColumn = (x: number) => (names.length >= 3 ? names.some((n) => Math.abs(n - x) <= 3) : true);
+  const nameColumn = (x: number) => names < 3 || [...places].some((n) => Math.abs(n - x * 10) <= 30);
   /** The only one in the script: at the distances every screenplay has. */
   const usual = (d: { i: number; at: number }) => lines[d.i].indent - m >= 18 && d.at - m >= 8 && d.at - m <= 13;
-  return new Set(dotted.filter((d) => nameColumn(lines[d.i].indent) && (most >= 2 ? Math.abs(d.at - column) <= 1.5 : usual(d))).map((d) => d.i));
+  /** „VIC JR.“, „MRS. K.“, or a whole word that is there more than once. */
+  const isName = (d: { name: string }) => /(?:^|[^\p{L}])\p{L}{1,3}$/u.test(d.name) || (times.get(d.name) ?? 0) > 1;
+  return new Set(dotted.filter((d) => isName(d) && nameColumn(lines[d.i].indent) && (most >= 2 ? Math.abs(d.at - column) <= 1.5 : usual(d))).map((d) => d.i));
 }
 
 /**
@@ -621,10 +633,14 @@ function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set
 function subtitleAt(head: readonly LayoutLine[], i: number, centred: (l: LayoutLine) => boolean): boolean {
   const [a, b] = [head[i - 1], head[i]];
   if (!a?.size || !b.size || !centred(a) || !centred(b)) return false;
+  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
+  const after = head[i + 1];
+  if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
   if (b.size <= a.size * 0.85) return true;
-  if (!b.blank || /^\p{Ll}/u.test(b.text)) return false;
-  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !l.blank && centred(l) && centred(head[from + k - 1]));
+  const spaced = (l: LayoutLine) => (l.space ?? 0) >= 1.6;
   const caps = (l: LayoutLine) => isAllCaps(l.text);
+  if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
+  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !spaced(l) && centred(l) && centred(head[from + k - 1]));
   // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
   return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
 }
@@ -822,7 +838,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       const name = text.toUpperCase();
       if (ACT_LINE.test(name) || (ACT_WORD.test(name) && !speaks(i))) type = 'act';
     }
-    if (type === 'character' && !l.hint && !dotted.has(i) && !afterMore.has(l) && !CONTD_RE.test(text) && !speaks(i)) {
+    if (type === 'character' && !l.hint && !afterMore.has(l) && !CONTD_RE.test(text) && !speaks(i)) {
       type = 'action';
       alone = true;
     }

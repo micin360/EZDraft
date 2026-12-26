@@ -44,7 +44,7 @@ function family(n: RefName): string {
 }
 
 /** A suffix of a name (Jr., III, ml.) at the end of the given names, where the sources keep it (#615). */
-const SUFFIX = /^(.*?),?\s+((?:[jJ][rR]|[sS][rR]|[jJ]un|[sS]en|[jJ]unior|[sS]enior|ml|st)\.?|I{2,3}|IV|VI{1,3})$/;
+const SUFFIX = /^(.*?),?\s+((?:[jJ][rR]|[sS][rR]|[jJ]unior|[sS]enior|jun|sen|ml|st)\.?|(?:Jun|Sen)\.|I{2,3}|IV|VI{1,3})$/;
 
 /** A name in the bibliography; `first` = the first author (inverted: „Novák, Jan“). */
 function bibName(n: RefName, style: CiteStyle, first: boolean): string {
@@ -56,7 +56,7 @@ function bibName(n: RefName, style: CiteStyle, first: boolean): string {
   // Behind the given names it has a comma of its own (APA, MLA, Chicago, #690).
   const m = g.length <= 200 ? SUFFIX.exec(g) : null;
   if (style === 'apa') return m ? `${f}, ${initials(m[1])}, ${m[2]}` : `${f}${g ? `, ${initials(g)}` : ''}`;
-  return first ? `${f}${m ? `, ${m[1]}, ${m[2]}` : g ? `, ${g}` : ''}` : `${g ? `${g} ` : ''}${f}`;
+  return first ? `${f}${m ? `, ${m[1]}, ${m[2]}` : g ? `, ${g}` : ''}` : m ? `${m[1]} ${f}${/^[IV]/.test(m[2]) ? '' : ','} ${m[2]}` : `${g ? `${g} ` : ''}${f}`;
 }
 
 /** The authors (or editors) of the bibliography entry, without the final full stop. */

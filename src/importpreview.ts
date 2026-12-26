@@ -46,7 +46,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: stri
 
 /** The authors of a title page (one on each line) in one line: „Jan Novák, Eva Malá“, „Jan Novák a Eva Malá“. */
 const authorLine = (author: string): string =>
-  author
+  clipText(author, 1000)
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)

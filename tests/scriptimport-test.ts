@@ -637,11 +637,34 @@ const STYLES = enc(
   same('shouting', ['INT. DŮM - DEN', '', 'PETR', 'Ne.', 'DOST!', 'Jdi pryč.', '', 'JANA', 'Ano.', '', 'Odejde.']);
   same('one careless place in a long script', [...Array.from({ length: 6 }, () => ['PETR', 'Ahoj.', '', 'Jde dál.', '']).flat(), 'Prší.', 'JANA', 'Čau.']);
   same('nothing but empty ones', ['', ' ']);
+  same('an action of a few sentences', ['INT. DŮM - DEN', '', 'Petr jde.', 'Sedne si.', 'Vstane.']);
+  same('an inscription in a short document', ['INT. DŮM - DEN', '', 'Na dveřích je nápis.', 'ZAVŘENO', 'Petr odejde.']);
+  same('inscriptions within a sentence', ['INT. DŮM - DEN', '', 'Na dveřích je nápis', 'ZAVŘENO', 'a na oknech', 'OTEVŘENO', 'a nic víc.']);
+  same('a caption before an empty one', ['INT. DŮM - DEN', 'PETR', 'Ahoj.', 'KONEC DNE', '', 'Tma.']);
+  same('sentences and wrapped lines', ['INT. DŮM - DEN', 'Petr jde.', 'Vidí dům.', 'Tma je tu taková, že nejde', 'vidět vůbec nic.', '', 'INT. SKLEP - DEN', 'Ticho.']);
+  const long7 = ['Raz.', 'Dva.', 'Tři.', 'Čtyři.', 'Pět.', 'Šest.', 'Sedm.'];
+  for (const cue of ['PETR', 'PETR (mimo obraz)', '@Vypravěč']) same(`a long speech of ${cue}`, ['INT. DŮM - DEN', '', cue, ...long7]);
+  const slugs = ['INT. DŮM - DEN', 'KUCHYŇ', 'Jana vaří.', 'LOŽNICE', 'Petr hledá klíče.', 'KUCHYŇ', 'Jana jí.', 'LOŽNICE', 'Petr spí.'];
+  same('places that come again', slugs.flatMap((p) => [p, '']));
+  // A line in capitals before a heading or a transition never takes it for its speech.
+  const types = (ps: string[]) => read(ps).map((x) => x[0]);
+  const talk = ['INT. DŮM - DEN', 'Petr jde.', 'PETR', 'Ahoj.', 'JANA', 'Čau.'];
+  const talkTypes = ['scene', 'action', 'character', 'dialogue', 'character', 'dialogue'];
+  eq('#690 a title in capitals before the text', [types(['MŮJ FILM', '', ...talk]), types(['MŮJ FILM', '', 'Jana Nováková', '', ...talk])], [['action', ...talkTypes], ['action', 'action', ...talkTypes]]);
+  for (const end of ['ZATMÍVAČKA', 'FADE OUT', 'ZAVŘENO', 'DLOUHÉ TICHO', 'NE!', '> ZATMÍVAČKA'])
+    eq(`#690 „${end}“ at the end of a scene`, [types([...talk, end, '', 'EXT. ULICE - NOC', 'Prší.']).slice(7), types([...talk, end, 'EXT. ULICE - NOC', 'Prší.']).slice(7), types([...talk, end, '', 'STŘIH NA:', 'INT. SKLEP - DEN']).slice(7), types([...talk, 'Ticho.', end, '', 'Petr jde.', 'Sedne si.']).slice(-2)], [['scene', 'action'], ['scene', 'action'], ['transition', 'scene'], ['action', 'action']]);
+  eq('#690 only the fields and an empty one, a name with @', [parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', ''])).meta.author, types(['INT. DŮM - DEN', '@Petr', 'Ahoj.', ''])], ['Jana', ['scene', 'character', 'dialogue']]);
+  eq('#690 the fields right above the text', [parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', ...talk])).meta.author, types(['Title: Můj film', 'Author: Jana', ...talk])], ['Jana', talkTypes]);
+  eq('#690 empty at the end: two lines without a full stop stay two', read(['Petr jde domů', 'Nikoho nevidí', '']).length, 2);
+  eq('#690 one empty paragraph in a short talk', types(['INT. DŮM - DEN', 'Petr jde.', '', 'PETR', 'Ahoj.', 'JANA', 'Čau.']), talkTypes);
+  eq('#690 a transition right under the action', types(['Petr jde.', 'STŘIH NA:', '', 'Prší.', 'Nikde nikdo.']), ['action', 'transition', 'action', 'action']);
   const file = zip([{ name: 'word/document.xml', data: doc(put(4).concat('').map((t) => para(t)).join('')) }]);
   for (const mode of ['auto', 'fountain'] as const) eq(`#690 the whole import (${mode})`, shape((await parseImport({ name: 'a.docx', bytes: file }, mode)).blocks), want);
   const t = cpuMs();
   flatToFountain(Array.from({ length: 200_000 }, (_, i) => (i % 50 ? 'PETR '.repeat(8) : '')));
   flatToFountain(['A'.repeat(200_000) + '.', '', `${'( '.repeat(100_000)}`, 'B'.repeat(200_000)]);
+  flatToFountain(Array.from({ length: 60_000 }, (_, i) => (i % 2 ? '' : `a${' '.repeat(198)}b`)));
+  eq('#690 a title page of very many lines', flatToFountain(['Title: x', ...Array.from({ length: 200_000 }, () => 'y'), '', 'a', '', 'b']).length > 400_000, true);
   eq('#690 a large document quickly', cpuMs() - t < 4000, true);
 }
 {
@@ -651,10 +674,20 @@ const STYLES = enc(
   const read = (...rows: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows.flat(), ...line(400, [15, 'Voda teče.']), ...line(388, [15, 'Pořád teče.'])])])).blocks).slice(1, -1);
   const others = [...talk(676, 'OLGA', 'Kdo je tam?'), ...talk(640, 'PETR', 'Já.')];
   const known = [['character', 'OLGA'], ['dialogue', 'Kdo je tam?'], ['character', 'PETR'], ['dialogue', 'Já.']];
-  for (const name of ['VIC JR.', 'DR. NOVÁK', 'MRS. K.', 'S.', 'G.', 'HANA.', 'KAREL SR.'])
+  for (const name of ['VIC JR.', 'DR. NOVÁK', 'MRS. K.', 'S.', 'G.', 'KAREL SR.'])
     eq(`#690 a name: ${name}`, read(others, talk(600, name, 'Pojď sem.', 'Hned.')), [...known, ['character', name], ['dialogue', 'Pojď sem. Hned.']]);
   eq('#690 … with an aside under it', read(others, talk(600, 'S.', '(tiše)', 'Pojď sem.')), [...known, ['character', 'S.'], ['parenthetical', '(tiše)'], ['dialogue', 'Pojď sem.']]);
   eq('#690 … only such names in the script', read(talk(676, 'S.', 'Kdy?'), talk(640, 'G.', 'Hned.'), talk(604, 'S.', 'Dobře.')), [['character', 'S.'], ['dialogue', 'Kdy?'], ['character', 'G.'], ['dialogue', 'Hned.'], ['character', 'S.'], ['dialogue', 'Dobře.']]);
+  eq('#690 … a whole word: only when it comes again', [read(others, talk(600, 'HANA.', 'Pojď.'), talk(564, 'HANA.', 'Hned.')).slice(4), read(others, talk(600, 'OLGA.', 'Pojď.')).slice(4)], [[['character', 'HANA.'], ['dialogue', 'Pojď.'], ['character', 'HANA.'], ['dialogue', 'Hned.']], [['character', 'OLGA.'], ['dialogue', 'Pojď.']]]);
+  const count = (...rows: PdfItem[][]) => read(...rows).filter((b) => b[0] === 'character').length;
+  eq('#690 … a sentence in the middle, once', count(others, talk(600, 'MILÁ JANO.', 'Píšu ti.')), 2);
+  const three = [...others, ...talk(604, 'OLGA', 'Pojď.')];
+  eq('#690 … not a name: right under an action, nothing right under it, under it in another column, beside the names', [
+    count(others, line(612, [15, 'Petr píše.']), talk(600, 'NE.', 'Ticho.')), count(others, line(600, [cueAt, 'NE.']), line(564, [25, 'Ticho.'])), count(others, line(600, [cueAt, 'NE.']), line(588, [30, 'Ticho.'])), count(three, line(568, [31, 'NE.']), line(556, [25, 'Ticho.'])),
+  ], [2, 2, 2, 3]);
+  const pair = (y: number, a: string, b: string, x: number) => [...line(y, [cueAt, a]), ...line(y - 12, [x, b])];
+  eq('#690 … captions with a text under them are no names', [15, cueAt].map((x) => read(pair(676, 'NÁPIS', 'Dveře.', x), pair(640, 'NÁPIS', 'Okno.', x), pair(604, 'TMA.', 'Ticho.', x)).some((b) => b[0] === 'character' && b[1].startsWith('TMA'))), [false, false]);
+  eq('#690 … brackets within brackets stay', read(others, talk(600, 'VIC [(A)]', 'Já.'))[4], ['character', 'VIC [(A)]']);
   eq('#690 … the only name in it', read(talk(676, 'S.', 'Kdy?')), [['character', 'S.'], ['dialogue', 'Kdy?']]);
   eq('#690 an extension in square brackets', read(others, talk(600, 'VICTOR [CONT’d]', 'Tady.'), talk(564, 'S. [V.O.]', 'Kde?')), [...known, ['character', 'VICTOR (CONT’d)'], ['dialogue', 'Tady.'], ['character', 'S. (V.O.)'], ['dialogue', 'Kde?']]);
   for (const word of ['PRÁSK.', 'KONEC.', 'RUM.'])
@@ -664,6 +697,8 @@ const STYLES = enc(
   eq('#690 [ZAVŘENO] is no name', read(others, line(600, [cueAt, '[ZAVŘENO]'])).at(-1), ['action', '[ZAVŘENO]']);
   const t = cpuMs();
   layoutToScript(Array.from({ length: 100_000 }, (_, i) => ({ text: i % 2 ? '('.repeat(60) : 'S. ['.repeat(12) + ']', indent: i % 2 ? 10 : 22, blank: !(i % 2) })));
+  // Names in one column, others with a full stop in another one.
+  layoutToScript(Array.from({ length: 160_000 }, (_, i) => (i % 2 ? { text: 'b', indent: 8 } : { text: i < 80_000 ? 'A' : 'S.', indent: i < 80_000 ? 16 : 22, blank: true })));
   eq('#690 many such lines quickly', cpuMs() - t < 6000, true);
 }
 {
@@ -678,6 +713,9 @@ const STYLES = enc(
   eq('#690 in doubt one title: right under it, the same capitals apart, a sentence that goes on, larger letters', [
     of([500, 'MŮJ FILM'], [488, 'Příběh z hor']), of([500, 'MŮJ FILM'], [476, 'O HORÁCH']), of([500, 'Můj film'], [476, 'o horách']), of([500, 'Můj'], [484, 'FILM', 24]),
   ].map((x) => x.slice(0, 2)), [['MŮJ FILM Příběh z hor', ''], ['MŮJ FILM O HORÁCH', ''], ['Můj film o horách', ''], ['Můj FILM', '']]);
+  eq('#690 in doubt one title: a studio above it, two lines in large letters, a small word within, capitals under', [
+    of([500, 'Studio Alfa uvádí'], [470, 'MŮJ FILM', 24]), of([500, 'Cesta do hlubin', 24], [472, 'Študákovy duše', 24]), of([500, 'PÁN', 36], [476, 'A', 18], [440, 'PRSTENU', 36]), of([500, 'Studio uvádí'], [476, 'MŮJ FILM']),
+  ].map((x) => x[1]), ['', '', '', '']);
   const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
   eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
 }

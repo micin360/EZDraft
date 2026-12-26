@@ -3,6 +3,7 @@
 // Enter in the field confirms (the form's default button is the confirming one, never „Zrušit“ – a typed
 // version name was thrown away), Esc and „Zrušit“ cancel. The same in the import preview (#301).
 import { settle } from './dom-setup';
+import { cpuMs } from './cputime';
 import type { ImportResult } from '../src/scriptimport';
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { showImportPreview } = await import('../src/importpreview');
@@ -87,6 +88,13 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   for (const [author, line] of [['Jan Novák\nEva Malá', 'Jan Novák, Eva Malá'], ['Jan Novák\na\nEva Malá', 'Jan Novák a Eva Malá'], ['Jan Novák,\nEva Malá\n& Olga', 'Jan Novák, Eva Malá & Olga'], ['Jan Novák', 'Jan Novák']]) {
     const pa = showImportPreview('a.pdf', { ...result, meta: { title: 'Dům', author } });
     eq(`#690 the authors in the preview: ${line}`, pv()!.querySelector('.ip-title')!.textContent, `Titulní strana: Dům – ${line}`);
+    pv()!.close();
+    await pa;
+  }
+  {
+    const t = cpuMs();
+    const pa = showImportPreview('a.pdf', { ...result, meta: { title: 'Dům', author: 'x\n'.repeat(200_000) } });
+    eq('#690 a hostile list of authors quickly', [pv()!.querySelector('.ip-title')!.textContent!.length < 2000, cpuMs() - t < 2000], [true, true]);
     pv()!.close();
     await pa;
   }

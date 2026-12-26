@@ -92,6 +92,9 @@ const chapter: Reference = { id: 'c', type: 'chapter', title: 'Kapitola', author
   eq('#690 Jr. in every style', all('Martin Luther Jr.'), ['King, M. L., Jr.', 'King, Martin Luther, Jr.', 'King, Martin Luther, Jr.', 'KING, Martin Luther Jr.']);
   eq('#690 III, a comma written already, no full stop', [all('William Henry III').slice(0, 2), all('Martin Luther, Jr.').slice(0, 2), all('Jan ml').slice(0, 2)], [['King, W. H., III', 'King, William Henry, III'], ['King, M. L., Jr.', 'King, Martin Luther, Jr.'], ['King, J., ml', 'King, Jan, ml']]);
   eq('#690 no suffix: an initial, only the suffix, a name that only looks so', [all('Jan V.').slice(0, 2), all('Jr.')[1], all('Marie Srna')[1]], [['King, J. V.', 'King, Jan V.'], 'King, Jr.', 'King, Marie Srna']);
+  eq('#690 „Jun“ is also a given name, „Jun.“ a suffix', [all('Xiao Jun').slice(0, 2), all('Petr Jun.').slice(0, 2)], [['King, X. J.', 'King, Xiao Jun'], ['King, P., Jun.', 'King, Petr, Jun.']]);
+  const second = (given: string) => (['mla', 'chicago'] as const).map((s) => bibNames([{ family: 'Novák', given: 'Jan' }, { family: 'King', given }], s).replace(/^Novák, Jan, a(?:nd)? /, ''));
+  eq('#690 the second author: behind the surname', [second('Martin Luther Jr.'), second('William Henry III'), second('Eva')], [['Martin Luther King, Jr.', 'Martin Luther King, Jr.'], ['William Henry King III', 'William Henry King III'], ['Eva King', 'Eva King']]);
   eq('#690 a whole entry', plain(formatBibliography({ id: 'k', type: 'book', title: 'Strength to Love', year: '1963', authors: king } as never, 'apa')).startsWith('King, M. L., Jr. (1963). '), true);
 }
 

@@ -37,7 +37,7 @@ export const isTitleField = (l: string): boolean => {
   return !!m && KNOWN_KEYS.has(m[1].toLowerCase());
 };
 
-function isCharacterCue(t: string): boolean {
+export function isCharacterCue(t: string): boolean {
   // A cue is short; a long line is never matched by the patterns below (a hostile file, G4).
   if (t.length > 200) return false;
   const name = t
