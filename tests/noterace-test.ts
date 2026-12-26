@@ -178,8 +178,46 @@ const EDITS: [string, boolean, Step][] = [
   ['a new text of a footnote', true, note(9, NEW)],
 ];
 const MODES = ['at once', 'one by one', 'backwards', 'queued', 'restarted'] as const;
+/** Where it is then, by the edit (`EDITS`) and in each of the modes: s = in the script, t = in the stash, a = at an alternate, l = in the list. */
+const PLACES: Record<string, string> = {
+  'written over': 'sssss sssss sssss lllll',
+  'written over, deleted': 'lllll lllll lllll lllll',
+  'written over, put into the stash': 'ttttt ttttt ttttt lllll',
+  'written over, put into the stash, edited there': 'ltllt ltllt ltllt lllll',
+  'written over, moved': 'sssss sssss sssss lllll',
+  'written over, joined': 'lslss lslss lslls lllll',
+  'written over twice, deleted': 'lllll lllll lllll lllll',
+  'cleared, deleted': 'lllll lllll lllll lllll',
+  'cleared, written, put into the stash': 'ttttt ttttt ttttt lllll',
+  'cleared, taken back, put into the stash': 'ttttt ttttt ttttt lllll',
+  'most of it deleted, then all': 'lllll lllll lllll lllll',
+  'its word deleted, put into the stash': 'ttttt ttttt ttttt lllll',
+  'deleted': 'lllll lllll lllll lllll',
+  'moved': 'sssss sssss sssss sssss',
+  'joined': 'sssss sssss sssss sssss',
+  'split': 'sssss sssss sssss sssss',
+  'split, the end deleted': 'slssl sssss sssss slssl',
+  'split, both deleted': 'lllll lllll lllll lllll',
+  'put into the stash': 'ttttt ttttt ttttt ttttt',
+  'put into the stash edited already': 'lllll lllll lllll lllll',
+  'put into the stash written over already': 'lllll lllll lllll lllll',
+  'put into the stash, deleted there': 'ltllt ltllt ltllt ltllt',
+  'put into the stash, edited there': 'ltllt ltllt ltllt ltllt',
+  'put into the stash, written over there': 'ltllt ltllt ltllt ltllt',
+  'put into the stash, edited there, taken back': 'slssl slssl slssl lllll',
+  'an alternate taken in': 'aaaaa aaaaa aaaaa aaaaa',
+  'an alternate taken in, deleted': 'aaaaa aaaaa aaaaa aaaaa',
+  'an alternate taken in, put into the stash': 'aaaaa aaaaa aaaaa aaaaa',
+  'an alternate taken in, moved': 'aaaaa aaaaa aaaaa aaaaa',
+  'an alternate taken in, written over, deleted': 'aaaaa aaaaa aaaaa aaaaa',
+  'two alternates taken in': 'aaaaa aaaaa aaaaa aaaaa',
+  'all alternates round': 'sassa sassa sassa sssss',
+  'all alternates round, deleted': 'lalaa lalaa lalla lllal',
+  'written over, an alternate taken in': 'sasaa sasaa sassa lllll',
+  'written over, an alternate taken in, deleted': 'lalaa lalaa lalla lllll',
+};
+const LETTER: Record<string, string> = { script: 's', stash: 't', alternate: 'a', list: 'l' };
 const bad = new Map<string, number>();
-const places = new Map<string, Map<string, string[]>>();
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const [what, old, edit] of EDITS) for (const [how, steps] of AWAY) for (const mode of MODES) {
     const [a, b0] = devs(ca, cb);
@@ -210,10 +248,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const [pa, pb] = [read(a), read(b)];
     const at = where(pa, NEW);
     const ok = at.length === 1 && all(a) === all(b) && JSON.stringify(where(pb, NEW)) === JSON.stringify(at);
-    const by = places.get(`${what} × ${how}`) ?? new Map<string, string[]>();
-    places.set(`${what} × ${how}`, by.set(at.join('+'), [...(by.get(at.join('+')) ?? []), `${ca}${mode}`]));
     if (!ok) bad.set(`${what} × ${how}`, (bad.get(`${what} × ${how}`) ?? 0) + 1);
-    eq(`clients ${ca}/${cb}, ${mode}: ${what} × ${how}`, [at.length, at.length === 1 ? '' : at, all(a) === all(b), where(pb, NEW)], [1, '', true, at]);
+    eq(`clients ${ca}/${cb}, ${mode}: ${what} × ${how}`, [at.map((x) => LETTER[x.split(' ')[0]]), all(a) === all(b), where(pb, NEW)], [[PLACES[how].split(' ')[EDITS.findIndex((x) => x[0] === what)][MODES.indexOf(mode)]], true, at]);
   }
   // Seen by the one who then deletes it: a deletion he meant, no record.
   for (const [how, steps] of [['written over, deleted', [type('Usne.')]], ['deleted', []], ['an alternate taken in, deleted', [next]]] as [string, Step[]][]) {
@@ -403,8 +439,6 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: an old rest: opening writes nothing`, [c.out.length, where(read(c), NEW)], [0, []]);
   }
 }
-console.log('FAIL places');
-for (const [k, m] of places) console.log(`     @ ${k} -> ${[...m].map(([x, l]) => `${x}${m.size > 1 ? ` (${l.join(', ')})` : ''}`).join(' | ')}`);
 for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
