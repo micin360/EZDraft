@@ -2659,8 +2659,8 @@ eq('no network request was made', network, 0);
     eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
   }
   for (const who of ['the same window', 'the same window, opening it as the delivery begins', 'another window']) {
-    // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
-    // upload) and the project was shown meanwhile – the window that shows it sends it, the record isn't lost
+    // The delivery adds something (no base: Drive's version kept as a copy, its record joins the upload) and the
+    // project was shown meanwhile – that window learns of it, the record isn't lost (#693)
     const c = await crashed('memory');
     await cutUpload(c.file);
     await db.docs.delete(`base:drive:uT:${c.file}`);
@@ -2698,7 +2698,7 @@ eq('no network request was made', network, 0);
       await wait(20);
     }
     const fin = JSON.parse(drive.get(c.file)!.content) as Project;
-    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [between, last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
+    eq(`#683 (${who} sends) a copy’s record added by the sending reaches the window that shows the project`, [between, last && String(last), early, done, n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, null, 1, ['původní', 'připsáno', 'psáno'], 1]);
   }
   {
     // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins

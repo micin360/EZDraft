@@ -15,7 +15,7 @@ const L = await import('../src/local/drivelineage');
 const H = await import('../src/local/drivehistory');
 const { DriveError, DriveMoved, updateDriveProject } = await import('../src/cloud/drive');
 const { connectivity } = await import('../src/local/connectivity');
-const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
+const { copyConflictId, viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
 void viewConflict;
 
 let fails = 0;
@@ -1654,6 +1654,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   db.sync_queue.hook('deleting', removing as never);
   db.docs.hook('creating', creatingDoc as never);
   db.docs.hook('updating', updatingDoc as never);
+  const old = copyConflictId('drive', 'f0', '1');
   const reset = () => Object.assign(full, { on: false, item: () => false, doc: () => false, clear: false });
   const as = (d: Device) => setCurrentAccount(d.uid);
   const newestOf = async (d: Device) => (await db.sync_queue.where('key').equals(d.id).and((i) => i.uid === d.uid).sortBy('seq')).pop()?.payload as string | undefined;
@@ -1726,7 +1727,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     const x = await devicesOn();
     const r = normalizeProject(JSON.parse(x.drive.content));
     r.blocks.find((q) => q.id === 'b3')!.text += ' DRUHY';
-    r.mergeConflicts = [{ id: 'z1', state: 'open', kind: 'copy', copy: { file: 'Starší kopie', src: 'drive' }, at: '2026-12-20T10:00:00.000Z' }];
+    r.mergeConflicts = [{ id: old, state: 'open', kind: 'copy', copy: { file: 'Starší kopie', src: 'drive' }, at: '2026-12-20T10:00:00.000Z' }];
     x.drive.write(JSON.stringify(r));
     as(x.a);
     await db.docs.delete(`base:drive:u0:${x.id}`);
@@ -1746,7 +1747,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     const err = await deliverThenCrash(a, io);
     await a.settle(io);
     const ids = lists(drive.content);
-    eq('#693 no base, saved while the copy is made: Drive’s records stay in the list, one more for the copy', [(err as { why?: string } | null)?.why, missing(['PRVNI', 'NOVEJSI'], drive.content), ids.includes('z1'), ids.length, io.copies.length], ['merge', [], true, 2, 1]);
+    eq('#693 no base, saved while the copy is made: Drive’s records stay in the list, one more for the copy', [(err as { why?: string } | null)?.why, missing(['PRVNI', 'NOVEJSI'], drive.content), ids.includes(old), ids.length, io.copies.length], ['merge', [], true, 2, 1]);
   }
   {
     // The list with the copy's record is sent, then a crash before the outbox is cleared
@@ -1820,7 +1821,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     s.queue.retryRefused(0);
     await s.flush(id);
     const says = told.filter((t) => t.includes('zařízení'));
-    eq('#693 the open project: told once why it waits, the other device’s text stays on Drive', [says.length, /plné/.test(says[0] ?? ''), s.queue.status.refused?.code ?? null, drive.content === before, missing(['MOJE'], JSON.stringify(s.shown))], [1, true, 'device-full', true, []]);
+    eq('#693 the open project: told once why it waits, the other device’s text stays on Drive', [says.length, /plné/.test(says[0] ?? ''), s.queue.refusedAs('drive-save', id) ?? null, drive.content === before, missing(['MOJE'], JSON.stringify(s.shown))], [1, true, 'device-full', true, []]);
     reset();
     s.queue.retryRefused(0);
     await s.flush(id);
