@@ -547,7 +547,6 @@ await secs(2);
   const off = connectivity.onChange((on) => seen.push(on));
   await secs(60);
   off();
-  { const z = syncQueue as unknown as Record<string, unknown>; eq('DIAG', JSON.stringify({ now: Date.now(), timer: z.timer, timerAt: z.timerAt, probeAt: z.probeAt, active: [...(z.active as Map<string, unknown>).keys()], todo: [...(z.todo as Map<string, unknown>).keys()], retry: [...(z.retryAt as Map<string, unknown>)], tries: drive.tries, auth: auth.uid, rows: (await db.sync_queue.toArray()).map((r) => [r.kind, r.key, r.uid, r.attempts, r.lastError]) }), ''); }
   eq('U: still down', [connectivity.online, seen], [false, []]);
   drive.how = 'ok';
   eq('U: Drive back – this account’s saved', await within(() => drive.sent.includes('U-společný'), 70), true);
