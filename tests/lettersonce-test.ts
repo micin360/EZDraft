@@ -255,6 +255,19 @@ CASES.push(
     a.read();
   }, 'abcd'],
 );
+// (Found by the third independent reading.)
+CASES.push(
+  ['nearly all deleted × the beginning deleted and taken back', 'Jde pomalu k oknu.', (a, b) => {
+    a.text('p', 'Jde');
+    b.text('p', 'pomalu k oknu.');
+    b.undo();
+  }, 'Jde'],
+  ['another word beginning with the same letter × deleted and taken back', 'abcdum', (a, b) => {
+    for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t);
+    b.text('p', 'abc');
+    b.undo();
+  }, 'abcdvedum', true],
+);
 const NAMES = 'ABC';
 for (const [name, start, steps, joined, anyOrder] of CASES) for (const marks of [true, false]) {
   const bad: unknown[] = [];
