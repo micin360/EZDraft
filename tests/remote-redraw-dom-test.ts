@@ -295,6 +295,37 @@ let ro = false;
   eq('Bible: beside the name written in, the description and the list at once', [f<HTMLTextAreaElement>('description').value, root.querySelector(`.bible-item[data-id="${e2.id}"]`)?.textContent?.includes('Adam od kolegy'), f('name') === name, ...caret(name), v.isDirty()], ['Popis od kolegy', true, true, 'Jana N', 5, true, true]);
   v.save();
   eq('… saved: both there', [p.bible.entities.find((e) => e.id === e1.id)?.name, p.bible.entities.find((e) => e.id === e1.id)?.description], ['Jana N', 'Popis od kolegy']);
+  // The very field a collaborator changes too (#688): put together in it, the caret in its place, nothing lost.
+  const theirsOf = (x: Project) => x.bible.entities.find((e) => e.id === e1.id)!;
+  const mine = () => p.bible.entities.find((e) => e.id === e1.id)!;
+  const desc = f<HTMLTextAreaElement>('description');
+  desc.focus();
+  type(desc, 'Popis od kolegy a ode mě', 10);
+  await remote((x) => {
+    theirsOf(x).description = 'Dlouhý popis od kolegy';
+    theirsOf(x).category = 'Hlavní';
+  }, refresh);
+  eq('… the description changed by both: put together in the same field', [f('description') === (desc as unknown), ...caret(desc), f('category').value], [true, 'Dlouhý popis od kolegy a ode mě', 17, true, 'Hlavní']);
+  type(desc, `${desc.value}!`);
+  await remote((x) => (theirsOf(x).description = 'Velmi dlouhý popis od kolegy'), refresh);
+  eq('… and again after more typing', desc.value, 'Velmi dlouhý popis od kolegy a ode mě!');
+  const aliases = f('aliases');
+  aliases.focus();
+  type(aliases, 'Janička, Ja', 11);
+  await remote((x) => (theirsOf(x).aliases = ['Johana']), refresh);
+  eq('… names half written stay as typed', [f('aliases') === aliases, ...caret(aliases)], [true, 'Janička, Ja', 11, true]);
+  type(aliases, 'Janička, Jana');
+  // A composition in the description when another change comes: not broken off, nothing lost.
+  desc.focus();
+  desc.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  type(desc, 'Velmi dlouhý popis od kolegy a ode mě!あ');
+  await remote((x) => (theirsOf(x).description = 'Zcela nový dlouhý popis od kolegy'), refresh);
+  const under = [desc.isConnected, desc.value];
+  desc.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  await settle();
+  eq('… a composition is not broken off', under, [true, 'Velmi dlouhý popis od kolegy a ode mě!あ']);
+  v.save();
+  eq('… all saved: both sides\' names and texts', [[...mine().aliases].sort(), mine().description.includes('Zcela nový'), mine().description.endsWith('a ode mě!あ')], [['Jana', 'Janička', 'Johana'], true, true]);
   const tab = root.querySelector<HTMLButtonElement>('.bible-tab')!;
   tab.focus();
   const said = tab.textContent;
