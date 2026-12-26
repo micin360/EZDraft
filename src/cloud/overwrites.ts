@@ -905,6 +905,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
   };
+  /** Whether both texts are one session's, one of them written on from the other (the versions may be another device's). */
+  const ownForm = (where: Where, field: string, a: Side, b: Side): boolean => {
+    const client = (x: Side) => ((o) => o.slice(0, o.indexOf(':')))(originOf(where, x.v, field, rawAt(x.v), x.text));
+    return client(a) === client(b) && (writtenOn(a.text, b.text) !== null || writtenOn(b.text, a.text) !== null);
+  };
   interface Told {
     c: Candidate;
     of: readonly string[];
@@ -1270,6 +1275,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const [x, opposite, ver] = hk ? [rec.kept, rec.other, ov] : [rec.other, rec.kept, kv];
           const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
+          // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
+          if (now !== opposite && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
@@ -1300,6 +1307,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // (The versions that brought the two values: another device may have the same conflict in other merged ones.)
         const at0 = (v: string) => originOf(where, v, fieldAt(c.place), v === curId ? shown : r.others.get(v));
         const versions = of[2] ? of : [at0(of[0]), at0(of[1])];
+        // (Two forms of what one device wrote are no conflict.)
+        if (versions.length === 2 && ownForm(where, fieldAt(c.place), { text: c.kept, v: versions[0] }, { text: c.other, v: versions[1] })) continue;
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
         if (goneMap.has(id)) continue;
         const n = among({ c, of: versions }, id, told, out.gone);
