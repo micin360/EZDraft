@@ -60,9 +60,9 @@ seed.seed(newProject([{ id: 'b1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }])
 const state = Y.encodeStateAsUpdate(seed.doc);
 let made = 0;
 /** A colleague's project ME may edit. */
-const shared = () => {
+const shared = (owner = 'uX') => {
   const pid = `pOutage675${String(++made).padStart(2, '0')}`;
-  store.set(`projects/${pid}`, { owner: 'uX', ownerName: 'Ota', ownerEmail: 'ota@example.com', link: 'edit', visitors: [ME.uid, OTHER.uid], title: `Film ${made}`, stateVersion: 'v0', updatedAt: 5 });
+  store.set(`projects/${pid}`, { owner, ownerName: 'Ota', ownerEmail: 'ota@example.com', link: 'edit', visitors: [ME.uid, OTHER.uid], title: `Film ${made}`, stateVersion: 'v0', updatedAt: 5 });
   store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(state) });
   return pid;
 };
@@ -102,7 +102,7 @@ const host = {
   saveCurrent: async () => true,
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
-const priv = ctrl as unknown as { setUser(u: unknown): void; session: { accessChanged(e: Error): Promise<void>; isConnected: boolean } | null };
+const priv = ctrl as unknown as { setUser(u: unknown): void; session: { accessChanged(e: Error): Promise<void>; listenAgain(): Promise<void>; isConnected: boolean } | null };
 const signIn = (u: typeof ME | null) => {
   auth.uid = u?.uid ?? '';
   auth.email = u?.email ?? '';
@@ -134,8 +134,7 @@ const another = async () => {
   ctrl.noteLoaded(open);
 };
 /** The project open and in step, then the server stops answering and a word is typed: „Offline“. */
-const cut = async (word: string) => {
-  const pid = shared();
+const cut = async (word: string, pid = shared()) => {
   eq(`${word}: opened`, await go(ctrl.openCloud(pid)), true);
   await type(`${word}-před`);
   await secs(5);
@@ -236,7 +235,7 @@ await secs(2);
   const pid = await cut('F');
   await go(priv.session!.accessChanged(new NoAccessError()));
   await save('F-disk');
-  eq('F: no access – a Drive save goes', await within(() => drive.sent.includes('F-disk'), 70), true);
+  eq('F: no access – a Drive save goes', await within(() => drive.sent.includes('F-disk'), 10), true);
   outage(false);
   eq('F: the access back – connected again and sent', await within(() => has(pid, 'F-výpadek'), 90), true);
   await done('F');
@@ -266,6 +265,12 @@ await secs(2);
   await go(ctrl.openCloud(pid));
   await type('H-text');
   eq('H: the shared project connects and sends', await within(() => has(pid, 'H-text'), 10), true);
+  await another();
+  eq('H: down again for Drive', await within(() => !connectivity.online, 70), true);
+  await go(ctrl.openCloud(pid));
+  await type('H-znovu');
+  eq('H: returned to – connects and sends all the same', await within(() => has(pid, 'H-znovu'), 10), true);
+  await secs(120);
   const tries = drive.tries;
   await secs(600);
   const n = drive.tries - tries;
@@ -351,6 +356,80 @@ await secs(2);
   await go(ctrl.openCloud(first));
   eq('N: the other’s when it is opened', await within(() => has(first, 'N-výpadek'), 10), true);
   await done('N');
+}
+
+// ---- the listeners end while the server doesn't answer: nobody of the closed ones is left to say it down
+{
+  const pid = await cut('O');
+  await go(priv.session!.listenAgain());
+  await save('O-disk');
+  eq('O: connecting again in vain – a Drive save goes', await within(() => drive.sent.includes('O-disk'), 10), true);
+  outage(false);
+  eq('O: the server back – sent', await within(() => has(pid, 'O-výpadek'), 90), true);
+  await done('O');
+}
+
+// ---- an own shared project: left offline, it isn't opened again under the user's hands
+{
+  const pid = shared(ME.uid);
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, state);
+  open = { ...e.read(newProject()), share: { pid, owner: ME.uid } };
+  ctrl.noteLoaded(open);
+  await cut('P', pid);
+  const file = open;
+  const real = ctrl.openCloud;
+  let opened = 0;
+  ctrl.openCloud = (...a) => (opened++, real.apply(ctrl, a));
+  await go(ctrl.leaveForSwitch());
+  open = newProject([{ id: 'x1', type: 'scene', text: 'INT. JINDE - DEN' }]);
+  ctrl.noteLoaded(open);
+  await secs(70);
+  eq('P: own project left – taken back, never opened again by itself', [connectivity.online, opened], [true, 0]);
+  ctrl.openCloud = real;
+  outage(false);
+  open = file;
+  ctrl.noteLoaded(open);
+  await go(ctrl.openCloud(pid));
+  eq('P: returned to – sent at once', await within(() => has(pid, 'P-výpadek'), 10), true);
+  await done('P');
+}
+
+// ---- the right to edit taken away while its edits wait: the server answers, no connection is what they wait for
+{
+  const pid = await cut('Q');
+  await another();
+  outage(false);
+  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`)!, link: 'view' });
+  await go(ctrl.openCloud(pid));
+  await secs(20);
+  eq('Q: read only – not said to wait for the server', [queue.waitingFor.map((w) => w.key), ctrl.waitsForServer(queue)], [[pid], false]);
+  await another();
+  await syncQueue.discard('yjs', pid);
+  await done('Q');
+}
+
+// ---- two Drive saves fail, one is given up: the other still says it down; the network back is tried at once
+{
+  drive.how = 'down';
+  await save('R-jeden');
+  await save('R-druhý');
+  await secs(130);
+  eq('R: down', connectivity.online, false);
+  await syncQueue.discard('drive-save', 'R-jeden');
+  const seen = new Set<boolean>();
+  const off = connectivity.onChange((on) => seen.add(on));
+  await secs(150);
+  off();
+  eq('R: one of them gone – still down for the other', [connectivity.online, [...seen]], [false, []]);
+  const tries = drive.tries;
+  await within(() => drive.tries > tries, 70); // just tried: the next one would be in a minute
+  network(false);
+  await secs(1);
+  drive.how = 'ok';
+  network(true);
+  eq('R: the network back – saved at once', await within(() => drive.sent.includes('R-druhý'), 5), true);
+  await done('R');
 }
 
 // ---- the device really disconnected: nothing is asked, its return is used at once

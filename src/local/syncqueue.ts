@@ -157,7 +157,6 @@ export class SyncQueue {
       this.status.online = online;
       this.emit();
       if (online) {
-        this.downBy.clear();
         this.wakes++;
         this.dirty = true;
         // Failed for the connection: tried at once. Refused (the target answered – a full or damaged

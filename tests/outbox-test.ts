@@ -409,7 +409,7 @@ for (const [id, days] of OLD_ROWS) await db.docs.put({ key: `anc:u9:old:${id}`, 
   const delivered: string[] = [];
   q.register('drive-save', async (items) => {
     // Other tests' items are not this queue's (all queues of the test share the outbox).
-    if (!items[0].key.startsWith('probe')) throw new NotReady('jiný test');
+    if (!items[0].key.startsWith('probe') || items[0].key === 'probe3') throw new NotReady('jiný test');
     tries++;
     if (tries === 1) throw new Error('error sending request');
     delivered.push(...items.map((i) => i.payload as string));

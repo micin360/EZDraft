@@ -1167,10 +1167,10 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   // #675: a report of an outage only taken back is no answer – the check waits for one instead of failing in vain.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
-  await putDoc({ key: `verify:drive:u14:${id}`, content: 'AAAAAAAA' });
+  await putDoc({ key: `verify:drive:u675:${id}`, content: 'AAAAAAAA' });
   const by = {};
   connectivity.report(false, by);
-  const s = await storeFor('u14', drive, 20);
+  const s = await storeFor('u675', drive, 20);
   let asked = 0;
   s.io.state = async () => {
     asked++;
@@ -1181,8 +1181,8 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   await wait(100);
   eq('the check waits for an answer of a server', asked, 0);
   connectivity.report(true);
-  for (let i = 0; i < 100 && (await getDoc(`verify:drive:u14:${id}`)); i++) await wait(10);
-  eq('… and asks once it came', [asked, await getDoc(`verify:drive:u14:${id}`)], [1, undefined]);
+  for (let i = 0; i < 100 && (await getDoc(`verify:drive:u675:${id}`)); i++) await wait(10);
+  eq('… and asks once it came', [asked, await getDoc(`verify:drive:u675:${id}`)], [1, undefined]);
   s.retire();
 }
 {

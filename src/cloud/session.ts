@@ -615,7 +615,6 @@ export class CollabSession {
     if (this.stopped || !this.connected) return;
     this.connected = false;
     await this.transport.stop().catch(() => undefined);
-    connectivity.release(this);
     if (this.stopped) return;
     void this.connectInBackground();
   }
