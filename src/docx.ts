@@ -344,7 +344,7 @@ export function flatToFountain(paras: string[]): string {
     const t = p.trim();
     if (!t) return;
     // A heading and a transition are never said (but „Cinematic!“ and „POZOR:“ right under a name are).
-    if (SCENE_RE.test(t) ? !inDialogue || isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t) : isCut(t) && (!inDialogue || TRANSITION.test(t))) {
+    if (SCENE_RE.test(t) ? !inDialogue || isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t) : isCut(t) && (!inDialogue || TRANSITION.test(`${t.slice(0, -1)}.`))) {
       inDialogue = false;
       alone(t);
       return;
