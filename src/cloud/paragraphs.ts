@@ -184,9 +184,8 @@ interface Held {
   key?: string;
   ids?: Ids;
   src?: Ids;
-  /** Cuts dealt with already; since when a cut is known to have been one too many. */
-  done?: string[];
-  at?: number;
+  /** Since when a cut is known to have been one too many (0 = dealt with). */
+  since?: Record<string, number>;
 }
 /** A split of a paragraph, a text taken back: which of its characters went on, and where. */
 interface Split {
@@ -1583,33 +1582,34 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const live = new Map<string, Y.Map<unknown>>();
     for (const m of engine.blocks.toArray()) if (m instanceof Y.Map && !live.has(str(m.get('id')))) live.set(str(m.get('id')), m as Y.Map<unknown>);
     for (const [row, n] of rows) {
-      const done = new Set(n.done);
-      let { at } = n;
+      const since = { ...n.since };
       for (const [key, x] of cutsOf(n.m)) {
-        if (n.key ? key !== n.key : done.has(key) || !x.c.some(([c, from, len]) => n.src!.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) continue;
+        if (n.key ? key !== n.key : since[key] === 0 || !x.c.some(([c, from, len]) => n.src!.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) continue;
         const [c, from, len] = n.ids?.find((y) => y[1] + y[2] > (x.k[y[0]] ?? 0)) ?? [0, 0, 0];
         const by = wasBack(n.m, x) ?? (len && n.col !== 'blocks' ? `${c}:${from + len - 1}` : null);
         if (!by && n.key) continue; // (it may still come)
-        if (by && !isWhole(n, x, live)) {
-          at ??= Date.now();
-          if (!(len && isMine(c)) && Date.now() - at < LATE_MS) {
-            askAt = Math.min(askAt, at + LATE_MS);
+        if (by) {
+          // (There now, versions written at once may still be merged without it; missing, whoever put it back says so.)
+          const whole = isWhole(n, x, live);
+          since[key] ??= Date.now();
+          if ((whole || !(len && isMine(c))) && Date.now() - since[key] < LATE_MS) {
+            askAt = Math.min(askAt, since[key] + LATE_MS);
             continue;
           }
           const to = placeOfHeld(n, live);
           // (Told already, by another device or as two versions of the value.)
           const id = conflictId(['cut', n.m, x.h, by]);
           const told = [...conflicts.values()].map(obj).some((r) => [n.id, n.item].includes(str((r?.place as { item?: unknown } | undefined)?.item)) && [r?.kept, r?.other].some((t) => holds(str(t), n.text)));
-          if (!told && !conflicts.has(id) && !doc.getMap('cgone').has(id)) {
+          if (!whole && !told && !conflicts.has(id) && !doc.getMap('cgone').has(id)) {
             const recs = !to || n.text.length > CONFLICT_LIMITS.value ? tell(n.id, n.type, n.scene, 'text', n.text, id).map(([, rec]) => rec) : [conflictRecord({ kind: 'value', place: { col: to.col, item: to.item, field: to.field }, kept: to.text, other: n.text }, new Date().toISOString())[1]];
             engine.addRecords(new Map(recs.map((rec, i) => [i ? conflictId([id, i]) : id, rec])));
             wrote = true;
           }
         }
-        done.add(key);
+        since[key] = 0;
       }
-      if (n.key && done.has(n.key)) anc.dropAt(row);
-      else if (done.size !== (n.done?.length ?? 0) || at !== n.at) anc.keepAt(row, { ...n, done: [...done], ...(at ? { at } : {}) });
+      if (n.key && since[n.key] === 0) anc.dropAt(row);
+      else if (stableStringify(since) !== stableStringify(n.since ?? {})) anc.keepAt(row, { ...n, since });
     }
     return wrote;
   };

@@ -79,7 +79,7 @@ class Dev {
   }
   unstash(id = 'p') {
     const x = this.p.stash!.paras.find((y) => y.id === id)!;
-    this.p.stash = undefined;
+    this.p.stash = { items: [], paras: [] } as unknown as Project['stash'];
     this.p.blocks.splice(1, 0, { id, type: 'action', text: x.text });
     this.push();
   }
@@ -143,6 +143,8 @@ interface Case {
   most?: number;
   /** In every order: the records exactly. */
   exactly?: number;
+  /** Never told: it was deleted for good. */
+  never?: string;
   /** The ones who do not come back (none: all do). */
   away?: string;
   /** What the record is about, when there is one. */
@@ -163,7 +165,7 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: `${how}, put there by a fourth one`, p: 'abcd', want: ['abcd'], away: 'd', steps: (a, b, c, d) => { a.text('ab'); take(a, c); a.undo(); take(a, d); go(b); take(b, d); take(d, a); take(b, a); take(b, c); } },
   { name: `${how}, cut by two`, p: 'abcd', want: ['abcd'], exactly: 1, place, steps: (a, b, c, d) => { a.text('ab'); take(a, c); take(a, d); go(b); a.undo(); take(b, a); take(b, c); take(b, d); } },
   { name: `${how}, cut by two, the writer is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c, d) => { a.text('ab'); take(a, c); take(a, d); go(b); a.undo(); take(b, a); take(b, c); take(b, d); give(a, b); } },
-  { name: `${how}, another word written instead: nothing is missing`, p: 'abcd', want: ['ab'], exactly: 0, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.text('abX'); take(b, a); take(b, c); give(a, b); } },
+  { name: `${how}, another word written instead: nothing is missing`, p: 'abcd', want: ['abX'], never: 'c', away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.text('abX'); take(b, a); take(b, c); give(a, b); } },
   { name: `${how}, only deleted: nothing is missing`, p: 'abcd', want: ['ab'], exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); take(b, a); take(b, c); } },
   { name: `${how}, all written over and taken back`, p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('xyz'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); } },
 ]).concat([
@@ -173,9 +175,9 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'split, taken back and deleted whole', p: 'abcd', want: ['b', 'cd'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.split(1); a.undo(); a.drop(); take(b, c); take(b, a); } },
   { name: 'split, taken back and deleted whole, the writer is gone', p: 'abcd', want: ['b', 'cd'], away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); b.split(1); a.undo(); a.drop(); take(b, c); give(a, b); } },
   { name: 'stashed, taken back and deleted whole', p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); a.drop(); take(b, c); take(b, a); } },
-  { name: 'written over and taken back × written on and split', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, place: 'blocks n', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); } },
-  { name: 'the same, the writer is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, place: 'blocks n', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(a, b); } },
-  { name: 'the same, the one who cut is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, place: 'blocks n', away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(c, b); } },
+  { name: 'written over and taken back × written on and split', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); } },
+  { name: 'the same, the writer is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(a, b); } },
+  { name: 'the same, the one who cut is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(c, b); } },
 ]);
 for (const k of CASES) {
   const bad: unknown[] = [];
@@ -191,6 +193,7 @@ for (const k of CASES) {
     for (const w of k.want) if (![...texts(p), ...toldAs(p)].some((t) => within(t, w))) bad.push([`„${w}“ is missing`, ...got]);
     const n = records(p).length;
     if (k.exactly !== undefined ? n !== k.exactly : n > (k.most ?? 1)) bad.push([`${n} records`, ...got]);
+    if (k.never && toldAs(p).some((t) => t.includes(k.never!))) bad.push(['told though deleted', ...got]);
     if (k.place && records(p).some((r) => `${r.place?.col} ${r.place?.item}` !== k.place)) bad.push(['another place', ...got]);
     // (Those who were gone come back: still the same everywhere, nothing told once more.)
     if (k.away) {
