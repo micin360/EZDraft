@@ -70,6 +70,13 @@ if (typeof document !== 'undefined') {
   document.addEventListener('compositionstart', (e) => (composing = e.target as Element), true);
   for (const t of ['compositionend', 'blur']) document.addEventListener(t, (e) => void (e.target === composing && (composing = null)), true);
 }
+/**
+ * A field's own step before its save listeners: from the document, as listeners of the field itself run in the order
+ * they were added in some engines (the capturing ones too).
+ */
+const beforeSave = new WeakMap<Element, (e: Event) => void>();
+if (typeof document !== 'undefined') for (const t of ['input', 'change']) document.addEventListener(t, (e) => beforeSave.get(e.target as Element)?.(e), true);
+
 /** Whether something in `root` is being composed (its redraw would break it off). */
 export const composingIn = (root: Element): boolean => !!composing?.isConnected && root.contains(composing);
 
@@ -154,24 +161,20 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     other = undefined;
   };
 
+  beforeSave.set(el, (e) => {
+    if (composing === el && now() !== base && now() !== undefined) {
+      // Saved now, the text without the collaborator's change would replace it: merged once it is composed.
+      held = true;
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (text) sync();
+    if (e.type === 'change') withdrawn();
+    before = now();
+    const place = places.get(el);
+    raw = place && sink?.value(place);
+  });
   for (const type of ['input', 'change']) {
-    el.addEventListener(
-      type,
-      (e) => {
-        if (composing === el && now() !== base && now() !== undefined) {
-          // Saved now, the text without the collaborator's change would replace it: merged once it is composed.
-          held = true;
-          e.stopImmediatePropagation();
-          return;
-        }
-        if (text) sync();
-        if (type === 'change') withdrawn();
-        before = now();
-        const place = places.get(el);
-        raw = place && sink?.value(place);
-      },
-      true,
-    );
     el.addEventListener(type, () => {
       typed = true;
       if (type === 'change') merged = false;
