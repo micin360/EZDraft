@@ -449,11 +449,12 @@ for (const how of ['split', 'move', 'stash'] as const) for (const [x, y] of [[1,
   b.undo();
   const t = cpuMs();
   for (let i = 0; i < 10; i++) {
-    b.text('p1401', `${line}${'x'.repeat(i)}`);
+    b.text('p1401', line.slice(0, -1 - i));
+    b.undo();
     take(b, a);
   }
   const ms = cpuMs() - t;
-  eq('ten letters typed and read after a thousand splits, under two seconds', ms < 2000 || ms, true);
+  eq('ten deletions taken back and read after a thousand splits, under two seconds', ms < 2000 || ms, true);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

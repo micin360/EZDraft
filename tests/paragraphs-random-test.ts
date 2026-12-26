@@ -78,6 +78,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   const known = new Set<string>();
   const first = start.blocks.map((b) => b.text).join('');
   const own = new Set<string>();
+  /** Left of a part of which nearly all was taken away: it stays there, before or after the other one's part. */
+  const left1 = new Set<string>();
   const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
   // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places), and nothing
   // written over what is not read yet (a split over it cannot say what it took).
@@ -136,6 +138,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       const pic = R() < 0.5 && emoji ? PICS[int(PICS.length)] : '';
       // (At most a fifth left = written over by a new text: a letter both have is the new one's own.)
       const left = b.text.slice(0, x) + b.text.slice(y);
+      if (left.length <= b.text.length / 5) for (const c of left) left1.add(c);
       if (pic && left.length <= b.text.length / 5) for (const c of left.match(LETTER) ?? []) own.add(c);
       b.text = b.text.slice(0, x) + pic + b.text.slice(y);
       did(`maže ${x}-${y} v ${b.id}`);
@@ -197,7 +200,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   for (let c = 0x4e00; once && c < next; c++) if (!own.has(String.fromCharCode(c)) && text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   // What stood in one paragraph at the beginning stands in the same order (nothing moved; but for a
   // letter one of them took away: it may be back from the other one's part).
-  const order = once ? (text.match(LETTER) ?? []).filter((c) => first.includes(c) && !own.has(c) && !all.some((x) => x.gone.has(c))) : [];
+  const order = once ? (text.match(LETTER) ?? []).filter((c) => first.includes(c) && !own.has(c) && !left1.has(c) && !all.some((x) => x.gone.has(c))) : [];
   const wrong = order.findIndex((c, i) => i > 0 && c < order[i - 1]);
   if (wrong > 0) return bad(`přehozené ${order[wrong - 1]}${order[wrong]}`);
   return null;
