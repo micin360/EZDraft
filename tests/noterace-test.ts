@@ -18,7 +18,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
   checks++;
   if (!ok) fails++;
-  if (!ok) console.log(`FAIL ${name}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
+  console.log(ok ? `OK   ${name}` : `FAIL ${name}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
 };
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 const T = 'Jde k oknu.';
@@ -246,6 +246,108 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: told by a third device × ${how}`, [soon, late.length, where(read(a), NEW).length, all(a) === all(b) && all(a) === all(c)], [[], 1, 1, true]);
   }
 }
+
+// The new text of a footnote the other one deletes meanwhile: the deletion holds, the text is in the list – once.
+const without: Step = (p) => void (p.textMarks = p.textMarks?.filter((m) => m.note?.id !== 'f1'));
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const [how, step] of [['the footnote deleted', without], ['its word deleted', type('Jde.')], ['written over', type('Zazpívá.')], ['cleared', type('')]] as [string, Step][]) {
+    for (const mode of ['at once', 'restarted', 'told by a third device'] as const) {
+      const [a, b0, c] = devs(ca, cb, 3);
+      let b = b0;
+      change(a, note(9, 'Staré okno'));
+      settle(a, b, c);
+      change(b, note(9, NEW));
+      change(a, step);
+      let soon: string[] = [];
+      if (mode === 'told by a third device') {
+        send(b, c);
+        read(c);
+        settle(a, c);
+        clock += 30_000;
+        settle(a, c);
+        soon = where(read(a), NEW);
+        clock += 31_000;
+        settle(a, c);
+      } else if (mode === 'restarted') {
+        send(a, b);
+        b = dev(b.e.doc.clientID + 10, b.rows);
+        Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(b0.e.doc), REMOTE_ORIGIN);
+        read(b);
+      }
+      settle(a, b, c);
+      clock += 61_000;
+      settle(a, b, c);
+      eq(`clients ${ca}/${cb}: a new text of a footnote × ${how}, ${mode}`, [soon, where(read(a), NEW), where(read(b), NEW), where(read(a), 'Staré okno'), all(a) === all(b) && all(a) === all(c)], [[], ['list footnote'], ['list footnote'], [], true]);
+      // Closed by the user, it never comes back.
+      change(a, (p) => void (p.mergeConflicts = p.mergeConflicts!.map((x) => ({ ...x, state: 'resolved' as const }))));
+      settle(a, b, c);
+      clock += 61_000;
+      settle(a, b, c);
+      eq('… resolved, not told again', [where(read(a), NEW), where(read(b), NEW)], [[], []]);
+    }
+  }
+  // The same footnote deleted and its old text: nothing to tell.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, NEW));
+    settle(a, b);
+    change(b, type('Jde k oknu a zpět.'));
+    change(a, without);
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: a footnote deleted by one who knew it: nothing told`, [where(read(a), NEW), open(read(a)).length, blk(read(a)).text], [[], 0, 'Jde k oknu a zpět.']);
+  }
+  // Two footnotes of two people, a third one writes over and deletes.
+  for (const mode of ['at once', 'one by one'] as const) {
+    const [a, b, c] = devs(ca, cb, 3);
+    a.out.length = 0;
+    change(b, note(9, NEW));
+    change(c, note(2, 'Druhé okno', 'f2'));
+    change(a, type('Usne.'));
+    if (mode === 'one by one') settle(a, b, c);
+    const [x] = [read(a)];
+    const seen = mode === 'one by one' ? [where(x, NEW), where(x, 'Druhé okno')] : [['script a2'], ['script a2']];
+    if (mode === 'at once') change(a, drop);
+    else {
+      // (Read and then deleted with the paragraph: meant.)
+      change(a, stash);
+    }
+    settle(a, b, c);
+    clock += 61_000;
+    settle(a, b, c);
+    const p = read(a);
+    const to = mode === 'at once' ? 'list footnote' : 'stash a2';
+    eq(`clients ${ca}/${cb}: two footnotes, written over and gone, ${mode}`, [seen, where(p, NEW), where(p, 'Druhé okno'), all(a) === all(b) && all(a) === all(c)], [[['script a2'], ['script a2']], [to], [to], true]);
+  }
+  // Both write a new text of the same footnote of a stash paragraph / of an alternate: one there, the other one in the list.
+  for (const col of ['the stash', 'an alternate'] as const) {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    change(a, col === 'the stash' ? stash : next);
+    settle(a, b);
+    const spans = (p: Project) => (col === 'the stash' ? p.stash!.paras[0].fm! : p.alts!.find((x) => x.fm?.length)!.fm!);
+    change(a, (p) => void (spans(p)[0].n = { id: 'f1', text: 'Okno A' }));
+    change(b, (p) => void (spans(p)[0].n = { id: 'f1', text: 'Okno B' }));
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    const p = read(a);
+    const at = [where(p, 'Okno A').concat(open(p).filter((x) => x.kept === 'Okno A').map(() => 'kept')), where(p, 'Okno B').concat(open(p).filter((x) => x.kept === 'Okno B').map(() => 'kept'))].map((l) => l.sort().join()).sort();
+    eq(`clients ${ca}/${cb}: two new texts of a footnote in ${col}`, [at, all(a) === all(b)], [['list footnote', col === 'the stash' ? 'kept,stash a2' : 'alternate a2,kept'], true]);
+  }
+  // One formats the stash paragraph, the other one puts a footnote into it: both stay.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, stash);
+    settle(a, b);
+    change(a, (p) => void (p.stash!.paras[0].fm = [{ s: 0, e: 3, k: 'bold' }]));
+    change(b, (p) => void (p.stash!.paras[0].fm = [{ s: 9, e: 10, k: 'footnote', n: { id: 'f1', text: NEW } }]));
+    settle(a, b);
+    eq(`clients ${ca}/${cb}: bold and a footnote in the stash at once`, [read(a).stash!.paras[0].fm!.map((m) => m.k).sort(), open(read(a)).length, all(a) === all(b)], [['bold', 'footnote'], 0, true]);
+  }
+}
 for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
-console.log(`${fails ? 'FAIL' : 'OK  '} ${checks} checks`);
-if (fails) process.exit(1);
+console.log(`${checks} checks`);
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
+process.exit(fails ? 1 : 0);
