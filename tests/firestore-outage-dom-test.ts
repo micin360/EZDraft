@@ -120,6 +120,10 @@ syncQueue.register('drive-save', async (items) => {
   if (drive.how === 'mixed') throw new Error('Google Disk: 503');
   drive.sent.push(items[0].key);
 });
+// (The versions below belong to queues of their own; as in the app, this one has somebody for every kind.)
+syncQueue.register('drive-version', async () => {
+  throw new NotReady('Jiná zkouška');
+});
 const save = (key: string) => syncQueue.enqueue('drive-save', key, 'x', true, auth.uid);
 
 const type = async (word: string) => {

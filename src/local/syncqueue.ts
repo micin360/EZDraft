@@ -517,8 +517,7 @@ export class SyncQueue {
         const h = this.handlers.get(kind);
         out.again = false;
         out.why = undefined;
-        // (Awaited: a lane ending before `fill` noted it as running would hold its place for good, #675.)
-        const r: Result = !h ? await Promise.resolve<Result>('notReady') : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
+        const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
           const n = out.again ? 0 : group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
