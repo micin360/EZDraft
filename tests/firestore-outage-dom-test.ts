@@ -38,7 +38,7 @@ const within = async (f: () => boolean, max: number) => (await until(f, max)) >=
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db } = await import('../src/local/db');
-const { syncQueue, NotReady } = await import('../src/local/syncqueue');
+const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { SyncEngine } = await import('../src/cloud/engine');
 const { NoAccessError } = await import('../src/cloud/transport');
 const { newProject } = await import('../src/types');
@@ -102,7 +102,7 @@ const host = {
   saveCurrent: async () => true,
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
-const priv = ctrl as unknown as { setUser(u: unknown): void; session: { accessChanged(e: Error): Promise<void>; listenAgain(): Promise<void>; isConnected: boolean } | null };
+const priv = ctrl as unknown as { setStatus(s: string, ...a: unknown[]): void; setUser(u: unknown): void; session: { accessChanged(e: Error): Promise<void>; listenAgain(): Promise<void>; isConnected: boolean } | null };
 const signIn = (u: typeof ME | null) => {
   auth.uid = u?.uid ?? '';
   auth.email = u?.email ?? '';
@@ -190,8 +190,13 @@ await secs(2);
 {
   const pid = await cut('D');
   await another();
+  // (Every state the account shows, also for a moment.)
+  const told: string[] = [];
+  const set = priv.setStatus;
+  priv.setStatus = (s, ...a) => (told.push(s), set.call(ctrl, s, ...a));
   eq('D: opened from the device', [await go(ctrl.openCloud(pid)), open.blocks.some((b) => b.text === 'D-výpadek')], [true, true]);
-  eq('D: … never said to be in step before the server answered', [statusText().includes('synchronizováno'), statusText().includes('offline')], [false, true]);
+  eq('D: … never said to be in step before the server answered', [told.includes('online'), statusText().includes('offline')], [false, true]);
+  priv.setStatus = set;
   eq('D: … and the edits wait for the connection', await within(() => ctrl.waitsForServer(queue), 6), true);
   await type('D-návrat');
   await secs(120);
@@ -200,6 +205,13 @@ await secs(2);
   await secs(600);
   const n = serverAsks.n - asked;
   eq('D: asked about once a minute', n >= 5 && n <= 11 ? 'ok' : n, 'ok');
+  const before = serverAsks.n;
+  for (let i = 0; i < 20; i++) {
+    connectivity.report(false, told);
+    connectivity.release(told);
+    await secs(0.5);
+  }
+  eq('D: others’ reports taken back don’t make it ask sooner', serverAsks.n - before <= 1, true);
   outage(false);
   eq('D: the server back – sent without the user', await within(() => has(pid, 'D-výpadek', 'D-návrat'), 90), true);
   eq('D: … and no more said to wait', ctrl.waitsForServer(queue), false);
@@ -386,10 +398,17 @@ await secs(2);
   ctrl.noteLoaded(open);
   await secs(70);
   eq('P: own project left – taken back, never opened again by itself', [connectivity.online, opened], [true, 0]);
-  ctrl.openCloud = real;
   outage(false);
   open = file;
   ctrl.noteLoaded(open);
+  // Its live copy isn't open: joined when a server answered, not for a report only taken back.
+  ctrl.openCloud = async () => (opened++, true);
+  connectivity.report(false, file);
+  connectivity.release(file);
+  const guessed = opened;
+  connectivity.report(true);
+  eq('P: not live – joined by itself once a server answers only', [guessed, opened], [0, 1]);
+  ctrl.openCloud = real;
   await go(ctrl.openCloud(pid));
   eq('P: returned to – sent at once', await within(() => has(pid, 'P-výpadek'), 10), true);
   await done('P');
@@ -430,6 +449,29 @@ await secs(2);
   network(true);
   eq('R: the network back – saved at once', await within(() => drive.sent.includes('R-druhý'), 5), true);
   await done('R');
+}
+
+// ---- it failed here, then another window delivers it: nothing new is known, still down
+{
+  let held = false;
+  const locks = { request: async (_n: string, _o: unknown, cb: (l: unknown) => unknown) => cb(held ? null : {}), query: async () => ({}) };
+  const q = new SyncQueue({ locks, busyMs: () => 1_000 });
+  let tries = 0;
+  q.register('drive-version', async () => {
+    if (++tries === 1) throw new Error('error sending request');
+  }, { exclusive: true });
+  await db.sync_queue.add({ kind: 'drive-version', key: 'S-okno', payload: 'x', timestamp: Date.now(), attempts: 0, uid: ME.uid });
+  await go(q.flush());
+  eq('S: down', [tries, connectivity.online], [1, false]);
+  held = true;
+  const seen: boolean[] = [];
+  const off = connectivity.onChange((on) => seen.push(on));
+  await secs(20);
+  off();
+  eq('S: the other window delivers – still down', [tries, seen], [1, []]);
+  held = false;
+  eq('S: … free again: delivered', [await within(() => connectivity.online, 5), tries], [true, 2]);
+  await done('S');
 }
 
 // ---- the device really disconnected: nothing is asked, its return is used at once
