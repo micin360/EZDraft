@@ -610,11 +610,11 @@ const AND = /^(and|&|a)$/iu;
 /** An address, a phone or a web page: neither a title nor an author. */
 const CONTACT = /@|https?:|www\.|^\+?[\d\s()./-]{7,}$/iu;
 /** „Eva Malá“, „JAN VAN DYK,“: words with capitals, at least two (a line under the author without a space, #697). */
-const FULL_NAME = /^(?:(?:a|and|&) )?\p{Lu}[\p{L}.'’-]*(?: (?:\p{Lu}[\p{L}.'’-]*|van|von|der|de|da|di|del|la|le|ml\.|st\.|a|and|&))+,?$/u;
+const FULL_NAME = /^(?:(?:a|and|&) )?\p{Lu}[\p{L}.'’-]*(?: (?:\p{Lu}[\p{L}.'’-]*|van|von|der|de|da|di|del|du|dos|la|le|ml\.|st\.|a|and|&))+,?$/u;
 /** A credit of one person („Napsal“, „Autorka“): the line under the name is no other author (#697). */
 const ONE_AUTHOR = /^(?:(?:scénář\s+)?napsala?|autor(?:ka)?)(?=[\s:]|$)/iu;
 /** A word that a company, a place, a version, another profession or the rights have, a name not (#697). */
-const NO_PERSON = /(?<!\p{L})(?:studi\p{L}*|televiz\p{L}*|television|tv|films?|filmy|filmov\p{L}*|pictures|produc\p{L}*|produk\p{L}*|entertainment|media|company|group|agentur\p{L}*|agency|nakladatelství|divadl\p{L}*|theat(?:re|er)|fakult\p{L}*|škol\p{L}*|univer\p{L}*|akademi\p{L}*|academy|school|ulice|náměstí|třída|město|street|road|avenue|city|copyright|rights?|reserved|práva|by|from|the|script|screenplay|scénář|draft|versions?|verze|revi[sz]\p{L}*|based|adapted|napsal\p{L}*|autor\p{L}*|podle|námět\p{L}*|motivy|story|novel|režie|režis\p{L}*|režír\p{L}*|direct\p{L}*|dramaturg\p{L}*|kamera|hudba|music|překlad|přeložil\p{L}*|translat\p{L}*|kontakt|contact|zastoup\p{L}*|represented|inc|llc|ltd|gmbh)(?!\p{L})/iu;
+const NO_PERSON = /(?<!\p{L})(?:studi\p{L}*|televiz\p{L}*|television|tv|films?|filmy|filmov\p{L}*|pictures|produc\p{L}*|produk\p{L}*|entertainment|media|company|group|agentur\p{L}*|agency|nakladatelství|divadl\p{L}*|theat(?:re|er)|fakult\p{L}*|škol[ay]|univer\p{L}*|akademi\p{L}*|academy|school|ulice|náměstí|třída|město|street|road|avenue|city|copyright|rights?|reserved|práva|by|^from|^the|script|screenplay|scénář|draft|versions?|verze|revi[sz]\p{L}*|based|adapted|napsal\p{L}*|autor\p{L}*|podle|námět\p{L}*|motivy|režie|režis\p{L}*|režír\p{L}*|direct\p{L}*|dramaturg\p{L}*|kamera|hudba|music|překlad|přeložil\p{L}*|translat\p{L}*|kontakt|contact|zastoup\p{L}*|represented|střih|zvuk|episode|epizoda|pilot|díl|registered|registrováno|wga|bros|inc|llc|ltd|gmbh)(?!\p{L})/iu;
 /** Never a name: a number (a date, an address) or a word of a draft. */
 const NO_NAME = /\d|\b(?:draft|version)\b|^(?:verze|revize)(?=\s|$)/iu;
 
@@ -671,7 +671,7 @@ function subtitleAt(head: readonly TitleRow[], i: number): boolean {
   if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
   if (b.size <= a.size * 0.8) return true;
   const spaced = (l: TitleRow) => (l.space ?? 0) >= SPACED;
-  const caps = (l: TitleRow) => l.text === l.text.toUpperCase() && l.text !== l.text.toLowerCase();
+  const caps = (l: TitleRow) => /\p{L}/u.test(l.text) && l.text === l.text.toUpperCase();
   if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
   // An empty row (Final Draft) says nothing of the space between two lines.
   const line = (l: TitleRow | undefined) => !!l?.text && centred(l);
@@ -692,7 +692,8 @@ function titleRows(p: XNode): TitleRow[] {
   const space = 1 + num(p.attrs.SpaceBefore, 0) / size;
   return paraText(p)
     .split('\n', TITLE_ROWS)
-    .map((text, i) => ({ align: p.attrs.Alignment ?? '', text, ...(text.trim() ? { size, space: i ? 1 : space, gap: !i && space >= SPACED } : {}) }));
+    .map((t) => t.trim())
+    .map((text, i) => ({ align: p.attrs.Alignment ?? '', text, ...(text ? { size, space: i ? 1 : space, gap: !i && space >= SPACED } : {}) }));
 }
 
 /** A longer title page is not looked at as our own export. */
@@ -792,11 +793,11 @@ function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: S
   let by = named[at]?.author ?? ls[at + 1].text;
   let next = at + 1;
   if (!named[at]) used.add(next++);
-  const alone = !!named[at] || ONE_AUTHOR.test(short[at]);
+  const alone = (!!named[at] && !/^napsali\s/iu.test(short[at])) || ONE_AUTHOR.test(short[at]);
   /** Another author on a line of their own (#697): right under the one before, in the same column, a whole name. */
   const another = (i: number) => {
     const [a, b] = [ls[i - 1], ls[i]];
-    return !alone && !!b && b.block === a.block && !b.gap && b.align === a.align && short[i].length <= 60 && !NO_PERSON.test(short[i]) && FULL_NAME.test(short[i].replace(/\s+/g, ' '));
+    return !alone && !!b && b.block === a.block && !b.gap && b.align === a.align && short[i].length <= 60 && !NO_PERSON.test(short[i]) && FULL_NAME.test(short[i].normalize('NFC').replace(/\s+/g, ' '));
   };
   for (;;) {
     // „Eva / a / Petr“: both.
