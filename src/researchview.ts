@@ -511,7 +511,7 @@ export class ResearchView {
     acts.append(close, open);
     form.append(h('p', 'muted small', 'README projektu – co by měl vědět každý, kdo na projektu pracuje.'), h2, body, acts);
     d.append(form);
-    describeDialog(d, [body]); // it opens by itself to be read; the focus is on a button
+    describeDialog(d, h2.textContent === 'README projektu' ? [body] : [h2, body]); // it opens by itself to be read; the focus is on a button
     document.body.append(d);
     d.addEventListener('close', () => {
       const v = d.returnValue;

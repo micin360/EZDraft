@@ -45,17 +45,21 @@ function copyMenu(e: MouseEvent): void {
 
 /**
  * Shift + the right button in the script opens the system's menu (D-129) and changes nothing: the browser would first
- * select from the caret to the mouse (#694). `focus`: the script gets the focus, where the menu's commands act – with
- * the text selected in it (`null` = none, its caret). Never when it is only to read: it takes no focus.
+ * select from the caret to the mouse (#694). The script gets the focus, where the menu's commands act: with the text
+ * selected in it, else `focus` puts the caret back. Never when it is only to read: it takes no focus.
  */
-export function keepSelectionOnShiftMenu(el: HTMLElement, focus: (selected: Range | null) => void): void {
+export function keepSelectionOnShiftMenu(el: HTMLElement, focus: () => void): void {
   el.addEventListener('mousedown', (e) => {
     if (e.button !== 2 || !e.shiftKey) return;
     e.preventDefault();
     if (el.contentEditable === 'false' || el.contains(document.activeElement)) return;
     const sel = window.getSelection();
     const r = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
-    focus(r && el.contains(r.commonAncestorContainer) ? r.cloneRange() : null);
+    if (!r || !el.contains(r.commonAncestorContainer)) return focus();
+    const kept = r.cloneRange();
+    el.focus({ preventScroll: true });
+    sel!.removeAllRanges();
+    sel!.addRange(kept);
   });
 }
 

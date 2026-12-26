@@ -5865,7 +5865,7 @@ window.addEventListener('keydown', (e) => {
 // suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
 // with Shift + right-click anywhere, also over a selection – the native menu stays (D-129). Shift + the right button
 // leaves the caret and the selection as they are (#694).
-keepSelectionOnShiftMenu($('#script'), (r) => void ((r ? editor.restoreSelection(r) : editor.restoreCaret()) || $('#script').focus({ preventScroll: true })));
+keepSelectionOnShiftMenu($('#script'), () => void (editor.restoreCaret() || $('#script').focus({ preventScroll: true })));
 $('#script').addEventListener('contextmenu', (e) => {
   if (e.shiftKey) return;
   const sel = window.getSelection();

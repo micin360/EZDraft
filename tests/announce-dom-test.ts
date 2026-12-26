@@ -332,7 +332,7 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   d.close();
   d.remove();
   // The focus goes to a button past the text: these say it as their description.
-  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, \[body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /]];
+  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, .*\[h2, body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /]];
   eq('#694 dialogs that are a message are described by it', texts.filter(([f, r]) => !r.test(readProjectFile(`src/${f}.ts`))).map(([f]) => f), []);
 }
 
@@ -398,26 +398,29 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   window.getSelection = getSelection;
   {
     const script = at('e') as HTMLElement;
-    const focus: (string | null)[] = [];
-    keepSelectionOnShiftMenu(script, (r) => void focus.push(r && r.toString()));
+    let focus = 0;
+    keepSelectionOnShiftMenu(script, () => void focus++);
     const down = (button: number, shiftKey: boolean) => {
       const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button, shiftKey });
       at('s').dispatchEvent(e);
       return e.defaultPrevented;
     };
-    eq('#694 Shift + the right button in the script selects nothing; the other presses are the browser\'s', [down(2, true), down(2, false), down(0, true), focus], [true, false, false, [null]]);
+    eq('#694 Shift + the right button in the script selects nothing; the other presses are the browser\'s', [down(2, true), down(2, false), down(0, true), focus], [true, false, false, 1]);
+    script.tabIndex = 0;
     const s = window.getSelection()!;
     const r = document.createRange();
     r.selectNodeContents(at('s'));
     s.removeAllRanges();
     s.addRange(r);
     down(2, true);
-    script.tabIndex = 0;
-    script.focus();
+    eq('#694 … text selected in it stays selected as it gets the focus', [s.toString(), document.activeElement === script, focus], ['scéna', true, 1]);
+    s.removeAllRanges();
     down(2, true); // has the focus already: nothing to give
+    eq('#694 … nothing moves when it has it', focus, 1);
     script.blur();
+    s.addRange(r);
     script.setAttribute('contenteditable', 'false');
-    eq('#694 … text selected in it stays selected as it gets the focus; only to read: left alone', [down(2, true), focus.slice(1), s.toString()], [true, ['scéna'], 'scéna']);
+    eq('#694 … only to read: left alone', [down(2, true), document.activeElement === script, focus, s.toString()], [true, false, 1, 'scéna']);
     script.setAttribute('contenteditable', 'true');
     s.removeAllRanges();
     eq('#694 … wired to the script', /^keepSelectionOnShiftMenu\(\$\('#script'\)/m.test(readProjectFile('src/main.ts')), true);
