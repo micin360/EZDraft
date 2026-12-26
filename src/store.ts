@@ -1383,10 +1383,19 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   const row = { key: copyNotesKey(fileId), content: JSON.stringify(notes) };
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no
   // second copy; a later change on Drive is merged against it. Together with the records (D-244): with the
-  // base alone, a newer save would go over Drive's list as if it had them.
-  const kept = remoteVersion ? await putBase(fileId, a, { content: remote, version: remoteVersion, info: line.info }, line.push, ...(notes.length ? [row] : [])) : !notes.length || (await putDoc(row));
-  if (!kept && notes.length) throw new DeviceFull();
+  // base alone, a newer save would go over Drive's list as if it had them. (Neither stored: tried once more with
+  // what is sent – `record` in deliverDriveRound.)
+  if (remoteVersion) await putBase(fileId, a, { content: remote, version: remoteVersion, info: line.info }, line.push, ...(notes.length ? [row] : []));
+  else if (notes.length) await putDoc(row);
 }
+
+/**
+ * The copy couldn't be written with the last upload (storage full): what was sent is newer. Never shown (and edited) or
+ * queued older than the base – its next save would go over the rest (D-244). Only by rows of an app that marks a copy
+ * not queued yet and notes the base's line (D-096, D-230): an earlier one's copy may be unsent work.
+ */
+const behindBase = (copy: { content?: string; info?: unknown; updatedAt: number } | undefined, base: { content?: string; info?: unknown; updatedAt: number } | undefined) =>
+  !!copy?.content && !!base?.content && copy.content !== base.content && base.updatedAt > copy.updatedAt && !marked(copy) && !!readLine(base.info) && readable(base.content);
 
 /**
  * The newest content of a Drive project on this device: the unsent snapshot, or the device copy
@@ -1410,9 +1419,7 @@ async function newestOnDevice(fileId: string, a: DriveAcc, write = true): Promis
       // Nothing queued, but the copy is newer than the last delivered / merged version: its
       // snapshot never reached the outbox.
       if (copy?.content && base?.content && copy.content !== base.content && copy.updatedAt > base.updatedAt) return { content: copy.content, unsent: true, queue: true };
-      // The copy couldn't be written with the last upload (storage full): what was sent is newer – never shown (and
-      // edited) older than the base, its next save would go over the rest (D-244).
-      if (copy?.content && base?.content && copy.content !== base.content && base.updatedAt > copy.updatedAt && readable(base.content)) return { content: base.content, unsent: false, queue: false };
+      if (behindBase(copy, base)) return { content: base!.content, unsent: false, queue: false };
       return { content: copy?.content, unsent: false, queue: false };
     });
   } catch {
@@ -3936,8 +3943,7 @@ export class ProjectStore {
     }
     if (currentAccount() !== uid) return 'skipped';
     const copy = await readDriveRow('cache', fileId, a);
-    // (Not a copy older than the base: it couldn't be written with the last upload, D-244.)
-    const content = copy?.content && copy.updatedAt >= baseRow!.updatedAt ? copy.content : base.content;
+    const content = copy?.content && !behindBase(copy, baseRow) ? copy.content : base.content;
     if (this.openingKeys.has(`drive:${fileId}`)) return 'skipped';
     return (await this.queueAgain(fileId, content, uid)) ? 'queued' : 'skipped';
   }

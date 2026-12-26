@@ -1758,6 +1758,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
     await deliverThenCrash(a, io);
     reset();
     const sent = lists(drive.content).length;
+    a.cur = (await newestOf(a)) ?? a.cur; // started again: what the device has
     await a.settle(io);
     await a.type('POTOM');
     await a.settle(io);
