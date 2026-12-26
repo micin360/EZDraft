@@ -630,7 +630,7 @@ export class ScriptNotes {
       this.refresh();
       d.querySelector<HTMLInputElement>('.sn-tag-row:last-child input[type=text]')?.select();
     });
-    d.addEventListener('focusout', () => setTimeout(() => this.tagsPending && d.open && this.renderTagRows(true), 0));
+    d.addEventListener('focusout', () => setTimeout(() => afterClick(() => this.tagsPending && d.open && this.renderTagRows(true)), 0));
     document.body.append(d);
     return d;
   }

@@ -63,7 +63,7 @@ export class RevisionsView {
     this.dlg.setAttribute('aria-label', 'Revize (barevné stránky)');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
     this.dlg.addEventListener('focusout', () =>
-      setTimeout(() => this.drawPending(), 0),
+      setTimeout(() => afterClick(() => this.drawPending()), 0),
     );
     this.dlg.addEventListener('pointerdown', () => (this.pressed = true), true);
     for (const up of ['pointerup', 'pointercancel'])
