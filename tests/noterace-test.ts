@@ -586,6 +586,156 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: an old rest: opening writes nothing`, [c.out.length, where(read(c), NEW)], [0, []]);
   }
 }
+// More at once: what an earlier reading of these rules left out.
+const prev: Step = (p) => {
+  const v: Version | null = cycleAlt(p, { ...blk(p), fm: groupMarks(p.textMarks).get('a2') }, -1);
+  if (!v) return;
+  Object.assign(blk(p), { type: v.type, text: v.text });
+  const by = groupMarks(p.textMarks);
+  by.set('a2', v.fm ?? []);
+  p.textMarks = flatMarks(by, p.blocks);
+};
+for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const) {
+  const name = `clients ${ca}/${cb}/${cc}`;
+  const same = (...list: Dev[]) => list.every((d) => all(d) === all(list[0]) && JSON.stringify(where(read(d), NEW)) === JSON.stringify(where(read(list[0]), NEW)));
+  const rest = (...list: Dev[]) => {
+    settle(...list);
+    clock += 61_000;
+    settle(...list);
+  };
+  // It came into a paragraph cleared here, where it cannot be shown: whoever then deletes that one has not seen it.
+  for (const [how, step] of [['deleted', drop], ['put into the stash', stash]] as [string, Step][]) for (const before of ['read', 'come before it was cleared, not read']) for (const mode of ['at once', 'one by one', 'queued']) {
+    const [a, b] = devs(ca, cb);
+    a.out.length = 0;
+    change(b, note(9, NEW));
+    if (before === 'read') {
+      change(a, type(''));
+      send(b, a);
+      read(a);
+    } else change(a, type(''), () => send(b, a));
+    change(a, step);
+    if (mode === 'at once') send(a, b);
+    else for (const u of a.out) {
+      Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+      if (mode === 'one by one') read(b);
+    }
+    rest(a, b);
+    eq(`${name}: ${before} in a cleared paragraph, ${how}, ${mode}`, [where(read(a), NEW), same(a, b)], [['list footnote'], true]);
+    // … and taken back: at one place still.
+    change(a, (p) => void (p.stash?.paras.length ? unstash(p) : p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: T })));
+    rest(a, b);
+    eq('… taken back', [where(read(a), NEW).length, same(a, b)], [1, true]);
+  }
+  // Told by a third device with an older text; its writer comes with a newer one.
+  {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(b, note(9, 'První okno'));
+    send(b, c);
+    read(c);
+    change(b, note(9, NEW));
+    change(a, drop);
+    rest(a, c);
+    const soon = where(read(a), 'První okno');
+    rest(a, b, c);
+    eq(`${name}: told with an older text`, [soon, where(read(a), NEW), where(read(a), 'První okno'), same(a, b, c)], [['list footnote'], ['list footnote'], [], true]);
+  }
+  // Deleted over an unread text twice, taken back in between.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, 'První okno'));
+    change(a, without, () => send(b, a));
+    settle(a, b);
+    change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    change(a, without, () => send(b, a));
+    rest(a, b);
+    eq(`${name}: deleted over an unread text twice`, [where(read(a), 'První okno'), where(read(a), NEW), same(a, b)], [['list footnote'], ['list footnote'], true]);
+  }
+  // A collaborator took in the alternate with the footnote, not read here; another one taken in here.
+  for (const [x, y] of [[prev, next], [next, prev]]) {
+    const [a, b] = devs(ca, cb);
+    change(a, (p) => void p.alts!.forEach((v, i) => (v.fm = [{ s: 3, e: 4, k: 'footnote', n: { id: `f${i}`, text: i === (x === prev ? 1 : 0) ? NEW : 'Jiná' } }])));
+    settle(a, b);
+    change(b, x);
+    change(a, y, () => send(b, a));
+    rest(a, b);
+    eq(`${name}: another alternate taken in over the one with it`, [where(read(a), NEW), where(read(a), 'Jiná'), same(a, b)], [['alternate a2'], ['script a2'], true]);
+  }
+  // Two people take in two alternates at once, the third one's footnote is in the text both put away.
+  for (const [x, y] of [[prev, next], [next, prev]]) for (const mode of ['at once', 'one by one']) {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(b, note(9, NEW));
+    change(a, x);
+    change(c, y);
+    send(a, b);
+    if (mode === 'one by one') read(b);
+    send(c, b);
+    rest(a, b, c);
+    eq(`${name}: two alternates taken in at once, ${mode}`, [where(read(a), NEW), read(a).alts!.filter((v) => v.fm?.length).map((v) => v.text), same(a, b, c)], [['alternate a2'], [T], true]);
+  }
+  // Written on over a switch not read here, which took a footnote not read either into the alternate.
+  for (const [how, step, to] of [['written on', type('Jde k oknu hned.'), 'alternate a2'], ['its word deleted', type('Jde k.'), 'alternate a2'], ['formatted', (p) => void (p.textMarks = [...(p.textMarks ?? []), { blockId: 'a2', start: 0, end: 3, kind: 'bold' }]), 'alternate a2']] as [string, Step, string][]) for (const old of [false, true]) {
+    const [a, b, c] = devs(ca, cb, cc);
+    if (old) change(b, note(9, 'Staré okno'));
+    settle(a, b, c);
+    change(b, note(9, NEW));
+    change(c, next, () => send(b, c));
+    change(a, step, () => {
+      send(b, a);
+      send(c, a);
+    });
+    rest(a, b, c);
+    eq(`${name}: ${old ? 'a new text' : 'a footnote'} in the alternate ${how} over the switch`, [where(read(a), NEW).length, where(read(a), NEW)[0] === to || how === 'its word deleted', where(read(a), 'Staré okno'), same(a, b, c)], [1, true, [], true]);
+  }
+  // The text put away was saved as an alternate before.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, (p) => void p.alts!.push({ id: 'v2', b: 'a2', type: 'action', text: T, at: 6, o: 2 } as Alt));
+    settle(a, b);
+    change(b, note(9, NEW));
+    change(a, (p) => {
+      const v = p.alts!.find((x) => x.id === 'v0')!;
+      p.alts = p.alts!.filter((x) => x !== v);
+      blk(p).text = v.text;
+      p.textMarks = [];
+    }, () => send(b, a));
+    rest(a, b);
+    eq(`${name}: an alternate taken in, its text saved before, a footnote not read`, [where(read(a), NEW).length, same(a, b)], [1, true]);
+  }
+  // One edited in the stash and put back with that very text, deleted and put back before: it stands in the script.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    change(a, without);
+    change(a, note(9, 'Staré okno'));
+    change(a, stash);
+    settle(a, b);
+    const edit: Step = (p) => void (p.stash!.paras[0].fm![0].n = { id: 'f1', text: NEW });
+    change(b, edit);
+    change(a, (p) => (edit(p), unstash(p)));
+    rest(a, b);
+    eq(`${name}: the same new text in the stash and in the script`, [where(read(a), NEW), same(a, b)], [['script a2'], true]);
+  }
+  // One edits a footnote in the stash again without knowing of the conflict: one record, of the last text.
+  for (const col of ['the stash', 'an alternate']) {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    change(a, col === 'the stash' ? stash : next);
+    settle(a, b);
+    const edit = (text: string): Step => (p) => void ((col === 'the stash' ? p.stash!.paras[0] : p.alts!.find((x) => x.fm?.length)!).fm![0].n = { id: 'f1', text });
+    change(b, edit('Okno B'));
+    change(a, edit('Okno A'));
+    send(a, b);
+    read(b);
+    change(a, edit(NEW));
+    rest(a, b);
+    const p = read(a);
+    eq(`${name}: a footnote in ${col} edited on`, [open(p).length, open(p).map((x) => [x.kept, x.other].sort()), same(a, b)], [1, [['Okno B', NEW].sort()], true]);
+  }
+}
 {
   const rec = (kept: string) => JSON.parse(conflictRecord({ kind: 'value', place: { col: 'footnote', item: 'f1', field: 'text' }, kept, other: NEW }, '2026-01-05T08:00:00Z')[1]) as { kind: string; other: string };
   eq('a footnote the version kept has not is told as deleted', [rec('').kind, rec('').other, rec('A').kind], ['deleted', NEW, 'value']);
