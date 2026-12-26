@@ -266,7 +266,21 @@ CASES.push(
     for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t);
     b.text('p', 'abc');
     b.undo();
-  }, 'abcdvedum', true],
+  }, 'abcddeuvm', true],
+  ['two words beginning with the same letter', 'abcdum', (a, b) => {
+    for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdv', 'abcdve']) a.text('p', t);
+    for (const t of ['abcdu', 'abcd', 'abc', 'abcd', 'abcdr', 'abcdro']) b.text('p', t);
+  }, 'abcddeorv', true],
+  ['taken back by different steps', 'abcd', (a, b) => {
+    a.text('p', 'abc');
+    a.text('p', 'a');
+    a.undo();
+    a.undo();
+    b.text('p', 'ab');
+    b.text('p', 'a');
+    b.undo();
+    b.undo();
+  }, 'abcd'],
 );
 const NAMES = 'ABC';
 for (const [name, start, steps, joined, anyOrder] of CASES) for (const marks of [true, false]) {
@@ -364,7 +378,7 @@ for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
   take(a, b);
   const pd = b.e.doc.getMap<unknown>('pd');
   a.e.doc.getMap<unknown>('pd').set(`u:${[...a.e.doc.getArray<Y.Map<unknown>>('blocks')].filter((q) => q.get('id') === 'p').map((q) => `${q._item!.id.client}:${q._item!.id.clock}`)[0]}|1`, '{"u":[5,[1],null]}');
-  for (const [i, v] of ['{', '{"u":5}', '{"u":[[1,2]]}', '{"u":[[1,0,99999999,0]]}', '{"u":[[2,0,1,0],[1,-1,1,0]]}', '{"u":[["x",0,1,0]]}', 7, null].entries()) pd.set(`u:9:${i}|2`, v);
+  for (const [i, v] of ['{', '{"u":5}', '{"u":[[1,2]]}', '{"u":[[1,0,99999999,0,1]]}', '{"u":[[2,0,1,0,1],[1,-1,1,0,1]]}', '{"u":[["x",0,1,0,1]]}', 7, null].entries()) pd.set(`u:9:${i}|2`, v);
   for (let i = 0; i < 300; i++) {
     a.text('p', 'abd');
     a.undo();
