@@ -344,6 +344,11 @@ export class Board {
     this.restoreFocus(keep);
   }
 
+  /** What the project has now: also what waits to be drawn. */
+  private newest(): { scenes: SceneInfo[]; plot: PlotLine[] } {
+    return this.waiting ?? { scenes: this.scenes, plot: this.plot };
+  }
+
   /** A synopsis typed on a card. */
   private synopsisTyped(id: string, text: string) {
     for (const list of [this.scenes, this.waiting?.scenes ?? []]) for (const s of list) if (s.id === id) s.synopsis = text;
@@ -407,7 +412,7 @@ export class Board {
           this.ev.renamePlotLine(p.id, input.value);
           this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
         });
-        followProject(input, () => (this.waiting ?? this).plot.find((x) => x.id === p.id)?.name);
+        followProject(input, () => this.newest().plot.find((x) => x.id === p.id)?.name);
         const del = btn('legend-del', '', `Smazat linku ${p.name || 'bez názvu'}`);
         del.dataset.plot = p.id;
         // The last line stays (a project always has one, as on the Beat Board).
@@ -469,7 +474,7 @@ export class Board {
       syn.value = s.synopsis;
       syn.setAttribute('aria-label', `Synopse scény ${s.label}`);
       syn.addEventListener('input', () => this.synopsisTyped(s.id, syn.value));
-      followProject(fieldPlace(syn, 'blocks', s.id, 'synopsis'), () => (this.waiting ?? this).scenes.find((x) => x.id === s.id)?.synopsis);
+      followProject(fieldPlace(syn, 'blocks', s.id, 'synopsis'), () => this.newest().scenes.find((x) => x.id === s.id)?.synopsis);
 
       const chars = document.createElement('div');
       chars.className = 'card-chars';

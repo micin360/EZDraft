@@ -124,5 +124,277 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   root.remove();
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nALL OK');
+// ---- what stays under the change: the selection, a format switched on, the picture lines, `fm`, an open `[[`
+{
+  const { a, b, view, root, ed, enter, textOf } = await pair(1, 2, 'Jana a Petr.');
+  updateNote(a.p, 'n1', { fm: [{ s: 0, e: 4, k: 'bold' }] });
+  deliver(a, b);
+  await enter();
+  type(ed(), '!');
+  ed().setSelectionRange(7, 11);
+  updateNote(a.p, 'n1', { text: 'Dnes: Jana a Petr.', fm: [{ s: 6, e: 10, k: 'bold' }] });
+  deliver(a, b);
+  const cut = () => ed().value.slice(ed().selectionStart, ed().selectionEnd);
+  eq('a selection stays on its words, the formatting with its own', [ed().value, cut(), ed().spans.map((m) => ed().value.slice(m.s, m.e))], ['Dnes: Jana a Petr.!', 'Petr', ['Jana']]);
+  updateNote(a.p, 'n1', { text: textOf(a.p).replace('Petr', 'milý Petr') });
+  deliver(a, b);
+  type(ed(), 'Pavel');
+  eq('… typed over: only what was selected, a word put right before it stays', ed().value, 'Dnes: Jana a milý Pavel.!');
+  ed().command('italic');
+  deliver(b, a);
+  updateNote(a.p, 'n1', { text: `![mapa](${'a'.repeat(8)})\n${textOf(a.p)}` });
+  deliver(a, b);
+  type(ed(), 'X');
+  eq('… a format switched on stays for what is typed next', [ed().value.endsWith('PavelX.!'), ed().spans.some((m) => m.k === 'italic' && ed().value.slice(m.s, m.e) === 'X')], [true, true]);
+  // The suggestion of a link stays open with its choice.
+  ed().setSelectionRange(ed().value.length, ed().value.length);
+  type(ed(), ' [[Dru');
+  const box = () => root.querySelector('.rs-suggest');
+  eq('(the suggestion is open)', !!box(), true);
+  deliver(b, a);
+  updateNote(a.p, 'n1', { text: `Úvod. ${textOf(a.p)}` });
+  deliver(a, b);
+  eq('an open [[ suggestion stays open', [!!box(), ed().value.startsWith('Úvod. ')], [true, true]);
+  ed().el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  eq('… and Enter puts the link at the caret', [ed().value.endsWith(' [[Druhá]]'), ed().value.startsWith('Úvod. ')], [true, true]);
+  eq('… its label below the text', [...root.querySelectorAll('[data-note="n1"] .rs-textlink')].map((x) => x.textContent!.includes('Druhá')), [true]);
+  // Two notes side by side: both follow.
+  view.openBeside('n2');
+  await settle();
+  updateNote(a.p, 'n2', { text: 'Vedle od A.' });
+  await enter();
+  type(ed(), '.');
+  deliver(a, b);
+  eq('the note beside follows while the other one is written in', ed('n2').value, 'Vedle od A.');
+  root.remove();
+}
+
+// ---- Zpět takes back only one's own typing; the same state delivered again changes nothing
+{
+  const { a, b, view, root, ed, enter, textOf } = await pair(1, 2);
+  await enter();
+  type(ed(), ' B-prvni.');
+  deliver(b, a);
+  updateNote(a.p, 'n1', { text: `A-dulezite. ${textOf(a.p)}` });
+  deliver(a, b);
+  type(ed(), ' B-druhe.');
+  const all = ed().value;
+  for (let i = 0; i < 3; i++) {
+    deliver(b, a);
+    deliver(a, b);
+  }
+  eq('delivered again and again: nothing doubled, the caret stays', [ed().value, textOf(a.p), ed().selectionStart], [all, all, all.length]);
+  view.undo();
+  eq('Zpět: the last typing', textOf(b.p), 'A-dulezite. Zaklad. B-prvni.');
+  view.undo();
+  eq('… the typing before the collaborator\'s change too, theirs stays', textOf(b.p), 'A-dulezite. Zaklad.');
+  view.redo();
+  view.redo();
+  eq('… Znovu', textOf(b.p), all);
+  deliver(b, a);
+  eq('… on both devices', textOf(a.p), all);
+  root.remove();
+}
+
+// ---- an unfinished composition (IME, dead keys): never touched, merged once it ends
+const compose = (ed: Editor, from: string, to: string, during: () => void) => {
+  ed.el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  const t = [...ed.el.querySelectorAll('.rs-nl-text')].find((x) => x.textContent!.includes(from))!.firstChild as Text;
+  const at = t.data.indexOf(from);
+  t.data = t.data.replace(from, to);
+  window.getSelection()!.setBaseAndExtent(t, at + to.length, t, at + to.length);
+  during();
+  const kept = t.isConnected && t.data.includes(to);
+  ed.el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  return kept;
+};
+const clashes: { kept: string; other: string }[] = [];
+{
+  const { onClash } = await import('../src/livefield');
+  const { keepOverwritten, placeValue, viewConflict } = await import('../src/conflicts');
+  const { a, b, root, ed, enter, textOf } = await pair(1, 2);
+  onClash({
+    value: (place) => placeValue(b.p, place),
+    keep: (c) => {
+      clashes.push(c);
+      keepOverwritten(b.p, c.place!, c.kept, c.other);
+    },
+  });
+  await enter();
+  const kept = compose(ed(), 'Zaklad.', 'Zaklad. 日本', () => {
+    updateNote(a.p, 'n1', { text: 'A-dulezite. Zaklad.' });
+    deliver(a, b);
+  });
+  eq('a composition is not broken off, then both texts', [kept, ed().value, textOf(b.p), ed().selectionStart, clashes.length], [true, 'A-dulezite. Zaklad. 日本', 'A-dulezite. Zaklad. 日本', 22, 0]);
+  deliver(b, a);
+  eq('… on the other device too', textOf(a.p), 'A-dulezite. Zaklad. 日本');
+  compose(ed(), 'Zaklad', 'Základ', () => {
+    updateNote(a.p, 'n1', { text: 'A-dulezite. Podklad. 日本' });
+    deliver(a, b);
+  });
+  for (let i = 0; i < 2; i++) {
+    deliver(b, a);
+    deliver(a, b);
+  }
+  eq('the same word on both sides: one version in the text of both', [ed().value, textOf(a.p)], ['A-dulezite. Základ. 日本', 'A-dulezite. Základ. 日本']);
+  eq('… the other one among the conflicts, once, on both', [open(a.p), open(b.p)].map((l) => l.map((c) => [c.kind, c.place?.col, c.kept, c.other])), [1, 2].map(() => [['value', 'rnote', 'A-dulezite. Základ. 日本', 'A-dulezite. Podklad. 日本']]));
+  eq('… and it can be used', viewConflict(b.p, open(b.p)[0]).canUseOther, true);
+  keepOverwritten(b.p, open(b.p)[0].place!, open(b.p)[0].kept!, open(b.p)[0].other!);
+  eq('… the same versions again: no second record', open(b.p).length, 1);
+  // Longer than a record may be: nothing of the other version is left out.
+  const long = Array.from({ length: 9000 }, (_, i) => `s${i}`).join(' ');
+  const place = { col: 'rnote', item: 'n2', field: 'text' };
+  keepOverwritten(b.p, place, `X ${long}`, `Y ${long} Z`);
+  const parts = open(b.p).filter((c) => c.place?.item === 'n2');
+  eq('a long text: the whole other version where they differ', [parts.length > 1, parts.map((c) => c.other).join('') === `Y ${long} Z`], [true, true]);
+  root.remove();
+}
+
+// ---- plain fields: saved at once, saved when left, a value, a composition
+{
+  const { followProject, fieldPlace, onClash, syncActive } = await import('../src/livefield');
+  const box = document.body.appendChild(document.createElement('div'));
+  const seen: { kept: string; other: string }[] = [];
+  const mk = (saves: 'input' | 'change', v: string, type = 'text') => {
+    const el = box.appendChild(document.createElement('input'));
+    el.type = type;
+    const st = { v };
+    el.value = v;
+    el.addEventListener(saves, () => (st.v = el.value));
+    followProject(fieldPlace(el, 'c', 'i', 'f'), () => st.v);
+    el.focus();
+    return { el, st };
+  };
+  let of: { v: string } = { v: '' };
+  onClash({ value: () => of.v, keep: (c) => seen.push({ kept: c.kept, other: c.other }) });
+  const put = (el: HTMLInputElement, v: string, saves = false) => {
+    el.value = v;
+    el.setSelectionRange?.(v.length, v.length);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    if (saves) el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const t = mk('change', 'Hrad');
+  put(t.el, 'Hrad moje');
+  t.st.v = 'Starý Hrad';
+  syncActive(box);
+  eq('saved when left: the unsaved text merged with the change, the caret with it', [t.el.value, t.el.selectionStart, t.st.v], ['Starý Hrad moje', 15, 'Starý Hrad']);
+  t.el.blur();
+  eq('… saved when left also without the browser\'s change', [t.st.v, seen.length], ['Starý Hrad moje', 0]);
+  t.el.focus();
+  put(t.el, 'Nový Hrad moje');
+  of = t.st;
+  t.st.v = 'Zlatý Hrad moje';
+  syncActive(box);
+  t.el.blur();
+  eq('… the same word: mine saved, theirs told once', [t.st.v, seen.splice(0)], ['Nový Hrad moje', [{ kept: 'Nový Hrad moje', other: 'Zlatý Hrad moje' }]]);
+  t.el.focus();
+  put(t.el, 'Nový Hrad moje!');
+  t.st.v = 'Malý Hrad moje';
+  syncActive(box);
+  put(t.el, 'Nový Hrad moje');
+  t.el.blur();
+  eq('… typed and put back: theirs, nothing told', [t.el.value, t.st.v, seen.length], ['Malý Hrad moje', 'Malý Hrad moje', 0]);
+
+  const d = mk('input', '2026-01-05', 'date');
+  of = d.st;
+  put(d.el, '2026-01-06');
+  d.st.v = '2026-03-03';
+  syncActive(box);
+  eq('a value being written stays under the change', d.el.value, '2026-01-06');
+  put(d.el, '2026-01-07');
+  eq('… written over it: theirs told once', [d.st.v, seen.splice(0)], ['2026-01-07', [{ kept: '2026-01-07', other: '2026-03-03' }]]);
+  put(d.el, '2026-01-08');
+  eq('… and no more', seen.length, 0);
+  d.st.v = '2026-04-04';
+  syncActive(box);
+  d.el.blur();
+  eq('… left without more typing: the project\'s', [d.el.value, seen.length], ['2026-04-04', 0]);
+
+  const c = mk('input', 'Synopse');
+  c.el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  put(c.el, 'Synopse 日');
+  c.st.v = 'Nová Synopse 日';
+  syncActive(box);
+  put(c.el, 'Synopse 日本');
+  eq('composed: the field is left alone, the old text not saved over the change', [c.el.value, c.st.v], ['Synopse 日本', 'Nová Synopse 日']);
+  c.el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  eq('… both once it ends', [c.el.value, c.st.v], ['Nová Synopse 日本', 'Nová Synopse 日本']);
+  const g = mk('input', 'ab');
+  g.st.v = 'xab';
+  g.el.setSelectionRange(1, 1);
+  put(g.el, 'abc');
+  eq('typed before the field was brought up to the change: both', g.st.v, 'xabc');
+  onClash(null);
+  box.remove();
+}
+
+// ---- the other places with a text saved while it is written
+{
+  const { trId } = await import('../src/types');
+  const { setTranslation, trMap } = await import('../src/translation');
+  const { TranslationView } = await import('../src/translationview');
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'a1', type: 'action', text: 'Jana jde.' }]);
+  setTranslation(p, 'en', { id: 'a1', text: 'Jana jde.' }, 'Jane walks.');
+  const root = document.body.appendChild(document.createElement('div'));
+  const v = new TranslationView(root, {
+    project: () => p,
+    scenes: () => getScenes(p.blocks),
+    change: () => {},
+    readOnly: () => false,
+    status: () => {},
+    projectKey: () => null,
+    say: () => {},
+    sourceLang: () => 'cs',
+    openBlock: () => {},
+    exportTranslation: () => {},
+    skipped: () => {},
+  } as never);
+  v.setVisible(true);
+  v.setLang('en');
+  const ta = root.querySelector<HTMLTextAreaElement>('[data-id="a1"] .tr-text')!;
+  ta.focus();
+  ta.value = 'Jane walks. Slowly.';
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  p.translations = p.translations!.map((x) => (x.id === trId('en', 'a1') ? { ...x, text: 'Today Jane walks. Slowly.' } : x));
+  v.refresh();
+  eq('Překlad: the collaborator\'s words show in the field written in', [ta.isConnected, ta.value], [true, 'Today Jane walks. Slowly.']);
+  ta.value += ' Home.';
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  eq('… and stay in what is typed next', trMap(p, 'en').get('a1')?.text, 'Today Jane walks. Slowly. Home.');
+  root.remove();
+}
+{
+  const { Board } = await import('../src/board');
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} disconnect() {} };
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN', synopsis: 'Synopse' }]);
+  const host = document.body.appendChild(document.createElement('div'));
+  const none = () => {};
+  const board = new Board(host, { open: none, move: none, synopsis: (id: string, t: string) => (p.blocks.find((x) => x.id === id)!.synopsis = t), color: none, renamePlotLine: none, addPlotLine: () => '', insert: none, removePlotLine: none, setPlotLineColor: none, remove: none } as never);
+  const draw = () => board.update(getScenes(p.blocks), p.plotLines);
+  draw();
+  const syn = () => host.querySelector<HTMLTextAreaElement>('textarea.synopsis')!;
+  const put = (v: string) => {
+    syn().value = v;
+    syn().setSelectionRange(v.length, v.length);
+    syn().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  syn().focus();
+  put('Synopse B');
+  p.blocks[0].synopsis = 'Nová Synopse B';
+  draw();
+  eq('Nástěnka: a synopsis written in follows, the caret with its place', [syn().value, syn().selectionStart, document.activeElement === syn()], ['Nová Synopse B', 14, true]);
+  put('Nová Synopse B2');
+  const field = syn();
+  field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  put('Nová Synopse B2日');
+  p.blocks[0].synopsis = 'Zcela Nová Synopse B2日';
+  draw();
+  eq('… not drawn again under a composition', syn() === field, true);
+  put('Nová Synopse B2日本');
+  field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  eq('… both after it', [p.blocks[0].synopsis, syn().value], ['Zcela Nová Synopse B2日本', 'Zcela Nová Synopse B2日本']);
+  host.remove();
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
