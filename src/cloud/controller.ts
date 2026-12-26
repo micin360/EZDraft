@@ -1983,6 +1983,7 @@ export class CloudController {
     const t = title.trim();
     if (!info?.pid || info.local || info.role !== 'owner' || !t) return;
     const { pid } = info;
+    const { loads } = this;
     const uid = this.user?.uid;
     const at = await this.wantedTitle(info);
     if (this.user?.uid !== uid) return;
@@ -1991,7 +1992,7 @@ export class CloudController {
       if (this.info !== info || !uid) return;
       return this.sayTitle(pid, `Projekt je přejmenovaný jen u vás. Sdílený se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`, { uid, shared: info.title, own: this.host.projectName?.() ?? t });
     }
-    await this.setTitle(pid, t, info.title);
+    await this.setTitle(pid, t, info.title, loads);
   }
 
   // ------------------------------------------------------------------ the shared title (D-183, #660)
@@ -2101,12 +2102,11 @@ export class CloudController {
   }
 
   /** The shared project gets `title` instead of `from`: kept on this device first, then sent – now, or once it can be. */
-  private async setTitle(pid: string, name: string, from: string): Promise<void> {
+  private async setTitle(pid: string, name: string, from: string, loads = this.loads): Promise<void> {
     const uid = this.user?.uid;
     const title = stripInvisible(name).trim() || 'Bez názvu'; // as it is read back: known again the next time
     if (!uid) return;
     const id = newId();
-    const { loads } = this;
     const kept = await updateDoc(titleKey(uid, pid), (row) => {
       // Chosen again before the last one was confirmed: that one may be on the server already.
       const was = row?.info as PendingTitle | undefined;

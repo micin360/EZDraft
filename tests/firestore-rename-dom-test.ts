@@ -351,6 +351,16 @@ editor.dlg.close();
   await owner.ctrl.openCloud(pid, true);
   await settle(10);
   await give('Moje');
+  clear();
+  await net(false);
+  const own = owner.ctrl as unknown as { loads: number };
+  const renaming = owner.ctrl.renamed('Moje 9', 'Moje');
+  own.loads++; // another project is loaded at once
+  await renaming;
+  eq('renamed offline, another project open right after: not said over it, it waits', [names(owner), await waits(owner)], [[], true]);
+  own.loads--;
+  await net(true);
+  await give('Moje');
 
   // „Vrátit můj název“ too late: the name in the notice is not the one now
   clear();
