@@ -217,6 +217,50 @@ CASES.push(
     b.join('n');
   }, 'abcd'],
 );
+CASES.push(
+  ['taken back and split × moved', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    a.split('p', 2, 'n');
+    b.move('p', 0);
+    b.move('p', 1);
+  }, 'abcd'],
+  ['taken back, then written over × split', 'abcdefghij', (a, b) => {
+    a.text('p', 'abcdefghi');
+    a.undo();
+    a.text('p', 'xyz');
+    b.split('p', 5, 'n');
+  }, 'xyz'],
+  ['deleted, split, both taken back × deleted and taken back', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.split('p', 1, 'n');
+    a.undo();
+    a.undo();
+    b.text('p', 'ab');
+    b.undo();
+  }, 'abcd'],
+  ['deleted, seen by a third one, taken back × split', 'abcd', (a, b, c) => {
+    a.text('p', 'ab');
+    give(a, c);
+    a.undo();
+    b.split('p', 1, 'n');
+    give(b, c);
+    give(b, a);
+    c.read();
+    a.read();
+  }, 'abcd'],
+  ['deleted, seen by a third one, taken back × moved', 'abcd', (a, b, c) => {
+    a.text('p', 'ab');
+    give(a, c);
+    a.undo();
+    b.move('p', 0);
+    b.move('p', 1);
+    give(b, c);
+    give(b, a);
+    c.read();
+    a.read();
+  }, 'abcd'],
+);
 const NAMES = 'ABC';
 for (const [name, start, steps, joined] of CASES) for (const marks of [true, false]) {
   const bad: unknown[] = [];
@@ -319,6 +363,22 @@ for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
   take(a, b);
   const own = [...a.e.doc.getMap<string>('pd').entries()].filter(([k]) => k.startsWith('u:') && k.endsWith('|1'));
   eq('the marks: one per paragraph and device, not long', [own.length, own[0][1].length < 5000, b.p.blocks[1].text], [1, true, 'abcd']);
+}
+// Nearly all deleted, the first letter left; put into the stash by the other one: once there.
+for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
+  const [a, b] = [new Dev(x, marks), new Dev(y, marks)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: 'abcdefghijklmnopqrst' }]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  a.text('p', 'a');
+  b.stash('p');
+  for (let i = 0; i < 4; i++) {
+    take(a, b);
+    take(b, a);
+  }
+  eq(`nearly all deleted × stash, ${x}/${y}`, [a, b].map((q) => q.p.stash?.paras.map((z) => z.text)), [['a'], ['a']]);
 }
 // A footnote on a letter deleted and put back goes along with it: into the split off part, elsewhere with the paragraph.
 for (const how of ['split', 'move', 'stash'] as const) for (const [x, y] of [[1, 2], [2, 1]]) {

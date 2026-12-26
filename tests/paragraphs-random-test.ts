@@ -108,7 +108,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       w.was = null;
       const stay = new Set(was.map((x) => x.text).join(''));
       forget(blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
-      for (const c of stay) w.gone.delete(c);
+      // (Back again, nobody else took it away: it may not be lost.)
+      for (const c of stay) if (w.gone.delete(c) && !all.some((x) => x.gone.has(c))) known.delete(c);
       w.p.blocks = was;
       w.push();
       log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
@@ -235,7 +236,7 @@ const KEPT: Record<string, number[]> = {
     197978, 1172015, 2304432, 2732058, 3238874, 3658581, 4529671, 4751403, 5765035, 13359356, 27124814, 27525543,
     44195641, 49327362, 50584110, 59067159, 65246170, 66607647, 77918379, 83992661, 89543298, 94373283, 94989206,
     114099920, 123684952, 135205142, 150495576, 159502270, 174059601, 185160875,
-    163763337, 5150746770, 6079249278, 1801396677, 17937462,
+    163763337, 5150746770, 6079249278, 1801396677, 17937462, 1461955720,
   ],
 };
 const RUNS = [[2, 1500], [3, 800]] as const;
