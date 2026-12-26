@@ -49,7 +49,7 @@ import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, deviceId, driveBaseKey, driveCacheKey, driveItem, getDoc, keysWithPrefix, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, requestPersistence, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
-import { connectivity } from './local/connectivity';
+import { connectivity, isNetworkError } from './local/connectivity';
 import { putImageCopies } from './local/devicecopies';
 import { dropHistory, freeHistory, pushHistory, readHistory, sweepHistory, type Known as KnownVersion } from './local/drivehistory';
 import { comesWith, contains, contentId, MAX_ANC, covers, joinSeen, named, type Line, type Lineage, lineageOf, type Marks, nextN, overwritten, parseMarks, readLine, type Seen, type Slot, writeMarks, writerId } from './local/drivelineage';
@@ -3825,24 +3825,30 @@ export class ProjectStore {
   private verifyLeft(uid: string | null) {
     if (!uid || uid === this.verifiedFor || !this.driveIO.state) return;
     this.verifiedFor = uid;
+    const later = () => {
+      const off = connectivity.onChange((on) => {
+        if (!on) return;
+        off();
+        void run();
+      });
+    };
     const run = async () => {
       if (currentAccount() !== uid) return void (this.verifiedFor = null);
       if (!connectivity.online) {
-        const off = connectivity.onChange((on) => {
-          if (!on) return;
-          off();
-          void run();
-        });
-        return;
+        return later();
       }
       for (const k of (await keysWithPrefix(verifyPrefix(uid)).catch(() => [])).slice(0, 20)) {
         const id = k.slice(verifyPrefix(uid).length);
         // Saved here meanwhile: asked a while after that save (once, not twice).
         if (this.verifyTimer && this.locKey === `drive:${id}`) continue;
+        let lost = false;
         await this.verifyDrive(id, uid).catch(async (e: unknown) => {
+          lost = isNetworkError(e);
           // The file is gone: nothing to ask about any more.
           if (e instanceof DriveError && e.status === 404) await deleteDocs(k);
         });
+        // Online was only a guess (an outage's report taken back, #675): asked when the connection changes again.
+        if (lost) return later();
       }
       await sweepHistory().catch(() => undefined);
     };

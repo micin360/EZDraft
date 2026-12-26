@@ -409,7 +409,7 @@ for (const [id, days] of OLD_ROWS) await db.docs.put({ key: `anc:u9:old:${id}`, 
   const delivered: string[] = [];
   q.register('drive-save', async (items) => {
     // Other tests' items are not this queue's (all queues of the test share the outbox).
-    if (!items[0].key.startsWith('probe')) throw new NotReady('jiný test');
+    if (!items[0].key.startsWith('probe') || items[0].key === 'probe3') throw new NotReady('jiný test');
     tries++;
     if (tries === 1) throw new Error('error sending request');
     delivered.push(...items.map((i) => i.payload as string));
@@ -431,6 +431,14 @@ for (const [id, days] of OLD_ROWS) await db.docs.put({ key: `anc:u9:old:${id}`, 
   connectivity.report(true);
   await until(() => delivered.length === 2, 3_000);
   eq('probe: connection back – delivered', delivered, ['P1', 'P2']);
+
+  // #675: what it reported about is gone – nobody is left to find out the server is back: the report is taken back
+  tries = 0;
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe4', payload: 'P4', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('probe: down again', [tries, connectivity.online], [1, false]);
+  await q.discard('drive-save', 'probe4');
+  eq('probe: nothing left to send – not down for good, nothing asked', [await until(() => connectivity.online, 6_000), tries], [true, 1]);
 }
 
 // D-082: targets are delivered side by side – a long Drive upload never holds up another target (the
