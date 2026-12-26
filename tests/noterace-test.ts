@@ -638,6 +638,82 @@ for (const [ca, cb, cc] of [[1, 2, 3], [2, 1, 3], [3, 2, 1], [1, 3, 2]] as const
     rest(a, b);
     eq(`${name}: ${what} × ${how}, taken back`, [told.length, where(read(a), NEW).length, same(a, b)], [1, 1, true]);
   }
+  // Put into the old text over a switch not read here, that text thrown away too.
+  for (const old of [false, true]) {
+    const [a, c] = devs(ca, cb);
+    if (old) change(a, note(9, 'Staré okno'));
+    settle(a, c);
+    change(c, next);
+    change(c, (p) => void (p.alts = p.alts!.filter((x) => x.text !== T)));
+    change(a, note(9, NEW), () => send(c, a));
+    rest(a, c);
+    eq(`${name}: ${old ? 'a new text' : 'a footnote'} over a switch, its text thrown away`, [where(read(a), NEW), where(read(a), 'Staré okno'), same(a, c)], [['list footnote'], [], true]);
+  }
+  // Shown at the alternate taken in, given a place there by an edit elsewhere before its writer comes back.
+  for (const [how, steps] of [['an alternate', [next]], ['two alternates', [next, prev]]] as [string, Step[]][]) for (const mode of ['at once', 'one by one']) {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(b, note(9, NEW));
+    c.out.length = 0;
+    change(c, steps[0]);
+    send(b, c);
+    read(c);
+    change(c, (p) => void (blk(p, 'a4').text = 'Zazvoní zvonek.'));
+    for (const f of steps.slice(1)) change(c, f);
+    for (const u of c.out) {
+      Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+      if (mode === 'one by one') read(b);
+    }
+    rest(a, b, c);
+    eq(`${name}: given a place at ${how}, ${mode}`, [where(read(a), NEW).length, same(a, b, c)], [1, true]);
+  }
+  // Told, then in the script again: taken back by the one who deleted, or moved by a third one at the same time.
+  for (const old of [true, false]) {
+    const [a, b] = devs(ca, cb);
+    if (old) change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    const had = clone(read(a));
+    change(a, drop, () => send(b, a));
+    const told = where(read(a), NEW);
+    const back: Step = (p) => {
+      p.blocks = clone(had.blocks);
+      p.textMarks = clone(had.textMarks);
+    };
+    change(a, back);
+    rest(a, b);
+    const once = where(read(a), NEW).length;
+    change(b, note(9, 'Okno 2'));
+    change(a, drop, () => send(b, a));
+    rest(a, b);
+    eq(`${name}: ${old ? 'a new text' : 'a footnote'} not read, deleted, taken back`, [told, once, where(read(a), 'Okno 2').length, same(a, b)], [['list footnote'], 1, 1, true]);
+  }
+  for (const knew of [true, false]) for (const step of [down, stash, next]) {
+    const [a, b, c] = devs(ca, cb, cc);
+    change(b, note(9, NEW));
+    if (knew) {
+      send(b, c);
+      read(c);
+    }
+    change(c, step);
+    change(a, drop, () => send(b, a));
+    rest(a, b, c);
+    eq(`${name}: deleted unread, taken elsewhere by one who ${knew ? 'knew' : 'did not know'} it, ${step === down ? 'moved' : step === stash ? 'stash' : 'alternate'}`, [where(read(a), NEW).length, same(a, b, c)], [1, true]);
+  }
+  // Told from the stash paragraph taken back, its writer goes on without knowing.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, 'Staré okno'));
+    change(a, stash);
+    settle(a, b);
+    const edit = (text: string): Step => (p) => void (p.stash!.paras[0].fm![0].n = { id: 'f1', text });
+    change(b, edit('Okno B'));
+    change(a, unstash);
+    send(b, a);
+    read(a);
+    change(b, edit(NEW));
+    rest(a, b);
+    eq(`${name}: told from the stash, edited on`, [where(read(a), 'Okno B'), where(read(a), NEW), same(a, b)], [[], ['list footnote'], true]);
+  }
   // Told by a third device with an older text; its writer comes with a newer one.
   {
     const [a, b, c] = devs(ca, cb, cc);
