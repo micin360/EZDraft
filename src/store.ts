@@ -179,6 +179,8 @@ export interface StartOpen {
   folderId?: string | null;
   /** Another window is sending the project and it can't be shown yet. */
   sending(): void;
+  /** Another project was opened instead: it is waited for no more (its edit lock is free at once). */
+  left: AbortSignal;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -4545,13 +4547,14 @@ export class ProjectStore {
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
         // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
-        const read = (ms: number) => L.withIo(key, () => this.readDrive(fileId, nameHint, true), ms);
+        const read = (ms: number) => L.withIo(key, () => this.readDrive(fileId, nameHint, true), ms, start?.left);
         if (start) {
           const first = await read(this.startIoWaitMs).catch((e) => {
             if (e instanceof IoBusy) return null;
             throw e;
           });
           if (first) return await bind(first);
+          if (start.left.aborted) throw new StaleOpen();
           const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
           if (own) {
             const content = await bind(own);
@@ -4561,6 +4564,7 @@ export class ProjectStore {
           start.sending();
         }
         const got = await read(this.driveIoWaitMs).catch((e) => {
+          if (start?.left.aborted) throw new StaleOpen();
           throw e instanceof IoBusy ? new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.') : e;
         });
         // Bound only after the io lock (#36): between its release and here the previous project is

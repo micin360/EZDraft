@@ -1359,10 +1359,14 @@ export class WindowBackups {
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
     await this.leaving;
+    // One left while it was being opened (D-242) isn't open here, though its lock may still be held for a moment.
+    const own = this.slot ? parseBackup(this.get(slotKey(this.slot)))?.loc : undefined;
+    const leftHere = (i: BackupInfo) => this.leftIds.has(i.id) && i.here && i.locKey !== locKeyOf(own);
     const again = (e: { info: BackupInfo; data: BackupData }) =>
       this.unopenedIds.has(e.info.id) && !e.info.here && !this.beyond(e.info) && !(e.info.kind === 'drive' && !!this.o.account && typeof e.data.uid === 'string' && e.data.uid !== this.o.account());
     // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
     return (await this.abandoned())
+      .map((e) => (leftHere(e.info) ? { ...e, info: { ...e.info, here: false } } : e))
       .map((e) => (again(e) ? { ...e.info, unopened: true as const, ...(this.leftIds.has(e.info.id) ? { left: true as const } : {}) } : e.info))
       .filter((i) => (!i.locKey || i.unsaved || i.recent || i.unopened) && !this.foreign(i));
   }

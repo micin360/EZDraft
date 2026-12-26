@@ -50,11 +50,20 @@ let driveOffline = false;
 let openGate: Promise<void> | null = null;
 /** An upload waits for it, told once it began (#683: another window's delivery in the middle). */
 let uploadGate: { began: () => void; open: Promise<void> } | null = null;
+/** The delivery's reading of Drive's version waits for it (#683), told once it began. */
+let readGate: { began: () => void; open: Promise<void> } | null = null;
 /** How many Drive projects were downloaded (#229: before or after the open project is left). */
 let driveOpens = 0;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.version),
-  read: async (id) => drive.get(id)!.content,
+  read: async (id) => {
+    const g = readGate;
+    if (g) {
+      g.began();
+      await g.open;
+    }
+    return drive.get(id)!.content;
+  },
   upload: async (id, content) => {
     const g = uploadGate;
     if (g) {
@@ -2558,18 +2567,20 @@ eq('no network request was made', network, 0);
     S.w.realMerge = true;
     return { F, S, r, start: { abandoned: false, only: other } };
   };
-  /** The first window sends the project's change; `end` lets the upload finish. */
-  const sending = async (F: Win, file: string) => {
+  /** The first window sends the project's change; `end` lets the upload (or the reading before it) finish. */
+  const sending = async (F: Win, file: string, at0: 'upload' | 'read' = 'upload') => {
     let end!: () => void;
     let began!: () => void;
     const at = new Promise<void>((r) => (began = r));
-    uploadGate = { began, open: new Promise<void>((r) => (end = r)) };
+    const gate = { began, open: new Promise<void>((r) => (end = r)) };
+    if (at0 === 'read') readGate = gate;
+    else uploadGate = gate;
     const done = F.store.deliverQueued(await queued(file)).then(
       () => null,
       (e: unknown) => String(e),
     );
     await at;
-    uploadGate = null;
+    uploadGate = readGate = null;
     return { end, done };
   };
   /** Another window has the project's short lock (nothing of it waits on the device, so it is waited for). */
@@ -2590,7 +2601,7 @@ eq('no network request was made', network, 0);
     drive.get(c.file)!.version++;
     const { F, S, r, start } = await started(c);
     eq('#683 the first window has the unsaved project', [r.r, texts(F.w.shown), start.only], [true, ['rozepsáno'], c.ids.drive]);
-    const up = await sending(F, c.file);
+    const up = await sending(F, c.file, 'read');
     const p = S.opener.restoreLast(undefined, start);
     const early = await soon(p);
     eq('#683 the change being sent: the second window shows its project before it ends, editable', [early, S.store.locKey, texts(S.w.shown), S.store.lockState, drive.get(c.file)!.uploads.length], [true, `drive:${c.file}`, ['původní', 'připsáno'], 'own', 0]);
@@ -2647,7 +2658,7 @@ eq('no network request was made', network, 0);
     if (at === 'start') goOn(S);
     account();
     for (let i = 0; i < 100 && !S.w.phases.some((x) => x.startsWith('sending')); i++) await wait(10);
-    eq(`#683 (${at}) the Projects page is told which project it is and that it waits`, S.w.phases.slice(-1), [`sending:Na Disku${at === 'start' ? ':go' : ''}`]);
+    eq(`#683 (${at}) the Projects page is told which project it is and that it waits`, S.w.phases.slice(-1), [`sending:${c.file}${at === 'start' ? ':go' : ''}`]);
     if (at === 'middle') goOn(S);
     if (at === 'end') S.w.onLoad = () => void Promise.resolve().then(() => goOn(S));
     end();
@@ -2665,10 +2676,27 @@ eq('no network request was made', network, 0);
     for (let i = 0; i < 100 && !hub.waiters(lockName.io(`drive:${c.file}`)); i++) await wait(10);
     await S.opener.openDrive({ id: 'dXjiny', name: 'Jiný.aidraft.json' });
     eq('#683 another project opened while it waits: offered at once, no longer „Pokračovat“', [texts(S.w.shown), (await S.backups.list()).map((b) => [b.id, b.unopened, b.left]), S.opener.starting ?? null], [['jiný'], [[c.ids.drive, true, true]], null]);
+    eq('#683 … its lock isn’t kept by the opening left', [hub.holder(lockName.edit(`drive:${c.file}`)) ?? null, hub.waiters(lockName.io(`drive:${c.file}`))], [null, 0]);
     end();
     eq('#683 … and it stays so', [(await p).r, texts(S.w.shown), (await S.backups.list()).map((b) => b.id)], ['stale', ['jiný'], [c.ids.drive]]);
     const back = await S.opener.restoreBackup(c.ids.drive);
     eq('#683 … opened from there', [back.msg, texts(S.w.shown), (await S.backups.list()).filter((b) => b.unopened).length], [null, ['původní', 'připsáno'], 0]);
+  }
+  {
+    // Left while it is being downloaded (its lock still held): offered at once too
+    const c = await crashed('memory', true);
+    onDrive('dXdalsi', proj('Další', 'další'));
+    const { S, start } = await started(c);
+    let end!: () => void;
+    openGate = new Promise<void>((r) => (end = r));
+    const n0 = driveOpens;
+    const p = S.opener.restoreLast(undefined, start);
+    for (let i = 0; i < 100 && driveOpens === n0; i++) await wait(10);
+    S.opener.loadShared(proj('Další', 'další'), 'Další');
+    const at = (await S.backups.list()).map((b) => [b.id, b.here, b.left]);
+    openGate = null;
+    end();
+    eq('#683 left while it is being downloaded: offered at once', [at, (await p).r, texts(S.w.shown)], [[[c.ids.drive, false, true]], 'stale', ['další']]);
   }
   {
     // It could not be opened: as #656 – and „Pokračovat v psaní“ pressed meanwhile opens nothing else

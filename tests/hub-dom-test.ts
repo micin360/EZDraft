@@ -850,7 +850,10 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   currentProject = { name: 'Na Disku', where: 'Google Disk' };
   set(null);
   eq('#683 open: „Pokračovat“ is the project, the focus on its button', [top(), texts(cur(), '.hub-title'), cur()!.hidden, !!document.activeElement?.closest('.hub-current')], [null, ['Na Disku'], false, true]);
-  await hub['reload']();
+  const reread = hub['reload']();
+  await settle();
+  go();
+  await reread;
   eq('#683 … also once the lists are read again', !!document.activeElement?.closest('.hub-current'), true);
   // It failed: the sample never comes between, then as #656
   hub.hide();

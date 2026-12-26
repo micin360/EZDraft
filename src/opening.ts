@@ -453,8 +453,8 @@ export interface BackupOpenOpts {
    * opened unsaved, the file untouched (#66).
    */
   onDiffers?: 'file' | 'unsaved';
-  /** Opened by the start of the window: another window is sending the project and it has to be waited for (D-242). */
-  sending?: () => void;
+  /** Opened by the start of the window (D-242), see StartOpen. */
+  start?: Pick<StartOpen, 'sending' | 'left'>;
 }
 
 /** The project the start of this window is opening (D-242): „Pokračovat“ on the Projects page until it is open. */
@@ -689,7 +689,9 @@ export class ProjectOpener {
     const gen = this.h.attempts.generation;
     // Another project opened meanwhile (D-242): that one is „Pokračovat“, the one left is offered at once.
     let id: string | null = null;
+    const gone = new AbortController();
     const left = () => {
+      gone.abort();
       this.setStarting(null);
       if (id) this.h.backups.leftOpening?.(id);
     };
@@ -715,7 +717,7 @@ export class ProjectOpener {
         return { r: 'stale', note: null };
       }
       const { title: named, kind, fileName, guest } = taken.info;
-      this.setStarting({ ...(this.startNow ?? FINDING), id, title: taken.data.name || named, kind, fileName, guest, phase: this.h.access && kind === 'local' ? 'access' : 'opening' });
+      this.setStarting({ ...(this.startNow ?? FINDING), id, title: taken.data.name || named, kind, fileName, guest, phase: this.h.access && taken.data.loc?.kind === 'local' ? 'access' : 'opening' });
       // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
       // (It may wait for a question of another window – #629: a project opened meanwhile is backed up at once.)
       const t = taken;
@@ -746,7 +748,7 @@ export class ProjectOpener {
         left();
         release();
       };
-      const o = await this.openBackup(taken, overtakenNow, { force, onDiffers, sending: () => this.startPhase('sending') });
+      const o = await this.openBackup(taken, overtakenNow, { force, onDiffers, start: { sending: () => this.startPhase('sending'), left: gone.signal } });
       if (o.r === 'stale') left();
       // Told now: the backup says it no more.
       if (o.r === true && o.lost) this.h.writer.schedule();
@@ -947,7 +949,7 @@ export class ProjectOpener {
           }
           this.h.load(p);
           o.done = true;
-        }, accept, undefined, opts.sending && { folderId: loc.folderId ?? null, sending: opts.sending });
+        }, accept, undefined, opts.start && { ...opts.start, folderId: loc.folderId ?? null });
         if (!o.still()) return res('stale');
         return res(true);
       }

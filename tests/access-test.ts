@@ -298,7 +298,7 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
 {
   // #683: „Pokračovat v psaní“ while access to the file is asked for: the question goes on, then the project is shown
   const x = opener({ kind: 'same' });
-  const st = withBackup(x, backup(false));
+  const st = withBackup(x, backup(true));
   const h = (x.o as unknown as { h: { access: unknown } }).h;
   let go!: () => void;
   h.access = { file: () => new Promise((r) => (go = () => r({ kind: 'same' }))) };

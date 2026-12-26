@@ -297,6 +297,23 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   release();
   await held;
   eq('LL6: freed in time -> runs; a failed wait left no lock behind', [await later, hub.holder(lockName.io('local:/f'))], ['ran', undefined]);
+  {
+    // Left while waiting (#683): not run; once it runs, leaving changes nothing
+    let free!: () => void;
+    const holding = x.withIo('local:/left', () => new Promise<void>((r) => (free = r)));
+    await wait(0);
+    const gone = new AbortController();
+    let ran = 0;
+    const waiting = y.withIo('local:/left', async () => void ran++, 5000, gone.signal).catch((e) => e);
+    await wait(0);
+    gone.abort();
+    const ended = (await waiting) instanceof IoBusy;
+    free();
+    await holding;
+    const late = new AbortController();
+    const kept = await y.withIo('local:/left', async () => (late.abort(), 'ran'), 5000, late.signal);
+    eq('LL6b: left while waiting -> IoBusy at once, not run; left while running -> finished', [ended, ran, kept, hub.waiters(lockName.io('local:/left'))], [true, 0, 'ran', 0]);
+  }
   eq('LL7: an error of fn is passed on (not IoBusy)', await y.withIo('local:/f', async () => { throw new Error('vlastní'); }, 500).catch((e) => (e instanceof IoBusy ? 'busy' : (e as Error).message)), 'vlastní');
 
   const got: unknown[] = [];

@@ -367,20 +367,25 @@ export class ProjectLocks {
 
   /**
    * Runs `fn` under the project's short exclusive lock (waits for it). `waitMs` > 0: waits at most that
-   * long, then IoBusy (`fn` not run). Not reentrant: `fn` must never take the same lock or wait for the user.
+   * long, then IoBusy (`fn` not run); `left` ends the waiting the same way. Not reentrant: `fn` must never take the same lock or wait for the user.
    */
-  async withIo<T>(key: string, fn: () => Promise<T>, waitMs = 0): Promise<T> {
+  async withIo<T>(key: string, fn: () => Promise<T>, waitMs = 0, left?: AbortSignal): Promise<T> {
     if (!this.api || !this.bus) return fn();
-    const ctrl = waitMs ? new AbortController() : null;
-    const timer = ctrl ? window.setTimeout(() => ctrl.abort(), waitMs) : 0;
+    if (left?.aborted) throw new IoBusy();
+    const ctrl = waitMs || left ? new AbortController() : null;
+    const end = () => ctrl?.abort();
+    left?.addEventListener('abort', end);
+    const timer = waitMs ? window.setTimeout(end, waitMs) : 0;
     try {
       return (await this.api.request(lockName.io(key), ctrl ? { signal: ctrl.signal } : {}, () => {
         clearTimeout(timer);
+        left?.removeEventListener('abort', end); // running: never taken for not run
         return fn();
       })) as T;
     } catch (e) {
       throw ctrl?.signal.aborted && (e as { name?: string })?.name === 'AbortError' ? new IoBusy() : e;
     } finally {
+      left?.removeEventListener('abort', end);
       clearTimeout(timer);
     }
   }
