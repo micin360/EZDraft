@@ -7365,7 +7365,7 @@ eq('no network request was made', network, 0);
     const bad = await openFromPath('/Stažené/poskozeny.aidraft.json');
     eq('#229 damaged project file: A never left, still bound to A, shown unchanged, told once', [bad !== null, switches, where(), open.meta.title, opened.length - n1], [true, 0, 'Alfa.aidraft.json', 'Alfa', 1]);
     // A damaged Final Draft file to import: the same
-    writeFile('/Stažené/zly.fdx', '<!DOCTYPE x><FinalDraft/>');
+    writeFile('/Stažené/zly.fdx', '<!DOCTYPE x []><FinalDraft/>');
     const n2 = opened.length;
     const badFdx = await openFromPath('/Stažené/zly.fdx');
     eq('#229 damaged .fdx: A never left, still bound to A, told once', [badFdx !== null, switches, where(), opened.length - n2], [true, 0, 'Alfa.aidraft.json', 1]);

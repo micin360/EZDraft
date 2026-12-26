@@ -102,7 +102,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts, goneDrafts } from './thread';
+import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { inPair, textDiff } from './textdiff';
@@ -126,6 +126,7 @@ import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, 
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
+import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -2449,7 +2450,7 @@ const store: ProjectStore = new ProjectStore({
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
-    void offerMergeFailed(fileId, differs);
+    void mergeFailed.offer(fileId, differs);
   },
   // Desktop only (#115): elsewhere access can't be confirmed – the save error then says so.
   accessNeeded: access
@@ -3025,31 +3026,27 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   return true;
 }
 
-/**
- * A merge with Drive could not be shown (D-096): the window is an unsaved project now. Offered: open the
- * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later. When the
- * window has work the merged version lacks (`differs`), that is said and Save as comes first (G4 Z5).
- */
-async function offerMergeFailed(fileId: string, differs: boolean) {
-  const name = store.name || 'Projekt';
-  if (differs) {
-    const keep = await ask(
-      `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
-      { ok: 'Uložit jako…', cancel: 'Ne' },
-    );
-    if (keep) return cmdSaveAs('local');
-    if (await ask(`Otevřít projekt znovu z Google Disku (se sloučenými změnami)? Text, který je jen v tomto okně, se tím zahodí.`, { ok: 'Otevřít znovu z Disku', cancel: 'Později' })) {
-      return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+/** A merge with Drive could not be shown (D-096): what to do with the window's version is asked. */
+const mergeFailed = new MergeFailed({
+  ask,
+  name: () => store.name,
+  content: () => currentProject(),
+  commit: () => {
+    try {
+      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts
+      footnotes.close(true);
+    } finally {
+      const f = document.activeElement;
+      if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) {
+        f.blur();
+        f.focus({ preventScroll: true }); // „Později“: written on in it
+      }
     }
-    return;
-  }
-  const reopen = await ask(
-    `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
-    { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },
-  );
-  if (reopen) return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
-  if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
-}
+  },
+  unsent: () => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent,
+  saveAs: () => cmdSaveAs('local'),
+  reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
+});
 
 /**
  * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
@@ -3749,7 +3746,7 @@ const errMsg = errText;
 async function beforeSwitch(): Promise<boolean> {
   if (!(await bibleView.confirmLeave())) return false;
   if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
-    if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
+    if (!(await mergeFailed.discard())) return false;
   }
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
