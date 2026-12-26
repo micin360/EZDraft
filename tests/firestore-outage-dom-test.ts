@@ -7,7 +7,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { auth, bytes, commitHook, outage, rules, serverAsks, store } from './fakes/firebase';
+import { answer, auth, bytes, cachedFirst, commitHook, failListeners, net, outage, rules, serverAsks, store } from './fakes/firebase';
+import { FakeLockHub } from './fakes/locks';
 import type { Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -36,11 +37,32 @@ const until = async (f: () => boolean, max: number) => {
 };
 const within = async (f: () => boolean, max: number) => (await until(f, max)) >= 0;
 
+// The channel the windows of this device tell each other of edits by (#682): what this one says, and another one speaking.
+const said: Record<string, unknown>[] = [];
+let hear: (m: Record<string, unknown>) => void = () => undefined;
+(globalThis as unknown as Record<string, unknown>).BroadcastChannel = class {
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  constructor(name: string) {
+    if (name === 'aidraft-edits') hear = (data) => this.onmessage?.({ data });
+  }
+  postMessage(m: Record<string, unknown>) {
+    if (m.t === 'edits') said.push(m);
+  }
+  close() {}
+};
+
+// Web Locks of this window and another one.
+const lockHub = new FakeLockHub();
+Object.assign(globalThis, { isSecureContext: true });
+Object.defineProperty(globalThis.navigator, 'locks', { value: lockHub.client('toto'), configurable: true });
+
 const { connectivity } = await import('../src/local/connectivity');
-const { db } = await import('../src/local/db');
+const { lockName } = await import('../src/local/projectlock');
+const { db, putDoc, shareKey } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady, Refused } = await import('../src/local/syncqueue');
 const { SyncEngine } = await import('../src/cloud/engine');
 const { NoAccessError } = await import('../src/cloud/transport');
+const { downText, waitingText } = await import('../src/statuswords');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 
@@ -112,10 +134,14 @@ signIn(ME);
 let queue!: import('../src/local/syncqueue').QueueStatus;
 syncQueue.subscribe((s) => (queue = s));
 /** What the outbox does with a Drive save. */
-const drive = { how: 'ok' as 'ok' | 'down' | 'mixed', sent: [] as string[], tries: 0 };
+const drive = { how: 'ok' as 'ok' | 'down' | 'mixed' | 'hang' | 'busy', sent: [] as string[], tries: 0, at: [] as number[], held: [] as (() => void)[] };
 syncQueue.register('drive-save', async (items) => {
   if (items[0].uid !== auth.uid) throw new NotReady('Jiný účet');
   drive.tries++;
+  drive.at.push(clock.now());
+  if (drive.how === 'hang') await new Promise<void>((r) => drive.held.push(r));
+  if (items[0].key.endsWith('plný')) throw new Refused('Disk je plný.', 30 * 60_000, 'plný Disk', 'drive-full');
+  if (drive.how === 'busy') throw new Error('Google Disk: 503');
   if (drive.how === 'down' || (drive.how === 'mixed' && drive.tries % 2)) throw new Error('error sending request');
   if (drive.how === 'mixed') throw new Error('Google Disk: 503');
   drive.sent.push(items[0].key);
@@ -429,7 +455,7 @@ await secs(2);
   eq('R: down', connectivity.online, false);
   await syncQueue.discard('drive-save', 'R-jeden');
   const seen = new Set<boolean>();
-  const off = connectivity.onChange((on) => seen.add(on));
+  const off = connectivity.onChange('drive', (on) => seen.add(on));
   await secs(150);
   off();
   eq('R: one of them gone – still down for the other', [connectivity.online, [...seen]], [false, []]);
@@ -458,7 +484,7 @@ await secs(2);
   eq('S: down', [tries, connectivity.online], [1, false]);
   held = true;
   const seen: boolean[] = [];
-  const off = connectivity.onChange((on) => seen.push(on));
+  const off = connectivity.onChange('drive', (on) => seen.push(on));
   await secs(20);
   off();
   eq('S: the other window delivers – still down', [tries, seen], [1, []]);
@@ -519,7 +545,7 @@ await secs(2);
     throw new Error(parts === 1 ? 'error sending request' : 'Google Disk: 503'); // two accounts' parts of one file
   });
   // Another server answers in the very moment the first one fails.
-  const off = connectivity.onChange((on) => {
+  const off = connectivity.onChange('drive', (on) => {
     if (on) return;
     off();
     connectivity.report(true);
@@ -548,7 +574,7 @@ await secs(2);
   await secs(1);
   const seen: boolean[] = [];
   await until(() => !connectivity.online, 5);
-  const off = connectivity.onChange((on) => seen.push(on));
+  const off = connectivity.onChange('drive', (on) => seen.push(on));
   await secs(60);
   off();
   eq('U: still down', [connectivity.online, seen], [false, []]);
@@ -597,10 +623,438 @@ await secs(2);
   await done('J');
 }
 
+// ---- #682 (1): each service by itself – only Firebase doesn't answer
+{
+  const pid = await cut('W');
+  eq('W: only the sharing is said to be down, with what waits for it', [connectivity.up('drive'), connectivity.up('firebase'), /^⏸ Živé sdílení neodpovídá · \d+ změn[ay]? (čeká|čekají) na odeslání$/.test(downText(queue))], [true, false, true]);
+  await save('W-disk');
+  eq('W: a Drive save goes at once', await within(() => drive.sent.includes('W-disk'), 3), true);
+  eq('W: … and says nothing about the sharing', [connectivity.up('firebase'), statusText().includes('offline'), has(pid, 'W-výpadek')], [false, true, false]);
+  outage(false);
+  eq('W: the sharing back', await within(() => has(pid, 'W-výpadek'), 60), true);
+  await done('W');
+}
+
+// ---- #682 (1): only Drive doesn't answer, or never ends: the shared project's edits go at once
+{
+  drive.how = 'down';
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await save('X-disk');
+  await secs(100); // the gaps have grown to a minute
+  eq('X: only Drive is said to be down, with what waits for it', [connectivity.up('drive'), connectivity.up('firebase'), downText(queue), statusText().includes('offline')], [false, true, '⏸ Google Disk neodpovídá · 1 změna čeká na odeslání', false]);
+  let worst = 0;
+  for (let i = 0; i < 20; i++) {
+    await type(`X-${i}`);
+    worst = Math.max(worst, await until(() => has(pid, `X-${i}`), 70));
+  }
+  eq('X: every edit is sent at once', worst <= 1 ? 'ok' : worst, 'ok');
+  eq('X: … Drive still down', [connectivity.up('drive'), drive.sent.includes('X-disk')], [false, false]);
+  eq('X: … and why, though the sharing goes', queue.lastError?.startsWith('Nepodařilo se spojit'), true);
+  drive.how = 'hang';
+  for (let i = 0; i < 6; i++) await save(`X-visí-${i}`);
+  await secs(70);
+  eq('X: Drive saves that never end', drive.held.length >= 4, true);
+  await type('X-vedle');
+  eq('X: … don’t hold up the sharing', await within(() => has(pid, 'X-vedle'), 2), true);
+  drive.how = 'ok';
+  for (const end of drive.held.splice(0)) end();
+  eq('X: Drive back – all saved', await within(() => ['X-disk', 'X-visí-0', 'X-visí-5'].every((k) => drive.sent.includes(k)), 70), true);
+  await done('X');
+}
+
+// ---- #682 (1): the device without a network: both wait, both go at once after its return
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  network(false);
+  outage(true);
+  await type('Y-text');
+  await save('Y-disk');
+  const tries = drive.tries;
+  await secs(300);
+  eq('Y: no network – offline, nothing tried', [drive.tries - tries, /^⏸ Offline · \d+ změn[ay]? (čeká|čekají) na odeslání$/.test(downText(queue))], [0, true]);
+  outage(false);
+  network(true);
+  eq('Y: back – both at once', await within(() => drive.sent.includes('Y-disk') && has(pid, 'Y-text'), 5), true);
+  await done('Y');
+}
+
+// ---- #682 (5): a colleague's project with edits not sent yet, the page loaded again: what the status bar and the sharing say
+{
+  const pid = await cut('AM');
+  const kept = open;
+  await go(ctrl.leaveForSwitch());
+  // Shown from the backup, the project to join known – as main.ts does at the start.
+  open = { ...kept, share: undefined };
+  ctrl.noteLoaded(open);
+  let readOnly = true; // the text from the backup, until its session is opened
+  const setReadOnly = host.setReadOnly;
+  (host as { setReadOnly(on: boolean): void }).setReadOnly = (on) => void (readOnly = on);
+  outage(false);
+  cachedFirst.ms = 800;
+  const bar: string[] = [];
+  const line: string[] = [];
+  const look = () => {
+    if (queue.down.length) bar.push(downText(queue));
+    else if (queue.waiting) bar.push(waitingText(queue, [ctrl.info?.pid, open.share?.pid, null], !readOnly, ctrl.connectingPid));
+    if (statusText().includes('synchronizováno') && !document.getElementById('cloud-status')!.hidden && !has(pid, 'AM-výpadek')) line.push(statusText());
+  };
+  await within(() => queue.waiting > 0, 70);
+  eq('AM: not being opened: it waits for that', waitingText(queue, [null], false, ctrl.connectingPid), `⏸ ${queue.waiting === 1 ? '1 změna' : `${queue.waiting} změny`} v jiném projektu „${ctrl.info ? '' : queue.waitingFor[0].title}“ ${queue.waiting === 1 ? 'čeká – odešle' : 'čekají – odešlou'} se, až ho otevřete s právem úprav`);
+  const off = syncQueue.subscribe(look);
+  bar.length = 0;
+  const render = (ctrl as unknown as { renderStatus(): void }).renderStatus;
+  (ctrl as unknown as { renderStatus(): void }).renderStatus = () => (render.call(ctrl), look());
+  ctrl.pendingShared = pid;
+  eq('AM: the bar is told at once', bar.length > 0, true);
+  await secs(6); // the queue looks again meanwhile
+  await go(ctrl.reconnect());
+  const sent = await within(() => (look(), has(pid, 'AM-výpadek')), 20);
+  await secs(5);
+  off();
+  host.setReadOnly = setReadOnly;
+  delete (ctrl as unknown as { renderStatus?: () => void }).renderStatus;
+  cachedFirst.ms = 0;
+  eq('AM: … only that it waits for the connection, never another project nor offline', [sent, [...new Set(bar)].filter((t) => !/^⏸ \d+ změn[ay]? (čeká|čekají) – odešl(e|ou) se, až se sdílený projekt připojí$/.test(t))], [true, []]);
+  eq('AM: never „synchronizováno“ before the edits are sent', line, []);
+  eq('AM: … then it is', [statusText().includes('synchronizováno'), ctrl.connectingPid], [true, null]);
+  await done('AM');
+}
+
+// ---- the first documents come from the device's cache and the server's answer never does: an outage after all
+{
+  const pid = shared();
+  cachedFirst.ms = 600_000;
+  await go(ctrl.openCloud(pid));
+  await secs(1);
+  eq('AO: not known yet', connectivity.up('firebase'), true);
+  await secs(5);
+  eq('AO: said to be offline', [connectivity.up('firebase'), statusText().includes('offline')], [false, true]);
+  await another();
+  // … or its answer is that the listening ends: that is no outage.
+  await go(ctrl.openCloud(pid));
+  await secs(1);
+  failListeners('internal');
+  await secs(5);
+  eq('AO: an error is not an outage', [connectivity.up('firebase'), statusText().includes('chyba')], [true, true]);
+  cachedFirst.ms = 0;
+  outage(false);
+  await done('AO');
+}
+
+// ---- #682 (4): long without a network, then the first try fails: the next one comes from the shortest gap
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  await another();
+  network(false);
+  outage(true);
+  await go(ctrl.openCloud(pid));
+  await type('AJ-text');
+  await secs(600);
+  network(true);
+  await secs(5);
+  outage(false);
+  eq('AJ: the network only just back – connected in a few seconds', await within(() => has(pid, 'AJ-text'), 12), true);
+  await done('AJ');
+}
+
+// ---- #682 (4): typing all the time while only Drive doesn't answer: its gaps grow all the same
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  drive.how = 'down';
+  drive.at.length = 0;
+  for (let i = 0; i < 300; i++) {
+    await save('Z-disk');
+    await type(`Z-${i}`);
+    // The sharing's own connection coming and going says nothing about Drive.
+    if (i % 20 === 19) connectivity.report(false, drive, 'firebase'), connectivity.report(true, drive, 'firebase');
+  }
+  const gaps = drive.at.slice(1).map((t, i) => Math.round((t - drive.at[i]) / 1000));
+  eq('Z: the gaps grow to a minute, typing never makes them shorter', [gaps.every((g, i) => !i || g + 1 >= gaps[i - 1]), gaps[0] <= 3, gaps.at(-1)! >= 58, gaps.length <= 9 ? 'ok' : gaps], [true, true, true, 'ok']);
+  eq('Z: … and the typing goes', has(pid, 'Z-0', 'Z-298'), true);
+  drive.how = 'ok';
+  eq('Z: Drive back – saved', await within(() => drive.sent.includes('Z-disk'), 70), true);
+  // After a success and after the network's return the gaps start again from the shortest.
+  drive.how = 'down';
+  drive.at.length = 0;
+  await save('Z-disk');
+  await secs(4);
+  eq('Z: after a success from the shortest gap', drive.at.length, 2);
+  await secs(200);
+  network(false);
+  await secs(1);
+  drive.at.length = 0;
+  network(true);
+  await secs(4);
+  eq('Z: after the network’s return at once, then from the shortest gap', drive.at.length, 2);
+  drive.how = 'ok';
+  drive.sent.length = 0;
+  await within(() => drive.sent.includes('Z-disk'), 70);
+  await done('Z');
+}
+
+// ---- #682 (1): both services fail for the outbox itself: each has its own reason, count, refusal and end
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  // Drive answers with an error: the sharing asking to be sent now is no reason to ask Drive again.
+  drive.how = 'busy';
+  await save('AK-disk');
+  await secs(100);
+  let tries = drive.tries;
+  for (let i = 0; i < 4; i++) {
+    syncQueue.flushSoon('firebase');
+    await secs(1);
+  }
+  eq('AK: the sharing’s own try doesn’t hurry Drive', drive.tries - tries <= 1, true);
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'network' : 'ok');
+  await type('AK-text');
+  await within(() => !connectivity.up('firebase'), 10);
+  await secs(20);
+  eq('AK: only the sharing is down: its reason, its count', [connectivity.up('drive'), queue.pendingOf, queue.lastError?.startsWith('Nepodařilo se spojit') || queue.lastError?.startsWith('Server sdílených')], [true, { firebase: 1, drive: 1 }, true]);
+  drive.how = 'down';
+  await within(() => !connectivity.up('drive'), 70);
+  eq('AK: both down', downText(queue), '⏸ Offline · 2 změny čekají na odeslání');
+  // The sharing answers for a moment, then fails again; then nothing is left for Drive: only its report is taken back.
+  connectivity.report(true, drive, 'firebase');
+  await within(() => !connectivity.up('firebase'), 70);
+  await syncQueue.discard('drive-save', 'AK-disk');
+  eq('AK: nothing left for Drive – not said to be down, the sharing still is', [await within(() => connectivity.up('drive'), 70), connectivity.up('firebase')], [true, false]);
+  // Drive refuses one file and doesn't answer for another; the sharing refuses for its limit: that is what is said.
+  drive.how = 'down';
+  await save('AK-plný');
+  await secs(1);
+  eq('AK: refused by Drive', queue.refused?.key, 'AK-plný');
+  await save('AK-druhý');
+  await within(() => !connectivity.up('drive'), 10);
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'quota' : 'ok');
+  await within(() => !!syncQueue.refusedAs('yjs', pid), 70);
+  eq('AK: Drive down, the sharing refused: the refusal of the one that answers', [queue.down, queue.refused?.kind], [['drive'], 'yjs']);
+  drive.how = 'ok';
+  commitHook.fn = null;
+  syncQueue.limitOver();
+  await syncQueue.discard('drive-save', 'AK-plný');
+  eq('AK: all goes', await within(() => drive.sent.includes('AK-druhý') && has(pid, 'AK-text'), 70), true);
+  // A failed save given up: its reason is over with it.
+  drive.how = 'busy';
+  await save('AK-vzdaný');
+  await secs(1);
+  const why = queue.lastError;
+  await syncQueue.discard('drive-save', 'AK-vzdaný');
+  await secs(1);
+  eq('AK: a save given up leaves no reason', [why, queue.lastError], ['Google Disk: 503', null]);
+  drive.how = 'ok';
+  await done('AK');
+}
+
+// ---- #682 (2): another window wrote and left at once – this one, idle, sends it
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  said.length = 0;
+  await type('AA-moje');
+  eq('AA: the other windows are told of this one’s edits', said.map((m) => [m.what, m.pid, m.uid]), [['wrote', pid, ME.uid]]);
+  await secs(5);
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, state);
+  const p = e.read(newProject());
+  e.pushBlocks([...p.blocks, { id: 'b-jiné', type: 'action', text: 'AA-jiné' }]);
+  const row = { kind: 'yjs' as const, key: pid, payload: Y.encodeStateAsUpdate(e.doc, Y.encodeStateVectorFromUpdate(state)), timestamp: Date.now(), attempts: 0, uid: ME.uid };
+  let leave!: () => void;
+  void lockHub.client('jiné').request(lockName.live(ME.uid, pid, 'jiné'), {}, () => new Promise<void>((r) => (leave = r)));
+  await db.sync_queue.add(row);
+  hear({ t: 'edits', what: 'wrote', pid, uid: ME.uid, win: 'jiné' });
+  await secs(30);
+  eq('AA: written there, connected there: left to it', has(pid, 'AA-jiné'), false);
+  leave();
+  hear({ t: 'edits', what: 'left', pid, uid: ME.uid, win: 'jiné' });
+  eq('AA: it left – sent from here within a few seconds', await within(() => has(pid, 'AA-jiné'), 5), true);
+  eq('AA: … and shown here', open.blocks.some((b) => b.text === 'AA-jiné'), true);
+  said.length = 0;
+  await another();
+  eq('AA: leaving is told', said.map((m) => [m.what, m.pid]), [['left', pid]]);
+  await done('AA');
+}
+
+// ---- #682 (3): an own shared project this device has no copy of, opened during an outage
+{
+  const own = (pid: string): Project => {
+    const e = new SyncEngine();
+    Y.applyUpdate(e.doc, state);
+    return { ...e.read(newProject()), share: { pid, owner: ME.uid } };
+  };
+  const start = async (p: Project) => {
+    open = p;
+    ctrl.noteLoaded(p);
+    alerts.length = 0;
+    return go(ctrl.openCloud(p.share!.pid, true));
+  };
+  const real = ctrl.openCloud;
+  let tries: number[] = [];
+  ctrl.openCloud = (...a) => (tries.push(clock.now()), real.apply(ctrl, a));
+  const shown = () => (document.getElementById('cloud-status')!.hidden ? '' : statusText());
+  const WAITS = '👥 Sdíleno živě · offline – připojí se samo, až server odpoví';
+
+  outage(true);
+  const pid = shared(ME.uid);
+  eq('AB: not opened, said once', [await start(own(pid)), alerts.length, shown()], [false, 1, WAITS]);
+  tries = [];
+  await type('AB-psané');
+  await secs(600);
+  eq('AB: tried again with gaps up to a minute, without another message', [tries.length >= 10 && tries.length <= 15 ? 'ok' : tries.length, alerts.length, shown()], ['ok', 1, WAITS]);
+  outage(false);
+  eq('AB: the server back – connected by itself, the edits sent', [await within(() => ctrl.active && has(pid, 'AB-psané'), 70), shown().includes('offline')], [true, false]);
+  tries = [];
+  await secs(300);
+  eq('AB: … not opened again', tries.length, 0);
+  await done('AB');
+
+  // Another project opened meanwhile, another account: it is not waited for any more.
+  outage(true);
+  await start(own(shared(ME.uid)));
+  await another();
+  eq('AC: another project – not said at once', shown(), '');
+  tries = [];
+  let asked = serverAsks.n + serverAsks.vain;
+  await secs(300);
+  eq('AC: another project – nobody asks, nothing said', [tries.length, serverAsks.n + serverAsks.vain - asked, shown()], [0, 0, '']);
+  await start(own(shared(ME.uid)));
+  signIn(null);
+  eq('AC: signed out – not said at once', shown(), '');
+  tries = [];
+  asked = serverAsks.n + serverAsks.vain;
+  await secs(300);
+  eq('AC: signed out – the same', [tries.length, serverAsks.n + serverAsks.vain - asked, shown()], [0, 0, '']);
+  open = newProject();
+  ctrl.noteLoaded(open);
+  signIn(ME);
+  outage(false);
+  await done('AC');
+
+  // No network at all: nothing is asked, its return is used at once.
+  network(false);
+  outage(true);
+  const far = shared(ME.uid);
+  await start(own(far));
+  eq('AD: no network – said, waiting', [alerts.length, shown()], [1, WAITS]);
+  tries = [];
+  await secs(300);
+  eq('AD: … nothing tried', tries.length, 0);
+  outage(false);
+  network(true);
+  eq('AD: back – connected at once', await within(() => ctrl.active, 5), true);
+  await done('AD');
+
+  // The project's info is known here, only its content isn't (the server went silent in between); Firestore's error then
+  // says nothing of „offline“.
+  outage(true);
+  const half = shared(ME.uid);
+  await putDoc({ key: shareKey(ME.uid, half), info: { info: { id: half, title: 'Film', owner: ME.uid, ownerName: 'Marie', ownerEmail: '', link: 'edit', updatedAt: 5, people: [], member: null }, role: 'owner' } });
+  eq('AN: not opened, waiting', [await start(own(half)), alerts.length, shown()], [false, 1, WAITS]);
+  outage(false);
+  eq('AN: connected by itself', await within(() => ctrl.active && ctrl.info?.pid === half, 70), true);
+  await done('AN');
+
+  // The gaps have grown, then the network drops for a moment and the first try fails: from the shortest gap again.
+  outage(true);
+  const again = shared(ME.uid);
+  await start(own(again));
+  await secs(300);
+  network(false);
+  await secs(5);
+  network(true);
+  await secs(1);
+  outage(false);
+  eq('AL: the network only just back – connected in a few seconds', await within(() => ctrl.active && ctrl.info?.pid === again, 5), true);
+  await done('AL');
+
+  // Another shared project opened in vain meanwhile: the own one, still open, is waited for all the same.
+  const foreign = (link = 'off') => {
+    const other = shared();
+    store.set(`projects/${other}`, { ...store.get(`projects/${other}`)!, link, visitors: [] });
+    return other;
+  };
+  outage(true);
+  const kept = shared(ME.uid);
+  await start(own(kept));
+  await secs(3);
+  eq('AF: another one can’t be opened: said', [await go(ctrl.openCloud(foreign())), alerts.length, shown()], [false, 2, WAITS]);
+  // Asked for by the user: always answered.
+  await go(ctrl.reconnect());
+  eq('AF: asked for by hand – its failure is said again', [alerts.length, shown()], [3, WAITS]);
+  outage(false);
+  eq('AF: the own one still connects by itself', await within(() => ctrl.active && ctrl.info?.pid === kept, 70), true);
+  await done('AF');
+
+  // The same while the own one is just being tried: its attempt is given up, not the waiting.
+  outage(true);
+  const midway = shared(ME.uid);
+  await start(own(midway));
+  outage(false);
+  net.how = 'silent';
+  tries = [];
+  await within(() => tries.length > 0, 10);
+  await secs(3);
+  eq('AG: tried by itself without a word', document.body.textContent!.includes('Otevírám sdílený projekt'), false);
+  const vain = ctrl.openCloud(foreign());
+  await secs(1);
+  answer();
+  eq('AG: refused by its server', await go(vain), false);
+  eq('AG: the own one connects by itself', await within(() => ctrl.active && ctrl.info?.pid === midway, 70), true);
+  await done('AG');
+
+  // Its sharing ended elsewhere meanwhile: nothing is promised any more.
+  outage(true);
+  const ended = shared(ME.uid);
+  await start(own(ended));
+  for (const k of [...store.keys()]) if (k.startsWith(`projects/${ended}`)) store.delete(k);
+  outage(false);
+  await secs(70);
+  tries = [];
+  await secs(300);
+  eq('AH: the sharing ended – not waited for', [tries.length, shown()], [0, '']);
+  await another();
+  await done('AH');
+
+  // Another window took over the editing.
+  outage(true);
+  await start(own(shared(ME.uid)));
+  (host as { mayOpenOwn?: () => boolean }).mayOpenOwn = () => false;
+  await go(ctrl.leave()); // (as main.ts does when it is taken over)
+  eq('AI: nothing promised at once', shown(), '');
+  tries = [];
+  await secs(300);
+  eq('AI: edited in another window – not tried from here, nothing promised', [tries.length, shown()], [0, '']);
+  // … which failed after all: edited here again, connected by itself.
+  delete (host as { mayOpenOwn?: () => boolean }).mayOpenOwn;
+  outage(false);
+  eq('AI: the handover failed – connected by itself', await within(() => ctrl.active, 70), true);
+  await done('AI');
+
+  // The server refuses it (no outage): said, not tried again.
+  const gone = shared(ME.uid);
+  store.set(`projects/${gone}`, { ...store.get(`projects/${gone}`)!, owner: 'uX', link: 'off', visitors: [] });
+  await start(own(gone));
+  tries = [];
+  await secs(300);
+  eq('AE: refused by the server – not tried again, not said to be offline', [tries.length, shown().includes('offline')], [0, false]);
+  await another();
+  ctrl.openCloud = real;
+  await done('AE');
+}
+
 // ---- the reports themselves
 {
   const told: string[] = [];
-  const off = connectivity.onChange((on, sure) => told.push(`${on}${sure ? '' : '?'}`));
+  const off = connectivity.onChange('firebase', (on, sure) => told.push(`${on}${sure ? '' : '?'}`));
   const [a, b] = [{}, {}];
   connectivity.report(false, a);
   connectivity.report(false, b);
@@ -616,8 +1070,26 @@ await secs(2);
   connectivity.report(true);
   off();
   const src = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? src(`${dir}/${f.name}`) : f.name.endsWith('.ts') ? [`${dir}/${f.name}`] : []));
-  const nobody = src('src').filter((f) => f !== 'src/local/connectivity.ts' && /connectivity\.report\((?!true\))[^,()]*\)/.test(readFileSync(f, 'utf8')));
-  eq('the app never reports a server down without saying who asks again', nobody, []);
+  const reports = src('src').filter((f) => f !== 'src/local/connectivity.ts').flatMap((f) => readFileSync(f, 'utf8').match(/connectivity\.report\(.*/g) ?? []);
+  eq('the app always says which service answered or not, and who asks again', [reports.length > 0, reports.filter((l) => !/^connectivity\.report\([^,]+, this, (service|'firebase')\);$/.test(l.trimEnd()))], [true, []]);
+  // One service says nothing about the other (#682).
+  const each: string[] = [];
+  const offs = (['drive', 'firebase'] as const).map((k) => connectivity.onChange(k, (on, sure) => each.push(`${k} ${on}${sure ? '' : '?'}`)));
+  const now = () => [connectivity.up('drive'), connectivity.up('firebase'), connectivity.online, connectivity.mayAsk];
+  connectivity.report(false, a, 'drive');
+  eq('Drive down: Firebase is not', now(), [false, true, false, true]);
+  connectivity.report(true, b, 'firebase');
+  connectivity.release(a, 'firebase');
+  eq('… an answer of Firebase or its report taken back changes nothing about Drive', now(), [false, true, false, true]);
+  connectivity.report(false, a, 'firebase');
+  connectivity.report(true, b, 'drive');
+  eq('Drive answers: Firebase still down', now(), [true, false, false, true]);
+  connectivity.release(a);
+  eq('… each told only of itself', each, ['drive false', 'firebase false', 'drive true', 'firebase true?']);
+  connectivity.report(false);
+  connectivity.report(true, b, 'drive');
+  eq('an answer of one: the device has its network', now(), [true, true, true, true]);
+  for (const o of offs) o();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

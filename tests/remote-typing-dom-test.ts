@@ -596,9 +596,10 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   syncActive(box);
   eq('a field stood in, not typed in: follows, the caret with its place', [w.el.value, w.el.selectionStart], ['Popis nové karty', 12]);
   type(w.el, 'Popis nové karty X');
-  w.st.v = 'něco jiného';
+  w.el.setSelectionRange(18, 18);
+  w.st.v = 'Celý popis nové karty X';
   syncActive(box);
-  eq('… typed in: stays', w.el.value, 'Popis nové karty X');
+  eq('… typed in and saved: follows too, the caret with its place (#679)', [w.el.value, w.el.selectionStart], ['Celý popis nové karty X', 23]);
   eq('the caret: before, after and inside the changed part', [movedCaret('abcd', 'abXcd', 1), movedCaret('abcd', 'abXcd', 3), movedCaret('abcdef', 'aZf', 3)], [1, 4, 2]);
   const g = mk('input', 'G');
   g.st.v = undefined;
@@ -1016,16 +1017,21 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   }
   // A comment only being written: taken for the list once nobody writes in it.
   {
-    const { goneDrafts, renderThread } = await import('../src/thread');
+    const { clearDrafts, goneDrafts, renderThread, unsentDraft } = await import('../src/thread');
+    clearDrafts(); // (written above and left)
     const box = div();
     renderThread(box, { comments: [], onChange: () => {}, draftKey: 'note:nx' });
     const ta = box.querySelector<HTMLTextAreaElement>('.thread-input')!;
     ta.focus();
+    type(ta, '  ');
+    const blank = unsentDraft();
     type(ta, 'rozepsaná odpověď');
     const other = (k: string) => k !== 'note:nx';
+    const unsent = unsentDraft();
     const writing = goneDrafts(other);
     ta.blur();
     eq('a comment being written: left alone while written in, then handed over once', [writing, goneDrafts(() => true), goneDrafts(other), goneDrafts(other), ta.value], [[], [], [{ key: 'note:nx', text: 'rozepsaná odpověď' }], [], '']);
+    eq('#680 a comment not sent is known until it is handed over (spaces are none)', [blank, unsent, unsentDraft()], [false, true, false]);
     box.remove();
   }
   // Rozpočet, Záběry

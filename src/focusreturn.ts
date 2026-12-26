@@ -12,6 +12,15 @@ export interface FocusReturn {
   text: { start: number; end: number; dir: 'forward' | 'backward' | 'none'; value: string } | null;
 }
 
+/**
+ * Editing hosts that know their caret themselves (a research note's text, #679): drawn again while the dialog is open
+ * (a collaborator's change), a Range into the old drawing would lead to the start of the text.
+ */
+const carets = new WeakMap<Element, { seen(): void; back(): void }>();
+export function keepsCaret(el: Element, caret: { seen(): void; back(): void }): void {
+  carets.set(el, caret);
+}
+
 /** The element a dialog (the palette) holds the focus for – captured, not yet given back. */
 let held: HTMLElement | null = null;
 
@@ -50,6 +59,7 @@ export function captureFocus(doc: Document = document): FocusReturn | null {
   const sel = doc.getSelection();
   const r = !text && el.isContentEditable && sel?.rangeCount ? sel.getRangeAt(0) : null;
   const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
+  carets.get(el)?.seen();
   held = el;
   return { el, range, text };
 }
@@ -68,7 +78,8 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
     } catch {
       /* no selection for this type */
     }
-  } else if (f.range) {
+  } else if (carets.has(f.el)) carets.get(f.el)!.back();
+  else if (f.range) {
     const r = f.range;
     // Still in the field (a range follows the edits; a removed node moves it to its parent): there; else where
     // focus() put it.

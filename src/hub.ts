@@ -4,6 +4,7 @@
  * projects shared with me and other recent files.
  */
 import { announce } from './announce';
+import type { StartOpening } from './opening';
 import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo, Invitation } from './cloud/firestore';
@@ -44,6 +45,8 @@ export interface HubHost {
   sampleShown?(): boolean;
   /** The project worked on last needs the cloud this build doesn't have (#668). */
   cloudLast?(): boolean;
+  /** The project the start of this window is still opening (D-242): „Pokračovat“ is this one; null = none. */
+  opening?(): StartOpening | null;
   continueCurrent(): void;
   /** The page was hidden (left for a project). */
   hidden?(): void;
@@ -234,7 +237,8 @@ export class ProjectsHub {
     this.root.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.host.current()) {
         e.preventDefault();
-        this.host.continueCurrent();
+        // It failed just now (D-242): never the sample instead.
+        if (!this.settling) this.chooseCurrent();
       }
     });
     const redraw = () => this.redrawDue && this.visible && !this.loading && this.redrawLists();
@@ -271,7 +275,7 @@ export class ProjectsHub {
     window.addEventListener('focus', back);
     document.addEventListener('visibilitychange', back);
     // The invitations' answers follow the connection (#566 2): never pressable offline, read again when back.
-    connectivity.onChange((on) => {
+    connectivity.onChange('firebase', (on) => {
       if (!this.visible) return;
       this.syncInviteButtons();
       if (!on) return;
@@ -302,6 +306,67 @@ export class ProjectsHub {
     this.newTitle = '';
     document.body.classList.remove('hub-open');
     this.host.hidden?.();
+  }
+
+  /** „Pokračovat v psaní“ chosen before the project was open (D-242): now. */
+  goOn() {
+    this.host.continueCurrent();
+  }
+
+  /** „Pokračovat v psaní“ (Escape too): of a project still being opened it is said that it will be shown by itself. */
+  private chooseCurrent() {
+    const o = this.host.opening?.();
+    if (o && !o.go) announce(o.id ? 'Projekt se ukáže, jakmile bude otevřený.' : 'Zjišťuji, co bylo naposledy otevřené.');
+    this.host.continueCurrent();
+  }
+
+  /** The backups as read now – the one the start could not open is among them. */
+  private gotBackups(b: BackupInfo[]) {
+    this.backups = b;
+    this.settling = null;
+  }
+
+  /** What the start was opening, until the backups are read again after it failed (never the sample meanwhile, D-242). */
+  private settling: StartOpening | null = null;
+  /** The last one shown, and the backup whose opening was said. */
+  private wasOpening: StartOpening | null = null;
+  private saidOpening: string | null = null;
+
+  /** The project being opened by the start is another one, goes on or is over (D-242). */
+  startChanged() {
+    const now = this.host.opening?.() ?? null;
+    const was = this.wasOpening;
+    this.wasOpening = now;
+    if (now || !was?.id || !this.host.sampleShown?.()) {
+      this.settling = null;
+      this.paintStart();
+      return;
+    }
+    // It could not be opened: offered again (#656) as soon as the backups are read.
+    this.settling = was;
+    const gen = ++this.backupsGen;
+    void this.host
+      .backups()
+      .catch(() => null)
+      .then((b) => {
+        // Read again by something else meanwhile (the page just shown): that one replaces it when it is there.
+        if (b && (gen === this.backupsGen || this.settling === was)) this.gotBackups(b);
+        else if (this.settling === was) this.settling = null;
+        this.paintStart();
+      });
+  }
+
+  /** „Pokračovat“ as the start left it; nothing moves under a press (its click would be lost) – only words may change. */
+  private paintStart() {
+    if (!this.visible) return;
+    if (this.pressed && !(this.opening() && this.body.querySelector('.hub-opening'))) return void setTimeout(() => this.paintStart(), 100);
+    this.paintAgain();
+    // Open (or none): the name and place of the project shown now.
+    if (!this.opening()) this.paintCurrent();
+  }
+
+  private opening(): StartOpening | null {
+    return this.host.opening?.() ?? this.settling;
   }
 
   /** The account the lists were read for. */
@@ -344,9 +409,12 @@ export class ProjectsHub {
     // „Pokračovat“ doesn't wait for slow lists (Drive, a network folder) – #656.
     void backupsRead.then((b) => {
       if (stale() || !this.loading || !this.visible || gen !== this.backupsGen) return;
-      this.backups = b;
+      const before = this.listedBackups();
+      this.gotBackups(b);
       // Nothing moves under a press; a question open stays: drawn with the lists then.
-      if (!this.pressed && !this.cardInUse(this.body.querySelector('.hub-again'))) this.paintAgain();
+      if (this.pressed || this.cardInUse(this.body.querySelector('.hub-again'))) return;
+      // The others neither (the one left for another project is there at once, D-242).
+      if (sameBackups(before, this.listedBackups()) || !this.redrawLists()) this.paintAgain();
     });
     const [local, drive, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
@@ -370,7 +438,7 @@ export class ProjectsHub {
     this.network = network;
     this.drive = drive;
     // A backup action ended meanwhile: its list is newer than this one (#67).
-    if (gen === this.backupsGen) this.backups = backups;
+    if (gen === this.backupsGen) this.gotBackups(backups);
     this.rescued = rescued;
     // Read after the lists (a Drive listing may take seconds; one local query), the newest read wins (#55).
     const eg = ++this.elsewhereGen;
@@ -683,14 +751,7 @@ export class ProjectsHub {
 
     const top = h('div', 'hub-top');
     const cur = this.host.current();
-    if (cur) {
-      const card = h('div', 'hub-card hub-continue hub-current');
-      card.append(h('span', 'hub-kicker', 'Pokračovat'), h('strong', 'hub-title', cur.name), h('span', 'muted small hub-path', cur.where));
-      const go = btn('btn primary hub-primary', 'Pokračovat v psaní');
-      go.addEventListener('click', () => this.host.continueCurrent());
-      card.append(go);
-      top.append(card);
-    }
+    if (cur) top.append(this.currentCard(cur));
 
     const create = h('form', 'hub-card hub-new');
     create.append(h('span', 'hub-kicker', 'Nový projekt'));
@@ -802,6 +863,7 @@ export class ProjectsHub {
     // „Pokračovat“ is there before the slow lists (#656): what the user does in it goes on.
     const was = this.body.querySelector<HTMLElement>('.hub-again');
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const onCurrent = !!this.body.querySelector('.hub-current')?.contains(document.activeElement);
     const link = this.focusedDownload();
     this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') && was.dataset.at === String(this.againBackup()?.at) ? was : null;
     this.body.replaceChildren(...parts);
@@ -814,6 +876,7 @@ export class ProjectsHub {
     const { asked } = this;
     this.asked = null;
     const now = this.body.querySelector<HTMLElement>('.hub-again');
+    if (onCurrent) this.body.querySelector<HTMLElement>('.hub-current:not([hidden]) .btn')?.focus();
     if (link?.isConnected) link.focus(); // (in the new „Pokračovat“ too: it took it over)
     if (!was || !now || was.getAttribute('aria-labelledby') !== now.getAttribute('aria-labelledby')) return;
     if (asked) {
@@ -827,8 +890,30 @@ export class ProjectsHub {
     return !this.backupBusy && !!card?.querySelector('.hub-backup-confirm, a[download], [data-act="download"]:disabled');
   }
 
+  private currentCard(cur: { name: string; where: string }): HTMLElement {
+    const card = h('div', 'hub-card hub-continue hub-current');
+    card.append(h('span', 'hub-kicker', 'Pokračovat'), h('strong', 'hub-title', cur.name), h('span', 'muted small hub-path', cur.where));
+    const go = btn('btn primary hub-primary', 'Pokračovat v psaní');
+    go.addEventListener('click', () => this.host.continueCurrent());
+    card.append(go);
+    return card;
+  }
+  /** „Pokračovat“ is the project open now (it was just opened by the start), the focus stays on its button. */
+  private paintCurrent() {
+    const old = this.body.querySelector<HTMLElement>('.hub-current');
+    const cur = this.host.current();
+    if (!cur) return old?.remove();
+    const card = this.currentCard(cur);
+    card.hidden = !!this.body.querySelector('.hub-again');
+    const focus = !!old?.contains(document.activeElement);
+    if (old) old.replaceWith(card);
+    else this.body.querySelector('.hub-top')?.prepend(card);
+    if (focus) card.querySelector<HTMLElement>('.btn')?.focus();
+  }
+
   /** The project this window's start could not open (#656): „Pokračovat“ is this one, unless another is open. */
   private againBackup(): BackupInfo | null {
+    if (this.opening()) return null;
     return this.host.current() && !this.host.sampleShown?.() ? null : (this.backups.find((b) => b.unopened) ?? null);
   }
   /** The backups of the section – all but the one in „Pokračovat“. */
@@ -836,26 +921,74 @@ export class ProjectsHub {
     const again = this.againBackup();
     return this.backups.filter((b) => b !== again);
   }
-  /** „Pokračovat“ of a project that could not be opened: drawn, drawn again or gone. */
+  /** „Pokračovat“ of a project still being opened (D-242) or one that could not be opened: drawn, drawn again or gone. */
   private paintAgain() {
     const top = this.body.querySelector<HTMLElement>('.hub-top');
     const old = top?.querySelector<HTMLElement>('.hub-again') ?? null;
     const b = this.againBackup();
     // Always the same text (#668): the one there stays, with its focus.
-    const card = b ? this.backupCard(b, true) : this.cloudLastCard(old);
+    const opening = this.opening();
+    const card = opening ? this.openingCard(opening, old) : b ? this.backupCard(b, true) : this.cloudLastCard(old);
     // The sample is not what the user goes on with then.
     const cur = top?.querySelector<HTMLElement>('.hub-current');
     const onSample = !!cur?.contains(document.activeElement);
+    const onOpening = !!old?.classList.contains('hub-opening') && old.contains(document.activeElement);
     if (cur) cur.hidden = !!card;
     const act = old?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
     if (card && card === old) return;
     if (card && old) {
       old.replaceWith(card);
       if (act) card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
+      else if (onOpening) card.querySelector<HTMLElement>('.btn.primary, .hub-nocloud')?.focus();
     } else if (card) {
       top?.prepend(card);
       if (onSample) card.querySelector<HTMLElement>('.btn.primary, .hub-nocloud')?.focus();
-    } else old?.remove();
+    } else {
+      old?.remove();
+      if (onOpening) cur?.querySelector<HTMLElement>('.btn')?.focus();
+    }
+  }
+
+  /**
+   * „Pokračovat“ while the start is still opening the project (D-242): its name, place and what it waits for. The card
+   * stays the same element (its focus too), only its words change; a screen reader is told once per project.
+   */
+  private openingCard(o: StartOpening, old: HTMLElement | null): HTMLElement {
+    const title = stripInvisible(o.title || (o.id ? 'Bez názvu' : 'Poslední projekt'));
+    if (o.id && this.visible && this.host.opening?.() && this.saidOpening !== o.id) {
+      this.saidOpening = o.id;
+      announce(`Otevírá se projekt „${title}“.`);
+    }
+    const kept = old?.classList.contains('hub-opening') ? old : null;
+    const card = kept ?? h('article', 'hub-card hub-continue hub-again hub-opening');
+    if (!kept) {
+      const name = h('strong', 'hub-title');
+      name.id = 'hub-opening-h';
+      card.setAttribute('aria-labelledby', name.id);
+      const go = btn('btn primary hub-primary', 'Pokračovat v psaní');
+      // Over meanwhile: open – that is it; it failed just now – nothing else (the sample) is opened instead.
+      go.addEventListener('click', () => {
+        if (this.host.opening?.() || !this.host.sampleShown?.()) this.chooseCurrent();
+      });
+      card.append(h('span', 'hub-kicker', 'Pokračovat'), name, h('span', 'muted small hub-path'), h('p', 'small hub-opening-why'), go);
+    }
+    const put = (sel: string, text: string) => {
+      const e = card.querySelector<HTMLElement>(sel)!;
+      if (e.textContent !== text) e.textContent = text;
+      e.hidden = !text;
+    };
+    put('.hub-title', title);
+    put('.hub-path', !o.id ? '' : stripInvisible(o.kind === 'local' ? `soubor ${o.fileName}` : o.kind === 'drive' ? `Google Disk: ${o.fileName || title}` : o.guest ? 'sdílený projekt' : 'bez souboru'));
+    const what =
+      o.phase === 'finding' ? 'Zjišťuji, co bylo naposledy otevřené…'
+      : o.phase === 'sending' ? 'Čeká na odeslání v jiném okně…'
+      : o.phase === 'access' ? 'Otevírá se… Možná bude potřeba potvrdit přístup k souboru.'
+      : 'Otevírá se…';
+    put('.hub-opening-why', o.go && o.id ? `${what} Jakmile to půjde, ukáže se sám.` : what);
+    const go = card.querySelector<HTMLElement>('.btn')!;
+    if (o.go) go.setAttribute('aria-disabled', 'true');
+    else go.removeAttribute('aria-disabled');
+    return card;
   }
 
   /** „Pokračovat“ when the project worked on last needs the cloud this build doesn't have (#668): why it isn't there. */
@@ -893,6 +1026,20 @@ export class ProjectsHub {
     b.append(h('span', 'wk-dot'), h('span', '', st.n));
     b.title = `Stav scénáře: ${st.n} (jak ho toto zařízení vidělo naposledy)`;
     return b;
+  }
+
+  /** A recent file that turned out to be gone left the list: its card goes at once, the focus to the one beside (#680). */
+  private async openRecent(r: RecentFile) {
+    await this.host.openRecent(r);
+    if (!this.visible || this.host.recent().some((x) => x.path === r.path)) return;
+    const cards = [...this.body.querySelectorAll<HTMLElement>('[data-recent]')];
+    const at = cards.findIndex((c) => c.dataset.recent === r.path);
+    if (at < 0) return;
+    const f = document.activeElement;
+    const had = !f || f === document.body || cards[at].contains(f);
+    const beside = cards[at + 1] ?? cards[at - 1];
+    (beside ? cards[at] : (cards[at].closest('.hub-section') ?? cards[at])).remove();
+    if (had) (beside?.querySelector<HTMLElement>('.hub-open') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
   }
 
   private section(title: string, cards: HTMLElement[], empty?: string): HTMLElement {
@@ -1115,11 +1262,12 @@ export class ProjectsHub {
           this.section(
             'Další nedávné soubory',
             recent.map((r) => {
-              const card = this.card(r.name, r.path, () => void this.host.openRecent(r), localKeyOfPath(r.path));
+              const card = this.card(r.name, r.path, () => void this.openRecent(r), localKeyOfPath(r.path));
+              card.dataset.recent = r.path;
               card.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
                 showContextMenu(e.clientX, e.clientY, [
-                  { label: 'Otevřít', action: () => void this.host.openRecent(r) },
+                  { label: 'Otevřít', action: () => void this.openRecent(r) },
                   {
                     label: 'Odebrat ze seznamu',
                     action: () => {
@@ -1186,7 +1334,7 @@ export class ProjectsHub {
     if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
     // A file's backup with changes not yet in it (#66) – not „unsaved“ like a project without a file.
     if (b.unsaved) badges.append(h('span', 'hub-badge', b.locKey ? 'Změny mimo soubor' : 'Neuloženo'));
-    if (b.unopened) badges.append(h('span', 'hub-badge', 'Nepodařilo se otevřít'));
+    if (b.unopened) badges.append(h('span', 'hub-badge', b.left ? 'Otevírání přerušeno' : 'Nepodařilo se otevřít'));
     if (badges.childElementCount) body.append(badges);
     // The old single key: written without a lock, whether its window still runs can't be told (#103).
     let legacy: HTMLElement | null = null;
@@ -1769,7 +1917,7 @@ export class ProjectsHub {
     const ids = this.backups.map((b) => b.id);
     // Busy until the list is read again: a read started before the action can't show it any more (#67).
     ++this.backupsGen;
-    this.backups = await this.host.backups().catch(() => [] as BackupInfo[]);
+    this.gotBackups(await this.host.backups().catch(() => [] as BackupInfo[]));
     this.backupBusy = false;
     this.renderLists();
     this.focusBackup(id, act, ids);
@@ -1821,7 +1969,7 @@ export class ProjectsHub {
     const now = next?.find((x) => x.id === b.id);
     if (!next || !now?.recent) {
       // Not recent (or not read: restoring decides under the backup's lock as before).
-      if (next) this.backups = next;
+      if (next) this.gotBackups(next);
       if (next && !now) {
         this.renderLists();
         this.focusBackup(b.id, 'restore', [b.id]);
@@ -1830,7 +1978,7 @@ export class ProjectsHub {
       this.doRestore(now ?? b);
       return;
     }
-    this.backups = next;
+    this.gotBackups(next);
     this.renderLists();
     const card = this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup');
     const actions = card?.querySelector<HTMLElement>('.hub-backup-actions');
@@ -1848,7 +1996,7 @@ export class ProjectsHub {
     ++this.backupsGen;
     const next = await this.host.backups().catch(() => null);
     this.backupBusy = false;
-    if (next) this.backups = next;
+    if (next) this.gotBackups(next);
     if (!this.visible) return;
     const now = this.backups.find((x) => x.id === b.id);
     const block = now ? discardBlock(now) : null;
@@ -1878,10 +2026,12 @@ export class ProjectsHub {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       // The section appears / goes away: not while the focus is elsewhere in the lists (it would move).
       const before = this.backups;
-      this.backups = next;
+      const settling = this.settling;
+      this.gotBackups(next);
       const listed = this.listedBackups();
       if (!sec !== !listed.length && active && lists?.contains(active) && !sec?.contains(active)) {
         this.backups = before;
+        this.settling = settling;
         return;
       }
       const top = this.body.querySelector<HTMLElement>('.hub-again');

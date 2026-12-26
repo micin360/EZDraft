@@ -40,7 +40,8 @@ import { stableStringify } from './cloud/engine';
 import { formatBibliography, formatInText, yearLetters, type Run } from './citations';
 import { rebaseOrder } from './shots';
 import { fold, isLive, textBacklinks } from './notelinks';
-import type { Span } from './textmarks';
+import { mergeSpans, shiftMany, type Span } from './textmarks';
+import { mergeText } from './undorebase';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
 
@@ -460,7 +461,8 @@ function writeResearch(p: Project, set: Change) {
 
 /**
  * Undoes / redoes a step on the project as it is now. All or nothing: false (nothing changed) when an entry
- * of the step was changed meanwhile (a collaborator) – an order is rebased instead (rebaseOrder).
+ * of the step was changed meanwhile (a collaborator) – an order is rebased instead (rebaseOrder), so is a note or
+ * a source changed at another place (rebaseEntry).
  */
 /**
  * Said when Zpět / Znovu skips a step of the research changed meanwhile (#486): a colleague only in a shared
@@ -480,6 +482,50 @@ export function researchSkippedMsg(shared: boolean, from: 'script' | 'research')
 /** Said by Zpět in the script with nothing to undo there while Rešerše's next Zpět changes citations (#520). */
 export const SCRIPT_UNDO_IN_RESEARCH_MSG = 'Ve scénáři není co vrátit. Poslední změnu citací (třeba smazaný zdroj) vrátíte Zpět v Rešerši (Alt+9, Ctrl+Z).';
 
+/** Fields put together by the place changed (written text); any other is one value. */
+const REBASED = new Set(['text', 'quote', 'title', 'note']);
+
+/**
+ * The step's change `from` -> `to` of one note / source put onto it as it is now, field by field; a text by the place
+ * changed. null = it can't be (added or deleted by the step or meanwhile, the same field or place changed).
+ */
+function rebaseEntry(from: string | undefined, to: string | undefined, cur: string | undefined, clean: (v: unknown) => ResearchNote | Reference | null): string | null {
+  if (from === undefined || to === undefined || cur === undefined) return null;
+  const [f, t, c] = [from, to, cur].map((x) => JSON.parse(x) as Record<string, unknown>);
+  const same = (a: unknown, b: unknown) => stableStringify(a ?? null) === stableStringify(b ?? null);
+  const out: Record<string, unknown> = { ...c };
+  const joined: string[] = [];
+  const put = (k: string, v: unknown) => {
+    if (v === undefined) delete out[k];
+    else out[k] = v;
+  };
+  for (const k of new Set([...Object.keys(f), ...Object.keys(t)])) {
+    if (k === 'updated' || k === 'fm' || same(f[k], t[k]) || same(c[k], t[k])) continue;
+    if (same(c[k], f[k])) {
+      put(k, t[k]);
+      continue;
+    }
+    const [a, b, now] = [f[k] ?? '', t[k] ?? '', c[k] ?? ''];
+    // (An address, a year, a DOI is one value: never put together from two.)
+    if (!REBASED.has(k) || typeof a !== 'string' || typeof b !== 'string' || typeof now !== 'string') return null;
+    const text = mergeText(a, b, now);
+    if (text === null) return null;
+    put(k, text || typeof t[k] === 'string' ? text : undefined);
+    joined.push(k);
+  }
+  // The formatting goes with the text (all three moved onto it).
+  const text = String(out.text ?? '');
+  const spans = (x: Record<string, unknown>) => shiftMany((x.fm as Span[] | undefined) ?? [], String(x.text ?? ''), text);
+  if (f.fm || t.fm || c.fm) {
+    const fm = mergeSpans(spans(f), spans(t), spans(c), text);
+    put('fm', fm.length ? fm : undefined);
+  }
+  // Over the limit the end would be cut off – maybe theirs: not done.
+  const kept = clean(out) as unknown as Record<string, unknown> | null;
+  if (!kept || joined.some((k) => (kept[k] ?? '') !== (out[k] ?? ''))) return null;
+  return stableStringify(out);
+}
+
 export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
@@ -492,8 +538,14 @@ export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 
       set.set(k, o.length ? JSON.stringify(o) : undefined);
       continue;
     }
-    if (cur.get(k) !== from.get(k)) return false;
-    set.set(k, want);
+    if (cur.get(k) === from.get(k)) {
+      set.set(k, want);
+      continue;
+    }
+    // A note / source written in by a collaborator too (#679): only the step's own change, theirs stays.
+    const v = /^(note|ref):/.test(k) ? rebaseEntry(from.get(k), want, cur.get(k), k.startsWith('note:') ? cleanResearchNote : cleanReference) : null;
+    if (v === null) return false;
+    set.set(k, v);
   }
   writeResearch(p, set);
   return true;

@@ -8,13 +8,13 @@
  * the script's Zpět / Znovu (D-140): the script's change (if any) and the stash's change together.
  */
 import type { LostEdit } from './goneedit';
-import { uid, type Project } from './types';
+import { STASH_TITLE_MAX, uid, type Project } from './types';
 import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
 import { afterClick, focusView, onceLeft } from './leftbehind';
-import { followProject, syncActive } from './livefield';
+import { fieldPlace, followProject, syncActive } from './livefield';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
@@ -508,7 +508,7 @@ export class StashView {
       title.setAttribute('aria-label', 'Název položky (nepovinný)');
       setSpellcheck(title, systemSpellcheck(scriptLang(p)));
       title.addEventListener('change', () => this.rename(it.id, title.value));
-      followProject(title, () => stashOf(this.host.project()).items.find((x) => x.id === it.id)?.title);
+      followProject(fieldPlace(title, 'stash', it.id, 'title'), () => stashOf(this.host.project()).items.find((x) => x.id === it.id)?.title, undefined, { max: STASH_TITLE_MAX });
       title.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') title.blur();
       });

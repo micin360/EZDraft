@@ -28,7 +28,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
-import { followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -383,7 +383,7 @@ export class Stripboard {
       this.changed(false);
     });
     // Each field entered after a collaborator's change shows the day as it is now (#572).
-    followProject(date, () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
+    followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
     const title = h('input', 'bible-input sched-day-title');
     title.value = d.title;
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
@@ -394,7 +394,7 @@ export class Stripboard {
       day.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
-    followProject(title, () => this.dayNow(d.id)?.title);
+    followProject(fieldPlace(title, 'sdays', d.id, 'title'), () => this.dayNow(d.id)?.title);
     const call = h('input', 'bible-input sched-call');
     call.type = 'time';
     call.value = d.callTime;
@@ -407,7 +407,7 @@ export class Stripboard {
       day.callTime = call.value;
       this.changed(false);
     });
-    followProject(call, () => this.dayNow(d.id)?.callTime);
+    followProject(fieldPlace(call, 'sdays', d.id, 'callTime'), () => this.dayNow(d.id)?.callTime);
     const notes = h('input', 'bible-input sched-day-title');
     notes.value = d.notes;
     notes.placeholder = 'Poznámky / počasí (pro call sheet)';
@@ -418,7 +418,7 @@ export class Stripboard {
       day.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
-    followProject(notes, () => this.dayNow(d.id)?.notes);
+    followProject(fieldPlace(notes, 'sdays', d.id, 'notes'), () => this.dayNow(d.id)?.notes);
     keepWith(date, wd);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
@@ -426,11 +426,16 @@ export class Stripboard {
     head.append(pdf);
     if (!ro) {
       const lunch = btn('btn small-btn', '+ Oběd', 'Přidat pauzu na oběd na konec dne');
+      lunch.dataset.lunch = d.id;
+      // It keeps the focus: Enter held down would add one lunch after another.
+      lunch.addEventListener('keydown', (e) => e.repeat && e.key === 'Enter' && e.preventDefault());
       lunch.addEventListener('click', () => {
         const day = this.dayNow(d.id);
         if (!day) return;
         addBanner(day, 'lunch');
         this.changed();
+        // The view is drawn again: the focus stays on the button pressed (#680 – it ended nowhere).
+        [...this.root.querySelectorAll<HTMLElement>('[data-lunch]')].find((b) => b.dataset.lunch === d.id)?.focus({ preventScroll: true });
       });
       const more = menuButton(btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač'));
       more.addEventListener('click', () => {
@@ -686,7 +691,7 @@ export class Stripboard {
       now.label = stripInvisible(label.value).trim();
       this.changed(false);
     });
-    followProject(label, () => {
+    followProject(fieldPlace(label, 'strips', it.id, 'label'), () => {
       const x = this.stripNow(it.id);
       return x && (x.label ?? '');
     });

@@ -37,7 +37,7 @@ import {
 } from './alts';
 import { withKeys } from './commands';
 import { noteIds, renewNotes, spansRecord, type Span } from './textmarks';
-import { followProject, syncActive } from './livefield';
+import { fieldPlace, followProject, syncActive } from './livefield';
 import { marksOf } from './stash';
 import { scriptLang } from './scriptlang';
 import { setSpellLang } from './spell/system';
@@ -457,7 +457,7 @@ export class AltsView {
       setSpellLang(ta, scriptLang(this.host.project()));
       ta.dataset.focus = `edit:${a.id}`;
       ta.addEventListener('input', () => this.input(a, ta.value));
-      followProject(ta, () => altsFor(this.host.project(), b.id).find((x) => x.id === a.id)?.text);
+      followProject(fieldPlace(ta, 'alt', a.id, 'text'), () => altsFor(this.host.project(), b.id).find((x) => x.id === a.id)?.text);
       ta.addEventListener('blur', () => this.endTyping());
       const acts = h('div', 'alt-acts');
       const use = btn('btn', 'Použít jako hlavní', 'Použít jako hlavní – verze ve scénáři se stane alternativou');

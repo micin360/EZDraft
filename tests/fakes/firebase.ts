@@ -67,6 +67,10 @@ export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; 
 export const held: { release: () => void } = { release: () => undefined };
 /** Snapshots say they come from the local cache (the device is offline). */
 export const cache = { on: false };
+/** A new listener of a project's content first gets what the device remembers, the server's answer after this many ms (0 = at once, as the server's). */
+export const cachedFirst = { ms: 0 };
+/** Ends the listeners of a project's content with this error. */
+export const failListeners = (code: string) => [...listeners].forEach((l) => (listeners.delete(l), l.err?.(fail(code, 'The listener ended.'))));
 
 const isBytes = (v: unknown) => !!v && typeof (v as { toUint8Array?: unknown }).toUint8Array === 'function';
 const strSize = (x: string) => new TextEncoder().encode(x).length + 1;
@@ -308,6 +312,11 @@ const F = {
     const hook = afterGetFromServer.fn;
     afterGetFromServer.fn = null;
     hook?.();
+    // (The SDK's own words when the document is in its cache.)
+    if (net.how === 'down' && store.has(r.path)) {
+      serverAsks.vain++;
+      throw fail('unavailable', 'Failed to get document from server. (However, this document does exist in the local cache. Run again without setting source to "server" to retrieve the cached document.)');
+    }
     await server();
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
@@ -354,7 +363,10 @@ const F = {
     setTimeout(() => {
       if (!listeners.has(l)) return;
       const s = qsnap(c.col, [], c.where);
-      l.fn(qsnap(c.col, s.docs.map((d) => d.ref.path), c.where));
+      const first = qsnap(c.col, s.docs.map((d) => d.ref.path), c.where);
+      if (!cachedFirst.ms) return l.fn(first);
+      l.fn({ ...first, metadata: { fromCache: true } });
+      setTimeout(() => listeners.has(l) && l.fn(qsnap(c.col, [], c.where)), cachedFirst.ms);
     }, 0);
     return () => void listeners.delete(l);
   },

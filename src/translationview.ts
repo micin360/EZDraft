@@ -40,6 +40,7 @@ import {
 import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
+import { fieldPlace, followProject, syncActive } from './livefield';
 import { afterClick } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
@@ -216,6 +217,7 @@ export class TranslationView {
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches('textarea')) {
       this.pending = true;
+      syncActive(this.root); // the translation being written shows a colleague's change too (#679)
       return;
     }
     this.render();
@@ -693,6 +695,8 @@ export class TranslationView {
     ta.setAttribute('aria-label', `Překlad – ${ELEMENT_LABELS[r.block.type]}: ${iso(r.block.text.length > 60 ? `${clipText(r.block.text, 60)}…` : r.block.text)}`);
     ta.title = `${TR_KEYS.next}: další k překladu · ↑ ↓ na kraji pole: sousední odstavec`;
     ta.addEventListener('input', () => this.typed(row, ta));
+    const now = () => (this.blockNow(r.block.id) ? (trMap(this.host.project(), l).get(r.block.id)?.text ?? '') : undefined);
+    followProject(fieldPlace(ta, 'tr', trId(l, r.block.id), 'text'), now, () => this.updateRow(row), { start: ta.value });
     const stale = h('div', 'tr-stale');
     stale.id = `tr-stale-${++staleIds}`;
     stale.setAttribute('role', 'note');
