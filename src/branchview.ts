@@ -6,7 +6,7 @@
  * are merged as they are and go back only by restoring the version kept before the merge (said in the preview).
  * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
  */
-import { announce } from './announce';
+import { announce, describeDialog } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts, tooLong } from './alts';
@@ -536,6 +536,9 @@ export class BranchView {
         : 'Ostatní části projektu (Bible, Beat Board, plán, rozpočet …) se ve větvi nezměnily. Sloučení scénáře vrátíte jedním krokem Zpět.';
     if (this.source?.project.chat?.length && JSON.stringify(this.source.project.chat) !== JSON.stringify(this.source.base.chat ?? [])) other.append(' Chat větve se neslučuje, zůstává ve větvi.');
     d.append(other);
+    sum.id = 'mrg-sum';
+    other.id = 'mrg-other-text';
+    describeDialog(d, [sum, other]); // the focus goes past them, to the first scene or to „Sloučit“
     if (this.ask.length) {
       const again = h('label', 'mrg-again');
       const box = h('input');

@@ -207,6 +207,7 @@ export function pickSource(
     const resolve = done;
     let result: { ref: string; locator: string } | null = null;
     const d = h('dialog', 'prompt-dialog cite-dialog');
+    d.setAttribute('aria-label', opts.edit ? 'Upravit citaci' : 'Vložit citaci');
     const form = h('form');
     form.method = 'dialog';
     const title = h('h2', '', opts.edit ? 'Upravit citaci' : 'Vložit citaci');
