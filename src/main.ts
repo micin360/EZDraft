@@ -106,7 +106,7 @@ import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { SamePlace } from './sameplace';
-import { forgetWritten, writtenAt } from './writingplace';
+import { forgetWritten, onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -791,7 +791,6 @@ onClash({
 /** Two people writing at one place at once: said once, when it is over (#695). */
 const sameplace = new SamePlace({
   project: () => state.project,
-  written: writtenAt,
   changed: () => {
     setDirty(true);
     scheduleAutosave();
@@ -804,6 +803,7 @@ const sameplace = new SamePlace({
     return () => clearTimeout(t);
   },
 });
+onWrote((place, value, was) => sameplace.typed(place, value, was));
 
 /** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();
@@ -2286,7 +2286,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
   // The other version of a card's type / position would change the locked canvas (D-090 (4)).
   if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
     return 'Plátno je zatím zamčené – tuto verzi půjde použít, až se načte sdílená verze projektu.';
-  return applyFromPanel(
+  const why = applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
       const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() }, dev);
@@ -2295,6 +2295,8 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
     how === 'other',
     c?.place?.col === 'blocks' ? c.place.item : undefined,
   );
+  sameplace.reset();
+  return why;
 }
 
 /**
@@ -2367,6 +2369,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
     }
     return done ? null : 'Nic se nezměnilo.';
   }, false);
+  sameplace.reset();
   return why ? { done: 0, failed: ids.length, why } : { done, failed };
 }
 
@@ -3193,6 +3196,7 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
+  sameplace.before();
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);

@@ -9,7 +9,7 @@ const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
 const { applySharedConflicts, CLASH_MSG, CLASH_THEIRS_MSG, dropReplaced, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { fieldPlace, followProject, movedCaret, onClash } = await import('../src/livefield');
-const { samePlace, WRITING_MS } = await import('../src/writingplace');
+const { onWrote, WRITING_MS } = await import('../src/writingplace');
 const { applySharedBoard, newBeat } = await import('../src/story');
 const { newShot } = await import('../src/shots');
 const { newItem } = await import('../src/budget');
@@ -96,7 +96,6 @@ class Device {
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
     this.together = new SamePlace({
       project: () => this.p,
-      written: (place) => (samePlace(this.writing?.place, place) ? this.writing! : undefined),
       changed: () => this.changed(),
       say: (text) => void this.told.push([text, this.writing ? placeValue(this.p, this.writing.place) : undefined]),
       now: () => clock.now,
@@ -127,6 +126,7 @@ class Device {
   }
   /** `f` with the conflicts of its fields kept in this device's project (main.ts). */
   private mine(f: () => void) {
+    onWrote((place, value, was) => this.together.typed(place, value, was));
     onClash({
       value: (place) => placeValue(this.p, place),
       keep: (c) => {
@@ -154,6 +154,7 @@ class Device {
     this.field.set(this.p, t.slice(0, this.caret - del) + (del ? '' : ch) + t.slice(this.caret));
     this.caret += del ? -1 : ch.length;
     this.writing!.value = this.text;
+    this.together.typed(this.field.place, this.text, t);
     this.changed();
   }
   digits(v: string) {
@@ -185,6 +186,7 @@ class Device {
   }
   read() {
     const next = this.e.read(this.p);
+    this.together.before();
     const was = this.p.research ? this.text : undefined;
     for (const k of ['blocks', 'meta', 'research', 'budget', 'shots', 'alts', 'translations'] as const) (this.p as unknown as Record<string, unknown>)[k] = next[k];
     applySharedBoard(this.p.beatBoard, next.beatBoard);

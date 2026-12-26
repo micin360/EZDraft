@@ -1540,8 +1540,9 @@ export class ResearchView {
           if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
           // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
           if (step) this.history.seal();
+          const was = noteById(this.host.project(), id)?.text;
           this.edit((q) => updateNote(q, id, { text: d.text, fm: d.spans.length ? d.spans : undefined }), `text:${id}`);
-          wrote({ col: 'rnote', item: id, field: 'text' }, noteById(this.host.project(), id)?.text);
+          wrote({ col: 'rnote', item: id, field: 'text' }, noteById(this.host.project(), id)?.text, was);
           if (step) this.history.seal();
           this.paintTextLinks(links2, id);
           this.caret = { id, pos: text.selectionStart };

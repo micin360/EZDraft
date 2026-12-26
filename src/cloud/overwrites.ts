@@ -1298,7 +1298,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const text = fieldOf(where, kept.value, b.place.field)!;
         const over = fieldOf(where, theirs === curId ? shown : r.others.get(theirs), b.place.field);
         const had = b.own;
-        for (const x of found.splice(0)) if (!samePlace(x.c.place, b.place) || ![had, over, text].includes(x.c.other)) found.push(samePlace(x.c.place, b.place) ? { ...x, c: { ...x.c, kept: text } } : x);
+        // (The two texts told whole: nothing else of these two versions – a merge of both is nobody's text.)
+        const both = (x: { of: string[] }) => !!kept.c && x.of.slice(0, 2).every((v) => v === theirs || isOwn(v));
+        for (const x of found.splice(0)) if (!samePlace(x.c.place, b.place) || !(both(x) || [had, over, text].includes(x.c.other))) found.push(samePlace(x.c.place, b.place) ? { ...x, c: { ...x.c, kept: text } } : x);
         if (kept.c) found.push({ c: kept.c, of: [b.v, theirs] });
         if (kept.value !== value) b.back++;
         [value, b.own, mine] = [kept.value, text, b];

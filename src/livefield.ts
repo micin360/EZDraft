@@ -85,9 +85,14 @@ export const composingIn = (root: Element): boolean => !!composing?.isConnected 
 
 // What is typed and saved: where the user is writing (writingplace.ts) – after the field's own save, on the way up.
 if (typeof document !== 'undefined') {
+  let was: { place: ConflictPlace; value?: string } | undefined;
   document.addEventListener('input', (e) => {
     const place = places.get(e.target as Element);
-    if (place) wrote(place, sink?.value(place));
+    was = place && { place, value: sink?.value(place) };
+  }, true);
+  document.addEventListener('input', (e) => {
+    const place = places.get(e.target as Element);
+    if (place) wrote(place, sink?.value(place), was?.place === place ? was.value : undefined);
   });
 }
 

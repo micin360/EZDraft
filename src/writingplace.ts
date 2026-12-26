@@ -23,10 +23,15 @@ const PLACES_MAX = 50;
 export const samePlace = (a: ConflictPlace | undefined, b: ConflictPlace | undefined): boolean => !!a && !!b && a.col === b.col && a.item === b.item && a.field === b.field;
 
 let last: Written[] = [];
+let told: (place: ConflictPlace, value: string | undefined, was: string | undefined) => void = () => {};
+/** Calls `f` with what was written: the place, the project's value there now and before the letter. */
+export const onWrote = (f: typeof told): void => void (told = f);
 
-export function wrote(place: ConflictPlace, value?: string, at = Date.now()): void {
+/** `was` = the project's value before the letter; the same as `value` = a field saved only when it is left. */
+export function wrote(place: ConflictPlace, value?: string, was?: string, at = Date.now()): void {
   const had = writtenAt(place);
   last = [{ place, at, since: had && at - had.at < WRITING_MS ? had.since : at, ...(value === undefined ? {} : { value }) }, ...last.filter((x) => !samePlace(x.place, place))].slice(0, PLACES_MAX);
+  told(place, value, was);
 }
 
 /** What was last written at a place in this window. */
