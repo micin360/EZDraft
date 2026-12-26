@@ -233,5 +233,23 @@ const start = async (pid: string, a = {}, b = {}) => {
   A.leave();
 }
 
+// 9. The device's storage can't be read just then: looked again.
+{
+  const { A, B } = await start('p10');
+  await B.write('znovu');
+  const table = db.sync_queue as unknown as { where: unknown };
+  const real = table.where;
+  let failed = 0;
+  table.where = () => {
+    failed++;
+    table.where = real;
+    return { equals: () => ({ count: () => Promise.reject(new Error('IndexedDB')) }) };
+  };
+  B.crash();
+  await secs(6);
+  eq('9 one failed reading: still sent', [failed, sent, await left('p10')], [1, [{ win: 'A', text: 'znovu' }], 0]);
+  A.leave();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

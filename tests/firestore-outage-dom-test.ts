@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { auth, bytes, commitHook, outage, rules, serverAsks, store } from './fakes/firebase';
+import { answer, auth, bytes, commitHook, net, outage, rules, serverAsks, store } from './fakes/firebase';
 import type { Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -641,6 +641,7 @@ await secs(2);
   }
   eq('X: every edit is sent at once', worst <= 1 ? 'ok' : worst, 'ok');
   eq('X: … Drive still down', [connectivity.up('drive'), drive.sent.includes('X-disk')], [false, false]);
+  eq('X: … and why', queue.lastError, 'error sending request');
   drive.how = 'hang';
   for (let i = 0; i < 6; i++) await save(`X-visí-${i}`);
   await secs(70);
@@ -669,6 +670,24 @@ await secs(2);
   network(true);
   eq('Y: back – both at once', await within(() => drive.sent.includes('Y-disk') && has(pid, 'Y-text'), 5), true);
   await done('Y');
+}
+
+// ---- #682 (4): long without a network, then the first try fails: the next one comes from the shortest gap
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  await another();
+  network(false);
+  outage(true);
+  await go(ctrl.openCloud(pid));
+  await type('AJ-text');
+  await secs(600);
+  network(true);
+  await secs(5);
+  outage(false);
+  eq('AJ: the network only just back – connected in a few seconds', await within(() => has(pid, 'AJ-text'), 12), true);
+  await done('AJ');
 }
 
 // ---- #682 (4): typing all the time while only Drive doesn't answer: its gaps grow all the same
@@ -750,7 +769,7 @@ await secs(2);
   let tries: number[] = [];
   ctrl.openCloud = (...a) => (tries.push(clock.now()), real.apply(ctrl, a));
   const shown = () => (document.getElementById('cloud-status')!.hidden ? '' : statusText());
-  const WAITS = '👥 Sdíleno živě · offline – změny se odešlou po připojení';
+  const WAITS = '👥 Sdíleno živě · offline – připojí se samo, až server odpoví';
 
   outage(true);
   const pid = shared(ME.uid);
@@ -799,6 +818,63 @@ await secs(2);
   network(true);
   eq('AD: back – connected at once', await within(() => ctrl.active, 5), true);
   await done('AD');
+
+  // Another shared project opened in vain meanwhile: the own one, still open, is waited for all the same.
+  const foreign = (link = 'off') => {
+    const other = shared();
+    store.set(`projects/${other}`, { ...store.get(`projects/${other}`)!, link, visitors: [] });
+    return other;
+  };
+  outage(true);
+  const kept = shared(ME.uid);
+  await start(own(kept));
+  await secs(3);
+  eq('AF: another one can’t be opened: said', [await go(ctrl.openCloud(foreign())), alerts.length, shown()], [false, 2, WAITS]);
+  // Asked for by the user: always answered.
+  await go(ctrl.reconnect());
+  eq('AF: asked for by hand – its failure is said again', [alerts.length, shown()], [3, WAITS]);
+  outage(false);
+  eq('AF: the own one still connects by itself', await within(() => ctrl.active && ctrl.info?.pid === kept, 70), true);
+  await done('AF');
+
+  // The same while the own one is just being tried: its attempt is given up, not the waiting.
+  outage(true);
+  const midway = shared(ME.uid);
+  await start(own(midway));
+  outage(false);
+  net.how = 'silent';
+  tries = [];
+  await within(() => tries.length > 0, 10);
+  const vain = ctrl.openCloud(foreign());
+  await secs(1);
+  answer();
+  eq('AG: refused by its server', await go(vain), false);
+  eq('AG: the own one connects by itself', await within(() => ctrl.active && ctrl.info?.pid === midway, 70), true);
+  await done('AG');
+
+  // Its sharing ended elsewhere meanwhile: nothing is promised any more.
+  outage(true);
+  const ended = shared(ME.uid);
+  await start(own(ended));
+  for (const k of [...store.keys()]) if (k.startsWith(`projects/${ended}`)) store.delete(k);
+  outage(false);
+  await secs(70);
+  tries = [];
+  await secs(300);
+  eq('AH: the sharing ended – not waited for', [tries.length, shown()], [0, '']);
+  await another();
+  await done('AH');
+
+  // Another window took over the editing.
+  outage(true);
+  await start(own(shared(ME.uid)));
+  (host as { mayOpenOwn?: () => boolean }).mayOpenOwn = () => false;
+  tries = [];
+  await secs(300);
+  eq('AI: edited in another window – not tried from here, nothing promised', [tries.length, shown()], [0, '']);
+  delete (host as { mayOpenOwn?: () => boolean }).mayOpenOwn;
+  outage(false);
+  await done('AI');
 
   // The server refuses it (no outage): said, not tried again.
   const gone = shared(ME.uid);

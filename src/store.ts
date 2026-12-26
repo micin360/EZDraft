@@ -1387,7 +1387,7 @@ async function newestOnDevice(fileId: string, a: DriveAcc, write = true): Promis
     } catch {
       /* storage full: still shown and kept as unsent (the base and the copy stay), saved again later */
     }
-    syncQueue.flushSoon();
+    syncQueue.flushSoon('drive');
   }
   return { content: found.content, unsent: found.unsent, known: true, head };
 }
@@ -3871,7 +3871,7 @@ export class ProjectStore {
     };
     if (L) await L.tryIo(key, run);
     else await run();
-    if ((res as string) === 'queued') this.queue.flushSoon();
+    if ((res as string) === 'queued') this.queue.flushSoon('drive');
     return res;
   }
 
@@ -4001,7 +4001,7 @@ export class ProjectStore {
     const version = await this.driveIO.version(fileId);
     const ok = !!tryParse(await this.driveIO.read(fileId));
     if (uid) noteRemote(uid, fileId, version, ok);
-    if (ok) this.queue.flushSoon();
+    if (ok) this.queue.flushSoon('drive');
     return !ok;
   }
 
@@ -4020,7 +4020,7 @@ export class ProjectStore {
     }
     const uid = currentAccount();
     if (uid) largeSeen.delete(`${uid}:${fileId}`);
-    this.queue.flushSoon();
+    this.queue.flushSoon('drive');
     return false;
   }
 
@@ -4584,7 +4584,7 @@ export class ProjectStore {
     // the lock is given up by the failed opening (D-040, D-071).
     this.loadedFor(r.fileId, r.write);
     // What waited while the project was being opened here is delivered now (a merge reaches what is shown).
-    if (r.write) this.queue.flushSoon();
+    if (r.write) this.queue.flushSoon('drive');
     return r.content;
   }
 
@@ -4632,7 +4632,7 @@ export class ProjectStore {
         content = now.content!;
         if (write) {
           await putDoc({ key: driveCacheKey(uid, fileId), content });
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
@@ -4651,7 +4651,7 @@ export class ProjectStore {
           } catch {
             /* storage full: still shown, the copy stays */
           }
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else if (now.content && got.line && (await this.ownOverwritten(fileId, a, got.line, r.content))) {
         // This device's last save was overwritten by another device's made at the same time (D-230): never
@@ -4661,7 +4661,7 @@ export class ProjectStore {
         if (write) {
           await this.queueAgain(fileId, content, uid);
           head = content;
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else {
         content = r.content;
@@ -4674,7 +4674,7 @@ export class ProjectStore {
           // Another device's save was overwritten and nobody has brought it back yet (D-230): queued, the delivery does.
           if (got.line && got.pos?.marks && (await openOverwritten(uid, fileId, got.pos.marks, got.line.seen, [got.line.h, ...got.line.anc])).length) {
             await this.queueAgain(fileId, content, uid);
-            this.queue.flushSoon();
+            this.queue.flushSoon('drive');
           }
         }
       }

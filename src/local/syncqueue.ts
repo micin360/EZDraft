@@ -160,6 +160,8 @@ export class SyncQueue {
    * account, nothing left to send), the report is taken back – there would be nobody to find out the server is back.
    */
   private downBy = new Set<string>();
+  /** The last failure of each service (#682: the other one's success says nothing about it). */
+  private errors: Record<Service, string | null> = { drive: null, firebase: null };
   private listeners = new Set<(s: QueueStatus) => void>();
   private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, down: notUp(), pendingOf: { drive: 0, firebase: 0 }, flushing: false, lastError: null, refused: null };
 
@@ -332,7 +334,7 @@ export class SyncQueue {
       this.backoffs.delete(t);
     }
     this.status.refused = this.firstRefused();
-    this.status.lastError = null;
+    this.errors.firebase = null;
     this.emit();
     this.wakes++;
     this.dirty = true;
@@ -643,7 +645,7 @@ export class SyncQueue {
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
-      this.status.lastError = null;
+      this.errors[service] = null;
       connectivity.report(true, this, service);
       return 'ok';
     } catch (e) {
@@ -659,7 +661,7 @@ export class SyncQueue {
       }
       if (e instanceof Refused) {
         // The target answered (e.g. Drive with a damaged file): the connection is fine – nothing is removed.
-        this.status.lastError = e.message;
+        this.errors[service] = e.message;
         out.refusal = e;
         connectivity.report(true, this, service);
         await this.countAttempt(items, e.message);
@@ -668,7 +670,7 @@ export class SyncQueue {
       const code = String((e as { code?: unknown } | null)?.code ?? '');
       if (REFUSED[code]) {
         // The server answered: the connection is fine, the write is not – nothing is removed.
-        this.status.lastError = REFUSED[code];
+        this.errors[service] = REFUSED[code];
         // The reason stays said while it waits (#649).
         out.refusal = new Refused(REFUSED[code], REFUSED_RETRY_MS, REFUSED_SHORT[code], code === LIMIT ? code : '');
         out.confirmations = this.confirmations;
@@ -677,7 +679,7 @@ export class SyncQueue {
         return 'refused';
       }
       const msg = e instanceof Error ? e.message : String(e);
-      this.status.lastError = firestoreErrText(e) ?? msg; // shown in the status bar's tooltip: never the SDK's English (#588)
+      this.errors[service] = firestoreErrText(e) ?? msg; // shown in the status bar's tooltip: never the SDK's English (#588)
       if (isNetworkError(e)) {
         out.net = true;
         this.downBy.add(`${items[0].kind}\u0000${items[0].key}`);
@@ -712,6 +714,9 @@ export class SyncQueue {
       this.status.pending = mine.length - this.status.versions;
       const firebase = mine.filter((i) => serviceOf(i.kind) === 'firebase').length;
       this.status.pendingOf = { firebase, drive: this.status.pending - firebase };
+      // Nothing is left to send there: its failure is over.
+      if (!firebase) this.errors.firebase = null;
+      if (mine.length === firebase) this.errors.drive = null;
     } catch {
       this.status.pending = 0;
       this.status.pendingOf = { drive: 0, firebase: 0 };
@@ -742,6 +747,8 @@ export class SyncQueue {
   }
 
   private emit() {
+    // The one of a service that doesn't answer first: that is what the status speaks of.
+    this.status.lastError = [...this.status.down, ...SERVICES].map((s) => this.errors[s]).find(Boolean) ?? null;
     const names = this.waitingNames.uid === currentAccount() ? this.waitingNames.list : [];
     this.status.waitingFor = [...this.waitingBy].map(([t, by]) => {
       const [kind, key] = t.split('\u0000') as [QueueKind, string];

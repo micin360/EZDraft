@@ -2784,7 +2784,7 @@ syncQueue.subscribe((s) => {
         again.className = 'sync-fix';
         again.textContent = 'Zkusit znovu';
         again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
-        again.addEventListener('click', () => syncQueue.flushSoon());
+        again.addEventListener('click', () => syncQueue.flushSoon('drive'));
         el.append(' ', again);
       }
       if (openLarge) {

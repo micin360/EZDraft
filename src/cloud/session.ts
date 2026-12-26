@@ -102,13 +102,13 @@ export class OtherWindows {
     private live: Map<string, LiveSession>,
     private win: string,
     private locks: LockApi | null,
-    private queue: Pick<typeof syncQueue, 'pendingFor' | 'look'>,
+    private queue: Pick<typeof syncQueue, 'look'>,
     private bus: LockBus | null,
   ) {
     bus?.listen((m) => this.heard(m));
   }
 
-  /** This window's edit of `pid` is queued / this window has left `pid`. */
+  /** This window queues an edit of `pid` now (told before: a crash right after is found out too) / has left `pid`. */
   tell(what: 'wrote' | 'left', pid: string, uid: string) {
     this.bus?.post({ t: 'edits', what, pid, uid, win: this.win });
   }
@@ -145,11 +145,14 @@ export class OtherWindows {
     for (const [pid, wins] of [...this.wrote]) {
       const uid = this.live.get(pid)?.uid;
       // Left here too, or no right to edit: whoever connects next looks at the queue by itself.
-      if (!uid || !this.sends(pid, uid) || !(await this.queue.pendingFor('yjs', pid, uid)).length) {
+      if (!uid || !this.sends(pid, uid)) {
         this.wrote.delete(pid);
         continue;
       }
-      if (!held) continue; // not known now
+      // Only counted (offline, the other window's edits may wait here for hours); null = not known now.
+      const waiting = await db.sync_queue.where('key').equals(pid).count().catch(() => null);
+      if (waiting === 0) this.wrote.delete(pid);
+      if (!waiting || !held) continue;
       for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
       if (wins.size) continue; // it sends them itself
       this.wrote.delete(pid);
@@ -390,7 +393,8 @@ export class CollabSession {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
-            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok ? others.tell('wrote', this.pid!, this.uid) : this.unqueued++));
+            others.tell('wrote', this.pid!, this.uid);
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
@@ -690,6 +694,7 @@ export class CollabSession {
       server.destroy();
       let queuedAll = true;
       const failed = this.unqueued;
+      if (this.canWrite && missing.length > 2) others.tell('wrote', this.pid, this.uid);
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
       if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
@@ -804,16 +809,18 @@ export class CollabSession {
         }
       }
       skip = false;
+      let back = false;
       await new Promise<void>((res) => {
         const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange('firebase', (on, sure) => on && sure && done());
+        const off = connectivity.onChange('firebase', (on, sure) => on && sure && ((back = true), done()));
         function done() {
           clearTimeout(t);
           off();
           res();
         }
       });
-      delay = Math.min(Math.max(60_000, delay), delay * 2);
+      // The network is back: from the shortest gap again (#682) – not after the access was lost (each check costs reads).
+      delay = back && !this.noAccess ? 2_000 : Math.min(Math.max(60_000, delay), delay * 2);
     }
   }
 
