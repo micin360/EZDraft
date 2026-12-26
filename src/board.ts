@@ -39,6 +39,13 @@ export interface BoardEvents {
   readOnly?(): boolean;
 }
 
+/** What had the focus on the board, by what survives a redraw; the caret with the direction of its selection (#679). */
+interface BoardFocus {
+  scene?: string;
+  sel: string;
+  caret?: [start: number, end: number, dir: 'forward' | 'backward' | 'none' | undefined];
+}
+
 /** Beat board – one index card per scene with synopsis and plot-line colour tags. */
 export class Board {
   /**
@@ -364,7 +371,7 @@ export class Board {
    * What has the focus on the board, by what survives a redraw (#195): the scene (its id, not its
    * place – ◀ ▶ move it), the control and the plot line. A key user stays on the chip / arrow / bin.
    */
-  private focusKey(): { scene?: string; sel: string; caret?: [number, number] } | null {
+  private focusKey(): BoardFocus | null {
     const a = document.activeElement as HTMLElement | null;
     if (!a || a === document.body || !this.host.contains(a)) return null;
     const plot = a.dataset.plot ? `[data-plot="${CSS.escape(a.dataset.plot)}"]` : '';
@@ -374,11 +381,11 @@ export class Board {
     const card = a.closest<HTMLElement>('.card');
     const scene = card ? this.scenes[Number(card.dataset.index)]?.id : undefined;
     const before = a.dataset.before;
-    const caret: [number, number] | undefined = a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement ? [a.selectionStart ?? 0, a.selectionEnd ?? 0] : undefined;
+    const caret: BoardFocus['caret'] = a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement ? [a.selectionStart ?? 0, a.selectionEnd ?? 0, a.selectionDirection ?? undefined] : undefined;
     return { scene, sel: before !== undefined ? `${sel}[data-before="${before}"]` : sel, caret };
   }
 
-  private restoreFocus(k: { scene?: string; sel: string; caret?: [number, number] } | null) {
+  private restoreFocus(k: BoardFocus | null) {
     if (!k) return;
     let scope: ParentNode = this.host;
     if (k.scene) {
@@ -390,7 +397,7 @@ export class Board {
     const el = scope.querySelector<HTMLElement>(k.sel);
     if (!el || el === document.activeElement) return;
     el.focus({ preventScroll: true });
-    if (k.caret && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) el.setSelectionRange(k.caret[0], k.caret[1]);
+    if (k.caret && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) el.setSelectionRange(...k.caret);
   }
 
   private renderAll(scenes: SceneInfo[], plot: PlotLine[]) {

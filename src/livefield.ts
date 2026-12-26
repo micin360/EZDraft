@@ -63,7 +63,7 @@ export function onClash(s: typeof sink): void {
   sink = s;
 }
 export const clashed = (c: Clash): void => {
-  if (c.kept !== c.other) sink?.keep(c);
+  if (c.kept !== c.other || c.instead) sink?.keep(c); // (the same after all: its earlier record goes)
 };
 
 /** The element with an unfinished composition (IME, dead keys): never written into meanwhile. */
@@ -145,7 +145,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
       if (!text) return; // a value half written: a later save tells about the collaborator's
       const m = mergeTyped(base ?? '', el.value, n);
       const max = opts.max ?? (el.maxLength > 0 ? el.maxLength : Infinity);
-      const over = m.text.length > max && m.text.length > el.value.length;
+      const over = m.text.length > max; // (the project would cut its end off – maybe theirs)
       const lost = over ? n : m.other;
       if (lost !== undefined && !others.includes(lost)) others.push(lost);
       if (!over) put(m.text);

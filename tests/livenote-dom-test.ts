@@ -405,6 +405,13 @@ const clashes: { kept: string; other: string }[] = [];
   p.blocks[0].synopsis = 'Nová Synopse B';
   draw();
   eq('Nástěnka: a synopsis written in follows, the caret with its place', [syn().value, syn().selectionStart, document.activeElement === syn()], ['Nová Synopse B', 14, true]);
+  syn().setSelectionRange(5, 12, 'backward');
+  p.blocks[0].synopsis = 'Zcela Nová Synopse B';
+  draw();
+  board.render(getScenes(p.blocks), p.plotLines); // the app does both after a change from elsewhere
+  eq('… a selection made backwards stays so', [syn().selectionStart, syn().selectionEnd, syn().selectionDirection], [11, 18, 'backward']);
+  p.blocks[0].synopsis = 'Nová Synopse B';
+  draw();
   put('Nová Synopse B2');
   const field = syn();
   field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
@@ -473,6 +480,24 @@ const clashes: { kept: string; other: string }[] = [];
   it().rate = 1500;
   keepOverwritten(p, c[0].place!, '1500', '20');
   eq('… the same two versions later once more: a new record', open(p).map((x) => x.id !== c[0].id), [true]);
+  for (let i = 0; i < 2; i++) {
+    delete p.mergeConflicts![0].res;
+    it().rate = 10;
+    const again = mk('rate', 'input');
+    put(again, '1');
+    remote('rate', 20);
+    put(again, '2');
+    put(again, '20');
+    again.blur();
+    eq('… written on to the very number of theirs: no conflict left', open(p).filter((x) => x.kept === '2' || x.kept === '20').length, 0);
+  }
+  it().description = 'Čeká na klienta';
+  p.mergeConflicts = [];
+  const s = mk('description', 'change', 40);
+  put(s, 'Velmi dlouhá poznámka před názvem stavu Čeká na klienta');
+  remote('description', 'Čeká na režii');
+  s.blur();
+  eq('mine over the limit already: theirs is among the conflicts, not cut off', others(), ['Čeká na režii']);
   onClash(null);
   box.remove();
 }
@@ -588,6 +613,40 @@ const clashes: { kept: string; other: string }[] = [];
   }
   f().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
   eq('Nástěnka: a line\'s name composed keeps every character', [line.name, f().value], ['Linka日本', 'Linka日本']);
+  host.remove();
+}
+{
+  // The length of a card and of an act written over the collaborator's: theirs is in the list, in words.
+  const { onClash } = await import('../src/livefield');
+  const { keepOverwritten, placeLabel, placeValue } = await import('../src/conflicts');
+  const { BeatBoard } = await import('../src/beatboard');
+  const { newBeat } = await import('../src/story');
+  const p = base();
+  const host = document.body.appendChild(document.createElement('div'));
+  const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null } as never, document.body.appendChild(document.createElement('div')));
+  const card = newBeat(p.beatBoard, 'lane1', 1, { title: 'K1', length: 3 });
+  board.load(p.beatBoard);
+  board.setVisible(true);
+  await settle();
+  onClash({ value: (place) => placeValue(p, place), keep: (c) => void keepOverwritten(p, c.place!, c.kept, c.other, c.instead) });
+  const over = (sel: unknown, nth: number, set: () => void, v: string) => {
+    (board as unknown as { select(s: unknown): void }).select(sel);
+    const f = host.querySelectorAll<HTMLInputElement>('input[type="number"]')[nth];
+    f.focus();
+    f.value = v;
+    f.dispatchEvent(new Event('input', { bubbles: true }));
+    board.beforeExternal();
+    set();
+    board.refreshExternal();
+    f.dispatchEvent(new Event('change', { bubbles: true }));
+    f.blur();
+  };
+  const act = p.beatBoard.acts[0];
+  const [actId, actMine] = [act.id, String(act.length + 2)];
+  over({ kind: 'beat', id: card.id }, 1, () => (p.beatBoard.beats[0].length = 5), '8');
+  over({ kind: 'act', id: actId }, 0, () => (p.beatBoard.acts[0].length = 40), actMine);
+  eq('Beat Board: a length written over the collaborator\'s – theirs among the conflicts', open(p).map((c) => [c.place?.col, c.place?.field, c.kept, c.other, placeLabel(p, c).endsWith('· délka')]).sort(), [['acts', 'length', actMine, '40', true], ['beats', 'length', '8', '5', true]]);
+  onClash(null);
   host.remove();
 }
 

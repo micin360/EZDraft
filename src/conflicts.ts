@@ -384,6 +384,9 @@ const FIELD_NAMES: Record<string, string> = {
   angle: 'úhel',
   move: 'pohyb',
   sceneId: 'scéna',
+  laneId: 'linka',
+  start: 'začátek',
+  length: 'délka',
   images: 'obrázky',
   unit: 'jednotka',
   perShootDay: 'na natáčecí den',
@@ -570,9 +573,9 @@ const AROUND = 200;
  */
 export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, other: string, instead?: { kept: string; other: string }): boolean {
   // (The content of a record never changes under its id: the new one takes its place.)
-  const old = instead && valueConflictId('value', place, instead.kept, instead.other);
-  if (old) p.mergeConflicts = p.mergeConflicts?.map((c) => (c.id === old && c.state === 'open' ? { id: c.id, state: 'gone' } : c));
-  if (kept === other) return !!old;
+  const same = (c: MergeConflict) => c.place?.col === place.col && c.place.item === place.item && c.place.field === place.field;
+  if (instead) p.mergeConflicts = p.mergeConflicts?.map((c) => (c.state === 'open' && c.kind === 'value' && same(c) && c.kept === instead.kept && c.other === instead.other ? { id: c.id, state: 'gone' } : c));
+  if (kept === other) return !!instead;
   const max = CONFLICT_LIMITS.value;
   const pairs: [string, string][] = [];
   if (kept.length <= max && other.length <= max) pairs.push([kept, other]);

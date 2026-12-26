@@ -3234,7 +3234,7 @@ export class BeatBoard {
     return fieldPlace(f, col, was.id, field);
   }
 
-  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {
+  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined, place?: [col: string, item: string, field: string]): HTMLInputElement {
     const f = h('input', 'bb-field');
     f.type = 'number';
     f.step = '0.5';
@@ -3249,6 +3249,7 @@ export class BeatBoard {
       onValue(Math.max(min, v));
       this.changed();
     });
+    if (place) fieldPlace(f, ...place);
     followProject(f, () => {
       const v = now();
       return v === undefined ? undefined : shown(v);
@@ -3321,8 +3322,8 @@ export class BeatBoard {
 
     const time = h('div', 'bb-time');
     time.append(
-      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start)),
-      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length)),
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start, ['beats', beatId, 'start'])),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length, ['beats', beatId, 'length'])),
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
@@ -4965,7 +4966,7 @@ export class BeatBoard {
         ), 'acts', a, 'name'),
       ),
     );
-    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length)));
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length, ['acts', a.id, 'length'])));
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     // Pace of the act (#161): the script against the plan, and the cards whose pace is off.
     if (this.ctx.scenes.length) {

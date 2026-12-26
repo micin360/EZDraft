@@ -105,6 +105,7 @@ import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
+import { textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -767,7 +768,11 @@ onClash({
   value: (place) => placeValue(state.project, place),
   keep: ({ place, kept, other, instead }) => {
     // Read-only since the text was begun: nothing is saved, the project has theirs.
-    if (isReadOnly()) return showNotice(`Projekt je teď jen pro čtení, váš text se neuložil: „${iso(clipText(kept, OTHER_SHOWN))}“`, 0, 0, undefined, undefined, true);
+    if (isReadOnly()) {
+      if (instead) return; // told already; the value itself was saved while written
+      const from = Math.max(0, textDiff(kept, other).p - 100); // where the two differ, not the start of a long text
+      return showNotice(`Projekt je teď jen pro čtení, váš text se neuložil: „${from ? '…' : ''}${iso(clipText(kept.slice(from), OTHER_SHOWN))}“`, 0, 0, undefined, undefined, true);
+    }
     if (!place) {
       // Not an item of the conflict list (a colour's name, a link's label): said with their version.
       return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
