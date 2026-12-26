@@ -375,6 +375,13 @@ let ro = false;
   eq('… and is saved', mine().name, 'Jana po zámku');
 
   const PIC = (x: string) => `data:image/png;base64,${x.repeat(8)}`;
+  // The category with the focus, not changed here: the collaborator's shows in it and is what is chosen.
+  const cats = f<HTMLSelectElement>('bd');
+  const [was, next] = [cats.value, 'extras'];
+  cats.focus();
+  await remote((x) => (theirsOf(x).bd = next), refresh);
+  eq('… a category of the collaborator under the focus', [was !== next, f<HTMLSelectElement>('bd').value, document.activeElement === cats, v.isDirty()], [true, next, true, false]);
+
   // „×“ of a picture, the collaborator put another before it: it stays of its picture.
   await remote((x) => (theirsOf(x).images = [PIC('A'), PIC('B')]), refresh);
   const thumbs = () => [...root.querySelectorAll<HTMLElement>('.bible-thumb.img')];
@@ -542,6 +549,19 @@ const near = async (edit: () => void, refresh: () => void) => {
   c.blur();
   await settle();
   eq('… and is drawn once it is left', key('pn1').value, names[2]);
+  // A colour renamed here and left by Tab: the focus stays where Tab went.
+  const named = key('pn2');
+  named.focus();
+  const up = key('pu2');
+  Object.defineProperty(document, 'activeElement', { configurable: true, get: () => document.body });
+  named.value = 'Přejmenovaná';
+  named.dispatchEvent(new Event('change', { bubbles: true }));
+  named.dispatchEvent(new FocusEvent('blur'));
+  named.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  delete (document as unknown as { activeElement?: unknown }).activeElement;
+  up.focus();
+  await settle();
+  eq('… a colour renamed and left by Tab: the focus on its button', [paletteOf(p.revisions)[2].name, (document.activeElement as HTMLElement).dataset.key, key('pn2').value], ['Přejmenovaná', 'pu2', 'Přejmenovaná']);
   // „×“ of a colour: another one deleted by the collaborator before it, then itself.
   const pal = () => paletteOf(p.revisions).map((x) => x.name);
   const third = pal()[3];
@@ -632,6 +652,14 @@ const near = async (edit: () => void, refresh: () => void) => {
   at('button').focus();
   redrawKeeping(root, box('<button class="h">H</button>'), () => at('.h').focus());
   eq('… its item gone: home', [root.textContent, document.activeElement === at('.h')], ['H', true]);
+
+  // The item itself has the focus: the fields in it are the new ones (their text is not in the HTML).
+  set('<p data-id="a" tabindex="-1"><input></p>');
+  at('p').focus();
+  const other = box('<p data-id="a"><input></p>');
+  at<HTMLInputElement>('input', other).value = 'nové';
+  const p0 = at('p');
+  eq('… the focus on an item: what is in it is new', [redrawKeeping(root, other), at('p') === p0, document.activeElement === p0, at<HTMLInputElement>('input').value], [true, true, true, 'nové']);
 
   // A field whose item is gone or that is off now: nothing is done.
   set('<p data-id="a"><input value="x"></p>');

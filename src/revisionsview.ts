@@ -184,7 +184,10 @@ export class RevisionsView {
   private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0, drawn = 0) {
     const at = c ? this.placeOf(c, i, drawn) : i;
     if (at < 0) return this.draw();
+    const asDrawn = JSON.stringify(paletteOf(this.rs)) === this.drawnPalette;
     this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
+    // (Changed only here, its field being left: the controls stand for the same colours still.)
+    if (asDrawn && this.pending) this.drawnPalette = JSON.stringify(paletteOf(this.rs));
     // Not drawn again yet (#636): the control stands for the colour as it is now.
     if (c && this.pending) Object.assign(c, paletteOf(this.rs)[at]);
   }

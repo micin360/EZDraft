@@ -82,7 +82,8 @@ function follow(el: Element, twin: Element): void {
   // (An item shown by „Ukázat v …“ has the focus only by its tabindex.)
   for (const n of new Set([...el.getAttributeNames(), ...twin.getAttributeNames()])) if (n !== 'tabindex') attr(el, twin, n);
   if (el instanceof HTMLInputElement) el.checked = (twin as HTMLInputElement).checked;
-  else if (el.innerHTML !== twin.innerHTML) el.replaceChildren(...twin.childNodes);
+  // (An item with fields in it: what they say is not in its HTML.)
+  else if (el.innerHTML !== twin.innerHTML || twin.querySelector('input, textarea, select')) el.replaceChildren(...twin.childNodes);
 }
 
 /**

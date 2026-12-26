@@ -331,6 +331,7 @@ export class BibleView {
     const a = document.activeElement;
     if (this.drawnRo !== this.host.readOnly() && a instanceof HTMLElement && a.dataset.field && this.detailEl.contains(a)) {
       this.noteField(a);
+      this.arriving = false; // (what works with the field is another one now: all is drawn again)
       this.renderDetail();
       this.backToField();
       return;
@@ -801,8 +802,9 @@ export class BibleView {
       // The entity changed meanwhile (a merge of duplicates, a colleague – #522): the fields not edited here
       // show it as it is now; the edited ones stay (in place – an image being read keeps its draft).
       this.orig ??= toDraft(e, this.bible);
-      // (The field written in stays: what came into it is put together there – `showMerged` below.)
-      this.takeIn(DRAFT_FIELDS.filter((f) => f !== held?.f));
+      // (An edited field written in stays: what came into it is put together there – `showMerged` below.)
+      const own = held && (!sameField(this.draft, this.orig, held.f) || composingIn(held.x.el)) ? held.f : null;
+      this.takeIn(DRAFT_FIELDS.filter((f) => f !== own));
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
