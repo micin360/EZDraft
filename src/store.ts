@@ -4668,7 +4668,7 @@ export class ProjectStore {
       if (!here()) break;
       done = await this.locks!.withIo(`drive:${fileId}`, async () => {
         const { now } = await this.deviceHead(fileId, uid);
-        if (this.saving) return false; // the head may be that save, not noted yet
+        if (this.saving || this.lockState === 'handing') return false; // the head may be that save, not noted yet
         if (here() && typeof now === 'string' && !this.knows(fileId, uid, now)) this.takeMissed(fileId, uid, now);
         return true;
       });
