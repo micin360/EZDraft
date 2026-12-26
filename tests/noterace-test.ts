@@ -459,8 +459,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     settle(a, b);
     eq(`clients ${ca}/${cb}: two alternates taken in: at its own text`, read(a).alts!.filter((x) => x.fm?.length).map((x) => x.text), [T]);
   }
-  // Put into an alternate just taken in, its word deleted by a third one, the paragraph moved by one who knows none of it.
-  {
+  // Put into an alternate just taken in, its word deleted by a third one, the paragraph moved by one who knows none of it:
+  // taken in there by its writer – or by the third one at the same time, then the writer's is an alternate again.
+  for (const together of [true, false]) {
     const [a, b, c] = devs(ca, cb, 3);
     change(b, next);
     send(b, c);
@@ -470,9 +471,11 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     send(c, b);
     read(b);
     change(a, down);
+    if (!together) settle(a, b);
     settle(a, b, c);
     const p = read(a);
-    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c), p.alts!.filter((x) => x.fm?.length).map((x) => x.text)], [['script a2'], ['Usne|'], true, []]);
+    const alts = p.alts!.flatMap((x) => (x.fm ?? []).map((m) => `${x.text.slice(0, m.e)}|`));
+    eq(`clients ${ca}/${cb}: in an alternate, its word deleted, moved${together ? ', taken in there by two' : ''}`, [where(p, NEW), pos(p), all(a) === all(b) && all(a) === all(c), alts], together ? [['alternate a2'], [], true, ['Usne|']] : [['script a2'], ['Usne|'], true, []]);
   }
   // Shown in the text taken in over the one it was put into, seen there and deleted with it: meant.
   {
