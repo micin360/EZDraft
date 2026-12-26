@@ -7,7 +7,7 @@ import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
-import { leavingField } from './leftbehind';
+import { afterClick, leavingField } from './leftbehind';
 import { clashed, fieldPlace, followProject, syncActive } from './livefield';
 import { holdScroll, redrawKeeping } from './redraw';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
@@ -53,6 +53,8 @@ export class RevisionsView {
   private pending = false;
   /** A button is being pressed: the redraw waits for its click. */
   private pressed = false;
+  /** The change being told is made here: the dialog draws itself after it. */
+  private own = false;
   /** The colour list as drawn. */
   private drawnPalette = '';
 
@@ -94,8 +96,19 @@ export class RevisionsView {
     this.pending = true;
     const a = typingTarget();
     const inside = a instanceof HTMLInputElement && this.dlg.contains(a);
-    if (inside && a.type !== 'checkbox' && a.closest('.rev-pal-list') && JSON.stringify(paletteOf(this.rs)) !== this.drawnPalette) return syncActive(this.dlg);
+    const other = !!a?.closest('.rev-pal-list') && this.dlg.contains(a) && JSON.stringify(paletteOf(this.rs)) !== this.drawnPalette;
+    if (inside && other) return syncActive(this.dlg);
+    const was = JSON.parse(this.drawnPalette || '[]') as RevColor[];
     this.render(true);
+    if (other) {
+      // A button of a colour: the one of the very same colour, wherever it is – never of another at its place.
+      const [, kind, i] = /^(p[udx])(\d+)$/.exec((a as HTMLElement).dataset.key ?? '') ?? [];
+      const c = was[Number(i)];
+      const at = paletteOf(this.rs).flatMap((x, k) => (c && x.name === c.name && x.paper === c.paper ? [k] : []));
+      const key = (k: string) => this.dlg.querySelector<HTMLButtonElement>(`[data-key="${k}"]`);
+      const to = kind && at.length === 1 ? key(`${kind}${at[0]}`) : null;
+      (to && !to.disabled ? to : key('palette'))?.focus({ preventScroll: true });
+    }
     // (A colour being picked is left alone: it shows the project's once it is left.)
     if (inside && a.type === 'color' && a.isConnected) this.pending = true;
   }
@@ -104,8 +117,9 @@ export class RevisionsView {
   refresh() {
     if (!this.dlg.open) return;
     this.pending = true;
+    if (this.own) return;
     if (leavingField(this.dlg)) syncActive(this.dlg);
-    else this.drawPending();
+    else afterClick(() => this.drawPending()); // (never under a key held on a button)
   }
 
   open() {
@@ -114,7 +128,12 @@ export class RevisionsView {
   }
 
   private change(f: () => void) {
-    if (this.host.step(f)) this.host.changed();
+    this.own = true;
+    try {
+      if (this.host.step(f)) this.host.changed();
+    } finally {
+      this.own = false;
+    }
     this.draw();
   }
 

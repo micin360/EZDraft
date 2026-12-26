@@ -25,7 +25,7 @@ import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sh
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
-import { focusView, LeftBehind, onceLeft } from './leftbehind';
+import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -622,7 +622,8 @@ export class BeatBoard {
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
-    this.refreshInspector();
+    // Never under a button of it being pressed.
+    afterClick(() => this.visible && this.refreshInspector());
   }
 
   setSplit(on: boolean) {

@@ -16,6 +16,7 @@ import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
+import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
 import { clashed, composingIn, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { mergeTyped } from './local/mergetext';
@@ -160,7 +161,7 @@ export class ScriptNotes {
     if (this.isOpen) this.renderList();
     if (this.noteDlg.open) this.followNote?.();
     // The tags as they are now (#572), around what has the focus (#696).
-    if (this.tagDlg.open) this.renderTagRows(true);
+    if (this.tagDlg.open) afterClick(() => this.tagDlg.open && this.renderTagRows(true));
     this.host.count(p.notes.filter((n) => !n.resolved).length);
   }
 
@@ -304,7 +305,12 @@ export class ScriptNotes {
     const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.listEl.contains(a) ? a : null;
     const id = field?.closest<HTMLElement>('[data-id]')?.dataset.id;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : [0, 0];
+    // A button of a note: the focus goes to the same one again (its note deleted: nowhere, as before – #696).
+    const acts = a instanceof HTMLButtonElement && this.listEl.contains(a) ? a.closest('.sn-actions') : null;
+    const of = acts?.closest<HTMLElement>('[data-id]')?.dataset.id;
+    const at = acts ? [...acts.querySelectorAll('button')].indexOf(a as HTMLButtonElement) : -1;
     this.drawList(id);
+    if (of) this.listEl.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(of)}"] .sn-actions button`)[at]?.focus({ preventScroll: true });
     if (!field || !id) return;
     const again = this.listEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-id="${CSS.escape(id)}"] .${field.classList[0]}`);
     if (!again) return;

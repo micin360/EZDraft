@@ -200,6 +200,7 @@ let ro = false;
     x.schedule.days[1].title = 'Při délce';
     x.schedule.days[2].items.unshift({ id: 'st2', sceneId: 's2', rank: 0.5 } as never);
   }, refresh);
+  eq('… its name for a screen reader too', [len.getAttribute('aria-label')?.startsWith('Délka scény'), !!len.title], [true, true]);
   eq('… a length being written: stays in its strip', [title('d1').value, len.closest<HTMLElement>('.strip')?.dataset.id, ...caret(len), [...sec('d2').querySelectorAll<HTMLElement>('.strip')].map((x) => x.dataset.id)], ['Při délce', 'st1', '2 3', 1, true, p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id)]);
   eq('(both strips there)', p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id), ['st2', 'st1']);
   len.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -280,7 +281,8 @@ let ro = false;
   q.bible.entities.push(e1, e2);
   start(q);
   const root = div();
-  const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => false });
+  let bibleRo = false;
+  const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => bibleRo });
   v.setVisible(true);
   await v.focus(e1.id);
   const refresh = () => v.refresh();
@@ -316,12 +318,13 @@ let ro = false;
   eq('… names half written stay as typed', [f('aliases') === aliases, ...caret(aliases)], [true, 'Janička, Ja', 11, true]);
   type(aliases, 'Janička, Jana');
   // A composition in the description when another change comes: not broken off, nothing lost.
-  desc.focus();
-  desc.dispatchEvent(new Event('compositionstart', { bubbles: true }));
-  type(desc, 'Velmi dlouhý popis od kolegy a ode mě!あ');
+  const d2 = f<HTMLTextAreaElement>('description');
+  d2.focus();
+  d2.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  type(d2, 'Velmi dlouhý popis od kolegy a ode mě!あ');
   await remote((x) => (theirsOf(x).description = 'Zcela nový dlouhý popis od kolegy'), refresh);
-  const under = [desc.isConnected, desc.value];
-  desc.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  const under = [d2.isConnected, d2.value];
+  d2.dispatchEvent(new Event('compositionend', { bubbles: true }));
   await settle();
   eq('… a composition is not broken off', under, [true, 'Velmi dlouhý popis od kolegy a ode mě!あ']);
   v.save();
@@ -331,6 +334,30 @@ let ro = false;
   const said = tab.textContent;
   await remote((x) => void x.bible.entities.push(newEntity('character', 'Nová')), refresh);
   eq('… the focus on a tab: its count follows in the same button', [said !== tab.textContent, tab.isConnected, document.activeElement === tab], [true, true, true]);
+
+  // Read-only for a while with the caret in a field nothing was written in: what is written after it is saved.
+  f('name').focus();
+  bibleRo = true;
+  refresh();
+  await settle();
+  eq('… read-only: the field is off at once', f('name').disabled, true);
+  bibleRo = false;
+  refresh();
+  await settle();
+  f('name').focus();
+  type(f('name'), 'Jana po zámku');
+  eq('… and back: what is written is an edit', v.isDirty(), true);
+  v.save();
+  eq('… and is saved', mine().name, 'Jana po zámku');
+
+  // „×“ of a picture, the collaborator put another before it: it stays of its picture.
+  await remote((x) => (theirsOf(x).images = ['data:A', 'data:B']), refresh);
+  const thumbs = () => [...root.querySelectorAll<HTMLElement>('.bible-thumb.img')];
+  thumbs()[1].querySelector<HTMLButtonElement>('.del')!.focus();
+  await remote((x) => (theirsOf(x).images = ['data:B', 'data:A']), refresh);
+  eq('… „×“ of a picture moved by the collaborator', thumbs().findIndex((x) => x.contains(document.activeElement)), 0);
+  await remote((x) => (theirsOf(x).images = ['data:C', 'data:A']), refresh);
+  eq('… its picture gone: on no other one', [thumbs().length, thumbs().some((x) => x.contains(document.activeElement)), root.contains(document.activeElement)], [2, false, true]);
   root.remove();
 }
 
@@ -444,6 +471,14 @@ const near = async (edit: () => void, refresh: () => void) => {
   color.blur();
   await settle();
   eq('… left: its own colour as the project has it', rows()[0].querySelector<HTMLInputElement>('input[type=color]')!.value, '#123456');
+  // A button of a note in the panel: its list is drawn again, the focus goes to the same one.
+  dlg.close();
+  p.notes.push({ id: 'N1', blockId: 'a1', start: 0, end: 4, quote: 'Jana', tag: p.noteTags[0].id, text: 'Pozn.', author: 'A', created: '2026-12-23T10:00:00Z', draft: '', resolved: false, replies: [] });
+  v.refresh();
+  button(panel, 'Vyřešit').focus();
+  await near(() => (p.notes[0].text = 'Od kolegy'), () => v.refresh());
+  eq('ScriptNotes: the focus on a button of a note stays on it', [panel.querySelector('.sn-text')?.textContent, document.activeElement === button(panel, 'Vyřešit')], ['Od kolegy', true]);
+  [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent!.startsWith('Štítky'))!.click();
   // The focused „Smazat“ of a tag deleted by the collaborator.
   rows()[2].querySelector<HTMLButtonElement>('button')!.focus();
   const n = rows().length;
@@ -474,6 +509,28 @@ const near = async (edit: () => void, refresh: () => void) => {
   c.blur();
   await settle();
   eq('… and is drawn once it is left', key('pn1').value, names[2]);
+  // „×“ of a colour: another one deleted by the collaborator before it, then itself.
+  const pal = () => paletteOf(p.revisions).map((x) => x.name);
+  const third = pal()[3];
+  key('px3').focus();
+  await near(() => setPalette(p.revisions, paletteOf(p.revisions).filter((_, i) => i !== 1)), () => v.refresh());
+  eq('… „×“ of a colour: still of the same one', [pal()[2], (document.activeElement as HTMLElement).dataset.key], [third, 'px2']);
+  await near(() => setPalette(p.revisions, paletteOf(p.revisions).filter((_, i) => i !== 2)), () => v.refresh());
+  eq('… its colour gone: on no other one', (document.activeElement as HTMLElement).dataset.key, 'palette');
+  key('pd1').focus();
+  const moved = pal()[1];
+  key('pd1').click();
+  await settle();
+  eq('… moved here: the list and the focus as before', [pal()[2], (document.activeElement as HTMLElement).dataset.key], [moved, 'pd1']);
+  // The space bar held on a button.
+  const held = key('pd0');
+  held.focus();
+  held.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+  await near(() => (p.revisions.list[0].name = 'Při mezerníku'), () => v.refresh());
+  const still = held.isConnected;
+  held.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }));
+  await settle();
+  eq('… the space bar held on a button: drawn after its release', [still, key('rn-r1').value], [true, 'Při mezerníku']);
   const lock = key('lock');
   lock.focus();
   await near(() => (p.revisions.list[0].name = 'Znovu'), () => v.refresh());
@@ -536,8 +593,8 @@ const near = async (edit: () => void, refresh: () => void) => {
   // A button that is gone or off: to its item, else home.
   set('<p data-id="a"><button data-key="k">A</button><input></p>');
   at('button').focus();
-  redrawKeeping(root, box('<p data-id="a"><button data-key="k" disabled>A</button><input class="n"></p>'));
-  eq('… a button off now: the focus to its item', [at<HTMLButtonElement>('button').disabled, document.activeElement === at('.n')], [true, true]);
+  redrawKeeping(root, box('<p data-id="a"><button data-key="k" disabled>A</button><input class="n"><button>×</button></p>'));
+  eq('… a button off now: the focus on its item, on no other button or field of it', [at<HTMLButtonElement>('button').disabled, document.activeElement === at('p')], [true, true]);
   set('<p data-id="a"><button>A</button></p><button class="h">H</button>');
   at('button').focus();
   redrawKeeping(root, box('<button class="h">H</button>'), () => at('.h').focus());
@@ -595,6 +652,24 @@ const near = async (edit: () => void, refresh: () => void) => {
   fill(['n', 'b', 'c']);
   back();
   eq('… at the very top it stays at the top', top, 0);
+  // Items known by their heading or a control's name; two of the same name by neither.
+  const named = (ids: string[]) => {
+    fill(ids);
+    [...list.children].forEach((x, i) => {
+      delete (x as HTMLElement).dataset.id;
+      x.innerHTML = ids[i].startsWith('k') ? `<input data-field="${ids[i]}">` : `<b>${ids[i]} (${i})</b>`;
+    });
+  };
+  named(['A', 'B', 'kc', 'D', 'E']);
+  top = 40;
+  back = holdScroll(list, '', 'p');
+  named(['N', 'A', 'B', 'kc', 'D', 'E']);
+  back();
+  eq('… known by a control in it', top, 60);
+  back = holdScroll(list, '', 'p');
+  named(['A', 'B', 'kc', 'D', 'E']);
+  back();
+  eq('… and by a heading with another number', top, 40);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

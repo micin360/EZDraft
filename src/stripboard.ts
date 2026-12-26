@@ -311,14 +311,18 @@ export class Stripboard {
       // The length being written has its place in the new drawing too.
       const e = this.editing;
       const cell = e?.input.isConnected && [...body.querySelectorAll<HTMLElement>('.sched-day .strip')].find((x) => x.dataset.id === e.id)?.querySelector('.strip-pages');
-      if (cell) cell.replaceChildren(h('input', 'strip-pages-input'));
+      if (cell && e) {
+        const stand = h('input', 'strip-pages-input');
+        for (const n of ['aria-label', 'title']) stand.setAttribute(n, e.input.getAttribute(n) ?? '');
+        cell.replaceChildren(stand);
+      }
       this.pending = !redrawKeeping(this.root, fresh, home);
       this.bankEl = this.root.querySelector<HTMLElement>('.sched-bank-list')!;
       this.daysEl = this.root.querySelector<HTMLElement>('.sched-days')!;
     }
     this.root.classList.toggle('read-only', ro);
+    this.filterBank(); // (before the place: only what it shows has one)
     for (const back of scroll) back();
-    this.filterBank();
     this.markCurrent();
   }
 

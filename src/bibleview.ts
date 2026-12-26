@@ -82,6 +82,13 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 const initials = (s: string) => initialsOf(s) || '?';
 
 /** Editable copy of an entity – changes reach the project only after „Uložit“. */
+/** A picture told from the others without its whole data. */
+const thumbKey = (src: string) => {
+  let n = 0;
+  for (let i = 0; i < src.length; i += 1 + (src.length >> 12)) n = (n * 31 + src.charCodeAt(i)) | 0;
+  return `${src.length}-${n}`;
+};
+
 interface Draft {
   id: string;
   name: string;
@@ -300,7 +307,12 @@ export class BibleView {
     if (!this.arriving) return void box.replaceChildren(...nodes);
     const fresh = h('div');
     fresh.append(...nodes);
-    redrawKeeping(box, fresh, () => focusView(this.root, 'Bible'));
+    if (redrawKeeping(box, fresh, () => focusView(this.root, 'Bible'))) return;
+    // The field can't be written in any more (the entry is the season's, read-only): it goes on by the draft drawn now –
+    // left in the page it would write into the one before.
+    this.noteField(document.activeElement as HTMLElement);
+    box.replaceChildren(...fresh.childNodes);
+    this.backToField();
   }
 
   private arrive() {
@@ -945,6 +957,7 @@ export class BibleView {
       if (!sro) {
         t.title = 'Přetažením změníte pořadí';
         const av = btn('bible-thumb-btn avatar-btn', '', i === 0 ? 'Avatar' : 'Použít jako avatar');
+        av.dataset.key = `avatar-${thumbKey(src)}`; // (found again by its picture, never by its place)
         av.innerHTML = AVATAR_ICON;
         av.title = i === 0 ? 'Avatar (první obrázek)' : 'Použít jako avatar';
         av.setAttribute('aria-pressed', String(i === 0));
@@ -954,6 +967,7 @@ export class BibleView {
           this.renderDetail();
         });
         const del = btn('bible-thumb-btn del', '×', 'Odebrat obrázek');
+        del.dataset.key = `del-${thumbKey(src)}`;
         del.addEventListener('click', () => {
           dr.images.splice(i, 1);
           this.renderDetail();

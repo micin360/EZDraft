@@ -15,8 +15,6 @@ const NAMES = ['key', 'field', 'id', 'scene', 'tab', 'filter', 'act', 'beside', 
 /** Classes saying how a control stands now, not which one it is. */
 const STATES = new Set(['selected', 'on', 'invalid', 'current']);
 
-const FOCUSABLE = 'input, textarea, select, button, a[href], [tabindex]:not([tabindex="-1"])';
-
 const itemKey = (el: Element): string => {
   const d = (el as HTMLElement).dataset ?? {};
   const k = ITEMS.find((x) => d[x]);
@@ -89,7 +87,8 @@ function follow(el: Element, twin: Element): void {
 
 /**
  * `root` drawn again as `fresh` has it; what has the focus stays (`data-together`: the whole group it is a part of).
- * A button the new drawing doesn't have (or has disabled) goes: the focus to its item, else `home`. One in a
+ * A button the new drawing doesn't have (or has disabled) goes: the focus to its item itself – never to another button
+ * or field of it, the key meant for the one would work the other – else `home`. One in a
  * `data-fresh` part (its handler holds what is drawn beside it) is drawn again too and the focus goes to the new one.
  *
  * False = the field being written in has no place in the new drawing (its item is gone, the project is read-only
@@ -120,11 +119,20 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
   const there = item === root ? null : sameItem(item, root, fresh);
   root.replaceChildren(...fresh.childNodes);
   if (a !== document.activeElement && document.activeElement && document.activeElement !== document.body) return true; // (the palette has it)
-  const to = (fresher && !off && twin) || (there && [...there.querySelectorAll<HTMLElement>(FOCUSABLE)].find((x) => !(x as HTMLInputElement).disabled && !x.closest('[hidden]')));
-  if (to) to.focus({ preventScroll: true });
-  else home?.();
+  const to = (fresher && !off && twin) || (there as HTMLElement | null);
+  if (!to) home?.();
+  else {
+    if (to === there && !to.hasAttribute('tabindex')) to.tabIndex = -1;
+    to.focus({ preventScroll: true });
+  }
   return true;
 }
+
+/** What an item is known by among those of a scrolled box: also by its control's name or its heading. */
+const placeKey = (x: Element): string => {
+  const name = (el: Element) => NAMES.map((k) => (el as HTMLElement).dataset?.[k] ?? '').join('|').replace(/^\|+$/, '');
+  return itemKey(x) || name(x) || name(x.querySelector('[data-key], [data-field]') ?? x) || (x.firstElementChild?.textContent ?? '').replace(/\d+/g, '').trim();
+};
 
 /**
  * Where a scrolled box stands, before it is drawn again; the result puts it back: what has the focus – else the first
@@ -145,14 +153,22 @@ export function holdScroll(root: HTMLElement, box: string, items: string): () =>
   const a = typingTarget();
   if (a && a !== b && b.contains(a)) mark(a, '');
   // (At the very top it stays there: what is added first is seen.)
-  if (top > 0) for (const x of b.querySelectorAll(items)) mark(x, itemKey(x));
+  const known = (box: Element) => {
+    const out = new Map<string, Element | null>();
+    for (const x of box.querySelectorAll(items)) {
+      const k = placeKey(x);
+      if (k) out.set(k, out.has(k) ? null : x); // (two of the same name: neither)
+    }
+    return out;
+  };
+  if (top > 0) for (const [k, x] of known(b)) if (x) mark(x, k);
   return () => {
     const n = find();
     if (!n) return;
     if (n.scrollTop !== top) n.scrollTop = top;
     if (n.scrollLeft !== left) n.scrollLeft = left;
     if (!marks.length) return;
-    const now = new Map([...n.querySelectorAll(items)].map((x) => [itemKey(x), x]));
+    const now = known(n);
     for (const m of marks) {
       const el = m.key ? now.get(m.key) : n.contains(m.el) ? m.el : undefined;
       if (!el) continue;
