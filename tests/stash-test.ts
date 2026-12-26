@@ -331,6 +331,14 @@ function project(): Project {
   const two = merge3(old, withMarks((x) => (x.fm = [fn(4, 'f1', 'Moje')]), old), withMarks((x) => (x.fm = [fn(4, 'f1', 'Jejich')]), old));
   const rec = two.report.found[0];
   eq('… a new text on both sides: one there, the other one in the list', [marksOf(two), two.report.found.length, rec?.place?.col, rec?.kept, rec?.other, rec && placeLabel(two.project, rec)], [['footnote 4 Moje'], 1, 'footnote', 'Moje', 'Jejich', 'Poznámka pod čarou']);
+  // … a copy whose base may not be this one's (#548): what it has not is not deleted there.
+  const careful = (r: typeof base) => merge3(old, clone(old), r, { unsure: true });
+  const bare = careful(withMarks((x) => void delete x.fm, old));
+  eq('… a careful merge: a footnote missing in the copy stays', marksOf(bare), ['footnote 4 Staré']);
+  const other = careful(withMarks((x) => (x.fm = [fn(4, 'f1', 'Jiné')]), old));
+  eq('… another text in the copy: told', [marksOf(other), other.report.found.map((c) => c.other)], [['footnote 4 Staré'], ['Jiné']]);
+  const boldOld = withMarks((x) => (x.fm = [{ s: 0, e: 5, k: 'bold' }]));
+  eq('… and the formatting stays', marksOf(merge3(boldOld, clone(boldOld), base, { unsure: true })), ['bold 0']);
   const marked = merge3(base, withMarks((x) => (x.text = 'Jedna věta. Moje.')), withMarks((x) => ((x.text = 'Jedna věta. Jejich.'), (x.fm = [fn(17, 'f1', 'Jejich')]))));
   const mp = marked.project.stash!.paras[0];
   eq('… its words in a conflict: the footnote stands outside the marker', [mp.fm?.length, mp.fm?.[0].n?.text, withoutMarkers(marked.project).stash!.paras[0].fm?.length], [1, 'Jejich', 1]);

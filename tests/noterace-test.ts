@@ -50,8 +50,10 @@ const dev = (client: number, rows = new Map<string, AncestorRow>()): Dev => {
 };
 const read = (d: Dev): Project => clone(d.e.read(blank()));
 const send = (from: Dev, to: Dev) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
-const change = (d: Dev, f: (p: Project) => void) => {
+/** `late`: what comes from the others after the last read, before this edit (a slow or busy window). */
+const change = (d: Dev, f: (p: Project) => void, late?: () => void) => {
   const p = read(d);
+  late?.();
   f(p);
   const ids = new Set(p.blocks.map((b) => b.id));
   d.e.pushBlocks(p.blocks, groupMarks((p.textMarks ?? []).filter((m) => ids.has(m.blockId))), () => p.alts);
@@ -152,6 +154,9 @@ const AWAY: [string, Step[]][] = [
   ['split, the end deleted', [split, (p) => void (p.blocks = p.blocks.filter((b) => b.id !== 'n1'))]],
   ['split, both deleted', [split, (p) => void (p.blocks = p.blocks.filter((b) => b.id !== 'n1')), drop]],
   ['put into the stash', [stash]],
+  ['put into the stash edited already', [(p) => (stash(p), inStash('Jde k oknu a stojí.')(p))]],
+  ['put into the stash written over already', [(p) => (stash(p), inStash('Usne.')(p))]],
+  ['put into the stash, deleted there', [stash, (p) => void (p.stash = { items: [], paras: [] } as never)]],
   ['put into the stash, edited there', [stash, inStash('Jde k oknu a stojí.')]],
   ['put into the stash, written over there', [stash, inStash('Usne.')]],
   ['put into the stash, edited there, taken back', [stash, inStash('Usne.'), unstash]],
@@ -174,6 +179,7 @@ const EDITS: [string, boolean, Step][] = [
 ];
 const MODES = ['at once', 'one by one', 'backwards', 'queued', 'restarted'] as const;
 const bad = new Map<string, number>();
+const places = new Map<string, Map<string, string[]>>();
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const [what, old, edit] of EDITS) for (const [how, steps] of AWAY) for (const mode of MODES) {
     const [a, b0] = devs(ca, cb);
@@ -204,6 +210,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const [pa, pb] = [read(a), read(b)];
     const at = where(pa, NEW);
     const ok = at.length === 1 && all(a) === all(b) && JSON.stringify(where(pb, NEW)) === JSON.stringify(at);
+    const by = places.get(`${what} × ${how}`) ?? new Map<string, string[]>();
+    places.set(`${what} × ${how}`, by.set(at.join('+'), [...(by.get(at.join('+')) ?? []), `${ca}${mode}`]));
     if (!ok) bad.set(`${what} × ${how}`, (bad.get(`${what} × ${how}`) ?? 0) + 1);
     eq(`clients ${ca}/${cb}, ${mode}: ${what} × ${how}`, [at.length, at.length === 1 ? '' : at, all(a) === all(b), where(pb, NEW)], [1, '', true, at]);
   }
@@ -347,6 +355,55 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: bold and a footnote in the stash at once`, [read(a).stash!.paras[0].fm!.map((m) => m.k).sort(), open(read(a)).length, all(a) === all(b)], [['bold', 'footnote'], 0, true]);
   }
 }
+// Come to the one who deletes, not read by them yet.
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  const steps: [string, Step, string, string][] = [
+    ['the footnote deleted', without, 'list footnote', 'script a2'],
+    ['its word deleted', type('Jde.'), 'list footnote', 'script a2'],
+    ['written over', type('Zazpívá.'), 'list footnote', 'script a2'],
+    ['deleted', drop, 'list footnote', 'list footnote'],
+    ['an alternate taken in', next, 'alternate a2', 'alternate a2'],
+  ];
+  for (const [how, step, text, fresh] of steps) for (const isNew of [false, true]) {
+    const [a, b] = devs(ca, cb);
+    if (!isNew) change(a, note(9, 'Staré okno'));
+    settle(a, b);
+    change(b, note(9, NEW));
+    change(a, step, () => send(b, a));
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: ${isNew ? 'a footnote' : 'a new text of a footnote'} come, not read yet × ${how}`, [where(p, NEW), where(p, 'Staré okno'), all(a) === all(b)], [[isNew ? fresh : text], [], true]);
+  }
+  // Put back into the script by one, a footnote put into it in the stash by the other one.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, stash);
+    settle(a, b);
+    change(b, (p) => void (p.stash!.paras[0].fm = [{ s: 9, e: 10, k: 'footnote', n: { id: 'f1', text: NEW } }]));
+    change(a, unstash);
+    settle(a, b);
+    clock += 61_000;
+    settle(a, b);
+    const p = read(a);
+    eq(`clients ${ca}/${cb}: taken back, a footnote put into it in the stash`, [where(p, NEW), p.blocks.filter((x) => x.id === 'a2').length, p.stash?.paras.length ?? 0, all(a) === all(b)], [['list footnote'], 1, 0, true]);
+  }
+  // Left from an older version: another device's text is nobody's to tell when the document is only opened.
+  {
+    const [a, b] = devs(ca, cb);
+    change(a, note(9, NEW));
+    settle(a, b);
+    a.e.doc.getMap('fngone').set('f1', '1');
+    const c = dev(7);
+    Y.applyUpdate(c.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+    read(c);
+    clock += 61_000;
+    read(c);
+    eq(`clients ${ca}/${cb}: an old rest: opening writes nothing`, [c.out.length, where(read(c), NEW)], [0, []]);
+  }
+}
+for (const [k, m] of places) console.log(`     @ ${k} -> ${[...m].map(([x, l]) => `${x}${m.size > 1 ? ` (${l.join(', ')})` : ''}`).join(' | ')}`);
 for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

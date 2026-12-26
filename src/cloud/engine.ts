@@ -29,9 +29,9 @@ import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
-import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
+import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans, unreadText } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1409,6 +1409,19 @@ export class SyncEngine {
           if (g?.lost && typeTold) clashes.splice(typeAt, 1);
           if (there !== shadow && !g?.lost) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
           convertNotes(old);
+          // (A collaborator's footnote or its new text there, not read here yet: it goes with that text, into its alternate, #631.)
+          const known = new Map((this.shadowFmt.get(b.id)?.s ?? []).map((x) => [x.n?.id, x.n?.text]));
+          const later = readSpans(old, noteIndex(this.doc)).filter((x) => x.k === 'footnote' && x.n?.text && known.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id));
+          if (later.length) {
+            const put = sw.p?.text ?? '';
+            const ids = noteIds([later]);
+            const fm = spansRecord([...(sw.p?.fm ?? []).filter((x) => !x.n || !ids.has(x.n.id)), ...shiftMany(later, there, put)], put.length);
+            const has = noteIds([fm ?? []]);
+            if (sw.p && fm) sw.put = stableStringify({ ...sw.p, fm });
+            const rest = later.filter((x) => !sw.p || !has.has(x.n!.id)).map((x) => x.n!);
+            if (rest.length) paras!.droppedNotes(b.id, rest);
+            for (const id of ids) leaveNote(this.doc, id);
+          }
           const yt = new Y.Text();
           m.set('text', yt);
           if (spans) insertRuns(yt, 0, b.text, spans);
@@ -1546,7 +1559,7 @@ export class SyncEngine {
    * The alternate that became the text of the paragraph `b` here (gone from the project's list, #577, #619) and the one
    * its text (`shadow`) was put away as; null = the text was changed in another way.
    */
-  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean } | null {
+  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean; put?: string } | null {
     // (Saved before the switch: it was there already.)
     const p = added?.find((a) => wellFormed(a.text) === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && wellFormed(a.text) === shadow));
     // (The same text in both: only its type or formatting tells the switch.)
@@ -1585,14 +1598,15 @@ export class SyncEngine {
    * The two alternates of a switch in the same update as the text (#619): nobody ever sees one without the other. What
    * a collaborator changed there meanwhile is left to `pushData`.
    */
-  private swapAlts(sw: { taken: Alt; p?: Alt }, returned: Set<string>) {
+  private swapAlts(sw: { taken: Alt; p?: Alt; put?: string }, returned: Set<string>) {
     if (!sw.p) return; // (only the text says so)
     const map = this.map('alt');
     const put = `alt/${sw.p.id}`;
     if (!map.has(sw.p.id)) {
       const v = stableStringify(sw.p);
       if (!this.docSeen.has(put) && this.goneSeen.has(put)) returned.add(put);
-      map.set(sw.p.id, v);
+      // (`put`: with a collaborator's footnotes – to this session an edit of theirs, the next read brings it.)
+      map.set(sw.p.id, sw.put ?? v);
       this.wrote.add(put);
       this.docSeen.set(put, v);
       this.shadowKV.set(put, v);
@@ -1624,7 +1638,14 @@ export class SyncEngine {
       if (m.k !== 'footnote' || !m.n || left.has(m.n.id)) continue;
       if (put?.has(m.n.id)) {
         if (!ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
-      } else if (removeNote(yt, m.n, ctx)) this.edited = true;
+        continue;
+      }
+      // (Its new text by a collaborator, not read here yet: the deletion holds, the text is told, #631.)
+      const text = ctx.now?.().has(m.n.id) ? null : unreadText(this.doc, m.n.id, m.n.text);
+      if (removeNote(yt, m.n, ctx)) {
+        this.edited = true;
+        if (text) this.concurrent?.paras.droppedNotes(b.id, [{ id: m.n.id, text }]);
+      }
     }
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text, this.idsOf(was.r, b.text), ctx)) this.edited = true;
   }

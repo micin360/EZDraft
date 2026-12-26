@@ -465,6 +465,11 @@ export function unseenText(doc: Y.Doc, key: string): { id: string; text: string;
   const text = it && !it.deleted ? texts(doc).get(key) : undefined;
   return it && typeof text === 'string' ? { id: idOf(key), text: cleanFootNote({ id: idOf(key), text })?.text ?? '', client: it.id.client } : null;
 }
+/** The text a living footnote has in the document when it is not the one known here (`seen`): a collaborator's, not read yet (#631); null = none. */
+export function unreadText(doc: Y.Doc, id: string, seen: string): string | null {
+  const text = textOf(doc, liveKey(doc, id));
+  return text && text !== seen ? text : null;
+}
 /** … it has been seen to. */
 export const forgetText = (doc: Y.Doc, key: string) => texts(doc).delete(key);
 /** The two maps that say so, and all the keys deleted. */

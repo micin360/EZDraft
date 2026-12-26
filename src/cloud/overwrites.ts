@@ -322,6 +322,8 @@ const IMAGE_FIELD = /(^|\.)images?(\[|$)/;
 
 /** What a record says of an edit of the formatting only. */
 const FORMAT = '(formátování)';
+/** … of footnotes of a paragraph that came back with them. */
+const NOTES = '(poznámka pod čarou)';
 
 /** The fields an edit (`was` -> `now`) of an item changed; one it added counts too (a first comment, a picture). */
 function editedFields(col: string, item: string, was: unknown, now: unknown): Candidate[] {
@@ -754,8 +756,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const toldEdits = (col: string, item: string, was: unknown, now: unknown, by: string, at: string) => {
     const out = new Map<string, string>();
     const list = editedFields(col, item, was, now).filter((c) => !stands(c));
+    // (A footnote stands in the paragraph the edit brings back: its text is told only when that one does not come back, #631.)
+    const comes = !(col === 'sblk' && blockIds().has(item));
+    const rest = list.filter((c) => !comes || c.place.col !== 'footnote');
+    if (rest.length < list.length) rest.push({ kind: 'value', place: { col, item, field: 'fm' }, kept: NOTES, other: '' });
     // (The formatting is told only when there is nothing else to say.)
-    for (const c of list.length > 1 ? list.filter((x) => x.kept !== FORMAT) : list) {
+    for (const c of rest.length > 1 ? rest.filter((x) => x.kept !== FORMAT) : rest) {
       const { id, state: _s, ...rec } = deletedRecord(c.place, c.place.col === 'footnote' ? { id: c.place.item, text: c.kept } : was, IMAGE_FIELD.test(c.place.field) ? '(obrázek)' : c.kept, by, at);
       out.set(id, stableStringify(rec));
     }
@@ -846,7 +852,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (marksOf('g', item).some((g) => g.client === e.slice(0, e.indexOf(':')) && !takenBack(item, g.v[0]) && closure(g.v).set.has(e))) return true;
       // The deletion taken back, the edit in the item shown.
       const now = doc.getMap<unknown>(p.col).get(p.item);
-      return isVersion(whole, d) && takenBack(whole, d) && now !== undefined && wholeOf(p.col, parse(now)) && rec.other !== undefined && fieldOf({ col: p.col, item: p.item, json: true }, now, p.field) === rec.other;
+      return isVersion(whole, d) && takenBack(whole, d) && now !== undefined && wholeOf(p.col, parse(now)) && rec.other !== undefined && (rec.other === FORMAT || rec.other === NOTES || fieldOf({ col: p.col, item: p.item, json: true }, now, p.field) === rec.other);
     };
     /** A part merged into a whole that is gone stays in the one of `other` that is there. */
     const inWhole = (where: Where, m: { value: unknown; found: Candidate[] } | null, ...sides: unknown[]) => {

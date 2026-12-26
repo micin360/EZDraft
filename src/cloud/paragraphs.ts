@@ -814,7 +814,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // script has it, the alternate is that very version – never both.
     const byPara = new Map<string, [string, Record<string, unknown>][]>();
     for (const [x, raw] of withSwitch.size ? alts.entries() : []) {
-      const a = raw.includes('"footnote"') ? obj(raw) : null;
+      const a = str(raw).includes('"footnote"') ? obj(raw) : null;
       if (a) byPara.set(str(a.b), [...(byPara.get(str(a.b)) ?? []), [x, a]]);
     }
     for (const map of byPara.size ? withSwitch : []) {
@@ -1835,8 +1835,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     unseenTexts.set(key, Date.now());
     marked = true;
   };
-  for (const map of deleted.maps) map.observe((ev) => ev.keysChanged.forEach(learnNote));
-  deleted.keys().forEach(learnNote);
+  // (Left there from before this session – by an older version, too: only the one who wrote it tells it, opening a document
+  // writes nothing for others.)
+  const learnOwn = (key: string) => {
+    const x = unseenText(doc, key);
+    if (x && isMine(x.client)) learnNote(key);
+  };
+  for (const map of deleted.maps) map.observe((ev, tr) => ev.keysChanged.forEach([...tr.beforeState.values()].some((n) => n > 0) ? learnNote : learnOwn));
+  let looked = false;
   /** The deletion holds, the text is in the list: told by the device that wrote it, not heard of for a while by another one. */
   const tellTexts = (): boolean => {
     let wrote = false;
@@ -1860,6 +1866,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /** Inside a transaction of the engine; true = something written. */
   const settle = (deep = 0): boolean => {
+    if (!looked) {
+      looked = true;
+      deleted.keys().forEach(learnOwn);
+    }
     if (!marked) return false;
     marked = false;
     let wrote = false;

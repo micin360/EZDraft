@@ -381,9 +381,10 @@ export function otherFormat(col: string, a: unknown, b: unknown): boolean {
  * The formatting and footnotes of a copy of the script's text (`COPY_MARKS`) both sides changed (#631): the styles as in
  * the script (per character against the base), a footnote by its id – one added or edited on one side always stays, at
  * its character or the nearest one of the merged text; one deleted there and not edited here goes. Edited on both sides
- * differently (or no character left for it): the other text is returned as a record.
+ * differently (or no character left for it): the other text is returned as a record. `unsure` (JsonCtx): a footnote missing or
+ * other than the base's in the remote version is neither its deletion nor its edit – what is here stays, the other text is told.
  */
-function copyMarks(col: string, merged: Record<string, unknown>, base: unknown, local: unknown, remote: unknown): Candidate[] {
+function copyMarks(col: string, merged: Record<string, unknown>, base: unknown, local: unknown, remote: unknown, unsure = false): Candidate[] {
   if (!isObj(local) || !isObj(remote)) return [];
   const [T, F] = COPY_MARKS[col]!;
   const text = typeof merged[T] === 'string' ? (merged[T] as string) : '';
@@ -391,7 +392,7 @@ function copyMarks(col: string, merged: Record<string, unknown>, base: unknown, 
   if (!B.marks.length && !L.marks.length && !R.marks.length) return [];
   const markers = /⟦|\{\{/.test(text) ? findMarkers(text) : [];
   const styles = (x: typeof L) => shiftMarks(x.marks.filter((m) => m.k !== 'footnote'), x.text, text);
-  let spans = mergeSpans(styles(B), styles(L), styles(R), text);
+  let spans = mergeSpans(unsure && !sameSpans(B.marks, R.marks) ? [] : styles(B), styles(L), styles(R), text);
   for (const k of markers) spans = clearMarks(spans, text.length, k.start, k.end);
   const notes = (x: typeof L) => new Map(x.marks.flatMap((m) => (m.k === 'footnote' && m.n ? [[m.n.id, { side: x, m, text: m.n.text }] as const] : [])));
   const [b, l, r] = [notes(B), notes(L), notes(R)];
@@ -403,10 +404,10 @@ function copyMarks(col: string, merged: Record<string, unknown>, base: unknown, 
     const [was, mine, theirs] = [b.get(id), l.get(id), r.get(id)];
     const at = mine ?? theirs!;
     // Deleted on the other side, not edited on this one.
-    if (was && !(mine && theirs) && at.text === was.text) continue;
+    if (was && !(mine && theirs) && at.text === was.text && !(unsure && mine)) continue;
     let now = at.text;
     if (mine && theirs && mine.text !== theirs.text) {
-      if (was?.text === mine.text) now = theirs.text;
+      if (was?.text === mine.text && !unsure) now = theirs.text;
       else if (was?.text !== theirs.text) found.push(noteRecord(id, mine.text, theirs.text));
     }
     // Its character in the merged text; gone there: the place it was at.
@@ -814,7 +815,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
       if (col === 'rnote' && isObj(merged) && rv !== undefined) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
       if (COPY_MARKS[col] && isObj(merged) && rv !== undefined) {
-        for (const c of copyMarks(col, merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv))) if (check(c.kind, c.place, c.kept, c.other) === 'report') cands.push(c);
+        for (const c of copyMarks(col, merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), unsure)) if (check(c.kind, c.place, c.kept, c.other) === 'report') cands.push(c);
       }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
