@@ -144,7 +144,12 @@ class Device {
   key(ch: string) {
     this.at(this.field.place);
     const t = this.text;
-    // („<" = Backspace.)
+    // („<" = the wrong letter „x" taken back, wherever it is now: the nearest one before the caret.)
+    if (ch === '<') {
+      const i = t.lastIndexOf('x', this.caret - 1);
+      if (i < 0) return;
+      this.caret = i + 1;
+    }
     const del = ch === '<' ? 1 : 0;
     this.field.set(this.p, t.slice(0, this.caret - del) + (del ? '' : ch) + t.slice(this.caret));
     this.caret += del ? -1 : ch.length;
@@ -266,6 +271,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {
     const { clock, a, b } = pair(ids, delay);
     b.caret = NOTE.length;
+    TRACE.on = ids[0] === 1 && delay === 300;
     write(clock, a, A, 170);
     write(clock, b, B, 210, 90);
     clock.run();
@@ -289,7 +295,9 @@ for (const f of FIELDS) {
   const lost: string[] = [];
   let most = 0;
   const N = 120;
-  for (let k = 0; k < N; k++) {
+  const counts: Record<number, number> = {};
+  let traced = 0;
+  const run = (k: number) => {
     const from = seed;
     const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], 60 + rnd(900), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {
@@ -308,8 +316,21 @@ for (const f of FIELDS) {
     const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
     const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w));
     if (words.length || a.text !== b.text || a.open.length !== b.open.length || a.markers + b.markers) lost.push(`${from}: ${JSON.stringify([words, a.text === b.text, a.open.length, b.open.length, a.markers, a.text])}`);
+    if (words.length && traced < 3 && !TRACE.on && k % 3) {
+      traced++;
+      TRACE.on = true;
+      const go = seed;
+      seed = from;
+      run(k);
+      seed = go;
+      TRACE.on = false;
+      return;
+    }
     most = Math.max(most, a.open.length);
-  }
+    counts[a.open.length] = (counts[a.open.length] ?? 0) + 1;
+  };
+  for (let k = 0; k < N; k++) run(k);
+  console.log(`FAIL T 0 counts ${JSON.stringify(counts)} lost ${lost.length}`);
   eq(`${N} random writings at one place: every word of both is there, the same on both devices, no marker`, lost, []);
   eq('… and at most a few records in the worst of them', most <= 4 || most, true);
 }
