@@ -718,7 +718,7 @@ async function readOrGiveUp(key: string, uid: string, read: () => Promise<string
     readTries.delete(key);
     return { content };
   } catch (e) {
-    if (currentAccount() !== uid || !connectivity.online) throw e;
+    if (currentAccount() !== uid || !connectivity.up('drive')) throw e;
     const n = (readTries.get(key) ?? 0) + 1;
     readTries.set(key, n);
     if (n < READ_TRIES) throw e;
@@ -1429,7 +1429,7 @@ async function newestOnDevice(fileId: string, a: DriveAcc, write = true): Promis
     } catch {
       /* storage full: still shown and kept as unsent (the base and the copy stay), saved again later */
     }
-    syncQueue.flushSoon();
+    syncQueue.flushSoon('drive');
   }
   return { content: found.content, unsent: found.unsent, known: true, head };
 }
@@ -3872,7 +3872,7 @@ export class ProjectStore {
       this.verifyTimer = 0;
       if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId || this.pending || this.saving) return;
       // Offline just now: asked once it is back, with the ones left by earlier runs.
-      if (!connectivity.online) {
+      if (!connectivity.up('drive')) {
         this.verifiedFor = null;
         return this.verifyLeft(uid);
       }
@@ -3888,7 +3888,7 @@ export class ProjectStore {
     if (!uid || uid === this.verifiedFor || !this.driveIO.state) return;
     this.verifiedFor = uid;
     const later = () => {
-      const off = connectivity.onChange((on) => {
+      const off = connectivity.onChange('drive', (on) => {
         if (!on) return;
         off();
         void run();
@@ -3896,7 +3896,7 @@ export class ProjectStore {
     };
     const run = async () => {
       if (currentAccount() !== uid) return void (this.verifiedFor = null);
-      if (!connectivity.online) {
+      if (!connectivity.up('drive')) {
         return later();
       }
       for (const k of (await keysWithPrefix(verifyPrefix(uid)).catch(() => [])).slice(0, 20)) {
@@ -3933,7 +3933,7 @@ export class ProjectStore {
     };
     if (L) await L.tryIo(key, run);
     else await run();
-    if ((res as string) === 'queued') this.queue.flushSoon();
+    if ((res as string) === 'queued') this.queue.flushSoon('drive');
     return res;
   }
 
@@ -4063,7 +4063,7 @@ export class ProjectStore {
     const version = await this.driveIO.version(fileId);
     const ok = !!tryParse(await this.driveIO.read(fileId));
     if (uid) noteRemote(uid, fileId, version, ok);
-    if (ok) this.queue.flushSoon();
+    if (ok) this.queue.flushSoon('drive');
     return !ok;
   }
 
@@ -4082,7 +4082,7 @@ export class ProjectStore {
     }
     const uid = currentAccount();
     if (uid) largeSeen.delete(`${uid}:${fileId}`);
-    this.queue.flushSoon();
+    this.queue.flushSoon('drive');
     return false;
   }
 
@@ -4718,7 +4718,7 @@ export class ProjectStore {
     // the lock is given up by the failed opening (D-040, D-071).
     this.loadedFor(r.fileId, r.write);
     // What waited while the project was being opened here is delivered now (a merge reaches what is shown).
-    if (r.write) this.queue.flushSoon();
+    if (r.write) this.queue.flushSoon('drive');
     return r.content;
   }
 
@@ -4766,7 +4766,7 @@ export class ProjectStore {
         content = now.content!;
         if (write) {
           await putDoc({ key: driveCacheKey(uid, fileId), content });
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
@@ -4785,7 +4785,7 @@ export class ProjectStore {
           } catch {
             /* storage full: still shown, the copy stays */
           }
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else if (now.content && got.line && (await this.ownOverwritten(fileId, a, got.line, r.content))) {
         // This device's last save was overwritten by another device's made at the same time (D-230): never
@@ -4795,7 +4795,7 @@ export class ProjectStore {
         if (write) {
           await this.queueAgain(fileId, content, uid);
           head = content;
-          this.queue.flushSoon();
+          this.queue.flushSoon('drive');
         }
       } else {
         content = r.content;
@@ -4808,7 +4808,7 @@ export class ProjectStore {
           // Another device's save was overwritten and nobody has brought it back yet (D-230): queued, the delivery does.
           if (got.line && got.pos?.marks && (await openOverwritten(uid, fileId, got.pos.marks, got.line.seen, [got.line.h, ...got.line.anc])).length) {
             await this.queueAgain(fileId, content, uid);
-            this.queue.flushSoon();
+            this.queue.flushSoon('drive');
           }
         }
       }

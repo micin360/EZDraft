@@ -54,6 +54,7 @@ export function lockBusFrom(name = 'aidraft-project-lock'): LockBus | null {
   try {
     if (typeof BroadcastChannel === 'undefined') return null;
     const ch = new BroadcastChannel(name);
+    (ch as { unref?: () => void }).unref?.(); // (in Node, the tests: never keeps the process running)
     return {
       post: (m) => ch.postMessage(m),
       listen: (fn) => {

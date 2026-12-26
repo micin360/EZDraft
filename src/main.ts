@@ -49,7 +49,7 @@ import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { takenText, waitingText } from './statuswords';
+import { downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -2793,29 +2793,27 @@ const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
-  const refused = s.online && s.refused
+  const refused = s.refused && !s.down.includes(s.refused.kind === 'yjs' ? 'firebase' : 'drive')
     ? // A full Drive is the account's, not one project's (#185): no "another project" note.
       `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && s.refused.code !== 'drive-full' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
     : '';
+  // Refused by one service while the other doesn't answer (#682): both said.
+  const down = refused && s.down.length ? ` · ${downText(s).replace(/^⏸ /, '')}` : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online
-    ? s.pending
-      ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
-      : s.versions
-        ? `⏸ Offline · ${s.versions} ${s.versions === 1 ? 'verze čeká' : s.versions < 5 ? 'verze čekají' : 'verzí čeká'} na uložení na Google Disk`
-        : '⏸ Offline – pracujete lokálně'
+    : s.down.length
+    ? downText(s)
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59), or for another reason (#672).
-          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly())
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly(), cloud.connectingPid)
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
           : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
-  const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
+  const sig = `${text}\u0000${refused}${down}\u0000${s.refused?.code ?? ''}`;
   // Refused for good: said once, until all is sent (#598).
   if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
   else if (s.online && !s.pending) refusedSaid.reset();
@@ -2829,7 +2827,7 @@ syncQueue.subscribe((s) => {
     if (refused) {
       why = document.createElement('span');
       why.className = 'sync-why';
-      why.textContent = refused.replace(/^⚠ Neodesláno/, '');
+      why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
     // sent at once – not after the half hour.
@@ -2844,7 +2842,7 @@ syncQueue.subscribe((s) => {
         again.className = 'sync-fix';
         again.textContent = 'Zkusit znovu';
         again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
-        again.addEventListener('click', () => syncQueue.flushSoon());
+        again.addEventListener('click', () => syncQueue.flushSoon('drive'));
         el.append(' ', again);
       }
       if (openLarge) {
@@ -2921,7 +2919,7 @@ const hub = new ProjectsHub({
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
     void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -3510,7 +3508,7 @@ const opener: ProjectOpener = new ProjectOpener({
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
   },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
@@ -3758,7 +3756,7 @@ async function beforeSwitch(): Promise<boolean> {
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
   // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(), ask });
+  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -3975,7 +3973,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.browser ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
@@ -3983,7 +3981,7 @@ const versionsDialog = new VersionsDialog({
     const to = versionsToDrive(v.proj);
     return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
   },
-  online: () => connectivity.online,
+  online: () => connectivity.browser,
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
