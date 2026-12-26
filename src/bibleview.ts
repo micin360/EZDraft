@@ -678,6 +678,10 @@ export class BibleView {
       const d = this.draft;
       const o = this.orig ?? now;
       for (const f of DRAFT_FIELDS) if (sameField(d, o, f)) (d as unknown as Record<DraftField, unknown>)[f] = f === 'images' ? [...now.images] : now[f];
+      // The edited one being written in keeps what it was edited from: put back, it is no edit (#655).
+      const a = this.arriving ? typingTarget() : null;
+      const f = a instanceof HTMLElement && this.detailEl.contains(a) ? (a.dataset.field as DraftField | undefined) : undefined;
+      if (f && !sameField(d, o, f)) (now as unknown as Record<DraftField, unknown>)[f] = o[f];
       this.orig = now;
     }
     const dr = this.draft;

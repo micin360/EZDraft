@@ -112,7 +112,7 @@ for (const colleague of [false, true]) {
   await move(titled, style, { press: true });
   eq(`… title -> a list of the bar stays open under the click (${who})`, [style.isConnected, document.activeElement === style], [true, true]);
   await move(style, null, { changed: false });
-  eq('… and all is drawn after it', style.isConnected, false);
+  eq('… and all is drawn after it', [...root.querySelectorAll('.rs-item-name')].some((x) => x.textContent === `Název ${edits}`), true);
   // A menu of the bar first, then its list.
   await move(write(), bar.querySelector<HTMLElement>('[aria-haspopup="menu"]')!, { press: true });
   const style2 = bar.querySelector<HTMLElement>('.rs-style')!;

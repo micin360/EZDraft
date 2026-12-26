@@ -126,7 +126,7 @@ root.querySelector<HTMLButtonElement>('.rs-chip-ent .rs-chip-go')!.click();
 eq('a chip opens its target', opened.pop(), 'ent:e1');
 p.blocks = p.blocks.filter((b) => b.id !== 's2');
 view.refresh();
-eq('a field being edited is not re-rendered under the caret', chips().length, 2);
+eq('a field being edited stays, the chip of the deleted scene goes at once (#696)', [document.activeElement?.isConnected, chips().length], [true, 1]);
 await blur();
 eq('a deleted scene: its chip hidden, the link kept', [chips().length, researchOf(p).notes[0].links.length], [1, 2]);
 
@@ -283,10 +283,10 @@ eq('search filters the notes (also by text and quote)', items().sort(), ['Citát
   // A change that came while typing (a colleague's note) is drawn after the press is released, never during it.
   root.querySelector<HTMLElement>('.rs-item')!.click();
   field('title').focus();
-  const extra = addNote(p, { title: 'Od kolegy' });
-  view.refresh();
   const zot = bar.querySelector<HTMLButtonElement>('.rs-zotero')!;
   zot.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  const extra = addNote(p, { title: 'Od kolegy' });
+  view.refresh();
   zot.focus();
   await settle();
   const during = items().includes('Od kolegy');
@@ -315,11 +315,11 @@ eq('search filters the notes (also by text and quote)', items().sort(), ['Citát
   root.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   await settle();
   await new Promise((r) => setTimeout(r, 10));
-  eq('#535 the focus in the command palette: the field is kept (not drawn again)', [typed.isConnected, items().includes('Ještě od kolegy')], [true, false]);
-  // A collaborator's change while the palette is open: still not drawn (it waits, never lost).
+  eq('#535 the focus in the command palette: the field is kept (not drawn again)', [typed.isConnected, items().includes('Ještě od kolegy')], [true, true]);
+  // A collaborator's change while the palette is open: drawn around the field (#696).
   const extra3 = addNote(p, { title: 'Během palety' });
   view.refresh();
-  eq('#535 … a change while the palette is open: the field kept, the change waits', [typed.isConnected, items().includes('Během palety')], [true, false]);
+  eq('#535 … a change while the palette is open: the field kept, the change shown', [typed.isConnected, items().includes('Během palety')], [true, true]);
   pal.removeAttribute('open');
   restoreFocus(held);
   eq('… the focus back in the same field', document.activeElement === typed, true);

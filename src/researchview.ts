@@ -2078,7 +2078,8 @@ export class ResearchView {
     wrap.append(grid);
 
     const prev = h('div', 'rs-preview-box');
-    prev.setAttribute('aria-live', 'polite');
+    // (A live part only once it is in the page: drawn again it isn't read again – #696.)
+    setTimeout(() => prev.setAttribute('aria-live', 'polite'), 500);
     wrap.append(this.field(`Náhled (${CITE_STYLES.find((s) => s.id === style)?.label})`, prev, true));
     this.paintPreview(wrap, id, prev);
 

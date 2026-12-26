@@ -9,6 +9,7 @@ import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
 import { leavingField } from './leftbehind';
 import { fieldPlace, followProject, syncActive } from './livefield';
+import { holdScroll, redrawKeeping } from './redraw';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -52,6 +53,8 @@ export class RevisionsView {
   private pending = false;
   /** A button is being pressed: the redraw waits for its click. */
   private pressed = false;
+  /** The colour list as drawn. */
+  private drawnPalette = '';
 
   constructor(private host: RevisionsViewHost) {
     this.dlg = h('dialog', 'rev-dialog');
@@ -79,22 +82,29 @@ export class RevisionsView {
 
   /** What waited for a field or a click is drawn. */
   private drawPending() {
-    if (this.pending && !this.pressed && this.dlg.open && !this.writing()) this.render();
+    if (this.pending && !this.pressed && this.dlg.open) this.drawAround();
   }
 
-  /** A name being written (its text is saved when the field is left), a colour being picked. */
-  private writing(): boolean {
+  /**
+   * Drawn around what has the focus (#696). A field of the colour list waits while the list is another one: the
+   * colours have no ids, the field stands for the one it was drawn for (`placeOf`).
+   */
+  private drawAround() {
+    this.pending = true;
     const a = typingTarget();
-    return a instanceof HTMLInputElement && (a.type === 'text' || a.type === 'color') && this.dlg.contains(a);
+    const inside = a instanceof HTMLInputElement && this.dlg.contains(a);
+    if (inside && a.type !== 'checkbox' && a.closest('.rev-pal-list') && JSON.stringify(paletteOf(this.rs)) !== this.drawnPalette) return syncActive(this.dlg);
+    this.render(true);
+    // (A colour being picked is left alone: it shows the project's once it is left.)
+    if (inside && a.type === 'color' && a.isConnected) this.pending = true;
   }
 
   /** Redrawn when open (after Zpět / Znovu or a collaborator's change); a name being written is never taken away. */
   refresh() {
     if (!this.dlg.open) return;
-    if (this.writing() || leavingField(this.dlg)) {
-      this.pending = true;
-      syncActive(this.dlg);
-    } else this.render();
+    this.pending = true;
+    if (leavingField(this.dlg)) syncActive(this.dlg);
+    else this.drawPending();
   }
 
   open() {
@@ -159,7 +169,7 @@ export class RevisionsView {
     if (c && this.pending) Object.assign(c, paletteOf(this.rs)[at]);
   }
 
-  private render() {
+  private render(around = false) {
     this.pending = false;
     const p = this.host.project();
     const rs = p.revisions;
@@ -248,7 +258,7 @@ export class RevisionsView {
     const lock = btn(cur ? `Zamknout „${revisionLook(rs, cur).name}“ a začít „${next.name}“` : `Začít revizi „${next.name}“`);
     lock.disabled = ro;
     lock.dataset.key = 'lock';
-    lock.addEventListener('click', () => this.change(() => (cur ? rev.lockAndNext() : rev.setActive(true))));
+    lock.addEventListener('click', () => this.change(() => (rev.currentRevision() ? rev.lockAndNext() : rev.setActive(true))));
     const clear = btn('Vymazat revize', 'btn danger');
     clear.disabled = ro || !rs.list.length;
     clear.dataset.key = 'clear';
@@ -266,6 +276,7 @@ export class RevisionsView {
     palBox.append(sum);
     palBox.append(h('p', 'muted small', 'Barvy dalších revizí v tomto pořadí; první je původní verze. Už začaté revize si barvu nechají.'));
     const plist = h('ol', 'rev-pal-list');
+    plist.dataset.fresh = ''; // (its buttons are for the colour they were drawn with)
     pal.forEach((x, i) => {
       const c = { ...x };
       const li = h('li', 'rev-pal-item');
@@ -337,7 +348,7 @@ export class RevisionsView {
     lp.disabled = ro;
     lp.dataset.key = 'pages';
     lp.addEventListener('click', async () => {
-      if (locked) await this.host.unlockPages();
+      if (this.host.project().pageLock) await this.host.unlockPages();
       else this.host.lockPages();
       this.host.changed();
       this.render();
@@ -351,7 +362,18 @@ export class RevisionsView {
     close.dataset.key = 'close';
     end.append(h('span', 'spacer'), close);
     form.append(end);
+    if (around) {
+      const fresh = h('div');
+      fresh.append(form);
+      const back = holdScroll(this.dlg, '', '.rev-item');
+      if (redrawKeeping(this.dlg, fresh, () => this.dlg.querySelector<HTMLElement>('[data-key="close"]')?.focus())) {
+        back();
+        this.drawnPalette = JSON.stringify(pal);
+      } else this.pending = true;
+      return;
+    }
     this.dlg.replaceChildren(form);
+    this.drawnPalette = JSON.stringify(pal);
     if (focusKey) this.dlg.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus();
   }
 }
