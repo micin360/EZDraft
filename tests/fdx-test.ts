@@ -1,6 +1,6 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
-import { DOCTYPE_MAX, fdxColor, FDX_LIMITS, FDX_NOTE_CHARS, FDX_NOTES_MAX, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { DOCTYPE_MAX, fdxColor, fdxHeaderNote, FDX_LIMITS, FDX_NOTE_CHARS, FDX_NOTES_MAX, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
 import { readFileSync } from 'node:fs';
 import { linesPerPage, textLines } from '../src/paginate';
 import { cpuMs } from './cputime';
@@ -484,7 +484,7 @@ const xmlOf = (nums: string[]) =>
   eq('#622: the right contact, the date and the left contact at the bottom', [at(rows, 'Agentura'), at(rows, '1. 2. 2026'), at(rows, 'Praha'), at(rows, '123'), rows.length], [46, 48, 50, 51, 52]);
   eq('#622: the bottom fits both papers (the file does not say which one)', (['letter', 'a4'] as const).map((s) => rows.length <= linesPerPage(s)), [true, true]);
   eq('#622: aligned as before', rows.filter((r) => r.text).map((r) => r.align), ['Center', 'Center', 'Center', 'Center', 'Center', 'Right', 'Right', 'Left', 'Left']);
-  // „General“ in the script has a line before it – here every paragraph is exactly one line.
+  // Every paragraph is exactly one line.
   eq('#622: no space of their own', (/<TitlePage>[\s\S]*<\/TitlePage>/.exec(xmlOf(full))![0].match(/<Paragraph Alignment="\w+" FirstIndent="0\.00" Leading="Regular" LeftIndent="1\.50" RightIndent="7\.50" SpaceBefore="0" Spacing="1" StartsNewPage="No" Type="General">/g) ?? []).length, 52);
   // As printed (titlepage.css): 3.3in from the top edge, one and four lines between the fields.
   const css = readFileSync('src/styles/titlepage.css', 'utf8');
@@ -614,6 +614,59 @@ const xmlOf = (nums: string[]) =>
   const ba = bb.blocks.find((b) => b.text === 'Petr čeká u okna.')!;
   eq('formatting and revisions together: both back', [bb.textMarks?.filter((m) => m.blockId === ba.id).map((m) => [m.start, m.end, m.kind]), bb.revisions?.marks[ba.id]?.m.map(([s, e]) => [s, e])], [[[5, 16, 'bold']], [[0, 4], [11, 17]]]);
   eq('no revisions: no sets, plain text', [/<Revisions/.test(toFdx(emptyMeta(), blocks)), /<Text RevisionID/.test(toFdx(emptyMeta(), blocks, undefined, undefined, { active: false, current: null, list: [], marks: {} }))], [false, false]);
+}
+
+// ---- #697: spaces, header and footer of an export; an import by Fade In
+{
+  const blocks: Block[] = [{ id: 's', type: 'scene', text: 'INT. A' }, { id: 'g', type: 'general', text: 'Obecný.' }, { id: 'i', type: 'image', text: 'Mapa' }, { id: 'a', type: 'action', text: 'Jde.' }];
+  const xml = toFdx({ ...emptyMeta(), title: 'Dům' }, blocks);
+  const spaceOf = (x: string) => /SpaceBefore="(\d+)"/.exec(x)?.[1];
+  eq('#697 „General“ has no space of its own, as in Final Draft', spaceOf(/<ElementSettings Type="General">.*/.exec(xml)![0]), '0');
+  const script = xml.slice(0, xml.indexOf('</Content>'));
+  eq('#697 … in the script the paragraph has it', [...script.matchAll(/<Paragraph Type="([^"]+)"([^>]*)>/g)].map((m) => [m[1], spaceOf(m[2])]), [['Scene Heading', undefined], ['General', '12'], ['General', '12'], ['Action', undefined]]);
+  eq('#697 … written whole, as Final Draft writes a paragraph of its own look', script.includes('<Paragraph Type="General" Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="12" Spacing="1" StartsNewPage="No"><Text>Obecný.</Text></Paragraph>'), true);
+  eq('#697 … the title page none', [.../<TitlePage>[\s\S]*<\/TitlePage>/.exec(xml)![0].matchAll(/SpaceBefore="(\d+)"/g)].every((m) => m[1] === '0'), true);
+  eq('#697 … read back the same', shape(parseFdx(xml).blocks)[1], ['general', 'Obecný.']);
+
+  const F = 'Font="Courier Final Draft" Size="12"';
+  const hf = (m: Partial<ReturnType<typeof emptyMeta>>, pages?: number, revs?: Parameters<typeof toFdx>[4]) => {
+    const meta = { ...emptyMeta(), title: 'Dům & les', draftDate: '2. verze', ...m };
+    const x = /<HeaderAndFooter ([^>]*)>\s*<Header>(.*)<\/Header>\s*<Footer>(.*)<\/Footer>/.exec(toFdx({ ...meta, title: '' }, blocks, undefined, undefined, revs, undefined, { meta, pages }))!;
+    const flat = (p: string) => p.replace(/^<Paragraph [^>]*><Tabstops>.*?<\/Tabstops>|<\/Paragraph>$/g, '').replace(new RegExp(`<Text ${F}>(.*?)</Text>`, 'g'), '$1').replace(/<DynamicLabel Type="([^"]+)"\/>/g, '[$1]').replace(/\t/g, '|');
+    return [x[1].replace(/ StartingPage="1"/, ''), flat(x[2]), flat(x[3])];
+  };
+  const see = (first: string, h: string, f: string) => `FooterFirstPage="${first}" FooterVisible="${f}" HeaderFirstPage="${first}" HeaderVisible="${h}"`;
+  eq('#697 no templates: the page number as before', hf({}), ['FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes"', '||[Page #].', '']);
+  eq('#697 left, centre, right; first page', hf({ hdrL: 'Moje záhlaví', hdrC: '{{title}}', hdrR: 'Strana {{ PG }}/{{pages}}', ftrL: 'Moje zápatí', ftrR: '{{draft}}', hfFirst: '1' }, 26), [see('Yes', 'Yes', 'Yes'), 'Moje záhlaví|Dům &amp; les|Strana [Page #]/26', 'Moje zápatí||2. verze']);
+  eq('#697 only a footer: no header, not on the first page', hf({ ftrC: '{{date}}' }), [see('No', 'No', 'Yes'), '', '|[Date]']);
+  const rs = { active: false, current: 'r', list: [{ id: 'r', colorIndex: 1, name: 'Modrá', date: '', locked: false }], marks: {} } as unknown as Parameters<typeof toFdx>[4];
+  eq('#697 the revision; line breaks, tabs, an unknown placeholder and markup are text', hf({ hdrL: ' {{rev}} \n a\tb ', hdrC: '<b>{{x}}' }, 1, rs), [see('No', 'Yes', 'No'), 'Modrá a b|&lt;b&gt;{{x}}', '']);
+  eq('#697 a well-formed file', parseFdx(toFdx({ ...emptyMeta(), hdrL: '<&"{{pg}}', ftrR: '{{date}}' }, blocks)).blocks.length, 4);
+  eq('#697 said before the export: the number of pages only', [fdxHeaderNote({ ...emptyMeta(), hdrR: '{{pg}}/{{ Pages }}' }).includes('Počet stran'), fdxHeaderNote({ ...emptyMeta(), hdrR: '{{pg}}' }), fdxHeaderNote(emptyMeta())], [true, '', '']);
+}
+{
+  const read = (body: string, title = '') => parseFdx(`<FinalDraft><Content>${body}</Content>${title ? `<TitlePage><Content>${title}</Content></TitlePage>` : ''}</FinalDraft>`);
+  const p = (t: string, attrs = 'Type="Action"') => `<Paragraph ${attrs}><Text>${t}</Text></Paragraph>`;
+  const mid = 'Type="Action" Alignment="Center"';
+  eq('#697 a centred name of an act', shape(read(p('PRVNÍ  AKT', mid) + p('ACT TWO', 'Type="General" Alignment="Center"') + p('KONEC AKTU', mid) + p('TEASER', mid)).blocks).map((x) => x[0]), ['act', 'act', 'act', 'act']);
+  eq('#697 … no act: not centred, another text, another type', shape(read(p('PRVNÍ AKT') + p('Balancing act', mid) + p('THE END', mid) + p('ACT TWO', 'Type="Dialogue" Alignment="Center"')).blocks).map((x) => x[0]), ['action', 'action', 'action', 'dialogue']);
+  const empty = '<Paragraph Type="General"/>';
+  eq('#697 empty paragraphs at the end are left out, inside they stay', shape(read(p('A') + empty + p('B') + empty + p(' ') + empty).blocks), [['action', 'A'], ['general', ''], ['action', 'B']]);
+  eq('#697 … not the only one, not an empty scene', [read(empty + empty).blocks.length, read(p('A') + '<Paragraph Type="Scene Heading"/>').blocks.length], [1, 2]);
+  const noted = read(p('A') + '<Paragraph Type="General"><ScriptNote><Paragraph><Text>Pozor</Text></Paragraph></ScriptNote></Paragraph>' + empty);
+  eq('#697 … nor one with a note', [noted.blocks.length, noted.scriptNotes?.[0].blockId === noted.blocks[1].id], [2, true]);
+  const row = (t: string, more = '', size = 12) => `<Paragraph Alignment="Center" ${more}><Text Size="${size}">${t}</Text></Paragraph>`;
+  const by = row('Napsala') + row('Jana Nováková');
+  const tp = (rows: string) => { const m = read('', rows).meta; return [m.title, m.subtitle ?? '', m.author]; };
+  eq('#697 the subtitle: smaller letters, a space above it', [tp(row('Můj film', '', 24) + row('Příběh z hor') + by), tp(row('Můj film') + row('Příběh z hor', 'SpaceBefore="12"') + by)], [['Můj film', 'Příběh z hor', 'Jana Nováková'], ['Můj film', 'Příběh z hor', 'Jana Nováková']]);
+  eq('#697 … in doubt one title', [tp(row('Můj film') + row('Příběh z hor') + by), tp(row('Můj film', 'SpaceBefore="12"') + row('Příběh z hor', 'SpaceBefore="12"') + row('Napsala', 'SpaceBefore="12"') + row('Jana Nováková', 'SpaceBefore="12"'))].map((x) => x[0]), ['Můj film Příběh z hor', 'Můj film Příběh z hor']);
+  const authors = (...l: string[]) => { const m = read('', row('Dům') + row('') + row('Napsali') + l.map((t) => row(t)).join('')).meta; return [m.author, m.source ?? '']; };
+  eq('#697 more authors, each on a line', [authors('Jan Novák', 'Eva Malá', 'JAN VAN DYK'), authors('Jan Novák', 'a', 'Eva Malá', 'Petr Kos'), authors('Jan Novák,', 'Eva Malá')], [['Jan Novák\nEva Malá\nJAN VAN DYK', ''], ['Jan Novák a Eva Malá\nPetr Kos', ''], ['Jan Novák,\nEva Malá', '']]);
+  eq('#697 … no author: a source, a sentence, one word, behind an empty line', [authors('Jan Novák', 'Podle románu Evy Malé'), authors('Jan Novák', 'Dramatická fakulta'), authors('Jan Novák', 'Praha'), authors('Jan Novák', '', 'Eva Malá')].map((x) => x[0]), ['Jan Novák', 'Jan Novák', 'Jan Novák', 'Jan Novák']);
+  const t = cpuMs();
+  read('', Array.from({ length: 50_000 }, (_, i) => row(i % 2 ? 'Jan Novák' : 'JAN', 'SpaceBefore="12"')).join(''));
+  read(empty.repeat(100_000));
+  eq('#697 a hostile title page and end quickly', cpuMs() - t < 6000, true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

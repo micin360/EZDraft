@@ -10,10 +10,12 @@
  * (#601, D-212), apart from the text.
  */
 import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
+import { ACT_LINE, ACT_WORD } from './acts';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
 import { fdxTitleRows } from './fdxtitle';
+import { expandTemplate, hasHeaderFooter, HF_FIELDS, metaField, type EditField } from './titlepage';
 import { flatMarks, fromRuns, wholeRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, clipText, cleanShortText, stripInvisible } from './shorttext';
@@ -607,6 +609,8 @@ const CREDIT_NAME = new RegExp(`^(${BY}|by|${NAPSAL})(?:\\s*:\\s*|\\s+)(\\S.*)$`
 const AND = /^(and|&|a)$/iu;
 /** An address, a phone or a web page: neither a title nor an author. */
 const CONTACT = /@|https?:|www\.|^\+?[\d\s()./-]{7,}$/iu;
+/** „Eva Malá“, „JAN VAN DYK,“: words with capitals, at least two (a line under the author without a space, #697). */
+const FULL_NAME = /^(?:(?:a|and|&) )?\p{Lu}[\p{L}.'’-]*(?: (?:\p{Lu}[\p{L}.'’-]*|van|von|der|de|da|di|del|la|le|ml\.|st\.|a|and|&))+,?$/u;
 /** Never a name: a number (a date, an address) or a word of a draft. */
 const NO_NAME = /\d|\b(?:draft|version)\b|^(?:verze|revize)(?=\s|$)/iu;
 
@@ -634,6 +638,52 @@ interface TitleLine {
   i: number;
   /** Lines with no empty one between them have the same number. */
   block: number;
+  gap?: boolean;
+}
+
+/** A line of a title page as the file has it. */
+export interface TitleRow {
+  align: string;
+  text: string;
+  /** A space above it (a page tells no empty lines). */
+  gap?: boolean;
+  /** The height of its letters, and how many times higher the way from the line above is. */
+  size?: number;
+  space?: number;
+}
+
+/**
+ * Whether the title ends before line `i` of a title page (PDF, Final Draft) and its subtitle begins (#690): smaller letters, or a
+ * space between them that says so. A title of two lines printed apart has the same letters and capitals: one title, as before.
+ */
+function subtitleAt(head: readonly TitleRow[], i: number): boolean {
+  const centred = (l: TitleRow) => l.align === 'Center';
+  const [a, b] = [head[i - 1], head[i]];
+  if (!a?.size || !b.size || !centred(a) || !centred(b)) return false;
+  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
+  const after = head[i + 1];
+  if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
+  if (b.size <= a.size * 0.8) return true;
+  const spaced = (l: TitleRow) => (l.space ?? 0) >= 1.6;
+  const caps = (l: TitleRow) => l.text === l.text.toUpperCase() && l.text !== l.text.toLowerCase();
+  if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
+  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !spaced(l) && centred(l) && centred(head[from + k - 1]));
+  // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
+  return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
+}
+
+/** The rows with an empty one where the subtitle surely begins (an empty line tells it from the title, #627). */
+export const withSubtitle = (rows: readonly TitleRow[]): TitleRow[] =>
+  rows.length > OWN_ROWS ? [...rows] : rows.flatMap((r, i) => (subtitleAt(rows, i) ? [{ align: 'Center', text: '' }, r] : [r]));
+
+/** The lines of a paragraph of the title page: the size of its letters, the space the file puts above it. */
+function titleRows(p: XNode): TitleRow[] {
+  const num = (v: string | undefined, or: number) => (Number(v) > 0 && Number(v) < 1000 ? Number(v) : or);
+  const size = kids(p, 'Text').reduce((n, t) => Math.max(n, num(t.attrs.Size, 0)), 0) || 12;
+  const above = num(p.attrs.SpaceBefore, 0) / size;
+  return paraText(p)
+    .split('\n')
+    .map((text, i) => ({ align: p.attrs.Alignment ?? '', text, ...(text.trim() ? { size, space: 1 + (i ? 0 : above) } : {}) }));
 }
 
 /** A longer title page is not looked at as our own export. */
@@ -730,18 +780,29 @@ function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: S
     for (let i = 0; i < at; i++) if (only[i]) used.add(i); // a heading „SCÉNÁŘ“ above the title
   } else for (let i = 0; i < at; i++) if (only[i]) over.push(i);
   for (const i of over) used.add(i);
-  const by = [named[at]?.author ?? ls[at + 1].text];
+  let by = named[at]?.author ?? ls[at + 1].text;
   let next = at + 1;
   if (!named[at]) used.add(next++);
-  // „Eva / a / Petr“: both.
-  for (; AND.test(ls[next]?.text ?? '') && author(next + 1, at); next += 2) {
-    by.push(ls[next].text, ls[next + 1].text);
-    used.add(next).add(next + 1);
+  /** Another author on a line of their own (#697): right under the one before, in the same column, a whole name. */
+  const another = (i: number) => {
+    const [a, b] = [ls[i - 1], ls[i]];
+    return !named[at] && !!b && b.block === a.block && !b.gap && b.align === a.align && author(i, at) && !NO_TITLE.test(short[i]) && short[i].length <= 60 && FULL_NAME.test(short[i].replace(/\s+/g, ' '));
+  };
+  for (;;) {
+    // „Eva / a / Petr“: both.
+    if (AND.test(ls[next]?.text ?? '') && author(next + 1, at)) {
+      by += ` ${ls[next].text} ${ls[next + 1].text}`;
+      used.add(next).add(next + 1);
+      next += 2;
+    } else if (another(next)) {
+      by += `\n${ls[next].text}`;
+      used.add(next++);
+    } else break;
   }
   const part = (sub: boolean) => over.filter((i) => (ls[i].block !== ls[over[0]].block) === sub).map((i) => ls[i].text).join(' ');
   const title = part(false);
   const subtitle = part(true);
-  return { meta: { ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}), credit: named[at]?.credit ?? ls[at].text, author: by.join(' ') }, used };
+  return { meta: { ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}), credit: named[at]?.credit ?? ls[at].text, author: by }, used };
 }
 
 /**
@@ -752,8 +813,8 @@ function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: S
  * right-aligned ones under the title are the right contact, the rest is the contact. Empty lines matter where the
  * caller has them.
  */
-export function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta> {
-  const rows = lines.map((l) => ({ align: l.align, text: l.text.trim() }));
+export function titleMeta(lines: readonly TitleRow[]): Partial<TitleMeta> {
+  const rows = lines.map((l) => ({ align: l.align, text: l.text.trim(), gap: l.gap }));
   const own = ownTitle(rows);
   if (own) return { ...cleanTitle(own), ...(own.credit ? {} : { credit: '' }) }; // not the default „Scénář“
   const ls: TitleLine[] = [];
@@ -846,6 +907,11 @@ export function parseFdx(src: string): ParsedFdx {
       unknown++;
     }
     const { text: raw, revs, fmt, len } = paraRuns(p, type === 'scene');
+    // A centred line that names an act (Fade In writes no type for it, #697): as in a PDF (#623).
+    if ((type === 'action' || type === 'general') && p.attrs.Alignment === 'Center') {
+      const name = raw.length <= 200 ? raw.replace(/\s+/g, ' ').trim() : '';
+      if (ACT_LINE.test(name) || ACT_WORD.test(name)) type = 'act';
+    }
     // A parenthetical in brackets, as the editor keeps it (#297); revision marks shift with the opening one.
     const text = type === 'parenthetical' ? inParens(raw) : raw;
     const b: Block = { id: uid(), type, text };
@@ -880,10 +946,14 @@ export function parseFdx(src: string): ParsedFdx {
   if (!blocks.length && notesIn(fd).length) visit({ name: 'Paragraph', attrs: {}, children: [] });
   const { notes, loss } = readNotes(fd, content, places, inside, stray);
 
+  // Empty paragraphs at the end of the file are left out (#697); one that holds a note stays, and never none at all.
+  const held = new Set(notes.map((n) => n.blockId));
+  for (let b = blocks[blocks.length - 1]; blocks.length > 1 && (b.type === 'action' || b.type === 'general') && !b.text.trim() && !held.has(b.id); b = blocks[blocks.length - 1]) blocks.pop();
+
   const { sceneLock, plain, note: numbersNote } = lockFromNumbers(blocks, numbers);
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
-  const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
+  const meta = tp ? titleMeta(withSubtitle(kids(tp, 'Paragraph').flatMap(titleRows))) : {};
   const textMarks = fmts.size ? flatMarks(fmts, blocks) : undefined;
   const layout = fdxLayout(fd);
   return {
@@ -1085,7 +1155,9 @@ function elementSettings(format?: StoredFormat): string[] {
     const g = format ? elementStyle(t, format) : GEOMETRY[t];
     const style = format ? styleOf(t) : filmStyle;
     const align = format ? alignOf(t) : filmAlign;
-    const space = format ? elementStyle(t, format).space : SPACE_BEFORE[t];
+    // „General“ has none, as in Final Draft's own files: Fade In lays the title page out by it. In the script the
+    // space is on the paragraph (generalSpec, #697).
+    const space = name === 'General' ? 0 : format ? elementStyle(t, format).space : SPACE_BEFORE[t];
     return (
       `  <ElementSettings Type="${name}">${fontSpec(style)}` +
       `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${space * 12}" Spacing="1" StartsNewPage="${newPage ? 'Yes' : 'No'}"/>` +
@@ -1094,16 +1166,69 @@ function elementSettings(format?: StoredFormat): string[] {
   });
 }
 
-/** The title page's lines (#622): the text column, single spaced – „General“ in the script has a line before it. */
+/** A general line of the script (#697): the blank lines before it, written on the paragraph the way Final Draft does. */
+function generalSpec(format?: StoredFormat): string {
+  const g = format ? elementStyle('general', format) : { ...GEOMETRY.general, space: SPACE_BEFORE.general, align: 'left' as const };
+  const align = { left: 'Left', center: 'Center', right: 'Right' }[g.align];
+  return ` Alignment="${align}" FirstIndent="0.00" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${g.space * 12}" Spacing="1" StartsNewPage="No"`;
+}
+
+/** The title page's lines (#622): the text column, single spaced. */
 const FDX_TITLE_SPEC = 'FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No"';
 
-/** Header with the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
+/** No header or footer of the project's own: the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
 const HEADER_FOOTER = [
   '  <HeaderAndFooter FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes" StartingPage="1">',
   `    <Header><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12">		</Text><DynamicLabel Type="Page #"/><Text Font="${FDX_FONT}" Size="12">.</Text></Paragraph></Header>`,
   `    <Footer><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12"></Text></Paragraph></Footer>`,
   '  </HeaderAndFooter>',
 ];
+
+/** What the header and footer of an export are filled in with (#697). */
+export interface FdxPages {
+  /** The project's title page fields (also where the title page itself is not exported). */
+  meta: TitleMeta;
+  /** Pages of the script: Final Draft cannot count them, the number is written as it is now. */
+  pages?: number;
+}
+
+/** The parts of the page Final Draft fills in by itself. */
+const HF_LABEL: Record<string, string> = { pg: 'Page #', date: 'Date' };
+
+/** The project's own header and footer (#344) in Final Draft's form: left, centre and right told by tabs. */
+function headerFooterXml(p: FdxPages, rev: string): string[] {
+  const values = { pg: 0, pages: p.pages ?? 0, title: p.meta.title, rev, draft: p.meta.draftDate, date: '' };
+  const slot = (f: EditField): string => {
+    const parts = metaField(p.meta, f)
+      .split(/(\{\{\s*(?:pg|date)\s*\}\})/i)
+      .map((x, i) => (i % 2 ? { label: HF_LABEL[x.slice(2, -2).trim().toLowerCase()] } : { text: expandTemplate(x, values).replace(/\s+/g, ' ') }));
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    if (first.text !== undefined) first.text = first.text.trimStart();
+    if (last.text !== undefined) last.text = last.text.trimEnd();
+    return parts.map((x) => (x.label ? `<DynamicLabel Type="${x.label}"/>` : x.text ? run(x.text) : '')).join('');
+  };
+  const run = (t: string) => `<Text Font="${FDX_FONT}" Size="12">${xmlText(t)}</Text>`;
+  const part = (fields: EditField[]) => {
+    const [l, c, r] = fields.map(slot);
+    return `${l}${c || r ? run('\t') : ''}${c}${r ? run('\t') : ''}${r}`;
+  };
+  const [head, foot] = [part(['hdrL', 'hdrC', 'hdrR']), part(['ftrL', 'ftrC', 'ftrR'])];
+  const yes = (v: unknown) => (v ? 'Yes' : 'No');
+  const first = yes(metaField(p.meta, 'hfFirst') === '1');
+  const para = (x: string) => `<Paragraph Alignment="Left" ${FDX_TITLE_SPEC}>${FDX_TABS}${x || run('')}</Paragraph>`;
+  return [
+    `  <HeaderAndFooter FooterFirstPage="${first}" FooterVisible="${yes(foot)}" HeaderFirstPage="${first}" HeaderVisible="${yes(head)}" StartingPage="1">`,
+    `    <Header>${para(head)}</Header>`,
+    `    <Footer>${para(foot)}</Footer>`,
+    '  </HeaderAndFooter>',
+  ];
+}
+
+/** What Final Draft cannot do with the project's header and footer, for the export dialog; '' = nothing (#697). */
+export function fdxHeaderNote(m: TitleMeta): string {
+  return HF_FIELDS.some((f) => /\{\{\s*pages\s*\}\}/i.test(metaField(m, f))) ? 'Počet stran v záhlaví a zápatí se do .fdx zapíše jako pevné číslo podle EZDraftu, Final Draft ho sám nepočítá.' : '';
+}
 
 /**
  * A paragraph's revised parts (#345, D-169): [start, end, set number] of the revisions in `revIds`, cut to the
@@ -1178,9 +1303,10 @@ function revisionSets(rs?: RevisionState): { xml: string[]; ids: Map<string, num
  * The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; `marks` = the formatting by element
  * (#353); the revisions (#345) as revision sets with the revised text in their runs.
  */
-/** `format`: the project's format template (#356, D-178) for the element settings; none = a film. */
-export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState, format?: StoredFormat): string {
+/** `format`: the project's format template (#356, D-178) for the element settings; none = a film. `page`: for the header and footer (#697). */
+export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState, format?: StoredFormat, page: FdxPages = { meta }): string {
   const sets = revisionSets(revisions);
+  const general = generalSpec(format);
   const rev = (b: Block, text: string) => (sets.ids.size ? revisionCuts(text, revisions!.marks[b.id], sets.ids) : []);
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
   // An omitted scene (#355, D-173 Q2 a) always has its number („12 OMITTED 12“), also unlocked.
@@ -1204,7 +1330,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
     if (b.type === 'note') continue;
     if (b.type === 'image') {
       const cap = b.text.replace(/\s+/g, ' ').trim();
-      out.push(para(FDX_TYPE.image, `[${FDX_IMAGE}${cap ? `: ${cap}` : ''}]`));
+      out.push(para(FDX_TYPE.image, `[${FDX_IMAGE}${cap ? `: ${cap}` : ''}]`, general));
       continue;
     }
     // The formatting only where the text keeps its length (capitals of a few letters are longer – „ß“).
@@ -1218,7 +1344,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
       // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
       const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
       // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
-      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text, '', '', fm(text), rev(b, text)));
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text, b.type === 'general' ? general : '', '', fm(text), rev(b, text)));
     }
   }
   if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
@@ -1230,7 +1356,8 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
     for (const r of fdxTitleRows(meta)) out.push(`      <Paragraph Alignment="${r.align}" ${FDX_TITLE_SPEC} Type="General">${FDX_TABS}<Text>${xmlText(r.text)}</Text></Paragraph>`);
     out.push('    </Content>', '  </TitlePage>');
   }
-  out.push(...HEADER_FOOTER, ...elementSettings(format));
+  const cur = revisions?.list.find((r) => r.id === revisions.current);
+  out.push(...(hasHeaderFooter(page.meta) ? headerFooterXml(page, cur ? revisionLook(revisions!, cur).name : '') : HEADER_FOOTER), ...elementSettings(format));
   out.push('</FinalDraft>');
   return out.join('\n') + '\n';
 }
