@@ -12,6 +12,9 @@
  *   restarted, and the document may say what was known only later). On the engine's next read it puts what the other one
  *   had not seen where the characters are now – between the same ones as before, exactly as the shared text would.
  *   Several devices may do so at once: a mark says which characters were put in, the copies of the higher client go.
+ * - **A character is in the script once** (#686, D-238): split off by two people, put in by a device, deleted and put back
+ *   by the user (Zpět) it has a new id each time. All these say of which character it is one (`lineage`); of the places
+ *   it is in, every device leaves the same one, and never erases the last.
  * - **An alternate taken into the script is a new shared text** (#619, D-219), never new characters in the old one: of two
  *   taken at once one is shown, the same one everywhere – never both joined. The entry says which characters it brought
  *   and which alternate the old text became; whoever sees that one lost puts its version among the alternates again (what
