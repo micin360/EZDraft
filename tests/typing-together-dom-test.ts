@@ -220,6 +220,7 @@ const pair = (ids: readonly [number, number], delay: number, at = NOTES) => {
   b.read();
   a.read();
   [a.other, b.other] = [b, a];
+  a.caret = b.caret = AT;
   return { clock, a, b };
 };
 const write = (clock: Clock, d: Device, text: string, every: number, from = 0) => [...text].forEach((ch, i) => clock.at(from + i * every, () => d.key(ch)));
@@ -260,6 +261,17 @@ for (const ids of [[1, 2], [2, 1]] as const) {
 }
 
 TRACE.on = false;
+// ---- At two places of one note: both texts are in it, nothing to decide
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const delay of [60, 300, 700]) {
+    const { clock, a, b } = pair(ids, delay);
+    b.caret = NOTE.length;
+    write(clock, a, A, 170);
+    write(clock, b, B, 210, 90);
+    clock.run();
+    eq(`Rešerše, dvě místa, klienti ${ids.join('/')}, zpoždění ${delay} ms: both texts in the note, no record, nothing said`, [a.text, b.text === a.text, a.open.map((c) => [c.kept, c.other]), b.open.length, a.told.length + b.told.length], [`Kavárna má dva vchody${A}. Do sálu se chodí dvorem.${B}`, true, [], 0, 0]);
+  }
+}
 // ---- … and the other texts saved while they are written, the pictures and formatting of none of them in the way
 for (const f of FIELDS) {
   const { clock, a, b } = pair([2, 1], 300, f);
