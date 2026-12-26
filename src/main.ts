@@ -47,9 +47,9 @@ import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
-import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { currentAccount, driveBaseKey, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { downText, takenText, waitingText } from './statuswords';
+import { canRetry, downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -60,7 +60,7 @@ import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
-import { blockNativeMenu } from './nativemenu';
+import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
@@ -2833,8 +2833,8 @@ syncQueue.subscribe((s) => {
       why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
-    // sent at once – not after the half hour.
-    if (refused && s.refused!.code.startsWith('drive-')) {
+    // sent at once – not after the half hour. The same with room made on the device (D-244).
+    if (refused && canRetry(s.refused!.code)) {
       // Too large for Drive and open here (#192, D-131): never stuck – its own copy saved as a file. Two
       // buttons at most (the bar's start clips a third): no „Zkusit znovu“ then – tried again on coming
       // back to the app and at once when it is saved small enough.
@@ -4032,7 +4032,8 @@ async function readByKey(key: string, auto = false): Promise<string> {
   if (key.startsWith('drive:')) {
     const id = key.slice('drive:'.length);
     const uid = currentAccount();
-    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content : undefined;
+    // The copy may not have fitted into the device: what was sent last then (D-244).
+    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content || (await getDoc(driveBaseKey(uid, id)))?.content : undefined;
     const at = (c: string | undefined) => {
       try {
         return c ? (normalizeProject(JSON.parse(c)).rev?.updatedAt ?? 0) : -1;
@@ -5869,8 +5870,9 @@ window.addEventListener('keydown', (e) => {
 
 // Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
 // suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
-// with Shift + right-click anywhere – the native menu stays (D-129). Also over a selection: Shift + the right button
-// first extends the selection from the caret to the click (#541), so it is checked before the selection is.
+// with Shift + right-click anywhere, also over a selection – the native menu stays (D-129). Shift + the right button
+// leaves the caret and the selection as they are (#694).
+keepSelectionOnShiftMenu($('#script'), () => void (editor.restoreCaret() || $('#script').focus({ preventScroll: true })));
 $('#script').addEventListener('contextmenu', (e) => {
   if (e.shiftKey) return;
   const sel = window.getSelection();

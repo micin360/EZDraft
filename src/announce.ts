@@ -105,10 +105,33 @@ export function announce(text: string, o: { urgent?: boolean; kind?: string } = 
   timer ??= setTimeout(flush, SAY_DELAY);
 }
 
-/** The regions from the start of the app, and in every modal dialog as it opens. */
+/**
+ * A dialog says its role by the attribute too (#694): the browser tells NVDA only of a role that is written out,
+ * and without it NVDA reads all the plain text of the dialog together with its name. The import's preview still wants
+ * that: what it found and warns of has no description yet (`describeDialog`), the focus is on „Importovat“.
+ */
+function dialogRoles() {
+  for (const d of document.querySelectorAll('dialog[open]:not([role]):not(.import-preview)')) d.setAttribute('role', 'dialog');
+}
+
+let described = 0;
+/**
+ * The text read with the dialog's name as it opens: of one that is a message, or asks something, and gives the focus to
+ * a button past it. (Others only say their name and the focused control – #694.)
+ */
+export function describeDialog(d: HTMLDialogElement, texts: Iterable<Element>): void {
+  const ids = [...texts].map((t) => (t.id ||= `dlg-text-${++described}`));
+  if (ids.length) d.setAttribute('aria-describedby', ids.join(' '));
+  else d.removeAttribute('aria-describedby');
+}
+
+/** The regions from the start of the app, and in every modal dialog as it opens (with its role). */
 export function startAnnouncer(): void {
   regions();
-  new MutationObserver(() => void regions()).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  new MutationObserver(() => {
+    dialogRoles();
+    regions();
+  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
 }
 
 /** A visible message that comes and goes: shown (null = hidden) and said when it appears or its words change. */
