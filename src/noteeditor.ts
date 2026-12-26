@@ -212,7 +212,7 @@ export class NoteEditor {
 
   private take(d: NoteDoc, at: { s: number; e: number } = this.selection()) {
     const sel = window.getSelection();
-    const here = this.el.contains(document.activeElement) || (!!sel?.rangeCount && this.el.contains(sel.anchorNode));
+    const here = this.el.contains(document.activeElement);
     const back = !!sel?.rangeCount && this.el.contains(sel.anchorNode) && this.el.contains(sel.focusNode) && at.s < at.e && this.posOf(sel.anchorNode!, sel.anchorOffset) > this.posOf(sel.focusNode!, sel.focusOffset);
     const was = this.doc.text;
     const moved = (s: number, e: number) => {
@@ -224,6 +224,9 @@ export class NoteEditor {
       const g = moved(this.dragged.s, this.dragged.e);
       this.dragged = d.text.slice(g.s, g.e) === this.dragged.text ? { ...this.dragged, ...g } : null;
     }
+    // The focus is elsewhere (a list, a button): a selection left here would point into the old drawing – and set again it
+    // would take the focus. The place is kept in `last`.
+    if (!here && sel?.rangeCount && this.el.contains(sel.anchorNode)) sel.removeAllRanges();
     this.unticked = null;
     this.doc = d;
     this.draw();

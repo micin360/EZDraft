@@ -16,7 +16,7 @@ import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
-import { clashed, followProject, syncActive } from './livefield';
+import { clashed, composingIn, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
@@ -146,6 +146,9 @@ export class ScriptNotes {
     this.focusNote(id, true);
   }
 
+  /** The note's open dialog brought up to the project. */
+  private followNote: (() => void) | null = null;
+
   /** Re-anchor, repaint highlights and flags, update the panel. Call after the script changed. */
   refresh() {
     const p = this.host.project();
@@ -154,6 +157,7 @@ export class ScriptNotes {
     this.paint(p);
     this.renderFlags(p);
     if (this.isOpen) this.renderList();
+    if (this.noteDlg.open) this.followNote?.();
     // The tags as they are now (#572) – not under a field being written in (it goes to its tag by id).
     if (this.tagDlg.open) {
       const rows = this.tagDlg.querySelector('.sn-tag-rows')!;
@@ -496,8 +500,24 @@ export class ScriptNotes {
     const author = form.elements.namedItem('author') as HTMLInputElement;
     const authorRow = d.querySelector<HTMLElement>('.sn-dlg-author')!;
     let tag = note ? this.tagOf(note).id : (p.noteTags[0]?.id ?? '');
+    if (!this.followNote) text.addEventListener('compositionend', () => this.followNote?.()); // (the dialog is one)
     // As opened: saving writes only what was changed here (a collaborator's change of the other stays).
     const was = { text: note?.text ?? '', tag };
+    const tagWas = note?.tag; // as stored (a tag that is gone shows as another one)
+    /** Collaborator's versions of a place written differently here (recorded when it is saved). */
+    const others: string[] = [];
+    // A collaborator's change of the text shows in the open dialog, merged with what is written (#679).
+    this.followNote = () => {
+      const now = note && this.noteNow(note.id);
+      if (!now || now.text === was.text || composingIn(text)) return;
+      const m = mergeTyped(was.text, text.value, now.text);
+      if (m.other !== undefined && !others.includes(m.other)) others.push(m.other);
+      const [old, s, e, dir] = [text.value, text.selectionStart, text.selectionEnd, text.selectionDirection];
+      text.value = m.text;
+      const from = movedCaret(old, m.text, s, s !== e);
+      text.setSelectionRange(from, Math.max(from, movedCaret(old, m.text, e)), dir);
+      was.text = now.text;
+    };
 
     d.querySelector('.sn-dlg-title')!.textContent = note ? 'Upravit ScriptNote' : 'Nová ScriptNote';
     const quote = note?.quote ?? anchor?.quote ?? '';
@@ -544,14 +564,15 @@ export class ScriptNotes {
           // The same field changed by a collaborator while the dialog was open (#679): both, or theirs into the conflicts.
           const place = (field: string) => ({ col: 'notes', item: note.id, field });
           const theirs = { text: now.text, tag: now.tag };
+          this.followNote?.();
           if (text.value !== was.text) {
             const m = mergeTyped(was.text, stripInvisible(text.value).trim(), theirs.text); // D-120
             now.text = m.text;
-            if (m.other !== undefined) clashed({ place: place('text'), kept: m.text, other: m.other });
+            for (const other of m.other === undefined ? others : [...others, m.other]) clashed({ place: place('text'), kept: m.text, other });
           }
           if (tag !== was.tag) {
             now.tag = tag;
-            if (theirs.tag !== was.tag) clashed({ place: place('tag'), kept: tag, other: theirs.tag });
+            if (theirs.tag !== tagWas) clashed({ place: place('tag'), kept: tag, other: theirs.tag });
           }
           this.active = note.id;
         } else {
@@ -639,7 +660,7 @@ export class ScriptNotes {
           this.host.change();
           this.refresh();
         });
-        followProject(name, () => this.tagNow(t.id)?.name);
+        followProject(fieldPlace(name, 'f', 'noteTags', `noteTags[${t.id}].name`), () => this.tagNow(t.id)?.name);
         const countNow = () => {
           const q = this.host.project();
           return q.notes.filter((n) => this.tagOf(n, q.noteTags).id === t.id).length;

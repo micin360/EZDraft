@@ -54,6 +54,8 @@ export interface Clash {
   place?: ConflictPlace;
   kept: string;
   other: string;
+  /** The record this one takes the place of: the value was written on after it (a number, its next digits). */
+  instead?: { kept: string; other: string };
 }
 /** What the app does with them (main.ts: „Konflikty sloučení“ and a notice); `value` = the project's value of a place. */
 let sink: { value(place: ConflictPlace): string | undefined; keep(c: Clash): void } | null = null;
@@ -84,6 +86,14 @@ export const composingIn = (root: Element): boolean => !!composing?.isConnected 
 const isText = (el: LiveField): el is HTMLInputElement | HTMLTextAreaElement =>
   el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && (el.type === 'text' || el.type === 'search') && el.inputMode !== 'decimal' && el.inputMode !== 'numeric');
 
+/** What a view knows better about its field than the field itself. */
+export interface FollowOptions {
+  /** Longest text the project keeps there (`maxLength` may allow more). */
+  max?: number;
+  /** The project's content now, when it is at hand already. */
+  start?: string;
+}
+
 /**
  * Keeps `el` up to date. `now` = the field's content by the project now (as the field shows it); undefined = its
  * item is gone (the field is left as it is). `after` = what else shows the content (told what the field had from the
@@ -93,10 +103,10 @@ const isText = (el: LiveField): el is HTMLInputElement | HTMLTextAreaElement =>
  * number being half written, a date not complete) stays. The same place changed on both sides – or a value written
  * over the collaborator's: the field's is saved, the other goes among the conflicts (`fieldPlace`).
  */
-export function followProject(el: LiveField, now: () => string | undefined, after?: (was: string) => void): void {
+export function followProject(el: LiveField, now: () => string | undefined, after?: (was: string) => void, opts: FollowOptions = {}): void {
   const text = isText(el);
   /** The project's content the field was last in step with, and what the field said then. */
-  let base = now();
+  let base = opts.start ?? now();
   let clean = el.value;
   /** The project's content just before the field's own save (and as a record has it). */
   let before = base;
@@ -109,31 +119,35 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
   let merged = false;
   /** The text before those unsaved edits: written back, there is nothing of the user's to save. */
   let origin = '';
-  /** The project's version of a place that is written differently here (recorded once the field is saved). */
-  let other: string | undefined;
+  /** The project's versions of a place that is written differently here (recorded once the field is saved). */
+  let others: string[] = [];
+  /** A value's record of this visit (it goes on with the value until the field is left). */
+  let told: Clash | null = null;
 
   const dirty = () => (text ? el.value !== clean && el.value !== (base ?? '') : el.value.trim() !== clean.trim() && el.value.trim() !== (base ?? '').trim());
-  const put = (v: string) => {
+  const put = (v: string, entering = false) => {
     if (el.value === v || el instanceof HTMLSelectElement) return;
     const was = el.value;
     const [s, e, dir, top] = [el.selectionStart, el.selectionEnd, el.selectionDirection, el.scrollTop];
     el.value = v;
     // Entered by Tab: the whole text is selected – it stays so (a number field doesn't say: selected too).
-    if (el.type === 'number' || (was && s === 0 && e === was.length)) el.select();
+    if (el.type === 'number' || (entering && was && s === 0 && e === was.length)) el.select();
     else if (s !== null && e !== null) {
       const from = movedCaret(was, v, s, s !== e);
       el.setSelectionRange(from, Math.max(from, movedCaret(was, v, e)), dir ?? undefined);
     }
     el.scrollTop = top;
   };
-  const sync = () => {
+  const sync = (entering = false) => {
     const n = now();
     if (n === undefined || n === base || el.validity?.badInput || composing === el) return;
     if (dirty()) {
       if (!text) return; // a value half written: a later save tells about the collaborator's
       const m = mergeTyped(base ?? '', el.value, n);
-      const over = el.maxLength > 0 && m.text.length > el.maxLength && m.text.length > el.value.length;
-      if (over || m.other !== undefined) other = over ? n : m.other;
+      const max = opts.max ?? (el.maxLength > 0 ? el.maxLength : Infinity);
+      const over = m.text.length > max && m.text.length > el.value.length;
+      const lost = over ? n : m.other;
+      if (lost !== undefined && !others.includes(lost)) others.push(lost);
       if (!over) put(m.text);
       if (!merged) origin = base ?? '';
       merged = true;
@@ -145,7 +159,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
       if (![...el.options].some((o) => o.value === n)) return;
       el.value = n;
     } else if (!text && typed) return; // the next digit would go into another number: once the field is left
-    else put(n);
+    else put(n, entering);
     const was = base ?? '';
     base = n;
     clean = el.value;
@@ -158,7 +172,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     put(base ?? '');
     clean = el.value;
     merged = false;
-    other = undefined;
+    others = [];
   };
 
   beforeSave.set(el, (e) => {
@@ -190,14 +204,18 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
       base = n;
       clean = el.value;
       merged = false;
-      const lost = over ?? other;
-      other = undefined;
-      if (lost === undefined || lost === n) return;
       const place = places.get(el);
-      const kept = place && sink?.value(place);
-      // (A value as its record has it – a number, not „1 500“.)
-      const exact = over !== undefined && kept !== undefined && raw !== undefined;
-      clashed({ place, kept: exact ? kept : n, other: exact ? raw! : lost });
+      if (over !== undefined) {
+        // (A value as its record has it – a number, not „1 500“; a choice by its name where only said.)
+        const kept = place && sink?.value(place);
+        const exact = kept !== undefined && raw !== undefined;
+        const name = !place && el instanceof HTMLSelectElement ? [...el.options].find((o) => o.value === over)?.text : undefined;
+        clashed((told = { place, kept: exact ? kept : n, other: exact ? raw! : (name ?? over) }));
+        return;
+      }
+      const lost = others;
+      others = [];
+      for (const x of lost) if (x !== n) clashed({ place, kept: n, other: x });
     });
   }
   el.addEventListener('compositionend', () => {
@@ -209,15 +227,21 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
   });
   el.addEventListener('focus', () => {
     typed = false;
-    sync();
+    told = null;
+    sync(true);
   });
   el.addEventListener('blur', () => {
     typed = false;
+    // The value was written on after its conflict: the record has the one that stays (so the other can be used).
+    const t = told;
+    told = null;
+    const kept = t?.place && now() === base ? sink?.value(t.place) : undefined;
+    if (t && kept !== undefined && kept !== t.kept) clashed({ place: t.place, kept, other: t.other, instead: { kept: t.kept, other: t.other } });
     withdrawn();
     if (merged) el.dispatchEvent(new Event('change', { bubbles: true }));
     sync();
   });
-  standing.set(el, sync);
+  standing.set(el, () => sync());
 }
 
 /** An edit from elsewhere arrived and the redraw waits: the field with the focus shows it. */

@@ -566,10 +566,13 @@ const AROUND = 200;
 /**
  * Two versions of one place met in a field being written in (#679, D-240): `kept` is in the project now, `other` was
  * there from a collaborator. An open record of kind 'value' (as the shared document's, D-198); the same one once.
- * Longer than a record may be: only where they differ, in several records if need be – nothing of theirs is left out.
+ * `instead` = the versions of the record this one replaces. Longer than a record may be: only where they differ, in several records if need be – nothing of theirs is left out.
  */
-export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, other: string, by?: string): boolean {
-  if (kept === other) return false;
+export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, other: string, instead?: { kept: string; other: string }): boolean {
+  // (The content of a record never changes under its id: the new one takes its place.)
+  const old = instead && valueConflictId('value', place, instead.kept, instead.other);
+  if (old) p.mergeConflicts = p.mergeConflicts?.map((c) => (c.id === old && c.state === 'open' ? { id: c.id, state: 'gone' } : c));
+  if (kept === other) return !!old;
   const max = CONFLICT_LIMITS.value;
   const pairs: [string, string][] = [];
   if (kept.length <= max && other.length <= max) pairs.push([kept, other]);
@@ -582,14 +585,17 @@ export function keepOverwritten(p: Project, place: ConflictPlace, kept: string, 
     for (let at = 0; at < theirs.length || !pairs.length; at += pairs[pairs.length - 1][1].length || 1) pairs.push([mine, clipText(theirs.slice(at), max)]);
   }
   let added = false;
+  const used = new Set<string>();
   const now = Date.now(); // parts of one text stay in their order in the list
   for (const [i, [k, o]] of pairs.entries()) {
     let id = valueConflictId('value', place, k, o);
+    if (used.has(id)) id = conflictId([id, 'part', i]); // two parts of a long text may be the same
+    used.add(id);
     const has = () => p.mergeConflicts?.find((c) => c.id === id);
     // (A resolved or deleted record never opens again: the same versions met once more are a new one.)
     for (let c = has(); c && c.state !== 'open'; c = has()) id = conflictId([id, 'again']);
     if (has()) continue;
-    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date(now + i).toISOString(), ...(by ? { by } : {}) }]);
+    addConflicts(p, [{ id, state: 'open', kind: 'value', place, kept: k, other: o, at: new Date(now + i).toISOString() }]);
     added = true;
   }
   return added;

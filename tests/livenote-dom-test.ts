@@ -396,5 +396,178 @@ const clashes: { kept: string; other: string }[] = [];
   host.remove();
 }
 
+// ---- found by the independent review (G4)
+{
+  const { followProject, fieldPlace, onClash, syncActive } = await import('../src/livefield');
+  const { keepOverwritten, placeValue, viewConflict, resolveConflict } = await import('../src/conflicts');
+  const { newItem } = await import('../src/budget');
+  const p = base();
+  p.budget.items.push({ ...newItem('crew', { unit: 'day', rate: 10, quantity: 1, description: 'Hrad stojí nad městem' }), id: 'R1' });
+  const it = () => p.budget.items[0] as unknown as Record<string, unknown>;
+  onClash({ value: (place) => placeValue(p, place), keep: (c) => void keepOverwritten(p, c.place!, c.kept, c.other, c.instead) });
+  const box = document.body.appendChild(document.createElement('div'));
+  const mk = (field: string, saves: 'input' | 'change', max?: number) => {
+    const el = box.appendChild(document.createElement('input'));
+    if (saves === 'input') el.inputMode = 'decimal';
+    el.value = String(it()[field]);
+    el.addEventListener(saves, () => (it()[field] = saves === 'input' ? Number(el.value) : el.value));
+    followProject(fieldPlace(el, 'budget', 'R1', field), () => String(it()[field]), undefined, { max });
+    el.focus();
+    return el;
+  };
+  const put = (el: HTMLInputElement, v: string) => {
+    el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const remote = (field: string, v: unknown) => {
+    it()[field] = v;
+    syncActive(box);
+  };
+  const others = () => open(p).map((c) => c.other);
+  const d = mk('description', 'change');
+  put(d, 'Zámek stojí nad vesnicí');
+  remote('description', 'Tvrz stojí nad městem');
+  remote('description', 'Tvrz stojí nad řekou');
+  d.blur();
+  eq('two changes of the same places before the text is saved: all of theirs is found', [it().description, others().some((x) => x!.includes('Tvrz')), others().some((x) => x!.includes('řekou')), open(p).length], ['Zámek stojí nad vesnicí', true, true, 2]);
+  delete p.mergeConflicts;
+  it().description = 'střed';
+  const l = mk('description', 'change', 20);
+  put(l, 'střed a konec B');
+  remote('description', 'začátek A střed');
+  l.blur();
+  eq('together longer than the project keeps: mine whole, theirs whole among the conflicts', [it().description, others()], ['střed a konec B', ['začátek A střed']]);
+  delete p.mergeConflicts;
+  const r = mk('rate', 'input');
+  put(r, '15');
+  remote('rate', 20);
+  put(r, '150');
+  put(r, '1500');
+  r.blur();
+  const c = open(p);
+  eq('a number written on over theirs: one record, with the number that stayed', c.map((x) => [x.kept, x.other, viewConflict(p, x).canUseOther]), [['1500', '20', true]]);
+  resolveConflict(p, c[0].id, 'other');
+  eq('… theirs can be used', it().rate, 20);
+  it().rate = 1500;
+  keepOverwritten(p, c[0].place!, '1500', '20');
+  eq('… the same two versions later once more: a new record', open(p).map((x) => x.id !== c[0].id), [true]);
+  onClash(null);
+  box.remove();
+}
+{
+  const { updateRef, addRef, ResearchHistory, researchEntries } = await import('../src/research');
+  const p = base();
+  const h = new ResearchHistory();
+  const step = (f: () => void) => {
+    const before = researchEntries(p);
+    f();
+    h.record(before, p);
+  };
+  const id = addRef(p, { title: 'Kniha', url: 'https://a.cz/x?p=1' }).id;
+  step(() => updateRef(p, id, { url: 'https://b.cz/x?p=1' }));
+  updateRef(p, id, { url: 'https://b.cz/x?p=2' });
+  eq('Zpět never puts an address together from two', [h.undo(p), p.research!.refs[0].url], ['skipped', 'https://b.cz/x?p=2']);
+  const half = 'a '.repeat(12_000);
+  addNote(p, { id: 'n', title: 'P', text: `${half}Z` });
+  step(() => updateNote(p, 'n', { text: 'Z' }));
+  updateNote(p, 'n', { text: `Z${' b'.repeat(14_000)} konec A` });
+  eq('… nor cuts the collaborator\'s end off over the limit', [h.undo(p), noteById(p, 'n')!.text.endsWith('konec A')], ['skipped', true]);
+}
+{
+  const { WorkView } = await import('../src/workview');
+  const { addTask, editTask, editWork, ensureWork } = await import('../src/work');
+  const p = base();
+  addTask(ensureWork(p), { text: 'Najít hrad', by: '' });
+  const id = p.work!.tasks[0].id;
+  const v = new WorkView({
+    project: () => p,
+    ui: { work: () => p.work!, me: () => null, people: () => [], askName: async () => null, setMyName: () => {}, addSuggested: () => false, manageStatuses: () => {} },
+    locked: () => null, edit: (f) => !!editWork(p, f), undo: () => {}, redo: () => {}, scenes: () => [], cards: () => [], refName: () => '', openRef: () => {}, say: () => {},
+  });
+  v.open();
+  const f = () => v.dlg.querySelector<HTMLInputElement>(`[data-key="text-${id}"]`)!;
+  f().focus();
+  f().value = 'Najít hrad do pátku';
+  f().setSelectionRange(19, 19);
+  f().dispatchEvent(new Event('input', { bubbles: true }));
+  p.work = clone(p.work!);
+  editTask(p.work, id, { text: 'Rychle Najít hrad' });
+  v.refresh();
+  eq('Úkoly: a task being written takes the colleague\'s words in', [f().value, f().selectionStart, document.activeElement === f()], ['Rychle Najít hrad do pátku', 26, true]);
+  f().blur();
+  await settle();
+  eq('… and is saved with them once left', p.work!.tasks[0].text, 'Rychle Najít hrad do pátku');
+  v.dlg.close();
+}
+{
+  const { ScriptNotes } = await import('../src/scriptnotes');
+  const { ScriptEditor } = await import('../src/editor');
+  const { onClash } = await import('../src/livefield');
+  const p = newProject([{ id: 'a1', type: 'action', text: 'Jana pije kávu.' }]);
+  const wrap = document.body.appendChild(document.createElement('div'));
+  const ed = new ScriptEditor(wrap.appendChild(document.createElement('div')), { change: () => {}, caret: () => {} });
+  ed.load(p.blocks);
+  p.notes.push({ id: 'N', blockId: 'a1', start: 0, end: 4, quote: 'Jana', tag: '', text: 'Kdo je Jana?', author: 'A', created: '2026-12-23T10:00:00Z', draft: '', resolved: false, replies: [] });
+  const panel = document.body.appendChild(document.createElement('div'));
+  const v = new ScriptNotes({ editor: ed, paperWrap: wrap, panel, project: () => p, change: () => {}, showPanel: () => {}, count: () => {} });
+  v.open(true);
+  const told: unknown[] = [];
+  onClash({ value: () => undefined, keep: (c) => told.push([c.place?.field, c.kept, c.other]) });
+  const dlg = () => [...document.querySelectorAll<HTMLDialogElement>('dialog.sn-dialog')].find((x) => x.querySelector('textarea[name="text"]'))!;
+  const openIt = () => [...panel.querySelectorAll<HTMLButtonElement>('[data-id="N"] button')].find((x) => x.textContent!.startsWith('Upravit'))!.click();
+  const save = () => {
+    const e = new Event('submit', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'submitter', { value: dlg().querySelector('button[value="save"]') });
+    dlg().querySelector('form')!.dispatchEvent(e);
+    dlg().close();
+  };
+  const remote = (text: string) => {
+    p.notes = clone(p.notes);
+    p.notes[0].text = text;
+    v.refresh();
+  };
+  openIt();
+  const ta = dlg().querySelector('textarea')!;
+  ta.value = 'Kdo je Jana? Ověřit.';
+  remote('Důležité: Kdo je Jana?');
+  eq('ScriptNote: the collaborator\'s change shows in the open dialog', ta.value, 'Důležité: Kdo je Jana? Ověřit.');
+  dlg().querySelectorAll<HTMLButtonElement>('.sn-dlg-tags button')[1].click();
+  save();
+  eq('… saved both; a tag nobody else changed is no conflict', [p.notes[0].text, p.notes[0].tag, told], ['Důležité: Kdo je Jana? Ověřit.', p.noteTags[1].id, []]);
+  openIt();
+  ta.value = 'Důležité: Kdo je Eva? Ověřit.';
+  remote('Důležité: Kdo je Petr? Ověřit.');
+  save();
+  eq('… the same word: mine saved, theirs told once', [p.notes[0].text, told], ['Důležité: Kdo je Eva? Ověřit.', [['text', 'Důležité: Kdo je Eva? Ověřit.', 'Důležité: Kdo je Petr? Ověřit.']]]);
+  onClash(null);
+  panel.remove();
+  wrap.remove();
+}
+{
+  // The name of a plot line composed while the refresh after one's own typing is waiting (nobody else involved).
+  const { Board } = await import('../src/board');
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  const line = { id: 'l1', name: 'Linka', color: '#112233' };
+  const host = document.body.appendChild(document.createElement('div'));
+  const none = () => {};
+  const board = new Board(host, { open: none, move: none, synopsis: none, color: none, renamePlotLine: (_: string, n: string) => (line.name = n), addPlotLine: () => '', insert: none, removePlotLine: none, setPlotLineColor: none, remove: none } as never);
+  const draw = () => board.update(getScenes(p.blocks), [{ ...line }]);
+  draw();
+  const f = () => host.querySelector<HTMLInputElement>('.board-legend input')!;
+  f().focus();
+  f().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  for (const v of ['Linka日', 'Linka日本']) {
+    f().value = v;
+    f().dispatchEvent(new Event('input', { bubbles: true }));
+    if (v === 'Linka日') {
+      line.color = '#445566';
+      draw();
+    }
+  }
+  f().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  eq('Nástěnka: a line\'s name composed keeps every character', [line.name, f().value], ['Linka日本', 'Linka日本']);
+  host.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -429,7 +429,7 @@ export class WorkView {
         if (!workOf(this.host.project()).tasks.some((x) => x.id === t.id)) return this.host.lost?.('wtask', t, 'text', text.value);
         this.edit((x) => editTask(x, t.id, { text: text.value }));
       });
-      followProject(fieldPlace(text, 'wtask', t.id, 'text'), () => this.savedNow(text.dataset.key!));
+      followProject(fieldPlace(text, 'wtask', t.id, 'text'), () => this.savedNow(text.dataset.key!), undefined, { max: WORK_TASK_TEXT_MAX });
       const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));
       if (isMine(t.a, me)) who.classList.add('mine');
       who.dataset.key = `who-${t.id}`;
@@ -519,7 +519,7 @@ export class WorkView {
         if (!workOf(this.host.project()).statuses.some((x) => x.id === s.id)) return this.host.lost?.('wst', s, 'name', name.value);
         this.edit((x) => editStatus(x, s.id, { name: name.value }));
       });
-      followProject(fieldPlace(name, 'wst', s.id, 'name'), () => this.savedNow(name.dataset.key!));
+      followProject(fieldPlace(name, 'wst', s.id, 'name'), () => this.savedNow(name.dataset.key!), undefined, { max: WORK_STATUS_NAME_MAX });
       const uses = statusUses(p, s.id);
       const up = btn('btn small-btn', '↑', 'Posunout výš');
       up.dataset.key = `sup-${s.id}`;

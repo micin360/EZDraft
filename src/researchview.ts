@@ -629,8 +629,8 @@ export class ResearchView {
   pickImage() {
     const l = this.edLive();
     if (!l || this.host.readOnly()) return;
-    const at = l.ed.selectionStart;
-    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at));
+    const [at, was] = [l.ed.selectionStart, l.ed.value];
+    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at, was));
   }
 
   private setReadmeOf(id: string, on: boolean) {

@@ -8,7 +8,7 @@ import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
 import { leavingField } from './leftbehind';
-import { followProject, syncActive } from './livefield';
+import { fieldPlace, followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -234,7 +234,7 @@ export class RevisionsView {
           if (v) x.name = v;
         }),
       );
-      followProject(name, () => {
+      followProject(fieldPlace(name, 'f', 'rev', `list[${r.id}].name`), () => {
         const x = this.rs.list.find((y) => y.id === r.id);
         return x && revisionLook(this.rs, x).name;
       });

@@ -696,7 +696,7 @@ export class TranslationView {
     ta.title = `${TR_KEYS.next}: další k překladu · ↑ ↓ na kraji pole: sousední odstavec`;
     ta.addEventListener('input', () => this.typed(row, ta));
     const now = () => (this.blockNow(r.block.id) ? (trMap(this.host.project(), l).get(r.block.id)?.text ?? '') : undefined);
-    followProject(fieldPlace(ta, 'tr', trId(l, r.block.id), 'text'), now, () => this.updateRow(row));
+    followProject(fieldPlace(ta, 'tr', trId(l, r.block.id), 'text'), now, () => this.updateRow(row), { start: ta.value });
     const stale = h('div', 'tr-stale');
     stale.id = `tr-stale-${++staleIds}`;
     stale.setAttribute('role', 'note');

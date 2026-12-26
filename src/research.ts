@@ -482,15 +482,19 @@ export function researchSkippedMsg(shared: boolean, from: 'script' | 'research')
 /** Said by Zpět in the script with nothing to undo there while Rešerše's next Zpět changes citations (#520). */
 export const SCRIPT_UNDO_IN_RESEARCH_MSG = 'Ve scénáři není co vrátit. Poslední změnu citací (třeba smazaný zdroj) vrátíte Zpět v Rešerši (Alt+9, Ctrl+Z).';
 
+/** Fields put together by the place changed (written text); any other is one value. */
+const REBASED = new Set(['text', 'quote', 'title', 'note']);
+
 /**
  * The step's change `from` -> `to` of one note / source put onto it as it is now, field by field; a text by the place
  * changed. null = it can't be (added or deleted by the step or meanwhile, the same field or place changed).
  */
-function rebaseEntry(from: string | undefined, to: string | undefined, cur: string | undefined): string | null {
+function rebaseEntry(from: string | undefined, to: string | undefined, cur: string | undefined, clean: (v: unknown) => ResearchNote | Reference | null): string | null {
   if (from === undefined || to === undefined || cur === undefined) return null;
   const [f, t, c] = [from, to, cur].map((x) => JSON.parse(x) as Record<string, unknown>);
   const same = (a: unknown, b: unknown) => stableStringify(a ?? null) === stableStringify(b ?? null);
   const out: Record<string, unknown> = { ...c };
+  const joined: string[] = [];
   const put = (k: string, v: unknown) => {
     if (v === undefined) delete out[k];
     else out[k] = v;
@@ -502,10 +506,12 @@ function rebaseEntry(from: string | undefined, to: string | undefined, cur: stri
       continue;
     }
     const [a, b, now] = [f[k] ?? '', t[k] ?? '', c[k] ?? ''];
-    if (typeof a !== 'string' || typeof b !== 'string' || typeof now !== 'string') return null;
+    // (An address, a year, a DOI is one value: never put together from two.)
+    if (!REBASED.has(k) || typeof a !== 'string' || typeof b !== 'string' || typeof now !== 'string') return null;
     const text = mergeText(a, b, now);
     if (text === null) return null;
     put(k, text || typeof t[k] === 'string' ? text : undefined);
+    joined.push(k);
   }
   // The formatting goes with the text (all three moved onto it).
   const text = String(out.text ?? '');
@@ -514,6 +520,9 @@ function rebaseEntry(from: string | undefined, to: string | undefined, cur: stri
     const fm = mergeSpans(spans(f), spans(t), spans(c), text);
     put('fm', fm.length ? fm : undefined);
   }
+  // Over the limit the end would be cut off – maybe theirs: not done.
+  const kept = clean(out) as unknown as Record<string, unknown> | null;
+  if (!kept || joined.some((k) => (kept[k] ?? '') !== (out[k] ?? ''))) return null;
   return stableStringify(out);
 }
 
@@ -534,7 +543,7 @@ export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 
       continue;
     }
     // A note / source written in by a collaborator too (#679): only the step's own change, theirs stays.
-    const v = /^(note|ref):/.test(k) ? rebaseEntry(from.get(k), want, cur.get(k)) : null;
+    const v = /^(note|ref):/.test(k) ? rebaseEntry(from.get(k), want, cur.get(k), k.startsWith('note:') ? cleanResearchNote : cleanReference) : null;
     if (v === null) return false;
     set.set(k, v);
   }

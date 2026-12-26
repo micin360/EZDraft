@@ -3313,7 +3313,7 @@ export class BeatBoard {
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
-    followProject(lane, () => this.beat(beatId)?.laneId);
+    followProject(fieldPlace(lane, 'beats', beatId, 'laneId'), () => this.beat(beatId)?.laneId);
     parts.push(this.field('Linka', lane));
     parts.push(this.tagsSection(beatId));
     const work = this.workSection(cardKey(beatId));
@@ -3350,7 +3350,7 @@ export class BeatBoard {
       live((x) => setMainScene(this.data, x, sel.value));
       this.changed();
     });
-    followProject(sel, () => {
+    followProject(fieldPlace(sel, 'beats', beatId, 'sceneId'), () => {
       const x = this.beat(beatId);
       return x && (x.sceneId ?? '');
     });

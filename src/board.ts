@@ -76,7 +76,10 @@ export class Board {
       this.updateLayout();
       // Only a different number of cards per row changes the "+" slots at the row breaks.
       // During a drag: after it, with what came meanwhile (#575).
-      if (this.cols !== before && this.scenes.length && !(isSorting(this.grid) && this.waiting)) this.render(this.scenes, this.plot);
+      if (this.cols !== before && this.scenes.length && !(isSorting(this.grid) && this.waiting)) {
+        const n = this.newest();
+        this.render(n.scenes, n.plot);
+      }
       // Border-box: the centring padding changes the content box, not the space available.
     }).observe(this.grid, { box: 'border-box' });
 
@@ -318,6 +321,7 @@ export class Board {
     const sceneId = card ? this.scenes[Number(card.dataset.index)]?.id : undefined;
     const plotId = field?.dataset.plot;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
+    const dir = field?.selectionDirection ?? undefined;
     const was = field?.value ?? '';
     this.render(scenes, plot);
     if (!field || !sel || this.waiting) return;
@@ -330,7 +334,7 @@ export class Board {
     again.focus({ preventScroll: true });
     // A colleague's change of the same text: the caret between the same words (#679).
     const from = movedCaret(was, again.value, sel[0], sel[0] !== sel[1]);
-    again.setSelectionRange(from, Math.max(from, movedCaret(was, again.value, sel[1])));
+    again.setSelectionRange(from, Math.max(from, movedCaret(was, again.value, sel[1])), dir);
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
@@ -410,9 +414,10 @@ export class Board {
         input.setAttribute('aria-label', 'Název dějové linky');
         input.addEventListener('input', () => {
           this.ev.renamePlotLine(p.id, input.value);
+          if (!this.ev.readOnly?.()) for (const list of [this.plot, this.waiting?.plot ?? []]) for (const x of list) if (x.id === p.id) x.name = input.value;
           this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
         });
-        followProject(input, () => this.newest().plot.find((x) => x.id === p.id)?.name);
+        followProject(fieldPlace(input, 'f', 'plotLines', `plotLines[${p.id}].name`), () => this.newest().plot.find((x) => x.id === p.id)?.name);
         const del = btn('legend-del', '', `Smazat linku ${p.name || 'bez názvu'}`);
         del.dataset.plot = p.id;
         // The last line stays (a project always has one, as on the Beat Board).

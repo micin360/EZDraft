@@ -765,16 +765,18 @@ const OTHER_SHOWN = 500;
 // The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
 onClash({
   value: (place) => placeValue(state.project, place),
-  keep: ({ place, kept, other }) => {
-    if (!place || isReadOnly()) {
-      // Not an item of the conflict list (a tag's name, a colour's): said with their version.
+  keep: ({ place, kept, other, instead }) => {
+    // Read-only since the text was begun: nothing is saved, the project has theirs.
+    if (isReadOnly()) return showNotice(`Projekt je teď jen pro čtení, váš text se neuložil: „${iso(clipText(kept, OTHER_SHOWN))}“`, 0, 0, undefined, undefined, true);
+    if (!place) {
+      // Not an item of the conflict list (a colour's name, a link's label): said with their version.
       return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
     }
-    if (!keepOverwritten(state.project, place, kept, other)) return;
+    if (!keepOverwritten(state.project, place, kept, other, instead)) return;
     setDirty(true);
     scheduleAutosave();
     conflictPanel.refresh();
-    showNotice(CLASH_MSG, 1);
+    if (!instead) showNotice(CLASH_MSG, 1);
   },
 });
 
