@@ -677,6 +677,18 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   eq('… „× natáčecí dny“ set by the collaborator: shown, the quantity locked', [box.checked, qty.disabled], [true, true]);
   remote((q) => Object.assign(q.budget.items[0], { perShootDay: undefined, quantity: 3 }), () => v.refresh());
   eq('… and taken off: the quantity as set, free', [box.checked, qty.disabled, qty.value], [false, false, '3']);
+  // The same number written otherwise is no edit (#695).
+  remote((q) => void Object.assign(q.budget.items[0], { rate: 1000, quantity: 2000 }), () => v.refresh());
+  const num = (i: number) => root.querySelectorAll<HTMLInputElement>('[data-row="K"] .budget-num')[i];
+  for (const [i, key] of [[1, 'rate'], [0, 'quantity']] as const) for (const [k, left] of [[0, true], [1, false]] as const) {
+    const el = num(i);
+    el.focus();
+    type(el, String(it()[key]));
+    if (left) el.blur();
+    remote((q) => void (q.budget.items[0][key] = 3000 + k), () => v.refresh());
+    if (!left) el.blur();
+    eq(`… the ${key} written another way, ${left ? 'left' : 'the caret in it'}: the collaborator's shows`, [num(i).value.replace(/\s/g, ' '), it()[key]], [`3 00${k}`, 3000 + k]);
+  }
   root.remove();
 }
 

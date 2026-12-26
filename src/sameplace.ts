@@ -196,11 +196,12 @@ export class SamePlace {
           w.ids.add(c.id);
         }
     };
-    const pairs = this.open(w).map((c) => {
+    const pairs: { c?: MergeConflict; same: boolean; kept: string; other: string }[] = this.open(w).map((c) => {
       const [k, o] = [side(c.kept!), side(c.other!)];
       const same = k === c.kept && o === c.other;
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
+    for (const t of new Set(lasts.map(whole))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
     // (Those right already first: another one put right may become the very same record.)
     pairs.sort((a, b) => Number(b.same) - Number(a.same));
     const done: string[] = [];
@@ -210,13 +211,13 @@ export class SamePlace {
       const rest = (y: { kept: string; other: string }) => (y.kept === now ? y.other : y.other === now ? y.kept : null);
       const [part, all] = [rest(x), pairs.map(rest)];
       const less = part !== null && all.some((y) => y !== null && y !== part && this.inside(w, part, y));
-      if (x.kept === x.other || done.includes(id) || less) put('', '', x.c);
-      else {
+      if (x.kept === x.other || done.includes(id) || less) {
+        if (x.c) put('', '', x.c);
+      } else {
         done.push(id);
         if (!x.same) put(x.kept, x.other, x.c);
       }
     }
-    for (const t of new Set(lasts.map(whole))) if (t !== now && !this.open(w).some((c) => this.inside(w, t, c.kept!) || this.inside(w, t, c.other!))) put(now, t);
     if (!changed) return;
     w.tidied++;
     this.host.changed();
