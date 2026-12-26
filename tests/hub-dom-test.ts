@@ -804,6 +804,137 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   hub.hide();
 }
 
+// ---- #683: the start is still opening the window's project – „Pokračovat“ is that one, never the sample
+{
+  type Opening = NonNullable<ReturnType<NonNullable<HubHost['opening']>>>;
+  hub.hide();
+  const was = currentProject;
+  const saidLines = () => [...document.querySelectorAll('.sr-say [data-say] > div')].map((e) => e.textContent).filter((t) => t?.startsWith('Otevírá se'));
+  const spoken = async () => (await new Promise((r) => setTimeout(r, 400)), await settle(), saidLines());
+  let now: Opening | null = null;
+  let sampleOn = true;
+  let list: BackupInfo[] = [];
+  let clicks = 0;
+  const cont = host.continueCurrent;
+  host.opening = () => now;
+  host.sampleShown = () => sampleOn;
+  host.backups = async () => list;
+  host.continueCurrent = () => void clicks++;
+  const set = (o: Opening | null) => ((now = o), hub.startChanged());
+  const o = (x: Partial<Opening> = {}): Opening => ({ id: 'p1', title: 'Na Disku', kind: 'drive', fileName: 'Na Disku', guest: false, phase: 'opening', go: false, ...x });
+  const top = () => document.querySelector<HTMLElement>('.hub-top .hub-again');
+  const cur = () => document.querySelector<HTMLElement>('.hub-current');
+  const why = () => texts(top(), '.hub-opening-why');
+  currentProject = { name: 'Ukázkový scénář', where: 'Rozepsáno, zatím neuloženo' };
+  now = o({ id: null, title: '', kind: 'memory', fileName: '', phase: 'finding' });
+  let go!: () => void;
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
+  const shown = hub.show();
+  await settle();
+  eq('#683 the last project not known yet: said so, the sample isn’t offered', [texts(top(), '.hub-title'), why(), cur()!.hidden], [['Poslední projekt'], ['Zjišťuji, co bylo naposledy otevřené…'], true]);
+  now = o({ id: null, title: '', kind: 'memory', fileName: '', phase: 'finding', go: true });
+  hub.startChanged();
+  eq('#683 … chosen already then: no project is promised (there may be none)', why(), ['Zjišťuji, co bylo naposledy otevřené…']);
+  now = { ...now, go: false };
+  hub.startChanged();
+  const first = top()!;
+  first.querySelector<HTMLElement>('.btn')!.focus();
+  set(o());
+  eq('#683 being opened: its name, place and state', [texts(top(), '.hub-title'), texts(top(), '.hub-path'), why(), cur()!.hidden], [['Na Disku'], ['Google Disk: Na Disku'], ['Otevírá se…'], true]);
+  set(o({ phase: 'sending' }));
+  eq('#683 another window is sending it: said; the same card and focus', [why(), top() === first, document.activeElement === first.querySelector('.btn')], [['Čeká na odeslání v jiném okně…'], true, true]);
+  // Pressed: the words change at once, the card and its button stay (its click isn't lost)
+  first.querySelector<HTMLElement>('.btn')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  first.querySelector<HTMLElement>('.btn')!.click();
+  set(o({ phase: 'sending', go: true }));
+  eq('#683 „Pokračovat v psaní“ pressed: goes on by itself', [clicks, why(), first.querySelector('.btn')!.getAttribute('aria-disabled')], [1, ['Čeká na odeslání v jiném okně… Jakmile to půjde, ukáže se sám.'], 'true']);
+  window.dispatchEvent(new Event('pointerup'));
+  await new Promise((r) => setTimeout(r, 60));
+  go();
+  await shown;
+  eq('#683 the lists read: the card and its focus stay', [texts(top(), '.hub-title'), cur()!.hidden, !!document.activeElement?.closest('.hub-opening')], [['Na Disku'], true, true]);
+  await new Promise((r) => setTimeout(r, 750)); // later than the same words are taken for one event
+  set(o({ go: true }));
+  set(o({ phase: 'sending', go: true }));
+  eq('#683 a screen reader hears it once', await spoken(), ['Otevírá se projekt „Na Disku“.']);
+  eq('#683 … and once that it will be shown by itself', [...document.querySelectorAll('.sr-say [data-say] > div')].filter((e) => e.textContent === 'Projekt se ukáže, jakmile bude otevřený.').length, 1);
+  // Open now: the project itself
+  sampleOn = false;
+  currentProject = { name: 'Na Disku', where: 'Google Disk' };
+  set(null);
+  eq('#683 open: „Pokračovat“ is the project, the focus on its button', [top(), texts(cur(), '.hub-title'), cur()!.hidden, !!document.activeElement?.closest('.hub-current')], [null, ['Na Disku'], false, true]);
+  const reread = hub['reload']();
+  await settle();
+  go();
+  await reread;
+  store.listLocal = async () => [];
+  eq('#683 … also once the lists are read again', !!document.activeElement?.closest('.hub-current'), true);
+  // It failed: the sample never comes between, then as #656
+  hub.hide();
+  sampleOn = true;
+  currentProject = { name: 'Ukázkový scénář', where: 'Rozepsáno, zatím neuloženo' };
+  now = null;
+  await hub.show();
+  set(o({ id: 'p2' }));
+  await settle();
+  const failed: BackupInfo = { id: 'p2', at: AT, title: 'Na Disku', kind: 'drive', locKey: 'drive:p2', fileName: 'Na Disku', unsaved: false, guest: false, owner: null, elsewhere: false, here: false, recent: false, unopened: true };
+  let read!: () => void;
+  host.backups = () => new Promise((r) => (read = () => r(list)));
+  list = [failed];
+  const btnThen = top()!.querySelector<HTMLElement>('.btn')!;
+  btnThen.focus();
+  set(null);
+  btnThen.click();
+  document.querySelector('.hub')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('#683 it failed: until the backups are read neither the sample nor a click on it', [cur()!.hidden, texts(top(), '.hub-title'), clicks], [true, ['Na Disku'], 1]);
+  read();
+  await settle();
+  eq('#683 … then „Zkusit otevřít znovu“ with the focus', [texts(top(), '.hub-backup-actions .btn')[0], cur()!.hidden, (document.activeElement as HTMLElement).dataset.act, texts(top(), '.hub-badge')], ['Zkusit otevřít znovu', true, 'restore', ['Nepodařilo se otevřít']]);
+  // It failed before the page was shown, the page read its own lists right then: never the sample, nothing said
+  hub.hide();
+  hub['backups'] = [];
+  set(o({ id: 'p3', title: 'Skrytý' }));
+  const reads: (() => void)[] = [];
+  host.backups = () => new Promise((r) => reads.push(() => r(list)));
+  list = [{ ...failed, id: 'p3', title: 'Skrytý' }];
+  set(null);
+  const shown3 = hub.show();
+  await settle();
+  const between = [cur()!.hidden, texts(top(), '.hub-title')];
+  reads[0]();
+  await settle();
+  const after = [cur()!.hidden, texts(top(), '.hub-backup-actions .btn')[0]];
+  for (const r of reads.slice(1)) r();
+  await shown3;
+  eq('#683 it failed just before the page was shown: the sample never comes between', [between, after, cur()!.hidden, texts(top(), '.hub-title')], [[true, ['Skrytý']], [true, 'Zkusit otevřít znovu'], true, ['Skrytý']]);
+  eq('#683 … and it isn’t said to be opening', (await spoken()).some((t) => t!.includes('Skrytý')), false);
+  // Another project opened meanwhile: the one left is offered before the slow lists
+  hub.hide();
+  sampleOn = false;
+  currentProject = { name: 'Jiný', where: 'Google Disk' };
+  list = [{ ...failed, left: true }];
+  host.backups = async () => list;
+  hub['backups'] = [];
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
+  const shown2 = hub.show();
+  await settle();
+  eq('#683 left for another project: there before the slow lists, with its own words', [texts(document.querySelector('.hub-recovery'), '.hub-title'), texts(document.querySelector('.hub-recovery'), '.hub-badge'), top()], [['Na Disku'], ['Otevírání přerušeno'], null]);
+  go();
+  await shown2;
+  // No project at all: the sample as before
+  hub.hide();
+  sampleOn = true;
+  list = [];
+  store.listLocal = async () => [];
+  await hub.show();
+  await settle();
+  eq('#683 no project of its own: the sample', [top(), cur()!.hidden], [null, false]);
+  host.opening = host.sampleShown = undefined;
+  host.backups = async () => [];
+  host.continueCurrent = cont;
+  currentProject = was;
+}
+
 // ---- #668: a build without the cloud (`configured` false) – one sentence, never a sign-in
 {
   const { NO_CLOUD, NO_CLOUD_LAST } = await import('../src/cloud/nocloud');
@@ -860,6 +991,73 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   host.sampleShown = host.cloudLast = undefined;
   currentProject = was;
   hub.hide();
+}
+
+// ---- a recent file that is gone (#680): its card goes at once, the focus to the one beside
+{
+  let list = ['a', 'b', 'c'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  let gone = true;
+  let during: (() => void) | null = null;
+  const was = [host.isDesktop, host.recent, host.openRecent] as const;
+  host.isDesktop = () => true;
+  host.recent = () => list;
+  host.openRecent = async (r) => {
+    await Promise.resolve();
+    during?.();
+    if (gone) list = list.filter((x) => x.path !== r.path);
+  };
+  await hub.show();
+  await settle();
+  const cards = () => [...document.querySelectorAll<HTMLElement>('[data-recent]')];
+  const names = () => cards().map((c) => c.querySelector('.hub-title')!.textContent);
+  const open = (n: string) => cards().find((c) => c.querySelector('.hub-title')!.textContent === n)!.querySelector<HTMLButtonElement>('.hub-open')!;
+  const press = async (n: string) => {
+    open(n).focus();
+    open(n).click();
+    await settle();
+  };
+  gone = false;
+  await press('b');
+  eq('#680 a file that only lacks access: its card and the focus stay', [names(), document.activeElement === open('b')], [['a', 'b', 'c'], true]);
+  gone = true;
+  await press('b');
+  eq('#680 a file that is gone: the card goes, the focus on the next one', [names(), document.activeElement === open('c')], [['a', 'c'], true]);
+  await press('c');
+  eq('#680 … the last one: on the one before', [names(), document.activeElement === open('a')], [['a'], true]);
+  const search = () => document.querySelector<HTMLElement>('.hub-tools .hub-search')!;
+  await press('a');
+  eq('#680 … the only one: its section goes too, the focus in the search', [names(), /Další nedávné/.test(document.querySelector('.hub-lists')!.textContent ?? ''), document.activeElement === search()], [[], false, true]);
+  // The user went elsewhere meanwhile: the focus is left there.
+  list = ['a', 'b'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => search().focus();
+  await press('a');
+  eq('#680 … the focus moved meanwhile: it stays there', [names(), document.activeElement === search()], [['b'], true]);
+  // Nothing has the focus (a menu closed): the card beside takes it.
+  list = ['a', 'b'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => (document.activeElement as HTMLElement).blur();
+  await press('a');
+  eq('#680 … the focus nowhere: on the card beside', [names(), document.activeElement === open('b')], [['b'], true]);
+  // „Otevřít“ of its menu.
+  during = null;
+  cards()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  [...document.querySelectorAll<HTMLElement>('.ctx-menu [role="menuitem"], .context-menu [role="menuitem"], [role="menuitem"]')].find((b) => b.textContent === 'Otevřít')!.click();
+  await settle();
+  eq('#680 … from its menu too', names(), []);
+  // Opened (the Hub is hidden): nothing is touched.
+  list = [{ path: 'D:/F/a.aidraft.json', name: 'a', at: 0 }] as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => hub.hide();
+  await press('a');
+  eq('#680 the Hub hidden meanwhile: left as it was', names(), ['a']);
+  [host.isDesktop, host.recent, host.openRecent] = was;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

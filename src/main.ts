@@ -49,7 +49,7 @@ import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { takenText, waitingText } from './statuswords';
+import { downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -102,7 +102,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts, goneDrafts } from './thread';
+import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { inPair, textDiff } from './textdiff';
@@ -126,6 +126,7 @@ import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, 
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
+import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -2451,7 +2452,7 @@ const store: ProjectStore = new ProjectStore({
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
-    void offerMergeFailed(fileId, differs);
+    void mergeFailed.offer(fileId, differs);
   },
   // Desktop only (#115): elsewhere access can't be confirmed – the save error then says so.
   accessNeeded: access
@@ -2795,29 +2796,27 @@ const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
-  const refused = s.online && s.refused
+  const refused = s.refused && !s.down.includes(s.refused.kind === 'yjs' ? 'firebase' : 'drive')
     ? // A full Drive is the account's, not one project's (#185): no "another project" note.
       `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && s.refused.code !== 'drive-full' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
     : '';
+  // Refused by one service while the other doesn't answer (#682): both said.
+  const down = refused && s.down.length ? ` · ${downText(s).replace(/^⏸ /, '')}` : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online
-    ? s.pending
-      ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
-      : s.versions
-        ? `⏸ Offline · ${s.versions} ${s.versions === 1 ? 'verze čeká' : s.versions < 5 ? 'verze čekají' : 'verzí čeká'} na uložení na Google Disk`
-        : '⏸ Offline – pracujete lokálně'
+    : s.down.length
+    ? downText(s)
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59), or for another reason (#672).
-          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly())
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly(), cloud.connectingPid)
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
           : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
-  const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
+  const sig = `${text}\u0000${refused}${down}\u0000${s.refused?.code ?? ''}`;
   // Refused for good: said once, until all is sent (#598).
   if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
   else if (s.online && !s.pending) refusedSaid.reset();
@@ -2831,7 +2830,7 @@ syncQueue.subscribe((s) => {
     if (refused) {
       why = document.createElement('span');
       why.className = 'sync-why';
-      why.textContent = refused.replace(/^⚠ Neodesláno/, '');
+      why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
     // sent at once – not after the half hour.
@@ -2846,7 +2845,7 @@ syncQueue.subscribe((s) => {
         again.className = 'sync-fix';
         again.textContent = 'Zkusit znovu';
         again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
-        again.addEventListener('click', () => syncQueue.flushSoon());
+        again.addEventListener('click', () => syncQueue.flushSoon('drive'));
         el.append(' ', again);
       }
       if (openLarge) {
@@ -2905,6 +2904,7 @@ const hub = new ProjectsHub({
   },
   sampleShown: () => writer.showingSample && !state.dirty,
   cloudLast: () => backups.cloudLast,
+  opening: () => opener.starting,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -2916,11 +2916,13 @@ const hub = new ProjectsHub({
     });
   },
   continueCurrent: () => {
+    // The start is still opening the window's project (D-242): it goes on, the project is shown once it is open.
+    if (opener.continueStart()) return;
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
     void cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -3027,31 +3029,27 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   return true;
 }
 
-/**
- * A merge with Drive could not be shown (D-096): the window is an unsaved project now. Offered: open the
- * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later. When the
- * window has work the merged version lacks (`differs`), that is said and Save as comes first (G4 Z5).
- */
-async function offerMergeFailed(fileId: string, differs: boolean) {
-  const name = store.name || 'Projekt';
-  if (differs) {
-    const keep = await ask(
-      `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
-      { ok: 'Uložit jako…', cancel: 'Ne' },
-    );
-    if (keep) return cmdSaveAs('local');
-    if (await ask(`Otevřít projekt znovu z Google Disku (se sloučenými změnami)? Text, který je jen v tomto okně, se tím zahodí.`, { ok: 'Otevřít znovu z Disku', cancel: 'Později' })) {
-      return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+/** A merge with Drive could not be shown (D-096): what to do with the window's version is asked. */
+const mergeFailed = new MergeFailed({
+  ask,
+  name: () => store.name,
+  content: () => currentProject(),
+  commit: () => {
+    try {
+      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts
+      footnotes.close(true);
+    } finally {
+      const f = document.activeElement;
+      if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) {
+        f.blur();
+        f.focus({ preventScroll: true }); // „Později“: written on in it
+      }
     }
-    return;
-  }
-  const reopen = await ask(
-    `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
-    { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },
-  );
-  if (reopen) return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
-  if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
-}
+  },
+  unsent: () => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent,
+  saveAs: () => cmdSaveAs('local'),
+  reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
+});
 
 /**
  * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
@@ -3507,9 +3505,10 @@ const opener: ProjectOpener = new ProjectOpener({
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
   startLeft: () => startOver(true),
+  startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
-    if (!store.readOnly) void cloud.reconnect();
+    if (!store.readOnly) void cloud.reconnect(true);
   },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
@@ -3752,12 +3751,12 @@ const errMsg = errText;
 async function beforeSwitch(): Promise<boolean> {
   if (!(await bibleView.confirmLeave())) return false;
   if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
-    if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
+    if (!(await mergeFailed.discard())) return false;
   }
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
   // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(), ask });
+  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -3974,7 +3973,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.browser ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
@@ -3982,7 +3981,7 @@ const versionsDialog = new VersionsDialog({
     const to = versionsToDrive(v.proj);
     return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
   },
-  online: () => connectivity.online,
+  online: () => connectivity.browser,
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
@@ -6101,10 +6100,12 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
+  // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
+  if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);

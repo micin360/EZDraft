@@ -2,7 +2,8 @@
  * Final Draft XML (.fdx) import and export (#177, D-122).
  *
  * The file is untrusted input: a small XML reader of our own (no DOMParser, no network or file access)
- * that refuses any DOCTYPE / ENTITY declaration (no DTD, no external or custom entities), knows only the
+ * that refuses any DOCTYPE / ENTITY declaration (no DTD, no external or custom entities – only the one plain
+ * DOCTYPE line some programs write at the start of an .fdx is passed over, unread: #680), knows only the
  * five predefined entities and character references to valid XML characters, skips comments, processing
  * instructions and CDATA markers (CDATA text is kept), and stops at the limits below. Only the screenplay
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers – and the ScriptNotes
@@ -58,6 +59,8 @@ export interface FdxNoteLoss {
   colored: number;
   /** Neither a text nor a name, only a type: left out. */
   bare: number;
+  /** Nothing in it at all: left out (#680). */
+  empty: number;
 }
 
 export interface ParsedFdx {
@@ -134,13 +137,51 @@ function decode(s: string): string {
   });
 }
 
-/** Parses XML into a tree; throws FdxError on anything unsafe, malformed or over the limits. */
-export function parseXml(src: string): XNode {
+/** The longest DOCTYPE line passed over (Final Draft's has about 80 characters). */
+export const DOCTYPE_MAX = 500;
+
+/**
+ * The one harmless DOCTYPE of an .fdx (#680): before the root element (only processing instructions, comments and
+ * white space may precede it), short, without an internal subset. Passed over, never read: nothing it names is loaded.
+ * One step per character, never back; null = none, or one that is not harmless.
+ */
+function plainDoctype(src: string, start: number): { from: number; to: number } | null {
+  const space = (c: string | undefined) => c === ' ' || c === '\n' || c === '\r' || c === '\t';
+  let i = start;
+  for (;;) {
+    while (space(src[i])) i++;
+    const close = src.startsWith('<?', i) ? '?>' : src.startsWith('<!--', i) ? '-->' : null;
+    if (!close) break;
+    const end = src.indexOf(close, i + (close === '-->' ? 4 : 2));
+    if (end < 0) return null;
+    i = end + close.length;
+  }
+  const from = i;
+  if (!src.startsWith('<!DOCTYPE', from) || !space(src[from + 9])) return null;
+  let quote = '';
+  for (i = from + 10; i < from + DOCTYPE_MAX && i < src.length; i++) {
+    const c = src[i];
+    if (c === '<' || c === '[') return null;
+    if (quote) {
+      if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '>') return { from, to: i + 1 };
+  }
+  return null;
+}
+
+/**
+ * Parses XML into a tree; throws FdxError on anything unsafe, malformed or over the limits. `doctype`: one plain
+ * DOCTYPE before the root is passed over (.fdx only – a Word document never has one).
+ */
+export function parseXml(src: string, opts: { doctype?: boolean } = {}): XNode {
   if (src.length > FDX_LIMITS.chars) throw new FdxError('Soubor je příliš velký (víc než 20 MB).');
-  if (/<!DOCTYPE|<!ENTITY/i.test(src)) throw new FdxError('Soubor obsahuje deklaraci DTD nebo entit – takový soubor z bezpečnostních důvodů neotevřu.');
   const root: XNode = { name: '#root', attrs: {}, children: [] };
   const stack: XNode[] = [root];
   let i = src.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const skip = opts.doctype ? plainDoctype(src, i) : null;
+  const declares = (s: string) => /<!DOCTYPE|<!ENTITY/i.test(s);
+  if (skip ? declares(src.slice(0, skip.from)) || declares(src.slice(skip.to)) : declares(src)) throw new FdxError('Soubor obsahuje deklaraci DTD nebo entit – takový soubor z bezpečnostních důvodů neotevřu.');
   let nodes = 0;
   const top = () => stack[stack.length - 1];
   const text = (t: string) => {
@@ -156,7 +197,8 @@ export function parseXml(src: string): XNode {
       break;
     }
     text(decode(src.slice(i, lt)));
-    if (src.startsWith('<!--', lt)) {
+    if (lt === skip?.from) i = skip.to;
+    else if (src.startsWith('<!--', lt)) {
       const end = src.indexOf('-->', lt + 4);
       if (end < 0) throw new FdxError('Poškozený soubor (neukončený komentář).');
       i = end + 3;
@@ -470,10 +512,10 @@ function rangeOf(p: Place, from: number, to: number): NoteSpot['range'] {
  * The ScriptNotes of a file (#601, D-212). Final Draft up to 12 and Fade In keep a note inside its paragraph;
  * Final Draft 13 keeps them after the script (`<ScriptNotes>`) with a `Range` in the text of the whole script;
  * a note whose text was deleted is in `<UnanchoredScriptNotes>`. The name and a type without a tag of ours go
- * to the start of the text, so nothing the writer wrote is lost; an empty note is left out.
+ * to the start of the text, so nothing the writer wrote is lost; an empty note is left out and said.
  */
 function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: ReadonlyMap<string, XNode[]>, stray: readonly XNode[]): { notes: ImportedNote[]; loss: FdxNoteLoss } {
-  const loss: FdxNoteLoss = { over: 0, cut: 0, loose: 0, colored: 0, bare: 0 };
+  const loss: FdxNoteLoss = { over: 0, cut: 0, loose: 0, colored: 0, bare: 0, empty: 0 };
   const found: { note: ImportedNote; at: number }[] = [];
   const full = places.filter((p) => p.len > 0);
   /** The place of a range in the script: where its text is, else the paragraph it stands in. */
@@ -499,6 +541,7 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
     const { body: read, cut } = noteText(n);
     if (!read && !name) {
       if (type) loss.bare++;
+      else loss.empty++;
       return;
     }
     if (found.length >= FDX_NOTES_MAX) {
@@ -761,7 +804,7 @@ function cleanTitle(meta: Partial<TitleMeta>): Partial<TitleMeta> {
 
 /** Reads an FDX screenplay. Throws FdxError with a message for the user. */
 export function parseFdx(src: string): ParsedFdx {
-  const root = parseXml(src);
+  const root = parseXml(src, { doctype: true });
   const fd = kid(root, 'FinalDraft');
   if (!fd) throw new FdxError('Soubor není scénář Final Draft (chybí FinalDraft).');
   const content = kid(fd, 'Content');
@@ -943,6 +986,7 @@ export function importNote(p: ParsedFdx): string | null {
   if (l?.loose) parts.push(`${sn(l.loose)} v souboru ${pluralForm(l.loose, 'nemá', 'nemají', 'nemá')} místo ve scénáři – ${pluralForm(l.loose, 'je', 'jsou', 'je')} u prvního prvku.`);
   if (l?.colored) parts.push(`${sn(l.colored)} ${pluralForm(l.colored, 'má', 'mají', 'má')} v souboru vlastní barvu – ta se nepřenáší, barvu určuje štítek.`);
   if (l?.bare) parts.push(`${sn(l.bare)} bez textu i názvu (jen typ) ${pluralForm(l.bare, 'je vynechaná', 'jsou vynechané', 'je vynechaných')}.`);
+  if (l?.empty) parts.push(`${l.empty} ${pluralForm(l.empty, 'prázdná poznámka', 'prázdné poznámky', 'prázdných poznámek')} ScriptNotes ${pluralForm(l.empty, 'je vynechaná', 'jsou vynechané', 'je vynechaných')}.`);
   if (l?.cut) parts.push(`${sn(l.cut)} ${pluralForm(l.cut, 'je zkrácená', 'jsou zkrácené', 'je zkrácených')} na 10 000 znaků.`);
   if (l?.over) parts.push(`${sn(l.over)} nad 5 000 z jednoho souboru ${pluralForm(l.over, 'je vynechaná', 'jsou vynechané', 'je vynechaných')}.`);
   return parts.length ? parts.join('\n') : null;
