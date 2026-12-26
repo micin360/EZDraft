@@ -145,6 +145,7 @@ class Device {
   /** As a session does (session.ts). */
   push() {
     this.e.pushData(this.p);
+    this.trace('push');
     dropReplaced(this.p, this.watch.replaced());
   }
   receive(u: Uint8Array) {
@@ -158,14 +159,22 @@ class Device {
     [this.p.research, this.p.budget] = [next.research, next.budget];
     applySharedConflicts(this.p, next);
     this.together.look();
+    this.trace('read');
     if (was !== undefined) this.caret = movedCaret(was, this.note.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.note.text).length);
+  }
+  trace(what: string) {
+    if (!TRACE.on) return;
+    const m = this.e.doc.getMap('conflicts');
+    const f = (x: string) => x.replace('Kavárna má dva vchody', '~').replace('. Do sálu se chodí dvorem.', '.');
+    console.log(`T ${this.clock.now} ${this.e.doc.clientID} ${what} p=${f(this.note.text)}/${this.rate} doc=${f(String((JSON.parse(this.e.doc.getMap('rnote').get('n1') as string) as { text: string }).text))}/${(JSON.parse(this.e.doc.getMap('budget').get('r1') as string) as { rate: number }).rate} recs=${[...m.entries()].map(([id, r]) => { const c = JSON.parse(r as string); return `${id.slice(-4)}(${f(c.kept)}|${f(c.other)}) ${this.e.doc.getMap('mv').get(`r:${id}`)}`; }).join(' ; ')}`);
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
   }
 }
 
+const TRACE = { on: false };
 /** One shared project on two devices; `ids` = which of two concurrent versions the document shows depends on them. */
 const pair = (ids: readonly [number, number], delay: number) => {
   const clock = new Clock();
@@ -202,6 +211,7 @@ const B = ' i jedno malé okno na dvůr';
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const [delay, ea, eb] of [[60, 170, 210], [300, 170, 210], [700, 120, 260]] as const) {
     const { clock, a, b } = pair(ids, delay);
+    TRACE.on = ids[0] === 1 && delay > 60;
     write(clock, a, A, ea);
     write(clock, b, B, eb, 90);
     clock.run();
@@ -221,6 +231,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {
     for (const [what, second, third] of [['at once', 100, 900], ['within a second', 500, 1600], ['one after the other', 3000, 9000]] as const) {
       const { clock, a, b } = pair(ids, delay);
+      TRACE.on = ids[0] === 1 && delay === 300 && what === 'at once';
       a.enter();
       clock.at(0, () => a.digits('1'));
       clock.at(200, () => a.digits('15'));
