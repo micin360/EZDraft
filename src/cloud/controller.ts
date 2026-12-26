@@ -470,6 +470,7 @@ export class CloudController {
     // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
     // Only when a server answered: a report taken back comes also while a project is being left (#675).
     connectivity.onChange('firebase', (on, sure) => {
+      if (on && sure && this.ownWait) this.ownWait.back = true; // (also while it is just being tried)
       if (on && sure && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect(true).catch(() => undefined);
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
@@ -499,15 +500,15 @@ export class CloudController {
    * The own shared project whose opening got no answer and which this device has no copy of (#682): nobody follows that
    * server, so it is tried again here – with growing gaps, or once the network is back.
    */
-  private ownWait: { pid: string; loads: number; gap: number } | null = null;
+  private ownWait: { pid: string; loads: number; gap: number; /** The network came back: from the shortest gap again. */ back?: boolean } | null = null;
   private ownTimer = 0;
   /** … and it is still the open one. */
   private ownWaits(pid = this.host.project().share?.pid): boolean {
     const w = this.ownWait;
-    return !!w && w.pid === pid && w.loads === this.loads && this.host.project().share?.pid === pid && !!this.user;
+    return !!w && w.pid === pid && w.loads === this.loads && this.host.project().share?.pid === pid && !!this.user && this.host.mayOpenOwn?.() !== false;
   }
   private waitForOwn(pid: string) {
-    this.ownWait = { pid, loads: this.loads, gap: this.ownWaits(pid) ? Math.min(60_000, this.ownWait!.gap * 2) : 2_000 };
+    this.ownWait = { pid, loads: this.loads, gap: this.ownWaits(pid) && !this.ownWait!.back ? Math.min(60_000, this.ownWait!.gap * 2) : 2_000 };
     this.ownAgain();
     this.renderStatus();
   }
@@ -1360,7 +1361,10 @@ export class CloudController {
     this.openSeq++; // any opening still waiting is stale now (D-033)
     this.accessNotice = null;
     const s = this.session;
-    if (!s) return;
+    if (!s) {
+      if (this.ownWait && !this.ownWaits()) this.ownWaitOver(); // another window took over the editing
+      return;
+    }
     clearTimeout(this.dataTimer);
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.

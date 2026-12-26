@@ -79,6 +79,7 @@ const windowOf = (name: string, pid: string, { uid = 'u1', canWrite = true, with
   return {
     q,
     live,
+    others,
     /** An edit queued (as CollabSession does) – this window's own queue hasn't got to it yet. */
     async write(...words: string[]) {
       for (const w of words) await db.sync_queue.add({ kind: 'yjs', key: pid, payload: edit(w), timestamp: Date.now(), attempts: 0, uid });
@@ -188,15 +189,15 @@ const start = async (pid: string, a = {}, b = {}) => {
   other.A.leave();
 }
 
-// 6. Without Web Locks it isn't known whether the other window still sends: only once it says it left.
+// 6. Without Web Locks it isn't known whether the other window still sends: left to it, also once it left.
 {
   const { A, B } = await start('p7', { withLocks: false }, { withLocks: false });
   await B.write('bez zámků');
   await secs(60);
   eq('6 no locks: left to the other window', [sent, await left('p7')], [[], 1]);
   B.leave();
-  await secs(5);
-  eq('6 … it left: sent', [sent, await left('p7')], [[{ win: 'A', text: 'bez zámků' }], 0]);
+  await secs(30);
+  eq('6 … it left, its write may still be on the way: never a second one', [sent, await left('p7')], [[], 1]);
   A.leave();
 }
 
@@ -248,6 +249,20 @@ const start = async (pid: string, a = {}, b = {}) => {
   B.crash();
   await secs(6);
   eq('9 one failed reading: still sent', [failed, sent, await left('p10')], [1, [{ win: 'A', text: 'znovu' }], 0]);
+  A.leave();
+}
+
+// 10. The window tells of its edit, and crashes right after it is stored – which took longer than the next look.
+{
+  const { A, B } = await start('p11');
+  B.others.tell('wrote', 'p11', 'u1');
+  await secs(1.9);
+  B.others.tell('wrote', 'p11', 'u1');
+  await secs(0.5); // looked: nothing is stored yet
+  await db.sync_queue.add({ kind: 'yjs', key: 'p11', payload: edit('těsně'), timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  B.crash();
+  await secs(5);
+  eq('10 stored only after the look: still sent', [sent, await left('p11')], [[{ win: 'A', text: 'těsně' }], 0]);
   A.leave();
 }
 

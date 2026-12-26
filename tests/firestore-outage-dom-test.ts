@@ -8,6 +8,7 @@ import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
 import { answer, auth, bytes, commitHook, net, outage, rules, serverAsks, store } from './fakes/firebase';
+import { FakeLockHub } from './fakes/locks';
 import type { Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -50,7 +51,13 @@ let hear: (m: Record<string, unknown>) => void = () => undefined;
   close() {}
 };
 
+// Web Locks of this window and another one.
+const lockHub = new FakeLockHub();
+Object.assign(globalThis, { isSecureContext: true });
+Object.defineProperty(globalThis.navigator, 'locks', { value: lockHub.client('toto'), configurable: true });
+
 const { connectivity } = await import('../src/local/connectivity');
+const { lockName } = await import('../src/local/projectlock');
 const { db } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady, Refused } = await import('../src/local/syncqueue');
 const { SyncEngine } = await import('../src/cloud/engine');
@@ -789,10 +796,13 @@ await secs(2);
   const p = e.read(newProject());
   e.pushBlocks([...p.blocks, { id: 'b-jiné', type: 'action', text: 'AA-jiné' }]);
   const row = { kind: 'yjs' as const, key: pid, payload: Y.encodeStateAsUpdate(e.doc, Y.encodeStateVectorFromUpdate(state)), timestamp: Date.now(), attempts: 0, uid: ME.uid };
+  let leave!: () => void;
+  void lockHub.client('jiné').request(lockName.live(ME.uid, pid, 'jiné'), {}, () => new Promise<void>((r) => (leave = r)));
   await db.sync_queue.add(row);
   hear({ t: 'edits', what: 'wrote', pid, uid: ME.uid, win: 'jiné' });
   await secs(30);
-  eq('AA: written there, not known whether it still sends: left to it', has(pid, 'AA-jiné'), false);
+  eq('AA: written there, connected there: left to it', has(pid, 'AA-jiné'), false);
+  leave();
   hear({ t: 'edits', what: 'left', pid, uid: ME.uid, win: 'jiné' });
   eq('AA: it left – sent from here within a few seconds', await within(() => has(pid, 'AA-jiné'), 5), true);
   eq('AA: … and shown here', open.blocks.some((b) => b.text === 'AA-jiné'), true);
@@ -871,6 +881,19 @@ await secs(2);
   eq('AD: back – connected at once', await within(() => ctrl.active, 5), true);
   await done('AD');
 
+  // The gaps have grown, then the network drops for a moment and the first try fails: from the shortest gap again.
+  outage(true);
+  const again = shared(ME.uid);
+  await start(own(again));
+  await secs(300);
+  network(false);
+  await secs(5);
+  network(true);
+  await secs(1);
+  outage(false);
+  eq('AL: the network only just back – connected in a few seconds', await within(() => ctrl.active && ctrl.info?.pid === again, 5), true);
+  await done('AL');
+
   // Another shared project opened in vain meanwhile: the own one, still open, is waited for all the same.
   const foreign = (link = 'off') => {
     const other = shared();
@@ -923,6 +946,8 @@ await secs(2);
   outage(true);
   await start(own(shared(ME.uid)));
   (host as { mayOpenOwn?: () => boolean }).mayOpenOwn = () => false;
+  await go(ctrl.leave()); // (as main.ts does when it is taken over)
+  eq('AI: nothing promised at once', shown(), '');
   tries = [];
   await secs(300);
   eq('AI: edited in another window – not tried from here, nothing promised', [tries.length, shown()], [0, '']);

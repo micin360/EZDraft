@@ -106,9 +106,12 @@ export const connectivity = new Connectivity();
 
 /** Errors that mean "no connection" (retry later) rather than "rejected". */
 export function isNetworkError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code; // Firestore's (its text varies: with the document in its cache it says no „offline“)
   const m = (e instanceof Error ? e.message : String(e)).toLowerCase();
   return (
     !navigator.onLine ||
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
     /network|failed to fetch|offline|unavailable|timeout|timed out|econn|enotfound|dns|connection|error sending request/.test(m)
   );
 }

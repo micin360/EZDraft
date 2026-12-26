@@ -91,11 +91,12 @@ const LEFT_MS = 200;
  * window's edits, so an idle window with the same project open would never find out. It is told of them and lets its own
  * queue look once the one that wrote them has the project connected no more – told by its lock, freed also by a crash.
  * Never a second sender of the same rows: until then nothing is done here, afterwards the target's outbox lock decides
- * and the rows are read again under it, in their order (`exclusive`).
+ * and the rows are read again under it, in their order (`exclusive`). Without Web Locks nobody would know, so nothing is
+ * done (as before).
  */
 export class OtherWindows {
-  /** Per project: the windows that wrote, not known to have left yet. */
-  private wrote = new Map<string, Set<string>>();
+  /** Per project: the windows that wrote, not known to have left yet, and when one last said so. */
+  private wrote = new Map<string, { wins: Set<string>; at: number }>();
   private timer = 0;
   private at = 0;
   constructor(
@@ -105,7 +106,7 @@ export class OtherWindows {
     private queue: Pick<typeof syncQueue, 'look'>,
     private bus: LockBus | null,
   ) {
-    bus?.listen((m) => this.heard(m));
+    if (locks) bus?.listen((m) => this.heard(m));
   }
 
   /** This window queues an edit of `pid` now (told before: a crash right after is found out too) / has left `pid`. */
@@ -116,10 +117,8 @@ export class OtherWindows {
   private heard(m: unknown) {
     const { t, what, pid, uid, win } = (m ?? {}) as Record<string, unknown>;
     if (t !== 'edits' || typeof pid !== 'string' || typeof win !== 'string' || !this.sends(pid, uid)) return;
-    // Without locks it isn't known whether the other window still sends: only once it says it left.
-    if (!this.locks && what !== 'left') return;
-    if (!this.wrote.has(pid)) this.wrote.set(pid, new Set());
-    this.wrote.get(pid)!.add(win);
+    const wins = this.wrote.get(pid)?.wins ?? new Set();
+    this.wrote.set(pid, { wins: wins.add(win), at: Date.now() });
     this.soon(what === 'left' ? LEFT_MS : OTHERS_MS);
   }
 
@@ -141,8 +140,8 @@ export class OtherWindows {
   }
 
   private async check() {
-    const held = this.locks ? await this.locks.query().then((q) => new Set((q.held ?? []).map((x) => x.name)), () => null) : new Set<string>();
-    for (const [pid, wins] of [...this.wrote]) {
+    const held = await this.locks!.query().then((q) => new Set((q.held ?? []).map((x) => x.name)), () => null);
+    for (const [pid, { wins, at }] of [...this.wrote]) {
       const uid = this.live.get(pid)?.uid;
       // Left here too, or no right to edit: whoever connects next looks at the queue by itself.
       if (!uid || !this.sends(pid, uid)) {
@@ -151,7 +150,8 @@ export class OtherWindows {
       }
       // Only counted (offline, the other window's edits may wait here for hours); null = not known now.
       const waiting = await db.sync_queue.where('key').equals(pid).count().catch(() => null);
-      if (waiting === 0) this.wrote.delete(pid);
+      // (Told a moment ago: its edit may be only being stored.)
+      if (waiting === 0 && Date.now() - at >= OTHERS_MS) this.wrote.delete(pid);
       if (!waiting || !held) continue;
       for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
       if (wins.size) continue; // it sends them itself
