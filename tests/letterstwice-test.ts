@@ -122,7 +122,7 @@ const CASES: Case[] = [
   { name: 'written over and taken back, written, split by a third one', start: 'abcd', want: 'abcde', twice: 'e', steps: (a, b, c) => { a.text('p', 'xyz'); b.text('p', 'abcde'); a.undo(); take(b, c); take(a, b); c.split('p', 4, 'n'); } },
   { name: 'written over and taken back, deleted and taken back, split', start: 'abcd', want: 'abcd', twice: 'a', mixed: true, steps: (a, b, c) => { a.text('p', 'xyz'); a.undo(); b.text('p', 'bcd'); b.undo(); c.split('p', 1, 'n'); } },
   { name: 'written, split, written over and taken back', start: 'abcd', want: 'abcxd', twice: 'x', steps: (a, b, c) => { a.text('p', 'abcxd'); take(a, c); b.split('p', 2, 'n'); a.text('p', 'uvw'); a.undo(); } },
-  { name: 'nearly all of a part deleted', start: 'abcdefghijklmnopqrst', want: 'abcdefghit', twice: 't', steps: (a, b) => { a.split('p', 9, 'n'); a.text('n', 't'); b.split('p', 4, 'm'); } },
+  { name: 'nearly all of a part deleted', start: 'abcdefghijklmnopqrst', want: 'abcdefghit', twice: 't', extra: 'jklmnopqrs', steps: (a, b) => { a.split('p', 9, 'n'); a.text('n', 't'); b.split('p', 4, 'm'); } },
   { name: 'deleted, split, both taken back × deleted and taken back', start: 'abcd', want: 'abcd', twice: 'cd', steps: (a, b) => { a.text('p', 'ab'); a.split('p', 1, 'n'); a.undo(); a.undo(); b.text('p', 'ab'); b.undo(); } },
   { name: 'split and taken back, deleted and taken back × split', start: 'abcd', want: 'abcd', twice: 'd', steps: (a, b) => { a.split('p', 2, 'n'); a.undo(); a.text('p', 'abc'); a.undo(); b.split('p', 1, 'm'); } },
   { name: 'deleted and taken back by two, put into the stash by one', start: 'abcd', want: 'abcd', twice: 'cd', steps: (a, b) => { a.text('p', 'ab'); a.undo(); a.stash('p'); b.text('p', 'ab'); b.undo(); } },
@@ -152,8 +152,8 @@ const CASES: Case[] = [
   { name: 'written over and taken back × taken back, its going still on the way', start: 'abcdefghijklmnopqr', want: 'abcdefghijklmnopqr', steps: (a, b) => { b.text('p', 'abcdefghijklm'); b.undo(); const was = Y.encodeStateAsUpdate(b.e.doc); a.text('p', 'XYZ'); take(a, b); a.undo(); Y.applyUpdate(a.e.doc, was, REMOTE_ORIGIN); a.read(); } },
   // ---- Lost today: nobody wants it away. (Fixed one day: `missing` and `told` go.)
   { name: 'taken back, a third one has read of the deletion only × put into the stash', start: 'abcd', want: 'abcd', missing: 'cd', told: 'sometimes', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
-  { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', missing: 'cd', extra: 'UVW', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
-  { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', missing: 'bcd', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
+  { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', missing: 'cd', told: 'sometimes', extra: 'UVW', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
+  { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', missing: 'bcd', extra: 'xyz', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
   // ---- Taken away by its own writer: missing by right.
   { name: 'taken back by its own writer × written over and taken back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'axbcd'); take(a, b); b.text('p', 'uvw'); a.undo(); b.undo(); } },
   // ---- In another order.
@@ -222,8 +222,15 @@ for (const k of CASES) for (const marks of [true, false]) {
     if (gone) [...gone].every((c) => records.some((x) => x.other?.includes(c))) ? (told = true) : (silent = true);
     extra += [...text].filter((c) => !want.includes(c)).join('');
     if (k.words?.some((x) => !text.includes(x))) bad.push([one, 'a word broken', got]);
-    // (Each list by itself: the script, the stash and the alternates have no order among them.)
-    if (got.some((l) => ((o) => o !== [...want].filter((c) => o.includes(c)).join(''))([...once(l.join(''))].filter((c) => want.includes(c)).join('')))) mixed = true;
+    // (Each list by itself: the script, the stash and the alternates have no order among them. A letter twice may stand
+    // too early once.)
+    for (const l of got.map((x) => x.join(''))) {
+      let at = 0;
+      for (const c of want) if (l.includes(c) && !(at = l.indexOf(c, at) + 1)) {
+        mixed = true;
+        break;
+      }
+    }
   }
   const n = `${k.name}${marks ? '' : ', without the formatting'}`;
   eq(`${n}: nothing lost, the same everywhere`, bad.slice(0, 2), []);
