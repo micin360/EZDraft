@@ -117,7 +117,7 @@ import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './title
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
 import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
-import { CloudController, type CanvasLockWhy } from './cloud/controller';
+import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
@@ -1872,6 +1872,18 @@ const np = <T extends HTMLElement = HTMLElement>(sel: string): T => barPart<T>(n
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 np('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 np('#notice-close').addEventListener('click', () => hideNotice());
+// Another message came under the user's hand – a shared project's name changed elsewhere (#678): a click at that moment
+// was for the one before, so it does nothing (closed unread, it would never be told again).
+let noticeSwapped = -Infinity;
+noticeBar.addEventListener(
+  'click',
+  (e) => {
+    if (performance.now() - noticeSwapped >= TITLE_SEEN_MS) return;
+    e.stopPropagation();
+    e.preventDefault();
+  },
+  true,
+);
 // How to update (#127): the page of the app's versions – in the system browser on the desktop.
 function openUpdatePage() {
   if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
@@ -1984,13 +1996,16 @@ function unsay(kind: string): boolean {
   unannounce(kind);
   const had = notices.has(kind);
   const shown = notices.shown?.kind === kind;
-  if (notices.unsay(kind, hub.visible)) hideNotice();
-  else if (shown) noticeBar.hidden = true;
+  if (notices.unsay(kind, hub.visible)) {
+    hideNotice();
+    noticeSwapped = performance.now();
+  } else if (shown) noticeBar.hidden = true;
   return had;
 }
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string, urgent = !!download) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
   // (one of the same kind, #491: the newer one replaces it).
+  if (isTitleKind(kind) && notices.shown && !noticeBar.hidden && (notices.shown.kind === kind || !sticky(notices.shown))) noticeSwapped = performance.now();
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}), ...(urgent ? { urgent } : {}) }) === 'show') renderNotice(notices.shown!);
 }
 /** Work not saved or data lost: as any message, read out at once by screen readers (#598). */

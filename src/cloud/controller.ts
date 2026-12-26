@@ -2064,7 +2064,9 @@ export class CloudController {
         if (info?.title === said.unsent) this.unsayTitle(pid);
       } else if (!info) {
         // Not connected for now: it stays. Another own name, not shared any more, edited in another window: told anew when due.
-        if (own !== said.own || this.host.project().share?.pid !== pid || this.host.mayOpenOwn?.() === false) this.unsayTitle(pid);
+        // (A moment later: a project being loaded has its name first, and then all the notices go – `noticesDropped`.)
+        const over = () => (this.host.projectName?.() ?? '') !== said.own || this.host.project().share?.pid !== pid || this.host.mayOpenOwn?.() === false;
+        if (over()) queueMicrotask(() => this.titleSaid.get(pid) === said && over() && this.unsayTitle(pid));
       } else if (!own || this.sameName(info.title, own)) this.unsayTitle(pid);
       else if (own !== said.own) void this.tellRenamed();
     }
