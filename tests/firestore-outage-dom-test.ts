@@ -689,13 +689,16 @@ await secs(2);
   // Shown from the backup, the project to join known – as main.ts does at the start.
   open = { ...kept, share: undefined };
   ctrl.noteLoaded(open);
+  let readOnly = true; // the text from the backup, until its session is opened
+  const setReadOnly = host.setReadOnly;
+  (host as { setReadOnly(on: boolean): void }).setReadOnly = (on) => void (readOnly = on);
   outage(false);
   cachedFirst.ms = 800;
   const bar: string[] = [];
   const line: string[] = [];
   const look = () => {
     if (queue.down.length) bar.push(downText(queue));
-    else if (queue.waiting) bar.push(waitingText(queue, [ctrl.info?.pid, open.share?.pid, null], false, ctrl.connectingPid));
+    else if (queue.waiting) bar.push(waitingText(queue, [ctrl.info?.pid, open.share?.pid, null], !readOnly, ctrl.connectingPid));
     if (statusText().includes('synchronizováno') && !document.getElementById('cloud-status')!.hidden && !has(pid, 'AM-výpadek')) line.push(statusText());
   };
   await within(() => queue.waiting > 0, 70);
@@ -711,6 +714,7 @@ await secs(2);
   const sent = await within(() => (look(), has(pid, 'AM-výpadek')), 20);
   await secs(5);
   off();
+  host.setReadOnly = setReadOnly;
   delete (ctrl as unknown as { renderStatus?: () => void }).renderStatus;
   cachedFirst.ms = 0;
   eq('AM: … only that it waits for the connection, never another project nor offline', [sent, [...new Set(bar)].filter((t) => !/^⏸ \d+ změn[ay]? (čeká|čekají) – odešl(e|ou) se, až se sdílený projekt připojí$/.test(t))], [true, []]);
