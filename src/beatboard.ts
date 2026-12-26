@@ -3116,10 +3116,10 @@ export class BeatBoard {
         const old = like(live).filter((x) => key(x) === key(a as HTMLElement));
         const to = like(fresh).filter((x) => key(x) === key(a as HTMLElement))[old.indexOf(a as HTMLElement)];
         live.replaceChildren(...fresh.childNodes);
-        // (The button is gone: the panel keeps the focus – #696.)
         if (to && !(to as HTMLButtonElement).disabled) to.focus({ preventScroll: true });
-        else focusView(this.inspector, 'Vlastnosti');
       }
+      // (What had the focus is gone: the panel keeps it – #696.)
+      if (!a.isConnected && (!document.activeElement || document.activeElement === document.body)) focusView(this.inspector, 'Vlastnosti');
     } finally {
       this.insBody = live;
     }

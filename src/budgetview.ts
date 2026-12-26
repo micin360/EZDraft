@@ -438,6 +438,7 @@ export class BudgetView {
     const unitTd = h('td', 'c-unit');
     const unit = h('select', 'bible-input');
     for (const [k, v] of Object.entries(BUDGET_UNITS)) unit.append(new Option(v, k, false, k === it.unit));
+    unit.value = it.unit;
     unit.disabled = ro;
     unit.setAttribute('aria-label', 'Jednotka');
     unit.addEventListener('change', () => {

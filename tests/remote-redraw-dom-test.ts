@@ -42,8 +42,8 @@ const caret = (el: HTMLInputElement | HTMLTextAreaElement) => [el.value, el.sele
 const button = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === text)!;
 
 /** This device (`p`, the views) and a collaborator's one. */
-let p: Project;
-let theirs: Project;
+let p: Project = newProject();
+let theirs: Project = p;
 let [here, there] = [new SyncEngine(), new SyncEngine()];
 const start = (q: Project) => {
   [here, there] = [new SyncEngine(), new SyncEngine()];
@@ -200,7 +200,8 @@ let ro = false;
     x.schedule.days[1].title = 'Při délce';
     x.schedule.days[2].items.unshift({ id: 'st2', sceneId: 's2' } as never);
   }, refresh);
-  eq('… a length being written: stays in its strip', [title('d1').value, len.closest<HTMLElement>('.strip')?.dataset.id, ...caret(len), [...sec('d2').querySelectorAll<HTMLElement>('.strip')].map((x) => x.dataset.id)], ['Při délce', 'st1', '2 3', 1, true, ['st2', 'st1']]);
+  eq('… a length being written: stays in its strip', [title('d1').value, len.closest<HTMLElement>('.strip')?.dataset.id, ...caret(len), [...sec('d2').querySelectorAll<HTMLElement>('.strip')].map((x) => x.dataset.id)], ['Při délce', 'st1', '2 3', 1, true, p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id)]);
+  eq('(both strips there)', p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id), ['st2', 'st1']);
   len.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await settle();
 
@@ -457,7 +458,6 @@ const near = async (edit: () => void, refresh: () => void) => {
   const host = div();
   const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, div());
   board.load(p.beatBoard);
-  board.setScenes?.(scenes());
   board.setVisible(true);
   await settle();
   board.revealBeat(id);
