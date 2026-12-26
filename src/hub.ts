@@ -1028,6 +1028,20 @@ export class ProjectsHub {
     return b;
   }
 
+  /** A recent file that turned out to be gone left the list: its card goes at once, the focus to the one beside (#680). */
+  private async openRecent(r: RecentFile) {
+    await this.host.openRecent(r);
+    if (!this.visible || this.host.recent().some((x) => x.path === r.path)) return;
+    const cards = [...this.body.querySelectorAll<HTMLElement>('[data-recent]')];
+    const at = cards.findIndex((c) => c.dataset.recent === r.path);
+    if (at < 0) return;
+    const f = document.activeElement;
+    const had = !f || f === document.body || cards[at].contains(f);
+    const beside = cards[at + 1] ?? cards[at - 1];
+    (beside ? cards[at] : (cards[at].closest('.hub-section') ?? cards[at])).remove();
+    if (had) (beside?.querySelector<HTMLElement>('.hub-open') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
+  }
+
   private section(title: string, cards: HTMLElement[], empty?: string): HTMLElement {
     const sec = h('section', 'hub-section');
     sec.append(h('h2', '', title));
@@ -1248,11 +1262,12 @@ export class ProjectsHub {
           this.section(
             'Další nedávné soubory',
             recent.map((r) => {
-              const card = this.card(r.name, r.path, () => void this.host.openRecent(r), localKeyOfPath(r.path));
+              const card = this.card(r.name, r.path, () => void this.openRecent(r), localKeyOfPath(r.path));
+              card.dataset.recent = r.path;
               card.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
                 showContextMenu(e.clientX, e.clientY, [
-                  { label: 'Otevřít', action: () => void this.host.openRecent(r) },
+                  { label: 'Otevřít', action: () => void this.openRecent(r) },
                   {
                     label: 'Odebrat ze seznamu',
                     action: () => {

@@ -67,11 +67,15 @@ const texts = () => items().map((li) => li.querySelector('.chat-text')?.textCont
 view.open();
 await settle();
 eq('opened: the messages, the mention marked, seen, the box focused', [panel.hidden, texts(), panel.querySelector('.chat-mention')?.textContent, seen > 0, document.activeElement === input], [false, ['Ahoj @Jana, jak to jde?'], null, true, true]);
+input.value = '  ';
+const blank = view.unsent;
 input.value = 'První řádek';
+const unsent = view.unsent;
 key(input, 'Enter', { shiftKey: true });
 eq('Shift+Enter does not send', chatOf(p).length, 1);
 key(input, 'Enter');
 await settle();
+eq('#680 a message not sent is known until it is', [blank, unsent, view.unsent], [false, true, false]);
 eq('Enter sends, the box empties', [chatOf(p).length, chatOf(p)[1].t, input.value], [2, 'První řádek', '']);
 // A reply with the quotation.
 items()[0].focus();

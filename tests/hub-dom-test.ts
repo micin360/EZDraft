@@ -993,5 +993,72 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   hub.hide();
 }
 
+// ---- a recent file that is gone (#680): its card goes at once, the focus to the one beside
+{
+  let list = ['a', 'b', 'c'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  let gone = true;
+  let during: (() => void) | null = null;
+  const was = [host.isDesktop, host.recent, host.openRecent] as const;
+  host.isDesktop = () => true;
+  host.recent = () => list;
+  host.openRecent = async (r) => {
+    await Promise.resolve();
+    during?.();
+    if (gone) list = list.filter((x) => x.path !== r.path);
+  };
+  await hub.show();
+  await settle();
+  const cards = () => [...document.querySelectorAll<HTMLElement>('[data-recent]')];
+  const names = () => cards().map((c) => c.querySelector('.hub-title')!.textContent);
+  const open = (n: string) => cards().find((c) => c.querySelector('.hub-title')!.textContent === n)!.querySelector<HTMLButtonElement>('.hub-open')!;
+  const press = async (n: string) => {
+    open(n).focus();
+    open(n).click();
+    await settle();
+  };
+  gone = false;
+  await press('b');
+  eq('#680 a file that only lacks access: its card and the focus stay', [names(), document.activeElement === open('b')], [['a', 'b', 'c'], true]);
+  gone = true;
+  await press('b');
+  eq('#680 a file that is gone: the card goes, the focus on the next one', [names(), document.activeElement === open('c')], [['a', 'c'], true]);
+  await press('c');
+  eq('#680 … the last one: on the one before', [names(), document.activeElement === open('a')], [['a'], true]);
+  const search = () => document.querySelector<HTMLElement>('.hub-tools .hub-search')!;
+  await press('a');
+  eq('#680 … the only one: its section goes too, the focus in the search', [names(), /Další nedávné/.test(document.querySelector('.hub-lists')!.textContent ?? ''), document.activeElement === search()], [[], false, true]);
+  // The user went elsewhere meanwhile: the focus is left there.
+  list = ['a', 'b'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => search().focus();
+  await press('a');
+  eq('#680 … the focus moved meanwhile: it stays there', [names(), document.activeElement === search()], [['b'], true]);
+  // Nothing has the focus (a menu closed): the card beside takes it.
+  list = ['a', 'b'].map((n) => ({ path: `D:/F/${n}.aidraft.json`, name: n, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => (document.activeElement as HTMLElement).blur();
+  await press('a');
+  eq('#680 … the focus nowhere: on the card beside', [names(), document.activeElement === open('b')], [['b'], true]);
+  // „Otevřít“ of its menu.
+  during = null;
+  cards()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  [...document.querySelectorAll<HTMLElement>('.ctx-menu [role="menuitem"], .context-menu [role="menuitem"], [role="menuitem"]')].find((b) => b.textContent === 'Otevřít')!.click();
+  await settle();
+  eq('#680 … from its menu too', names(), []);
+  // Opened (the Hub is hidden): nothing is touched.
+  list = [{ path: 'D:/F/a.aidraft.json', name: 'a', at: 0 }] as unknown as ReturnType<HubHost['recent']>;
+  hub.hide();
+  await hub.show();
+  await settle();
+  during = () => hub.hide();
+  await press('a');
+  eq('#680 the Hub hidden meanwhile: left as it was', names(), ['a']);
+  [host.isDesktop, host.recent, host.openRecent] = was;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

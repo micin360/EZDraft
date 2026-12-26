@@ -326,5 +326,19 @@ eq('the script’s text never changed', text(), original);
   eq('#575: the marks of the scene meant go, the other scene keeps its own', q.bible.marks?.map((x) => x.id), ['m1', 'm3']);
 }
 
+// ---- #680: a name written into „Přidat položku…“ and not added is known (it is no part of the project)
+{
+  ro = false;
+  bd.open(true);
+  bd.refresh(true);
+  const field = () => panel.querySelector<HTMLInputElement>('input[list="bd-add-list"]')!;
+  const write = (v: string) => {
+    field().value = v;
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    return bd.unsent;
+  };
+  eq('#680 a name not added', [bd.unsent, write('  '), write('Lampa'), write('')], [false, false, true, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

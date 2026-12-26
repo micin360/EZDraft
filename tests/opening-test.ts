@@ -1464,7 +1464,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await F.opener.openChosen(async () => ({ path: null, name: 'bez-titulu.fdx', content: '<FinalDraft><Content><Paragraph><Text>a</Text></Paragraph></Content></FinalDraft>' }));
   eq('FDX: without a title page, named by the file without .fdx', F.store.name, 'bez-titulu');
   const before = F.w.shown;
-  await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
+  await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x []><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
   eq('FDX: a refused file opens nothing, told why', [F.w.shown === before, F.w.notes.some((n) => n.includes('DTD'))], [true, true]);
   // A format template (#356, D-178): an FDX exported as a stage play opens as one, and says so.
   await F.opener.openChosen(async () => ({ path: null, name: 'hra.fdx', content: toFdx(emptyMeta(), [{ id: 'c', type: 'character', text: 'PETR' }, { id: 'd', type: 'dialogue', text: 'Ahoj.' }], undefined, undefined, undefined, 'playcz') }));
