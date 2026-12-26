@@ -102,7 +102,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts, goneDrafts } from './thread';
+import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -3005,9 +3005,16 @@ const mergeFailed = new MergeFailed({
   name: () => store.name,
   content: () => currentProject(),
   commit: () => {
-    footnotes.close(true);
-    const f = document.activeElement;
-    if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) f.blur();
+    try {
+      footnotes.close(true);
+    } finally {
+      const f = document.activeElement;
+      if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) {
+        f.blur();
+        f.focus({ preventScroll: true }); // „Později“: written on in it
+      }
+    }
+    return unsentDraft();
   },
   saveAs: () => cmdSaveAs('local'),
   reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),

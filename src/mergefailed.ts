@@ -8,8 +8,11 @@ export interface MergeFailedHost {
   name(): string;
   /** What the window holds now (may throw: what is shown could be broken by the merge). */
   content(): Project;
-  /** What is being written in a field goes into the project now (some fields write it only when left). */
-  commit(): void;
+  /**
+   * What is being written in a field goes into the project now (some fields write it only when left). True = the
+   * window has a text that can't (a comment not sent).
+   */
+  commit(): boolean;
   saveAs(): Promise<unknown>;
   /** Opens the project from Drive again (it asks `discard` before the window is left). */
   reopen(fileId: string, name: string): Promise<unknown>;
@@ -33,7 +36,11 @@ export class MergeFailed {
     const name = h.name() || 'Projekt';
     // Written in a field and not in the project yet: the merged version lacks it.
     const before = this.read();
-    h.commit();
+    try {
+      if (h.commit()) differs = true;
+    } catch {
+      differs = true; // (what is shown could be broken by the merge: offered all the same)
+    }
     if (!this.unchanged(before)) differs = true;
     if (differs) {
       const keep = await h.ask(

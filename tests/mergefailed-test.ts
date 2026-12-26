@@ -16,7 +16,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 function win(answers: boolean[], during: (n: number, p: Project) => void = () => {}, reopen?: (p: Project) => void) {
   /** Written in a field, not in the project yet. */
   const field = { text: '' };
-  const broken = { is: false };
+  const broken = { is: false, commit: false, draft: false };
   const p = newProject([{ id: 'a', type: 'action', text: 'Text.' }]);
   const log: string[] = [];
   let n = 0;
@@ -33,8 +33,10 @@ function win(answers: boolean[], during: (n: number, p: Project) => void = () =>
       return { ...p };
     },
     commit: () => {
+      if (broken.commit) throw new Error('rozbitý editor');
       p.blocks[0].text += field.text;
       field.text = '';
+      return broken.draft;
     },
     saveAs: async () => log.push('saveAs'),
     reopen: async (id, name) => {
@@ -99,6 +101,10 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
   const w = win([false, true, false], undefined, () => document.body.dispatchEvent(new Event('input', { bubbles: true })));
   await w.m.offer('d1', true);
   eq('#680 typed into a field meanwhile: asked, though the project is the same yet', w.log.slice(-2), ['close?', 'stays']);
+  const twice = win([false, true, true, false, true], (n) => void (n === 2 && document.body.dispatchEvent(new Event('input', { bubbles: true }))));
+  await twice.m.offer('d1', true);
+  await twice.m.offer('d1', true);
+  eq('… offered once more: only what was typed since then counts', twice.log.filter((x) => x === 'close?').length, 1);
   const again = win([false, true]);
   await again.m.offer('d1', true);
   document.body.dispatchEvent(new Event('input', { bubbles: true }));
@@ -113,6 +119,12 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
   w.broken.is = true;
   await w.m.offer('d1', true);
   eq('what is shown can not be read: offered all the same, and asked before it is left', w.log, ['Uložit jako…', 'Otevřít znovu z Disku', 'open d1 Film', 'close?', 'left']);
+  for (const k of ['commit', 'draft'] as const) {
+    const c = win([false, true]);
+    c.broken[k] = true;
+    await c.m.offer('d1', false);
+    eq(`${k === 'commit' ? 'a field that can not be written' : 'a comment not sent'}: offered, said that the window has more`, c.log.slice(0, 2), ['Uložit jako…', 'Otevřít znovu z Disku']);
+  }
   const x = win([false, true, false], undefined, () => void (x.broken.is = true));
   await x.m.offer('d1', true);
   eq('… not any more: asked', x.log.slice(-2), ['close?', 'stays']);
@@ -120,7 +132,8 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
 {
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
   eq('main.ts: leaving an unsaved project asks through it', main.includes("if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {\n    if (!(await mergeFailed.discard())) return false;"), true);
-  eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    footnotes.close(true);')], [true, true]);
+  eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.close(true);\n    } finally {')], [true, true]);
+  eq('main.ts: the field is left (it writes its text) and entered again, comments not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('    return unsentDraft();\n  },\n  saveAs'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
