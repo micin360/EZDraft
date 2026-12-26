@@ -8,7 +8,8 @@
  * By layout mapped to the six classic element types and the act break (by its name, #623); shot and general text
  * (#297, D-153) only from a paragraph style that names them (Word).
  */
-import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
+import { ACT_LINE, ACT_WORD } from './acts';
+import { lockFromNumbers, SCENE_NO, titleMeta, withSubtitle } from './fdx';
 import { CONTD_RE } from './paginate';
 import { pluralForm } from './plural';
 import { SCENE_RE } from './scenes';
@@ -92,12 +93,6 @@ const roundExtension = (t: string) => {
 };
 /** „(CONT'D)“ alone: the name before it did not fit into its line. */
 export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
-const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
-const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘETÍ)(?:HO)?|(?:DRUH|ČTVRT|PÁT|ŠEST|SEDM|OSM)(?:Ý|É|ÉHO))';
-/** The name of an act or its end, alone on a line in capitals (#623): "ACT ONE", "END OF ACT 2", "PRVNÍ AKT", "1. DĚJSTVÍ: NÁVRAT". */
-const ACT_LINE = new RegExp(`^(?:(?:END|START|BEGINNING) OF )?ACT ${ACT_NUMBER}(?:\\s?[:–—-]\\s?.{1,40})?$|^(?:END OF|KONEC|ZAČÁTEK) (?:THE )?(?:ACT|AKTU|DĚJSTVÍ|JEDNÁNÍ|TEASERU?|COLD OPEN|TAG|PROLOGUE?|PROLOGU|EPILOGUE?|EPILOGU)$|^(?:(?:KONEC|ZAČÁTEK|END OF) )?(?:${ACT_ORDER} (?:ACT|AKTU?|DĚJSTVÍ|JEDNÁNÍ)|(?:AKTU?|DĚJSTVÍ|JEDNÁNÍ) (?:${ACT_NUMBER}\\.?|${ACT_ORDER}))(?:\\s?[:–—-]\\s?.{1,40})?$`, 'u');
-/** Parts of an episode named by one word; with a line under them they may be somebody's name. */
-const ACT_WORD = /^(?:TEASER|COLD OPEN(?:ING)?|TAG|PROLOG(?:UE)?|EPILOG(?:UE)?)$/u;
 export const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
@@ -636,25 +631,6 @@ function dottedCues(lines: readonly LayoutLine[], start: number, m: number): Set
   return new Set(dotted.filter((d) => isName(d) && nameColumn(lines[d.i].indent) && (most >= 2 ? Math.abs(d.at - column) <= 1.5 : usual(d))).map((d) => d.i));
 }
 
-/**
- * Whether the title ends before line `i` of a PDF's title page and its subtitle begins (#690): smaller letters, or a
- * space between them that says so. A title of two lines printed apart has the same letters and capitals: one title, as before.
- */
-function subtitleAt(head: readonly LayoutLine[], i: number, centred: (l: LayoutLine) => boolean): boolean {
-  const [a, b] = [head[i - 1], head[i]];
-  if (!a?.size || !b.size || !centred(a) || !centred(b)) return false;
-  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
-  const after = head[i + 1];
-  if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
-  if (b.size <= a.size * 0.8) return true;
-  const spaced = (l: LayoutLine) => (l.space ?? 0) >= 1.6;
-  const caps = (l: LayoutLine) => isAllCaps(l.text);
-  if (!spaced(b) || /^\p{Ll}/u.test(b.text) || (caps(b) && !caps(a))) return false;
-  const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => from + k > 0 && !spaced(l) && centred(l) && centred(head[from + k - 1]));
-  // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
-  return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
-}
-
 /** What the import says about the page headers it left out. */
 function headersText(n: number, sample: string): string {
   const text = sample.length > 80 ? `${clipText(sample, 80).trimEnd()}…` : sample;
@@ -758,9 +734,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     const script = head.some((l, i) => !!l.dual || (!l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15));
     if (!script && head.length <= 40) {
       const alignOf = (l: LayoutLine) => (l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left');
-      const centred = (l: LayoutLine) => alignOf(l) === 'Center';
-      // An empty line tells the subtitle from the title (as in an FDX, #627).
-      meta = titleMeta(head.flatMap((l, i) => [...(subtitleAt(head, i, centred) ? [{ align: 'Center', text: '' }] : []), { align: alignOf(l), text: l.text.trim() }]));
+      meta = titleMeta(withSubtitle(head.map((l) => ({ align: alignOf(l), text: l.text.trim(), gap: !!l.blank, size: l.size, space: l.space }))));
       start = titleEnd;
     }
   }
