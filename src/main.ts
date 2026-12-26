@@ -2860,8 +2860,8 @@ const hub = new ProjectsHub({
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
-    if (notices.uncover()) hideNotice();
     sprintSayPending();
+    if (notices.uncover()) hideNotice();
     cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
   },
   continueCurrent: () => {

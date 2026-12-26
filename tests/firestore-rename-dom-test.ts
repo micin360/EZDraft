@@ -362,7 +362,7 @@ editor.dlg.close();
   txFail.code = 'unavailable';
   await rename(admin, 'c4');
   txFail.code = null;
-  await renameCloudProject(pid, 'c5', ['c3'], OWNER).catch(() => undefined);
+  await renameCloudProject(pid, 'c5', ['c3'], ADMIN); // by somebody else
   await settle(20);
   eq('… another name meanwhile: refused at once, nothing says that it waits', [title(), names(admin), alerts.length, await waits(admin)], ['c5', [], 1, false]);
   clear();
