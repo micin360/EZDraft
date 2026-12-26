@@ -21,7 +21,7 @@ const { newEntity } = await import('../src/bible');
 const { addShot } = await import('../src/shots');
 const { newBeat } = await import('../src/story');
 const { addNote } = await import('../src/research');
-const { onClash } = await import('../src/livefield');
+const { followProject, onClash } = await import('../src/livefield');
 const { saveAsAlt, altsFor } = await import('../src/alts');
 const { holdScroll, redrawKeeping, twinOf } = await import('../src/redraw');
 
@@ -644,6 +644,22 @@ const near = async (edit: () => void, refresh: () => void) => {
   s.focus();
   redrawKeeping(root, box('<select data-key="s"><option value="1">1</option><option value="2" selected>2</option></select>'));
   eq('… a list: the new choices in the same element', [at('select') === s, s.options.length, s.value], [true, 2, '2']);
+
+  // … a choice the list didn't have: the project's, so another one made after it is written over nothing unseen.
+  set('<select data-key="s"><option value="1" selected>1</option></select>');
+  const s2 = at<HTMLSelectElement>('select');
+  let kept = '1';
+  s2.addEventListener('change', () => (kept = s2.value));
+  followProject(s2, () => kept);
+  let told = 0;
+  onClash({ value: () => undefined, keep: () => void told++ });
+  s2.focus();
+  kept = '2';
+  redrawKeeping(root, box('<select data-key="s"><option value="1">1</option><option value="2" selected>2</option></select>'));
+  s2.value = '1';
+  s2.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… its new choice was seen: no conflict', [kept, told], ['1', 0]);
+  onClash(null);
 
   // A group is kept whole; a part whose buttons know what is drawn beside them is new.
   set('<form class="g" data-together=""><input value="moje"><i>1</i></form>');
