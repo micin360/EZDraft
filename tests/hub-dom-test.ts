@@ -71,6 +71,7 @@ const cloud = {
   hasDrive: false,
   subscribe: () => () => undefined,
   signInInteractive: async () => undefined,
+  explainNoCloud: () => void calls.push('explain'),
   listShared: async () => [],
   listRescued: async () => [],
   discardRescued: async () => undefined,
@@ -615,6 +616,64 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   currentProject = was;
   host.backups = async () => [];
   host.restoreBackup = none;
+}
+
+// ---- #668: a build without the cloud (`configured` false) – one sentence, never a sign-in
+{
+  const { NO_CLOUD, NO_CLOUD_LAST } = await import('../src/cloud/nocloud');
+  const was = currentProject;
+  hub.hide();
+  currentProject = { name: 'Ukázka', where: '' };
+  host.sampleShown = () => true;
+  host.cloudLast = () => true;
+  await hub.show();
+  await settle();
+  const card = () => document.querySelector<HTMLElement>('.hub-top .hub-again');
+  const sample = () => document.querySelector<HTMLElement>('.hub-current')!.hidden;
+  eq('#668 the last project needs the cloud: „Pokračovat“ says so instead of the sample', [texts(card(), '.hub-kicker'), texts(card(), '.hub-title'), texts(card(), '.hub-nocloud'), sample()], [['Pokračovat'], [NO_CLOUD_LAST], [NO_CLOUD], true]);
+  eq('#668 … the sentence is read first', (document.activeElement as HTMLElement).classList.contains('hub-nocloud'), true);
+  // Slow lists: drawn again under the focus
+  hub.hide();
+  const listLocal = store.listLocal;
+  let go!: () => void;
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
+  // (The backups come only once the focus is there.)
+  const backups = host.backups;
+  let came!: () => void;
+  host.backups = () => new Promise((r) => (came = () => r([])));
+  const slow = hub.show();
+  await settle();
+  const early = (document.activeElement as HTMLElement).className;
+  came();
+  await settle();
+  eq('#668 … the backups read: the focus stays on it', (document.activeElement as HTMLElement).className, 'small hub-nocloud');
+  host.backups = backups;
+  go();
+  await slow;
+  store.listLocal = listLocal;
+  eq('#668 … the lists read: the focus stays on it', [early, (document.activeElement as HTMLElement).className], ['small hub-nocloud', 'small hub-nocloud']);
+  // Back in the window, another backup in the list: the sentence keeps the focus
+  host.backups = async () => [{ id: 'n1', at: AT, title: 'Jiná', kind: 'memory', locKey: null, fileName: '', unsaved: true, guest: false, owner: null, elsewhere: false, here: false, recent: false }];
+  await hub['refreshBackups']();
+  eq('#668 … a backup appeared: the focus stays on it', [document.querySelectorAll('.hub-recovery .hub-backup').length, (document.activeElement as HTMLElement).className], [1, 'small hub-nocloud']);
+  host.backups = backups;
+  await hub['refreshBackups']();
+  const seg = [...document.querySelectorAll<HTMLButtonElement>('.hub-new .hub-seg-btn')].find((b) => b.textContent === 'Cloud')!;
+  calls.length = 0;
+  seg.click();
+  eq('#668 a new project in the cloud: reachable, says why, not chosen', [seg.disabled, seg.getAttribute('aria-disabled'), seg.title, seg.getAttribute('aria-pressed'), calls], [false, 'true', NO_CLOUD, 'false', ['explain']]);
+  [...document.querySelectorAll<HTMLButtonElement>('.hub-nav .hub-seg-btn')].find((b) => b.textContent === 'Cloud')!.click();
+  eq('#668 the „Cloud“ tab', texts(document.querySelector('.hub-lists'), '.hub-continue .muted'), [NO_CLOUD]);
+  eq('#668 nothing on the page sends to a sign-in', /přihlaste|\.env|Přihlásit/i.test(document.querySelector('#hub')!.textContent ?? ''), false);
+  [...document.querySelectorAll<HTMLButtonElement>('.hub-nav .hub-seg-btn')].find((b) => b.textContent === 'Všechno')!.click();
+  host.sampleShown = () => false;
+  hub.hide();
+  await hub.show();
+  await settle();
+  eq('#668 another project open: that one', [card(), sample()], [null, false]);
+  host.sampleShown = host.cloudLast = undefined;
+  currentProject = was;
+  hub.hide();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

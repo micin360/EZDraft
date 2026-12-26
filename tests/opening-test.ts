@@ -28,7 +28,7 @@ const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { bigBackups } = await import('../src/local/bigbackup');
-const { asideUid, LEGACY_KEY, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
+const { asideUid, LEGACY_KEY, LEGACY_ID, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
 connectivity.report(false); // nothing is delivered on its own
@@ -109,7 +109,7 @@ function gapLocks(api: LockApi): LockApi {
 
 type Win = ReturnType<typeof win>;
 let nId = 0;
-function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean; refuse?: boolean; track?: boolean; account?: () => string | null } = {}) {
+function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean; refuse?: boolean; track?: boolean; noCloud?: boolean; account?: () => string | null } = {}) {
   const w = {
     id,
     pendingShared: undefined as string | null | undefined,
@@ -147,7 +147,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     { locks: new ProjectLocks(lockApi, bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue },
   );
   const refused: LockApi = { request: () => Promise.reject(new Error('refused')), query: () => lockApi.query() };
-  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: bigBackups(), ...(opts.track ? { track: true } : {}), ...(opts.account ? { account: opts.account } : {}) });
+  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: bigBackups(), noCloud: opts.noCloud, ...(opts.track ? { track: true } : {}), ...(opts.account ? { account: opts.account } : {}) });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   /** Timers by hand: `fire()` runs a scheduled backup now. */
   const timers = new Map<number, () => void>();
@@ -211,6 +211,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     addRecent() {},
     errMsg: errText, // as the app's
     importing: () => w.importing,
+    noCloud: opts.noCloud,
   });
   /** The scheduled backup written now (as its timer would). */
   const fire = async () => {
@@ -1778,7 +1779,7 @@ const bigProj = (title: string, text: string): Project => {
   return p;
 };
 /** A window that knows the signed-in account (as the app's). */
-const awin = (id: string, session?: FakeStorage, o: { track?: boolean } = {}) => win(id, session, { ...o, account: () => currentAccount() });
+const awin = (id: string, session?: FakeStorage, o: { track?: boolean; noCloud?: boolean; noLocks?: boolean } = {}) => win(id, session, { ...o, account: () => currentAccount() });
 // The windows of the tests above are gone (a start of the app reads the last run only when none runs).
 for (const l of (await hub.client('all').query()).held ?? []) hub.crash((l as { clientId: string }).clientId);
 const bigRows = () => db.docs.where('key').startsWith('wbak:').primaryKeys();
@@ -2335,5 +2336,156 @@ const savedNow = async (x: Win) => {
 }
 
 eq('no network request was made', network, 0);
+// ---- #668: a build without the cloud – the project worked on last is on Drive or a colleague's
+{
+  const { setCurrentAccount } = await import('../src/local/db');
+  const { NO_CLOUD } = await import('../src/cloud/nocloud');
+  /** The version without the cloud has no account; `next` = the window of the version with it. */
+  const without = (id: string, o: { track?: boolean; noLocks?: boolean } = {}, session?: FakeStorage) => (setCurrentAccount(null), awin(id, session, { ...o, noCloud: true }));
+  const withCloud = (id: string, o: { track?: boolean } = {}, session?: FakeStorage) => (setCurrentAccount('uT'), awin(id, session, o));
+  const onDevice = (id: string) => JSON.stringify([raw(id)]);
+  const slots = () => Object.keys(ls.snapshot()).filter((k) => k.startsWith('aidraft.autosave.v1')).length;
+  for (const l of (await hub.client('all').query()).held ?? []) hub.crash((l as { clientId: string }).clientId);
+
+  // Saved, on Drive: said, nothing opened or changed; the version with the cloud goes on with it
+  for (const track of [false, true]) {
+    clearSlots();
+    onDrive('dN1', proj('Na Disku', 'z Disku'));
+    ls.setItem(slotKey('starsi'), JSON.stringify({ project: proj('Starší', 'starší'), loc: { kind: 'memory' }, dirty: true, at: 5 }));
+    const A = withCloud(`NC1${track}`, { track });
+    await A.backups.start({ abandoned: false });
+    await A.opener.openDrive({ id: 'dN1', name: 'dN1.aidraft.json' });
+    await stored(A);
+    const id = A.backups.id!;
+    const was = onDevice(id);
+    hub.crash(`NC1${track}`);
+    const session = new FakeStorage();
+    const N = without(`NC2${track}`, { track }, session);
+    const shown = N.w.shown;
+    const r = await N.opener.restoreLast();
+    eq(`#668 last on Drive (${track}): not opened, known why, nothing else instead`, [r.r, r.note, N.backups.cloudLast, N.w.shown === shown, onDevice(id) === was], [false, null, true, true, true]);
+    eq(`#668 … its title is not shown without its account (${track})`, (await N.backups.list()).map((b) => b.title), ['Starší']);
+    hub.crash(`NC2${track}`);
+    // (Whatever another window worked on meanwhile.)
+    ls.setItem(slotKey('jine'), JSON.stringify({ project: proj('Jiné okno', 'jiné'), loc: { kind: 'memory' }, dirty: true, at: Date.now() + 1000 }));
+    const R = without(`NC3${track}`, { track }, session.copy());
+    eq(`#668 … after a reload too (${track})`, [(await R.opener.restoreLast()).r, R.backups.cloudLast], [false, true]);
+    await R.backups.closing();
+    ls.removeItem(slotKey('jine'));
+    hub.crash(`NC3${track}`);
+    const B = withCloud(`NC4${track}`, { track });
+    // (The web takes older unsaved work first, as before.)
+    if (!track) ls.removeItem(slotKey('starsi'));
+    const back = await B.opener.restoreLast();
+    eq(`#668 … the version with the cloud goes on with it (${track})`, [back.r, B.store.locKey], [true, 'drive:dN1']);
+    hub.crash(`NC4${track}`);
+  }
+
+  // Another project worked on in the meantime: the Drive one waits as another window of the last run
+  clearSlots();
+  const A = withCloud('ND1', { track: true });
+  await A.backups.start();
+  await A.opener.openDrive({ id: 'dN1', name: 'dN1.aidraft.json' });
+  await stored(A);
+  const id = A.backups.id!;
+  hub.crash('ND1');
+  const N = without('ND2', { track: true });
+  await N.opener.restoreLast();
+  N.w.shown = proj('Místní', 'místní');
+  N.w.dirty = true;
+  N.store.set({ kind: 'memory' }, 'Místní');
+  await N.writer.write();
+  N.backups.inFront(Date.now());
+  eq('#668 another project worked on: „Pokračovat“ is that one', [N.backups.cloudLast, raw(id) !== ''], [false, true]);
+  hub.crash('ND2');
+  const N2 = without('ND3', { track: true });
+  const r2 = await N2.opener.restoreLast();
+  eq('#668 … also at the next start, no window for the Drive one', [r2.r, texts(N2.w.shown), await N2.backups.lastRunOthers()], [true, ['místní'], []]);
+  hub.crash('ND3');
+  const B = withCloud('ND4', { track: true });
+  const r3 = await B.opener.restoreLast();
+  eq('#668 … with the cloud again: both windows', [r3.r, texts(B.w.shown), await B.backups.lastRunOthers()], [true, ['místní'], [id]]);
+  hub.crash('ND4');
+
+  // Its explanation closed, work goes on in another window: the mark waits on
+  const C = without('ND5', { track: true });
+  ls.setItem(OPEN_PREFIX + id, 'p');
+  ls.removeItem(slotKey(N2.backups.id!));
+  const rc = await C.opener.restoreLast();
+  await C.backups.closing();
+  eq('#668 the window with the explanation closed: the Drive project still waits', [rc.r, C.backups.cloudLast, ls.getItem(OPEN_PREFIX + id)], [false, true, 'p']);
+  hub.crash('ND5');
+  setCurrentAccount('uT');
+
+  // Unsaved changes of a Drive project: in the list; opened as a copy, its backup stays for the version with the cloud
+  clearSlots();
+  onDrive('dN2', proj('Změněný', 'na Disku'));
+  const cid = await crashedWith('NE1', 'dN2', 'neuloženo');
+  const was = raw(cid);
+  const E = without('NE2');
+  const re = await E.opener.restoreLast();
+  eq('#668 unsaved changes of a Drive project: said, offered in the list', [re.r, E.backups.cloudLast, (await E.backups.list()).map((b) => [b.id, !!b.unsaved, !!b.unopened])], [false, true, [[cid, true, false]]]);
+  const o = await E.opener.restoreBackup(cid);
+  await stored(E);
+  eq('#668 … opened as an unsaved copy, the backup stays as it was', [o.msg, o.opened?.detached, E.store.loc.kind, E.backups.id !== cid, raw(cid) === was], [null, 'account', 'memory', true, true]);
+  const told = detachedMessage('account', 'Změněný', true, true);
+  eq('#668 … its message has the sentence, no sign-in', [told.includes(NO_CLOUD), /přihlaste/i.test(told)], [true, false]);
+  hub.crash('NE2');
+
+  // The tab reloaded into the build without the cloud: its own project, whatever else is newer
+  clearSlots();
+  const tab = new FakeStorage();
+  const T = withCloud('NT1', {}, tab);
+  await T.backups.start({ abandoned: false });
+  await T.opener.openDrive({ id: 'dN1', name: 'dN1.aidraft.json' });
+  await stored(T);
+  const tid = T.backups.id!;
+  const own = raw(tid);
+  hub.crash('NT1');
+  ls.setItem(slotKey('novejsi'), JSON.stringify({ project: proj('Novější', 'novější'), loc: { kind: 'memory' }, dirty: true, at: Date.now() + 1000 }));
+  const T2 = without('NT2', {}, tab.copy());
+  const rt = await T2.opener.restoreLast();
+  eq('#668 the tab’s own Drive project after a reload: said, left as it was', [rt.r, T2.backups.cloudLast, T2.backups.id !== tid, raw(tid) === own], [false, true, true, true]);
+  eq('#668 … asked for anyway: the same sentence', (await T2.opener.restoreBackup(tid)).msg, NO_CLOUD);
+  hub.crash('NT2');
+  const old = new FakeStorage();
+  old.setItem(WINDOW_HINT, LEGACY_ID);
+  ls.removeItem(slotKey('novejsi'));
+  ls.removeItem(slotKey(tid));
+  ls.setItem(LEGACY_KEY, own.replace(/"at":\d+/, `"at":${Date.now()}`));
+  const T3 = without('NT3', {}, old);
+  eq('#668 … also in the old single key', [(await T3.opener.restoreLast()).r, T3.backups.cloudLast, ls.getItem(LEGACY_KEY) !== null], [false, true, true]);
+  hub.crash('NT3');
+
+  // A colleague's project
+  clearSlots();
+  ls.setItem(slotKey('kolega'), JSON.stringify({ project: proj('Kolegův', 'kolega'), loc: { kind: 'memory' }, owner: 'uT', guestPid: 'pH', at: 50 }));
+  const kept = raw('kolega');
+  const G = without('NG1');
+  const rg = await G.opener.restoreLast();
+  eq('#668 a colleague’s project last: said, stays, never listed', [rg.r, G.backups.cloudLast, raw('kolega') === kept, await G.backups.list()], [false, true, true, []]);
+  hub.crash('NG1');
+
+  // An older one never stands before a newer project of this device
+  ls.setItem(slotKey('novy'), JSON.stringify({ project: proj('Novější', 'novější'), loc: { kind: 'memory' }, dirty: true, at: 60 }));
+  const O = without('NO1');
+  const ro = await O.opener.restoreLast();
+  eq('#668 a newer project of this device: opened as ever', [ro.r, texts(O.w.shown), O.backups.cloudLast, raw('kolega') === kept], [true, ['novější'], false, true]);
+  hub.crash('NO1');
+
+  // Without Web Locks: the single key
+  clearSlots();
+  const saved = { loc: { kind: 'drive', fileId: 'dN1', folderId: null }, name: 'Na Disku', uid: 'uT', at: 5, project: proj('Na Disku', 'x') };
+  ls.setItem(LEGACY_KEY, JSON.stringify({ ...saved, pending: false }));
+  const L = without('NL1', { noLocks: true });
+  eq('#668 without locks, saved on Drive: said', [(await L.opener.restoreLast()).r, L.backups.cloudLast, JSON.parse(ls.getItem(LEGACY_KEY)!).uid], [false, true, 'uT']);
+  ls.setItem(LEGACY_KEY, JSON.stringify({ ...saved, pending: true }));
+  const L2 = without('NL2', { noLocks: true });
+  const rl = await L2.opener.restoreLast();
+  eq('#668 without locks, unsaved changes: opened unsaved (there is no list)', [rl.r, L2.store.loc.kind, rl.note?.includes(NO_CLOUD), slots()], [true, 'memory', true, 1]);
+  clearSlots();
+  setCurrentAccount('uT');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -436,11 +436,12 @@ body.hub-open #app {
   color: var(--accent-text);
 }
 @media (hover: hover) {
-  .hub-seg-btn:not(:disabled):not([aria-pressed='true']):hover {
+  .hub-seg-btn:not(:disabled):not([aria-disabled='true']):not([aria-pressed='true']):hover {
     background: var(--bg-hover);
   }
 }
-.hub-seg-btn:disabled {
+.hub-seg-btn:disabled,
+.hub-seg-btn[aria-disabled='true'] {
   opacity: 0.45;
   cursor: default;
 }
