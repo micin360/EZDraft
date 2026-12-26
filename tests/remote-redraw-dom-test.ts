@@ -1,0 +1,569 @@
+// A collaborator's change shows at once wherever the focus is (#696, D-246): two devices (SyncEngine, as
+// controller.ts), the focus on a button or in another field of the workspace. What has the focus stays the very
+// same element – its caret, its unsaved text, its click – and all around it is drawn from the project.
+import { settle } from './dom-setup';
+import 'fake-indexeddb/auto';
+import * as Y from 'yjs';
+import type { Project } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _d = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
+const { newProject } = await import('../src/types');
+const { getScenes } = await import('../src/scenes');
+const { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } = await import('../src/cloud/engine');
+const { newItem } = await import('../src/budget');
+const { newEntity } = await import('../src/bible');
+const { addShot } = await import('../src/shots');
+const { newBeat } = await import('../src/story');
+const { addNote } = await import('../src/research');
+const { saveAsAlt, altsFor } = await import('../src/alts');
+const { holdScroll, redrawKeeping, twinOf } = await import('../src/redraw');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const div = () => document.body.appendChild(document.createElement('div'));
+const mouse = (el: Element, t: string) => el.dispatchEvent(new Event(t, { bubbles: true }));
+const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string, at = v.length) => {
+  el.value = v;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.setSelectionRange(at, at);
+};
+const caret = (el: HTMLInputElement | HTMLTextAreaElement) => [el.value, el.selectionStart, document.activeElement === el];
+const button = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === text)!;
+
+/** This device (`p`, the views) and a collaborator's one. */
+let p: Project;
+let theirs: Project;
+let [here, there] = [new SyncEngine(), new SyncEngine()];
+const start = (q: Project) => {
+  [here, there] = [new SyncEngine(), new SyncEngine()];
+  here.seed(q);
+  p = here.read(q);
+  Y.applyUpdate(there.doc, Y.encodeStateAsUpdate(here.doc), REMOTE_ORIGIN);
+  theirs = there.read(newProject());
+};
+const send = (from: typeof here, to: typeof here, act: () => void) => {
+  const out: Uint8Array[] = [];
+  const f = (u: Uint8Array, o: unknown) => void (o === LOCAL_ORIGIN && out.push(u));
+  from.doc.on('update', f);
+  act();
+  from.doc.off('update', f);
+  for (const u of out) Y.applyUpdate(to.doc, u, REMOTE_ORIGIN);
+};
+/** What is saved here goes to the other device. */
+const change = () => {
+  send(here, there, () => here.pushData(p));
+  theirs = there.read(theirs);
+};
+/** The collaborator's edit arrives (main.ts applyRemoteProject: the sections of the same project replaced). */
+const remote = async (edit: (q: Project) => void, refresh: () => void) => {
+  const next = clone(theirs);
+  edit(next);
+  theirs = next;
+  send(there, here, () => there.pushData(theirs));
+  const now = here.read(p) as unknown as Record<string, unknown>;
+  for (const k of ['schedule', 'bible', 'budget', 'shots', 'research'] as const) (p as unknown as Record<string, unknown>)[k] = now[k];
+  refresh();
+  await settle();
+};
+const blocks = () => [
+  { id: 's1', type: 'scene' as const, text: 'INT. KAVÁRNA - DEN' },
+  { id: 'a1', type: 'action' as const, text: 'Jana pije kávu.' },
+  { id: 's2', type: 'scene' as const, text: 'EXT. LES - NOC' },
+  { id: 'a2', type: 'action' as const, text: 'Prší.' },
+];
+const scenes = () => getScenes(p.blocks);
+let ro = false;
+
+// ---- Natáčení
+{
+  const { Stripboard } = await import('../src/stripboard');
+  const q = newProject(blocks());
+  const day = (n: number) => ({ id: `d${n}`, date: `2027-01-0${n}`, title: `Den ${n}`, callTime: '07:00', notes: `Pozn. ${n}`, items: [] });
+  q.schedule.days = [day(1), day(2), day(3)] as Project['schedule']['days'];
+  q.schedule.days[1].items.push({ id: 'st1', sceneId: 's1' } as never);
+  start(q);
+  const root = div();
+  const pdf: unknown[] = [];
+  const v = new Stripboard(root, { project: () => p, scenes, change, readOnly: () => ro, openScene: () => {}, exportPdf: (d) => pdf.push(d) });
+  v.setVisible(true);
+  const refresh = () => v.refresh();
+  const sec = (id: string) => root.querySelector<HTMLElement>(`.sched-day[data-day="${id}"]`)!;
+  const title = (id: string, i = 0) => sec(id).querySelectorAll<HTMLInputElement>('.sched-day-title')[i];
+  const titles = () => [...root.querySelectorAll<HTMLElement>('.sched-day')].map((x) => x.querySelector<HTMLInputElement>('.sched-day-title')!.value);
+
+  // The focus on „PDF“ of a day (the call sheet).
+  const b = button(sec('d2'), 'PDF');
+  b.focus();
+  const was = b.getAttribute('aria-label');
+  await remote((x) => {
+    x.schedule.days[0].title = 'Od kolegy';
+    x.schedule.days[1].title = 'Týž den od kolegy';
+    x.schedule.days.unshift({ ...clone(x.schedule.days[0]), id: 'd0', title: 'Nový den', items: [] });
+  }, refresh);
+  eq('Natáčení, the focus on „PDF“ of a day: the change shows at once', titles(), ['Nový den', 'Od kolegy', 'Týž den od kolegy', 'Den 3']);
+  eq('… the very same button has the focus, its day has another number now', [button(sec('d2'), 'PDF') === b, document.activeElement === b, was, b.getAttribute('aria-label')], [true, true, 'Call sheet dne 2 do PDF', 'Call sheet dne 3 do PDF']);
+  b.click();
+  eq('… and it still exports its day', pdf, ['d2']);
+
+  // On the bar's „Export PDF“ and on „+ Oběd“ (#680).
+  const all = button(root, 'Export PDF') ?? button(document, 'Export PDF');
+  all.focus();
+  await remote((x) => (x.schedule.days[1].notes = 'Mlha'), refresh);
+  eq('… on „Export PDF“', [title('d1', 1).value, all.isConnected, document.activeElement === all], ['Mlha', true, true]);
+  const lunch = button(sec('d1'), '+ Oběd');
+  lunch.focus();
+  await remote((x) => (x.schedule.days[1].notes = 'Slunce'), refresh);
+  eq('… on „+ Oběd“', [title('d1', 1).value, lunch.isConnected, document.activeElement === lunch], ['Slunce', true, true]);
+  lunch.click();
+  await settle();
+  const lunches = () => p.schedule.days.find((d) => d.id === 'd1')!.items.length;
+  const now = document.activeElement as HTMLElement;
+  eq('… pressed: one lunch, the focus on it in the same day', [lunches(), now.textContent, now.closest<HTMLElement>('.sched-day')?.dataset.day], [1, '+ Oběd', 'd1']);
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  now.dispatchEvent(held);
+  await remote((x) => (x.schedule.days[1].notes = 'Déšť'), refresh);
+  const held2 = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  document.activeElement!.dispatchEvent(held2);
+  eq('… Enter held down adds no other, also after a collaborator\'s change', [held.defaultPrevented, held2.defaultPrevented, title('d1', 1).value], [true, true, 'Déšť']);
+
+  // In a field: the search, a day's title half written.
+  const search = root.querySelector<HTMLInputElement>('.sched-search')!;
+  search.focus();
+  type(search, 'les', 1);
+  await remote((x) => (x.schedule.days[1].title = 'Zase jinak'), refresh);
+  eq('… in the search: the change shows, the text and the caret stay', [title('d1').value, search.isConnected, ...caret(search)], ['Zase jinak', true, 'les', 1, true]);
+  type(search, '');
+  const t = title('d2');
+  t.focus();
+  type(t, 'Rozepsaný název', 4);
+  await remote((x) => {
+    x.schedule.days[2].notes = 'Vítr';
+    x.schedule.days[2].callTime = '09:15';
+    x.schedule.days[1].title = 'Potřetí';
+  }, refresh);
+  eq('… in the title of a day: its other fields and the other days at once', [title('d2', 1).value, sec('d2').querySelector<HTMLInputElement>('.sched-call')!.value, title('d1').value], ['Vítr', '09:15', 'Potřetí']);
+  eq('… the unsaved title and its caret stay', [title('d2') === t, ...caret(t)], [true, 'Rozepsaný název', 4, true]);
+  t.dispatchEvent(new Event('change', { bubbles: true }));
+  t.blur();
+  await settle();
+  eq('… and it is saved when left, on both devices', [p, theirs].map((x) => x.schedule.days.find((d) => d.id === 'd2')?.title), ['Rozepsaný název', 'Rozepsaný název']);
+
+  // Never under a press, an open menu.
+  const b2 = button(sec('d2'), 'PDF');
+  b2.focus();
+  mouse(b2, 'pointerdown');
+  await remote((x) => (x.schedule.days[1].title = 'Při stisku'), refresh);
+  const under = title('d1').value;
+  mouse(b2, 'pointerup');
+  b2.click();
+  await settle();
+  eq('… a button being pressed: drawn after its click', [under, pdf.length, title('d1').value, document.activeElement === b2], ['Potřetí', 2, 'Při stisku', true]);
+  const more = sec('d2').querySelector<HTMLElement>('[aria-haspopup="menu"]')!;
+  more.focus();
+  more.click();
+  await settle();
+  const menu = document.querySelector('[role="menu"]');
+  await remote((x) => (x.schedule.days[1].title = 'Při nabídce'), refresh);
+  eq('… an open menu stays open', [!!menu?.isConnected, menu?.contains(document.activeElement)], [true, true]);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  eq('… closed: the change shows, the focus on its button', [title('d1').value, document.activeElement === more], ['Při nabídce', true]);
+
+  // A strip being dragged: nothing drawn until it is dropped.
+  const dnd = (v as unknown as { dnd: { isDragging(): boolean } }).dnd;
+  const real = dnd.isDragging;
+  dnd.isDragging = () => true;
+  await remote((x) => (x.schedule.days[1].title = 'Při tažení'), refresh);
+  const during = title('d1').value;
+  dnd.isDragging = real;
+  await new Promise((r) => setTimeout(r, 260));
+  eq('… a strip being dragged: drawn after it', [during, title('d1').value], ['Při nabídce', 'Při tažení']);
+
+  // The length of a strip being written.
+  sec('d2').querySelector('.strip')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes('Nastavit délku'))!.click();
+  await settle();
+  const len = root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+  type(len, '2 3', 1);
+  await remote((x) => {
+    x.schedule.days[1].title = 'Při délce';
+    x.schedule.days[2].items.unshift({ id: 'st2', sceneId: 's2' } as never);
+  }, refresh);
+  eq('… a length being written: stays in its strip', [title('d1').value, len.closest<HTMLElement>('.strip')?.dataset.id, ...caret(len), [...sec('d2').querySelectorAll<HTMLElement>('.strip')].map((x) => x.dataset.id)], ['Při délce', 'st1', '2 3', 1, true, ['st2', 'st1']]);
+  len.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+
+  // The button is no more (read-only now): the focus stays in its day.
+  button(sec('d2'), '+ Oběd').focus();
+  ro = true;
+  refresh();
+  await settle();
+  const a = document.activeElement;
+  eq('… read-only now: the button gone, the focus still in the workspace', [button(sec('d2'), '+ Oběd') ?? null, root.contains(a) && a !== document.body], [null, true]);
+  ro = false;
+  refresh();
+  root.remove();
+}
+
+// ---- Rozpočet
+{
+  const { BudgetView } = await import('../src/budgetview');
+  const q = newProject(blocks());
+  const mk = (id: string, rate: number) => ({ ...newItem('crew', { unit: 'day', rate, quantity: 1, description: id }), id });
+  q.budget.items.push(mk('R1', 10), mk('R2', 20));
+  start(q);
+  const root = div();
+  const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {} });
+  v.setVisible(true);
+  const refresh = () => v.refresh();
+  const row = (id: string) => root.querySelector<HTMLElement>(`[data-row="${id}"]`)!;
+  const nums = (id: string) => [...row(id).querySelectorAll<HTMLInputElement>('.budget-num')];
+  const desc = row('R1').querySelector<HTMLInputElement>('.budget-desc')!;
+  desc.focus();
+  type(desc, 'R1 moje', 2);
+  await remote((x) => {
+    Object.assign(x.budget.items.find((i) => i.id === 'R1')!, { rate: 111, quantity: 5 });
+    x.budget.items.find((i) => i.id === 'R2')!.description = 'R2 od kolegy';
+  }, refresh);
+  eq('Rozpočet: the neighbouring fields of the same row and another row at once', [nums('R1').map((x) => x.value), row('R2').querySelector<HTMLInputElement>('.budget-desc')!.value], [['5', '111'], 'R2 od kolegy']);
+  eq('… the field written in stays', [row('R1').contains(desc), ...caret(desc)], [true, 'R1 moje', 2, true]);
+  const del = row('R1').querySelector<HTMLButtonElement>('button:last-of-type')!;
+  del.focus();
+  await remote((x) => (x.budget.items.find((i) => i.id === 'R1')!.rate = 222), refresh);
+  eq('… the focus on a button of the row', [nums('R1')[1].value, del.isConnected, document.activeElement === del], ['222', true, true]);
+  root.remove();
+}
+
+// ---- Záběry
+{
+  const { ShotView } = await import('../src/shotview');
+  const q = newProject(blocks());
+  const [z1, z2] = ['Z1', 'Z2'].map((name) => addShot(q, 's1', undefined, { name, description: name }).id);
+  start(q);
+  const root = div();
+  const v = new ShotView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, openScene: () => {}, say: () => {} });
+  v.setVisible(true);
+  const refresh = () => v.refresh();
+  const f = <T extends HTMLElement = HTMLInputElement>(id: string, k: string) => root.querySelector<T>(`[data-shot="${id}"] [data-field="${k}"]`)!;
+  const d = f<HTMLTextAreaElement>(z1, 'description');
+  d.focus();
+  type(d, 'moje práce', 3);
+  await remote((x) => {
+    Object.assign(x.shots!.find((s) => s.id === z1)!, { name: 'Z1 od kolegy', size: 'cu' });
+    x.shots!.find((s) => s.id === z2)!.name = 'Z2 od kolegy';
+  }, refresh);
+  eq('Záběry: beside the description written in, all at once', [f(z1, 'name').value, f<HTMLSelectElement>(z1, 'size').value, f(z2, 'name').value, f(z1, 'description') === (d as unknown), ...caret(d)], ['Z1 od kolegy', 'cu', 'Z2 od kolegy', true, 'moje práce', 3, true]);
+  const b = root.querySelector<HTMLButtonElement>(`[data-shot="${z2}"] .shot-acts button:not([disabled])`)!;
+  b.focus();
+  await remote((x) => (x.shots!.find((s) => s.id === z1)!.name = 'Potřetí'), refresh);
+  eq('… the focus on a button of a shot', [f(z1, 'name').value, b.isConnected, document.activeElement === b], ['Potřetí', true, true]);
+  root.remove();
+}
+
+// ---- Project Bible
+{
+  const { BibleView } = await import('../src/bibleview');
+  const q = newProject(blocks());
+  const [e1, e2] = [newEntity('character', 'Jana'), newEntity('character', 'Adam')];
+  q.bible.entities.push(e1, e2);
+  start(q);
+  const root = div();
+  const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => false });
+  v.setVisible(true);
+  await v.focus(e1.id);
+  const refresh = () => v.refresh();
+  const f = <T extends HTMLElement = HTMLInputElement>(k: string) => root.querySelector<T>(`.bible-detail [data-field="${k}"]`)!;
+  const name = f('name');
+  name.focus();
+  type(name, 'Jana N', 5);
+  await remote((x) => {
+    x.bible.entities.find((e) => e.id === e1.id)!.description = 'Popis od kolegy';
+    x.bible.entities.find((e) => e.id === e2.id)!.name = 'Adam od kolegy';
+  }, refresh);
+  eq('Bible: beside the name written in, the description and the list at once', [f<HTMLTextAreaElement>('description').value, root.querySelector(`.bible-item[data-id="${e2.id}"]`)?.textContent?.includes('Adam od kolegy'), f('name') === name, ...caret(name), v.isDirty()], ['Popis od kolegy', true, true, 'Jana N', 5, true, true]);
+  v.save();
+  eq('… saved: both there', [p.bible.entities.find((e) => e.id === e1.id)?.name, p.bible.entities.find((e) => e.id === e1.id)?.description], ['Jana N', 'Popis od kolegy']);
+  const tab = root.querySelector<HTMLButtonElement>('.bible-tab')!;
+  tab.focus();
+  const said = tab.textContent;
+  await remote((x) => void x.bible.entities.push(newEntity('character', 'Nová')), refresh);
+  eq('… the focus on a tab: its count follows in the same button', [said !== tab.textContent, tab.isConnected, document.activeElement === tab], [true, true, true]);
+  root.remove();
+}
+
+// ---- Rešerše
+{
+  const { ResearchView } = await import('../src/researchview');
+  const q = newProject(blocks());
+  const n1 = addNote(q, { title: 'První', quote: 'Citát' }).id;
+  addNote(q, { title: 'Druhá' });
+  start(q);
+  const root = div();
+  const v = new ResearchView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {} });
+  v.setVisible(true);
+  v.focusNote(n1);
+  await settle();
+  const refresh = () => v.refresh();
+  const f = <T extends HTMLElement = HTMLInputElement>(k: string) => root.querySelector<T>(`[data-field="${k}"]`)!;
+  const names = () => [...root.querySelectorAll('.rs-item-name')].map((x) => x.textContent);
+  const page = f('page');
+  page.focus();
+  type(page, 's. 12', 2);
+  await remote((x) => {
+    Object.assign(x.research!.notes.find((n) => n.id === n1)!, { quote: 'Citát od kolegy' });
+    addNote(x, { title: 'Od kolegy' });
+  }, refresh);
+  eq('Rešerše: beside the field written in, the quotation and the list at once', [f<HTMLTextAreaElement>('quote').value, names().includes('Od kolegy'), f('page') === page, ...caret(page)], ['Citát od kolegy', true, true, 's. 12', 2, true]);
+  root.remove();
+}
+
+// ==== Views whose changes are applied straight to the project here.
+const near = async (edit: () => void, refresh: () => void) => {
+  edit();
+  refresh();
+  await settle();
+};
+
+// ---- Překlad
+{
+  const { TranslationView } = await import('../src/translationview');
+  localStorage.setItem('aidraft.trLang', 'en');
+  p = newProject(blocks());
+  const root = div();
+  const v = new TranslationView(root, { project: () => p, scenes, change: () => {}, status: () => {}, readOnly: () => false, skipped: () => {}, say: () => {}, sourceLang: () => 'cs', openBlock: () => {}, exportTranslation: () => {}, projectKey: () => 'local:t' }, div());
+  v.setVisible(true);
+  const row = (id: string) => root.querySelector<HTMLElement>(`.tr-row[data-id="${id}"]`)!;
+  const ta = row('a1').querySelector('textarea')!;
+  ta.focus();
+  type(ta, 'Jana drinks', 4);
+  await near(() => (p.blocks = p.blocks.map((b) => (b.id === 'a2' ? { ...b, text: 'Sněží.' } : b))), () => v.refresh());
+  eq('Překlad: another paragraph\'s original at once, the translation written stays', [row('a2').querySelector('.tr-orig')!.textContent!.includes('Sněží.'), row('a1').contains(ta), ...caret(ta)], [true, true, 'Jana drinks', 4, true]);
+  root.remove();
+}
+
+// ---- Alternativy
+{
+  const { AltsView } = await import('../src/altsview');
+  const { ScriptEditor } = await import('../src/editor');
+  p = newProject(blocks());
+  const b = () => p.blocks.find((x) => x.id === 'a1')!;
+  saveAsAlt(p, { ...b(), text: 'Jana pije čaj.' });
+  saveAsAlt(p, { ...b(), text: 'Jana pije vodu.' });
+  const [wrap, panel] = [div(), div()];
+  const ed = new ScriptEditor(wrap.appendChild(document.createElement('div')), { change: () => {}, caret: () => {} });
+  ed.load(p.blocks);
+  const v: InstanceType<typeof AltsView> = new AltsView(panel, { editor: ed, paperWrap: wrap, project: () => p, scenes, refused: () => false, readOnly: () => ro, sync: () => {}, changed: () => v.refresh(), say: () => {}, caretBlockId: () => 'a1', showPanel: () => {}, restoreCaret: () => {}, showScript: () => {} });
+  v.open(true);
+  const fields = () => [...panel.querySelectorAll<HTMLTextAreaElement>('.alt-edit')];
+  const [first] = fields();
+  first.focus();
+  type(first, 'Jana pije kakao.', 5);
+  const other = altsFor(p, 'a1').find((x) => !x.text.includes('kakao'))!;
+  await near(() => (other.text = 'Od kolegy'), () => v.refresh());
+  eq('Alternativy: another one at once, the one written in stays', [fields().map((x) => x.value).includes('Od kolegy'), fields().includes(first), ...caret(first)], [true, true, 'Jana pije kakao.', 5, true]);
+  const use = panel.querySelector<HTMLButtonElement>('[data-focus^="use:"]')!;
+  use.focus();
+  await near(() => (other.text = 'Znovu od kolegy'), () => v.refresh());
+  eq('… the focus on a button', [fields().map((x) => x.value).includes('Znovu od kolegy'), use.isConnected, document.activeElement === use], [true, true, true]);
+  // Read-only while written in: the text stays to be seen until the field is left.
+  fields()[0].focus();
+  ro = true;
+  v.refresh();
+  await settle();
+  const seen = fields()[0].isConnected;
+  fields()[0].blur();
+  await settle();
+  eq('… read-only meanwhile: drawn so once left', [seen, fields().every((x) => x.readOnly)], [true, true]);
+  ro = false;
+  for (const x of [wrap, panel]) x.remove();
+}
+
+// ---- Štítky ScriptNotes: a colour being picked
+{
+  const { ScriptNotes } = await import('../src/scriptnotes');
+  const { ScriptEditor } = await import('../src/editor');
+  p = newProject(blocks());
+  const [wrap, panel] = [div(), div()];
+  const ed = new ScriptEditor(wrap.appendChild(document.createElement('div')), { change: () => {}, caret: () => {} });
+  ed.load(p.blocks);
+  const v = new ScriptNotes({ editor: ed, paperWrap: wrap, panel, project: () => p, change: () => {}, showPanel: () => {}, count: () => {} });
+  v.open(true);
+  [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent!.startsWith('Štítky'))!.click();
+  const dlg = [...document.querySelectorAll<HTMLDialogElement>('dialog.sn-dialog')].find((d) => d.querySelector('.sn-tag-row'))!;
+  const rows = () => [...dlg.querySelectorAll<HTMLElement>('.sn-tag-row')];
+  const color = rows()[0].querySelector<HTMLInputElement>('input[type=color]')!;
+  color.focus();
+  await near(() => {
+    p.noteTags[1].name = 'Od kolegy';
+    p.noteTags[0].color = '#123456';
+  }, () => v.refresh());
+  eq('Štítky: beside a colour being picked, another tag\'s name at once', [rows()[1].querySelector<HTMLInputElement>('input[type=text]')!.value, color.isConnected, document.activeElement === color], ['Od kolegy', true, true]);
+  color.blur();
+  await settle();
+  eq('… left: its own colour as the project has it', rows()[0].querySelector<HTMLInputElement>('input[type=color]')!.value, '#123456');
+  // The focused „Smazat“ of a tag deleted by the collaborator.
+  rows()[2].querySelector<HTMLButtonElement>('button')!.focus();
+  const n = rows().length;
+  await near(() => void p.noteTags.splice(2, 1), () => v.refresh());
+  eq('… a tag gone under its „Smazat“: gone, the focus in the dialog', [rows().length, dlg.contains(document.activeElement)], [n - 1, true]);
+  dlg.close();
+  for (const x of [wrap, panel]) x.remove();
+}
+
+// ---- Revize: a field of the colour list while the list is another one
+{
+  const { RevisionsView } = await import('../src/revisionsview');
+  const { paletteOf, setPalette, nextRevision } = await import('../src/revpalette');
+  p = newProject(blocks());
+  for (const [id, name] of [['r1', 'První'], ['r2', 'Druhá']]) p.revisions.list.push({ ...nextRevision(p.revisions), id, name });
+  p.revisions.current = 'r2';
+  const v: InstanceType<typeof RevisionsView> = new RevisionsView({ project: () => p, revisions: { currentRevision: () => p.revisions.list.find((r) => r.id === p.revisions.current) } as never, step: (f) => (f(), true), readOnly: () => false, lockPages: () => {}, unlockPages: async () => {}, markKeys: '', changed: () => v.refresh() });
+  v.open();
+  const dlg = [...document.querySelectorAll<HTMLDialogElement>('dialog.rev-dialog')].pop()!;
+  const key = (k: string) => dlg.querySelector<HTMLInputElement>(`[data-key="${k}"]`)!;
+  const c = key('pn1');
+  c.focus();
+  await near(() => (p.revisions.list[0].name = 'Od kolegy'), () => v.refresh());
+  eq('Revize: in a colour\'s name, a revision\'s name at once', [key('rn-r1').value, key('pn1') === c, document.activeElement === c], ['Od kolegy', true, true]);
+  const names = paletteOf(p.revisions).map((x) => x.name);
+  await near(() => setPalette(p.revisions, paletteOf(p.revisions).filter((_, i) => i !== 1)), () => v.refresh());
+  eq('… its own colour deleted: the list waits for the field', [c.isConnected, key('pn2').value], [true, names[2]]);
+  c.blur();
+  await settle();
+  eq('… and is drawn once it is left', key('pn1').value, names[2]);
+  const lock = key('lock');
+  lock.focus();
+  await near(() => (p.revisions.list[0].name = 'Znovu'), () => v.refresh());
+  eq('… the focus on a button', [key('rn-r1').value, lock.isConnected, document.activeElement === lock], ['Znovu', true, true]);
+  dlg.close();
+}
+
+// ---- Nástěnka: a button of the inspector the collaborator's change takes away
+{
+  const { BeatBoard } = await import('../src/beatboard');
+  p = newProject(blocks());
+  const id = newBeat(p.beatBoard, 'lane1', 0, { title: 'K1' }).id;
+  const host = div();
+  const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, div());
+  board.load(p.beatBoard);
+  board.setScenes?.(scenes());
+  board.setVisible(true);
+  await settle();
+  board.revealBeat(id);
+  await settle();
+  const ins = host.querySelector<HTMLElement>('.bb-inspector')!;
+  const labels = () => [...ins.querySelectorAll<HTMLButtonElement>('button')].map((b) => `${b.className}|${b.getAttribute('aria-label') ?? b.textContent}`);
+  const beat = p.beatBoard.beats.find((b) => b.id === id)!;
+  const without = labels();
+  beat.sceneId = 's1';
+  board.refreshExternal();
+  await settle();
+  const at = labels().findIndex((x) => !without.includes(x));
+  eq('(a linked card has a button of its own)', at >= 0, true);
+  const b = ins.querySelectorAll<HTMLButtonElement>('button')[at];
+  b?.focus();
+  delete beat.sceneId;
+  beat.title = 'K1 od kolegy';
+  board.refreshExternal();
+  await settle();
+  eq('Nástěnka: the button gone – the inspector is drawn, the focus stays in it', [b?.isConnected, host.querySelector<HTMLInputElement>('.bb-title-input')!.value, ins.contains(document.activeElement)], [false, 'K1 od kolegy', true]);
+  host.remove();
+}
+
+// ==== src/redraw.ts itself
+{
+  const box = (html: string) => {
+    const x = document.createElement('div');
+    x.innerHTML = html;
+    return x;
+  };
+  const root = div();
+  const set = (html: string) => void root.replaceChildren(...box(html).childNodes);
+  const at = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = root) => r.querySelector<T>(s)!;
+
+  // Two buttons of the same words: found in their items, by their order in the same one.
+  set('<p data-id="a"><button>×</button></p><p data-id="b"><button>×</button><button>×</button></p>');
+  const fresh = box('<p data-id="b"><button>×</button><button id="x">×</button></p><p data-id="a"><button id="y">×</button></p>');
+  const bs = [...root.querySelectorAll('button')];
+  eq('redraw: a control is found in its item', [twinOf(bs[2], root, fresh)?.id, twinOf(bs[0], root, fresh)?.id], ['x', 'y']);
+  eq('… not known when there is another number of them', twinOf(bs[1], root, box('<p data-id="b"><button>×</button></p>')), null);
+  bs[0].focus();
+  eq('… its item moved: the same element', [redrawKeeping(root, fresh), at('[data-id="a"] button') === bs[0], document.activeElement === bs[0], root.children.length], [true, true, true, 2]);
+
+  // A button that is gone or off: to its item, else home.
+  set('<p data-id="a"><button data-key="k">A</button><input></p>');
+  at('button').focus();
+  redrawKeeping(root, box('<p data-id="a"><button data-key="k" disabled>A</button><input class="n"></p>'));
+  eq('… a button off now: the focus to its item', [at<HTMLButtonElement>('button').disabled, document.activeElement === at('.n')], [true, true]);
+  set('<p data-id="a"><button>A</button></p><button class="h">H</button>');
+  at('button').focus();
+  redrawKeeping(root, box('<button class="h">H</button>'), () => at('.h').focus());
+  eq('… its item gone: home', [root.textContent, document.activeElement === at('.h')], ['H', true]);
+
+  // A field whose item is gone or that is off now: nothing is done.
+  set('<p data-id="a"><input value="x"></p>');
+  at('input').focus();
+  eq('… a field with no place: false, all as it was', [redrawKeeping(root, box('<p data-id="b"><input></p>')), redrawKeeping(root, box('<p data-id="a"><input disabled></p>')), root.querySelectorAll('p[data-id="a"] input').length], [false, false, 1]);
+
+  // A list: new choices, the project's one chosen.
+  set('<select data-key="s"><option value="1" selected>1</option></select>');
+  const s = at<HTMLSelectElement>('select');
+  s.focus();
+  redrawKeeping(root, box('<select data-key="s"><option value="1">1</option><option value="2" selected>2</option></select>'));
+  eq('… a list: the new choices in the same element', [at('select') === s, s.options.length, s.value], [true, 2, '2']);
+
+  // A group is kept whole; a part whose buttons know what is drawn beside them is new.
+  set('<form class="g" data-together=""><input value="moje"><i>1</i></form>');
+  at('input').focus();
+  redrawKeeping(root, box('<b>nové</b><form class="g" data-together=""><input value=""><i>2</i></form>'));
+  eq('… a group whole', [root.textContent, at<HTMLInputElement>('input').value], ['nové1', 'moje']);
+  set('<p data-fresh=""><button data-key="z">1</button></p>');
+  const z = at('button');
+  z.focus();
+  redrawKeeping(root, box('<p data-fresh=""><button data-key="z">2</button></p>'));
+  eq('… `data-fresh`: another button, the focus on it', [z.isConnected, at('button').textContent, document.activeElement === at('button')], [false, '2', true]);
+
+  // The place: what has the focus stays at its height when something is added above it.
+  let top = 40;
+  const list = div();
+  Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (n: number) => void (top = n) });
+  const rect = (y: number, height: number) => ({ top: y, bottom: y + height, height, left: 0, right: 10, width: 10 }) as DOMRect;
+  list.getBoundingClientRect = () => rect(0, 60);
+  const fill = (ids: string[]) =>
+    list.replaceChildren(
+      ...ids.map((id) => {
+        const x = document.createElement('p');
+        x.dataset.id = id;
+        x.getBoundingClientRect = () => rect([...list.children].indexOf(x) * 20 - top, 20);
+        return x;
+      }),
+    );
+  fill(['a', 'b', 'c', 'd', 'e', 'f']);
+  let back = holdScroll(list, '', 'p');
+  fill(['n1', 'n2', 'a', 'b', 'c', 'd', 'e', 'f']);
+  back();
+  eq('… the first item seen stays where it was', top, 80);
+  back = holdScroll(list, '', 'p');
+  fill(['b', 'c', 'd', 'e', 'f']);
+  back();
+  eq('… also when some above it went', top, 20);
+  top = 0;
+  back = holdScroll(list, '', 'p');
+  fill(['n', 'b', 'c']);
+  back();
+  eq('… at the very top it stays at the top', top, 0);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL OK');
+process.exit(fails ? 1 : 0);

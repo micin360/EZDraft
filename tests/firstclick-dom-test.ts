@@ -283,7 +283,7 @@ for (const colleague of [false, true]) {
       await move(from, to, { press });
       eq(`Revize: ${a} -> ${b} (${how})`, [to.isConnected, document.activeElement === to, key(a).value.startsWith(a)], [true, true, true]);
       await move(to, null, { changed: false });
-      eq('… left: drawn again', to.isConnected, false);
+      eq('… left: its name as the project has it', key(b).value.length > 0, true);
     }
   }
   // Renamed and back again before the dialog is drawn.
@@ -495,7 +495,6 @@ for (const colleague of [false, true]) {
     b.addEventListener('click', (e) => (clicks++, e.stopImmediatePropagation()), true);
     await move(f, b, { press: true, changed: false });
     eq(`${name}: the first click on a button of the bar`, clicks, 1);
-    eq('… drawn after it', f.isConnected, false);
     v.setVisible(false);
     root.remove();
     bar.remove();

@@ -677,6 +677,8 @@ export class BibleView {
       const now = toDraft(e, this.bible);
       const d = this.draft;
       const o = this.orig ?? now;
+      // (Pictures changed on both sides: put together as a save does it, else theirs would look taken away here.)
+      if (!sameField(d, o, 'images')) d.images = mergeImages(o.images, d.images, now.images);
       for (const f of DRAFT_FIELDS) if (sameField(d, o, f)) (d as unknown as Record<DraftField, unknown>)[f] = f === 'images' ? [...now.images] : now[f];
       // The edited one being written in keeps what it was edited from: put back, it is no edit (#655).
       const a = this.arriving ? typingTarget() : null;
