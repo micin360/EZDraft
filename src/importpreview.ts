@@ -7,6 +7,7 @@
 import { describeDialog } from './announce';
 import { ELEMENT_LABELS, ELEMENT_ORDER } from './types';
 import { countTypes, FORMAT_LABELS, type ImportPick, type ImportResult, type TextMode } from './scriptimport';
+import { characterName } from './scenes';
 import { clipText } from './shorttext';
 
 /** Rows shown at most (the rest is counted). */
@@ -21,7 +22,7 @@ const TYPE_PLURALS: Record<string, [string, string, string]> = {
   scene: ['scéna', 'scény', 'scén'],
   action: ['akce', 'akce', 'akcí'],
   character: ['postava', 'postavy', 'postav'],
-  parenthetical: ['poznámka', 'poznámky', 'poznámek'],
+  parenthetical: ['poznámka v závorce', 'poznámky v závorce', 'poznámek v závorce'],
   dialogue: ['replika', 'repliky', 'replik'],
   transition: ['přechod', 'přechody', 'přechodů'],
   shot: ['záběr', 'záběry', 'záběrů'],
@@ -31,9 +32,10 @@ const TYPE_PLURALS: Record<string, [string, string, string]> = {
   image: ['obrázek', 'obrázky', 'obrázků'],
 };
 
-/** The counts line: "12 scén · 140 akcí · …" (types with none left out). */
+/** The counts line: "12 scén · 140 akcí · 5 postav …" (types with none left out); of characters the names, not their lines (#697). */
 export function summaryText(r: ImportResult): string {
   const c = countTypes(r.blocks);
+  c.character = new Set(r.blocks.flatMap((b) => (b.type === 'character' ? characterName(clipText(b.text, ROW_CHARS)) || [] : []))).size;
   const parts = ELEMENT_ORDER.filter((t) => c[t] > 0).map((t) => plural(c[t], ...TYPE_PLURALS[t]));
   return parts.length ? parts.join(' · ') : 'Soubor neobsahuje žádný text scénáře.';
 }
