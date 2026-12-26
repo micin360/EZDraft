@@ -569,9 +569,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (total(n) !== total(e.r)) return;
     put(g.key, { ...e, n });
-    // (A split or a whole text taken back: for `typedOver` these are put back as well.)
-    const was = each(e.r).map((c) => c.join(':'));
-    each(n).forEach((c, i) => c.join(':') !== was[i] && backHere.set(c.join(':'), was[i]));
+    cameFrom(e.r, n);
   };
   /** Joined to a neighbour: its text is a part of `yt` now, written in this transaction. */
   const joined = (g: Gone | null, yt: unknown, since: number) => {
@@ -604,13 +602,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!x) return;
       addId(n, x[0], x[1], 1);
     }
-    if (total(n) === total(e.r)) put(g.key, { ...e, n });
+    if (total(n) !== total(e.r)) return;
+    put(g.key, { ...e, n });
+    cameFrom(e.r, n);
   };
   /** Characters deleted here in this session: what each was, and by which edit. */
   const cutHere = new Map<string, { s: string; n: number }>();
   let cuts = 0;
   /** Characters put back here in this session: which each was. */
   const backHere = new Map<string, string>();
+  /** (Split off, joined again, a whole text taken back: for `typedOver` put back as well.) */
+  const cameFrom = (r: Ids, n: Ids) => {
+    const was = each(r).map((c) => c.join(':'));
+    each(n).forEach((c, i) => c.join(':') !== was[i] && backHere.set(c.join(':'), was[i]));
+  };
   /** Of an edit written here: `was` = the text and the characters before it, `len` new ones are at `at` of `yt` now. */
   const typedOver = (m: Y.Map<unknown>, yt: Y.Text, was: { text: string; ids: Ids }, at: number, len: number) => {
     if (!m._item || (!cutHere.size && yt.length === was.text.length + len)) return;
@@ -624,8 +629,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const shown = units.flatMap((x, i) => (x.there ? [i] : []));
       const isBack = new Set(shown.slice(at, at + len));
       // (New ones stand after everything deleted there: what was next to one put back before starts where that one was.)
-      const left = at > 0 ? backHere.get(units[shown[at - 1]].key) : undefined;
-      const was = left === undefined ? -1 : units.findIndex((x) => x.key === left);
+      let was = -1;
+      for (let key = at > 0 ? backHere.get(units[shown[at - 1]].key) : undefined, n = 0; key && was < 0 && n < 100; key = backHere.get(key), n++) was = units.findIndex((x) => x.key === key);
       const [from, to] = [was >= 0 ? was + 1 : at > 0 ? shown[at - 1] + 1 : 0, shown[at + len] ?? units.length];
       const gap = units.slice(from, to).flatMap((x, i) => (isBack.has(from + i) || x.there || !cutHere.has(x.key) ? [] : [{ key: x.key, ...cutHere.get(x.key)! }]));
       const text = yt.toString().slice(at, at + len);
@@ -1393,11 +1398,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
-    // (Nor a copy put in elsewhere again from here: of the two places it is in `settle` chooses – cut out in one of
-    // them, taken for the second copy in the other one, it would be nowhere. A character written here is no copy:
-    // `settle` does not know its place, it is cut out.)
-    const { root, list, again } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>(), again: new Set<string>() };
-    const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
+    // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
+    // for the second copy in the other one, it would be nowhere. Not in a text kept as a value: `settle` does not see
+    // there, a character written here is cut out.)
+    const again = s.x ? copies().again : new Set<string>();
+    const root = !s.x ? (x: string) => x : inScript ? lineage().root : copies().root;
+    const twin = new Set(s.x ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
     const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
     const went = new Set(before.flatMap((x) => [...x.went.keys()]));
@@ -1413,7 +1419,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && root(`${c}:${k}`) !== `${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && (inScript || root(`${c}:${k}`) !== `${c}:${k}`)) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
@@ -1461,9 +1467,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * The same characters by whatever way they got a new id (#686): put in by a device (`copies`), taken elsewhere by a
-   * split or a text put back (`splitsOf`), deleted and put back by the user (`typedOver`, `rest`). `root` = the first one;
-   * `twice` = the places of each that has more, the one it stays in first – by numbers that never change, so every
-   * device leaves the same one, whatever it has heard of so far.
+   * split or a text put back (`splitsOf`), deleted and put back by the user (`typedOver`, `rest`). `root` = the first one,
+   * as far as nobody deleted it; `twice` = the places of each that has more, the one it stays in first – by numbers that
+   * never change, so every device leaves the same one, whatever it has heard of so far.
    */
   const lineage = () => {
     if (lines) return lines;
@@ -1496,34 +1502,41 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const list = splitsOf(m);
       if (any || list.length > 1) for (const x of list) x.went.forEach((at, of) => add(at.join(':'), of, [x.went.size, x.key]));
     }
-    /** The first one, which of the splits of its paragraph took it from there, how long the piece was. */
-    const origin = (key: string): Up => {
-      let [rank, len]: [Up['rank'], number] = [null, 0];
-      for (let n = 0, x = up.get(key); x && n < 100; n++, x = up.get(key)) {
-        key = x.of;
-        rank = x.rank ?? rank;
-        if (x.len) len = x.len;
-      }
-      return { of: key, rank, len };
-    };
-    const by = new Map<string, { at: [number, number]; rank: Up['rank']; len: number }[]>();
-    const first = (x: Up['rank'], y: Up['rank']) => (!x || !y ? Number(!x) - Number(!y) : y[0] - x[0] || (x[1] === y[1] ? 0 : x[1] < y[1] ? -1 : 1));
-    for (const copy of up.keys()) {
-      const { of, rank, len } = origin(copy);
-      const x = { at: copy.split(':').map(Number) as [number, number], rank, len };
-      const had = by.get(of);
-      if (had) had.push(x);
-      else by.set(of, [x]);
+    const from = new Map<string, { key: string; at: [number, number]; x: Up }[]>();
+    for (const [key, x] of up) {
+      const it = { key, at: key.split(':').map(Number) as [number, number], x };
+      const had = from.get(x.of);
+      if (had) had.push(it);
+      else from.set(x.of, [it]);
     }
-    // One put back by the user goes before those that were never deleted there: a device that knows only of the deletion
-    // takes those away (`mergeOf`), never this one. Of two put back the longer piece stands in the right order: a shorter
-    // one from inside of it may be before or after it. The first one itself, still there (its paragraph was moved by
-    // someone who had not seen it deleted), is the last.
-    const twice = [...by].filter(([, l]) => l.length > 1 || l[0].len).map(([of, l]) => [
-      ...l.sort((x, y) => y.len - x.len || first(x.rank, y.rank) || x.at[0] - y.at[0] || x.at[1] - y.at[1]).map((x) => x.at),
-      ...(l.some((x) => x.len) ? [of.split(':').map(Number) as [number, number]] : []),
-    ]);
-    return (lines = { root: (key: string) => origin(key).of, twice });
+    const first = (x: Up['rank'], y: Up['rank']) => (!x || !y ? Number(!x) - Number(!y) : y[0] - x[0] || (x[1] === y[1] ? 0 : x[1] < y[1] ? -1 : 1));
+    // Of those made from one character: what the user put back goes before what was never deleted there – a device that
+    // knows only of the deletion takes the others away (`mergeOf`), never this one. Of two put back the longer piece
+    // stands in the right order: a shorter one from inside of it may be before or after it. The character itself is the
+    // last (of the very first one: only if anything was made of it but by splits – its paragraph may have been moved by
+    // someone who had not seen that).
+    const walk = (key: string, to: [number, number][], deep = 0) => {
+      const list = deep < 100 ? from.get(key) ?? [] : [];
+      if (list.length > 1) list.sort((x, y) => y.x.len - x.x.len || first(x.x.rank, y.x.rank) || x.at[0] - y.at[0] || x.at[1] - y.at[1]);
+      for (const x of list) {
+        walk(x.key, to, deep + 1);
+        to.push(x.at);
+      }
+      return to;
+    };
+    const twice: [number, number][][] = [];
+    for (const [key, list] of from) {
+      if (up.has(key)) continue;
+      const all = walk(key, []);
+      if (list.some((x) => !x.x.rank)) all.push(key.split(':').map(Number) as [number, number]);
+      if (all.length > 1) twice.push(all);
+    }
+    /** The first one, as far as nobody deleted it. */
+    const root = (key: string) => {
+      for (let n = 0, x = up.get(key); x && !x.len && n < 100; n++, x = up.get(key)) key = x.of;
+      return key;
+    };
+    return (lines = { root, twice });
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {

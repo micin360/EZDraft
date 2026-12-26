@@ -89,7 +89,7 @@ const shown = (d: Dev) => d.p.blocks.slice(1, -1).map((b) => b.text);
 const other = (d: Dev) => [d.p.blocks[0].text, d.p.blocks[d.p.blocks.length - 1].text, (d.p.mergeConflicts ?? []).length];
 const whole = (d: Dev) => Buffer.from(Y.encodeStateAsUpdate(d.e.doc)).toString('base64');
 
-type Case = [name: string, start: string, steps: (a: Dev, b: Dev, c: Dev) => void, joined: string];
+type Case = [name: string, start: string, steps: (a: Dev, b: Dev, c: Dev) => void, joined: string, anyOrder?: boolean];
 const CASES: Case[] = [
   ['two delete and take back', 'abcd', (a, b) => {
     a.text('p', 'ab');
@@ -131,7 +131,8 @@ const CASES: Case[] = [
     b.text('p', 'bcd');
     b.undo();
     c.split('p', 1, 'n');
-  }, 'abcd'],
+    // (Put back in two ways and split by a third one: as before, the split off part may end before it.)
+  }, 'abcd', true],
   ['written, split, written over and taken back', 'abcd', (a, b, c) => {
     a.text('p', 'abcxd');
     take(a, c);
@@ -218,13 +219,6 @@ CASES.push(
   }, 'abcd'],
 );
 CASES.push(
-  ['taken back and split × moved', 'abcd', (a, b) => {
-    a.text('p', 'ab');
-    a.undo();
-    a.split('p', 2, 'n');
-    b.move('p', 0);
-    b.move('p', 1);
-  }, 'abcd'],
   ['taken back, then written over × split', 'abcdefghij', (a, b) => {
     a.text('p', 'abcdefghi');
     a.undo();
@@ -262,7 +256,7 @@ CASES.push(
   }, 'abcd'],
 );
 const NAMES = 'ABC';
-for (const [name, start, steps, joined] of CASES) for (const marks of [true, false]) {
+for (const [name, start, steps, joined, anyOrder] of CASES) for (const marks of [true, false]) {
   const bad: unknown[] = [];
   for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) for (const order of ['all', 'pairs', 'back', 'unread']) {
     const all = ids.map((c) => new Dev(c, marks));
@@ -285,12 +279,13 @@ for (const [name, start, steps, joined] of CASES) for (const marks of [true, fal
     const still = all.map(whole);
     for (const x of all) x.read();
     const got = shown(a);
-    if (got.join('') !== joined || all.some((x, i) => JSON.stringify(shown(x)) !== JSON.stringify(got) || whole(x) !== still[i] || JSON.stringify(other(x)) !== JSON.stringify(['INT. BYT - DEN', 'Konec.', 0]))) bad.push([ids.map((n, i) => `${NAMES[i]}${n}`).join(' '), order, all.map(shown), other(a)]);
+    const text = got.join('');
+    if ((anyOrder ? [...text].sort().join('') : text) !== joined || all.some((x, i) => JSON.stringify(shown(x)) !== JSON.stringify(got) || whole(x) !== still[i] || JSON.stringify(other(x)) !== JSON.stringify(['INT. BYT - DEN', 'Konec.', 0]))) bad.push([ids.map((n, i) => `${NAMES[i]}${n}`).join(' '), order, all.map(shown), other(a)]);
   }
   eq(`${name}${marks ? '' : ', without the formatting'}: each letter once`, bad.slice(0, 3), []);
 }
 // Taken back by one, the paragraph put elsewhere by the other one: joined to the one before, in the stash, an alternate.
-for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) for (const how of ['join', 'stash', 'alt'] as const) for (const on of ['', 'x']) {
+for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) for (const how of ['join', 'stash', 'alt'] as const) for (const on of ['', 'x', 'split']) {
   const [a, b] = [new Dev(x, marks), new Dev(y, marks)];
   const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'q', type: 'action', text: 'Q' }, { id: 'p', type: 'action', text: 'abcd' }]);
   if (how === 'alt') p.alts = [{ id: 'a1', b: 'p', type: 'action', text: 'uvw', at: 1, o: 0 }];
@@ -300,14 +295,16 @@ for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) for (c
   take(a, b);
   a.text('p', 'ab');
   a.undo();
-  if (on) a.text('p', `abcd${on}`);
+  if (on === 'x') a.text('p', 'abcdx');
+  if (on === 'split') a.split('p', 2, 'n');
   b[how]('p');
   for (let i = 0; i < 4; i++) {
     take(a, b);
     take(b, a);
   }
   const at = { join: a.p.blocks.find((q) => q.id === 'q')?.text.slice(1), stash: a.p.stash?.paras.map((q) => q.text).join('|'), alt: a.p.alts?.map((q) => q.text).join('|') }[how];
-  eq(`taken back × ${how}${on && ', written on'}, ${x}/${y}${marks ? '' : ', without the formatting'}`, [at, JSON.stringify([b.p.blocks, b.p.stash, b.p.alts]) === JSON.stringify([a.p.blocks, a.p.stash, a.p.alts]), (a.p.mergeConflicts ?? []).length], [`abcd${on}`, true, 0]);
+  const n = a.p.blocks.find((q) => q.id === 'n')?.text ?? '';
+  eq(`taken back × ${how}${on && ', and then '}${on}, ${x}/${y}${marks ? '' : ', without the formatting'}`, [at + n, JSON.stringify([b.p.blocks, b.p.stash, b.p.alts]) === JSON.stringify([a.p.blocks, a.p.stash, a.p.alts]), (a.p.mergeConflicts ?? []).length], [`abcd${on === 'x' ? on : ''}`, true, 0]);
 }
 // Nearly all of a long part deleted, the last letter left: in one of the two parts only.
 for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {

@@ -157,6 +157,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       did(`přepíše ${b.id}`);
     } else if (op < 0.97 && !once) {
       forget(b.text);
+      for (const c of b.text) w.gone.add(c);
       blocks.splice(n, 1);
       did(`smaže ${b.id}`);
     } else if (!once) {
