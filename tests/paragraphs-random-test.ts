@@ -108,8 +108,9 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       w.was = null;
       const stay = new Set(was.map((x) => x.text).join(''));
       forget(blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
-      // (Back again, nobody else took it away: it may not be lost.)
-      for (const c of stay) if (w.gone.delete(c) && !all.some((x) => x.gone.has(c))) known.delete(c);
+      // (Back again, nobody else took it away: it may not be lost. Not in an alternate: that is one value, a third one who
+      // has read only of the deletion may write it last – seed 29706438.)
+      for (const c of stay) if (w.gone.delete(c) && !alts && !all.some((x) => x.gone.has(c))) known.delete(c);
       w.p.blocks = was;
       w.push();
       log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
