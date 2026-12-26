@@ -55,7 +55,7 @@ const COPIES = 200_000;
 const BACK = 'l:';
 /** Marks of the characters a user deleted and put back (`u:<paragraph>|<client>`, #686): paragraphs and pieces kept at most. */
 const AGAIN = 'u:';
-const AGAIN_MAX = { paras: 500, pieces: 100 };
+const AGAIN_MAX = { paras: 300, pieces: 50 };
 /** Characters deleted on this device whose text is remembered (for the one session, to know them put back). */
 const CUT_MAX = 20_000;
 /** The values of a paragraph beside its text. */
@@ -1446,7 +1446,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * The same characters by whatever way they got a new id (#686): put in by a device (`copies`), taken elsewhere by a
-   * split or a text put back (`splitsOf`), deleted and put back by the user (`retyped`). `root` = the first one;
+   * split or a text put back (`splitsOf`), deleted and put back by the user (`typedOver`, `rest`). `root` = the first one;
    * `twice` = the places of each that has more, the one it stays in first – by numbers that never change, so every
    * device leaves the same one, whatever it has heard of so far.
    */

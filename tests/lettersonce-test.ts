@@ -1,0 +1,220 @@
+// The same letter once (#686, D-238): two or three people split, delete, write over the same paragraph at once and take
+// it back. Whatever way a letter got a new id – by a split, put in by another device, put back by Zpět – it is in the
+// script once, at its place, on every device alike. The shortest orders of steps found by random series.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
+import { type Block, newProject, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+
+class Dev {
+  readonly e = new SyncEngine();
+  p: Project = newProject([]);
+  private was: Block[][] = [];
+  private undone: Block[][] = [];
+  constructor(client: number, readonly marks: boolean) {
+    this.e.doc.clientID = client;
+    watchOverwrites(this.e, [REMOTE_ORIGIN]);
+  }
+  read() {
+    this.p = clone(this.e.read(this.p));
+    this.was = [];
+  }
+  send() {
+    this.e.pushBlocks(this.p.blocks, this.marks ? new Map() : undefined, () => this.p.alts);
+    this.e.pushData(this.p);
+  }
+  private step(f: (blocks: Block[]) => void) {
+    this.was.push(clone(this.p.blocks));
+    f(this.p.blocks);
+    this.send();
+  }
+  text(id: string, now: string) {
+    this.step((l) => void (l.find((b) => b.id === id)!.text = now));
+  }
+  split(id: string, at: number, as: string) {
+    this.step((l) => {
+      const i = l.findIndex((b) => b.id === id);
+      l.splice(i + 1, 0, { id: as, type: 'action', text: l[i].text.slice(at) });
+      l[i].text = l[i].text.slice(0, at);
+    });
+  }
+  undo() {
+    this.undone.push(clone(this.p.blocks));
+    this.p.blocks = this.was.pop()!;
+    this.send();
+  }
+  redo() {
+    this.was.push(clone(this.p.blocks));
+    this.p.blocks = this.undone.pop()!;
+    this.send();
+  }
+}
+const give = (from: Dev, to: Dev) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const take = (from: Dev, to: Dev) => {
+  give(from, to);
+  to.read();
+};
+const shown = (d: Dev) => d.p.blocks.slice(1, -1).map((b) => b.text);
+const other = (d: Dev) => [d.p.blocks[0].text, d.p.blocks[d.p.blocks.length - 1].text, (d.p.mergeConflicts ?? []).length];
+const whole = (d: Dev) => Buffer.from(Y.encodeStateAsUpdate(d.e.doc)).toString('base64');
+
+type Case = [name: string, start: string, steps: (a: Dev, b: Dev, c: Dev) => void, joined: string];
+const CASES: Case[] = [
+  ['two delete and take back', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    b.text('p', 'abc');
+    a.undo();
+    b.undo();
+  }, 'abcd'],
+  ['two delete one after another, taken back step by step', 'abcdef', (a, b) => {
+    a.text('p', 'abcde');
+    a.text('p', 'abc');
+    b.text('p', 'abf');
+    a.undo();
+    a.undo();
+    b.undo();
+  }, 'abcdef'],
+  ['deleted in two steps, written back at once', 'abcdef', (a, b) => {
+    a.text('p', 'abcde');
+    a.text('p', 'abc');
+    a.text('p', 'abcdef');
+    b.split('p', 4, 'n');
+  }, 'abcdef'],
+  ['split by two, deleted there and taken back', 'abcd', (a, b) => {
+    a.split('p', 1, 'n');
+    b.split('p', 2, 'm');
+    b.text('m', 'd');
+    b.undo();
+  }, 'abcd'],
+  ['written over and taken back, written, split by a third one', 'abcd', (a, b, c) => {
+    a.text('p', 'xyz');
+    b.text('p', 'abcde');
+    a.undo();
+    take(b, c);
+    take(a, b);
+    c.split('p', 4, 'n');
+  }, 'abcde'],
+  ['written over and taken back, deleted and taken back, split', 'abcd', (a, b, c) => {
+    a.text('p', 'xyz');
+    a.undo();
+    b.text('p', 'bcd');
+    b.undo();
+    c.split('p', 1, 'n');
+  }, 'abcd'],
+  ['written, split, written over and taken back', 'abcd', (a, b, c) => {
+    a.text('p', 'abcxd');
+    take(a, c);
+    b.split('p', 2, 'n');
+    a.text('p', 'uvw');
+    a.undo();
+  }, 'abcxd'],
+  ['taken back and deleted again (Znovu)', 'abcd', (a, b) => {
+    a.text('p', 'ab');
+    a.undo();
+    a.redo();
+    b.split('p', 1, 'n');
+  }, 'ab'],
+  ['another letter typed where one was deleted', 'abcd', (a, b) => {
+    a.text('p', 'abd');
+    a.text('p', 'abxd');
+    b.split('p', 1, 'n');
+  }, 'abxd'],
+  ['a part of what was deleted typed again', 'abcdef', (a, b) => {
+    a.text('p', 'af');
+    a.text('p', 'aXf');
+    a.text('p', 'aXcf');
+    b.split('p', 1, 'n');
+  }, 'aXcf'],
+];
+const NAMES = 'ABC';
+for (const [name, start, steps, joined] of CASES) for (const marks of [true, false]) {
+  const bad: unknown[] = [];
+  for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) for (const order of ['all', 'pairs', 'back', 'unread']) {
+    const all = ids.map((c) => new Dev(c, marks));
+    const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: start }, { id: 'z', type: 'action', text: 'Konec.' }]);
+    all[0].e.seed(p);
+    all[0].e.pushData(p);
+    for (const x of all) {
+      if (x !== all[0]) give(all[0], x);
+      x.read();
+    }
+    const [a, b, c] = all;
+    steps(a, b, c);
+    if (order === 'pairs') for (const [x, y] of [[a, b], [b, c], [c, a]]) take(x, y);
+    if (order === 'back') for (const [x, y] of [[c, b], [b, a], [a, c]]) take(x, y);
+    if (order === 'unread') for (const [x, y] of [[c, a], [b, a]]) give(x, y);
+    for (let i = 0; i < 6; i++) {
+      for (const x of all) for (const y of all) if (x !== y) give(x, y);
+      for (const x of all) x.read();
+    }
+    const still = all.map(whole);
+    for (const x of all) x.read();
+    const got = shown(a);
+    if (got.join('') !== joined || all.some((x, i) => JSON.stringify(shown(x)) !== JSON.stringify(got) || whole(x) !== still[i] || JSON.stringify(other(x)) !== JSON.stringify(['INT. BYT - DEN', 'Konec.', 0]))) bad.push([ids.map((n, i) => `${NAMES[i]}${n}`).join(' '), order, all.map(shown), other(a)]);
+  }
+  eq(`${name}${marks ? '' : ', without the formatting'}: each letter once`, bad.slice(0, 3), []);
+}
+// Nearly all of a long part deleted, the last letter left: in one of the two parts only.
+for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
+  const [a, b] = [new Dev(x, marks), new Dev(y, marks)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: 'abcdefghijklmnopqrst' }]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  a.split('p', 9, 'n');
+  a.text('n', 't');
+  b.split('p', 4, 'm');
+  for (let i = 0; i < 4; i++) {
+    take(a, b);
+    take(b, a);
+  }
+  const text = a.p.blocks.slice(1).map((q) => q.text).join('');
+  eq(`nearly all of a part deleted, ${x}/${y}${marks ? '' : ', without the formatting'}`, [text.split('t').length - 1, [...'abcdefghi'].every((q) => text.split(q).length === 2), JSON.stringify(b.p.blocks) === JSON.stringify(a.p.blocks)], [1, true, true]);
+}
+// Written over by another text that ends with the same letter: that one is the new text's own, it stays there.
+{
+  const [a, b] = [new Dev(1, true), new Dev(2, true)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: 'Jde pomalu k oknu.' }]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  a.split('p', 4, 'n');
+  a.text('n', 'Usne.');
+  b.split('p', 11, 'm');
+  for (let i = 0; i < 4; i++) {
+    take(a, b);
+    take(b, a);
+  }
+  eq('written over, ending with the same letter', [a.p.blocks.find((q) => q.id === 'n')?.text, JSON.stringify(b.p.blocks) === JSON.stringify(a.p.blocks)], ['Usne.', true]);
+}
+// The marks stay small, and another device's nonsense in them is no harm.
+{
+  const [a, b] = [new Dev(1, true), new Dev(2, true)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: 'abcd' }]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  const pd = b.e.doc.getMap<unknown>('pd');
+  for (const [i, v] of ['{', '{"u":5}', '{"u":[[1,2]]}', '{"u":[[1,0,99999999,0]]}', '{"u":[[2,0,1,0],[1,-1,1,0]]}', '{"u":[["x",0,1,0]]}', 7, null].entries()) pd.set(`u:9:${i}|2`, v);
+  for (let i = 0; i < 300; i++) {
+    a.text('p', 'abd');
+    a.undo();
+  }
+  take(b, a);
+  take(a, b);
+  const own = [...a.e.doc.getMap<string>('pd').entries()].filter(([k]) => k.startsWith('u:') && k.endsWith('|1'));
+  eq('the marks: one per paragraph and device, not long', [own.length, own[0][1].length < 5000, b.p.blocks[1].text], [1, true, 'abcd']);
+}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
