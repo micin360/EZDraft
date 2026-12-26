@@ -815,7 +815,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     const joined = !l.blank || !!l.para;
     let text = l.text.trim();
     const r = l.indent - m;
-    let type = dotted.has(i) ? 'character' : classify(l, r, prev, joined, openParen);
+    let type: ElementType = dotted.has(i) ? 'character' : classify(l, r, prev, joined, openParen);
     // Capitals in the place of a name (#623): an act, or a caption („THE END“) when nobody speaks under them.
     let alone = false;
     if (!l.hint && text.length <= 60 && (l.caps || isAllCaps(text)) && (type === 'character' || (type === 'action' && !!l.blank && (!lines[i + 1] || !!lines[i + 1].blank || lines[i + 1].page !== l.page)))) {

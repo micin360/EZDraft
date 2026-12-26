@@ -355,6 +355,16 @@ Ctrl/⌘+K (písmeno podle rozložení, D-134) nebo tlačítko s lupou v horním
 **Kompatibilita:** formát projektu ani `APP_LEVEL` / `rw` se nemění (revize a ScriptNotes jsou existující části projektu); otevřený projekt se importem nemění, proto import nemá krok Zpět – vzniká nový projekt. Nová závislost pdfjs-dist (souhlas D-010).
 **Mimo rozsah:** dvojitý dialog vedle sebe a nové typy prvků (#10, #22, #297), formátování písma, OCR, import do otevřeného projektu, import verze projektu z PDF / Wordu / Markdownu (verze dál z .json, .fountain, .fdx – D-121).
 
+**D-237 – Import z Wordu a PDF: prázdné odstavce navíc, jména s tečkou a hranatou závorkou, podtitul PDF; přípona jména v citacích** · 2026-12-26 · platí (rozhodnuto za vlastníka v samostatném režimu k #690; **upřesňuje D-150, D-212, D-222 a D-223**) · `src/docx.ts`, `src/layoutimport.ts`, `src/pdfimport.ts`, `src/importpreview.ts`, `src/citations.ts`, `src/hub.ts` · issue #690
+
+**Word bez stylů a odsazení:** prázdné odstavce na začátku a na konci se nepočítají. Uvnitř rozhoduje celý dokument: když prvky (hlavička scény, přechod, jméno po dokončené větě) začínají častěji bez prázdného odstavce než s ním, je každý odstavec vlastní prvek a prázdné se vynechají; jinak prázdné odstavce oddělují prvky jako dřív. Prázdný odstavec mezi každými dvěma prvky se takto čte, jen když se aspoň dvě jména opakují.
+
+**Jméno s tečkou z PDF a textu** („VIC JR.“, „S.“) je postava, jen když stojí ve sloupci jmen odděleně od řádku nad ním a hned pod ním je text ve sloupci replik; jinak zůstává akcí („PRÁSK.“, „KONEC.“). Rozšíření v hranaté závorce se převede na kulatou: „VICTOR [CONT’d]“ → „VICTOR (CONT’d)“.
+
+**Podtitul z PDF:** nový blok pod názvem začíná menším písmem (nejvýš 85 %), nebo mezerou, když se liší i velká a malá písmena, název má víc řádků těsně pod sebou, nebo strana není celá tištěná ob řádek. V pochybnosti patří řádek k názvu jako dřív.
+
+**Přípona jména** (Jr., Sr., III, ml., st.) na konci křestních jmen má v APA, MLA a Chicagu před sebou čárku („King, M. L., Jr.“), ČSN ISO 690 se nemění.
+
 **D-222 – Import podle rozložení: názvy aktů jako typ Akt, nápis na střed bez repliky jako akce** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #623 a #635; **upřesňuje D-150 a D-153**) · `src/layoutimport.ts`, `src/pdfimport.ts` · issues #623, #635
 
 **Akt:** řádek velkými písmeny, který pojmenovává akt nebo jeho konec („ACT ONE“, „END OF ACT ONE“, „PRVNÍ AKT“, „KONEC PRVNÍHO AKTU“, „1. DĚJSTVÍ“), se z PDF, z textu a z Wordu bez stylů načte jako Akt. „TEASER“, „COLD OPEN“, „TAG“, „PROLOG“ a „EPILOG“ jen tehdy, když pod nimi není replika.
