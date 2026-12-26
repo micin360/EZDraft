@@ -755,7 +755,7 @@ await secs(2);
   await type('AK-text');
   await within(() => !connectivity.up('firebase'), 10);
   await secs(20);
-  eq('AK: only the sharing is down: its reason, its count', [connectivity.up('drive'), queue.pendingOf, queue.lastError?.startsWith('Nepodařilo se spojit') || queue.lastError?.startsWith('Server sdílených')], [true, { drive: 1, firebase: 1 }, true]);
+  eq('AK: only the sharing is down: its reason, its count', [connectivity.up('drive'), queue.pendingOf, queue.lastError?.startsWith('Nepodařilo se spojit') || queue.lastError?.startsWith('Server sdílených')], [true, { firebase: 1, drive: 1 }, true]);
   drive.how = 'down';
   await within(() => !connectivity.up('drive'), 70);
   eq('AK: both down', downText(queue), '⏸ Offline · 2 změny čekají na odeslání');
