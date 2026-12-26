@@ -1057,6 +1057,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       const optional = OPTIONAL_NUMBERS.has(`${c.place?.col}.${cur.at.key}`);
       const cat = c.place?.col === 'bible' && cur.at.key === 'bd' && !!v.other;
       if (cat && !catInfo(v.other, p.bible)) return { ok: false, why: 'Kategorie už v projektu není.' };
+      if (c.place?.col === 'rcite' && cur.at.key === 'ref' && !p.research?.refs.some((r) => r.id === v.other)) return { ok: false, why: 'Zdroj už v projektu není.' };
       let next: unknown;
       try {
         if (optional) next = Number(v.other) || undefined;
@@ -1074,7 +1075,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
         if (layout) p.pageLayout = layout;
         else delete p.pageLayout;
       }
-      else if (next === undefined && optional) delete cur.at.obj[cur.at.key];
+      else if ((next === undefined && optional) || (c.place?.col === 'rcite' && cur.at.key === 'locator' && !next)) delete cur.at.obj[cur.at.key];
       else cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }

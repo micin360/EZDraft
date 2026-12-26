@@ -187,7 +187,8 @@ export class CiteMarks {
         else {
           const now = researchOf(p).cites.find((x) => x.id === c.id)!;
           const place = r.locator !== (c.locator ?? '');
-          const mine: { ref?: string; locator?: string } = r.ref !== c.ref || (place && now.ref !== c.ref) ? r : place ? { locator: r.locator } : {};
+          const same = now.ref === r.ref && !place; // (they chose the same source: its place is theirs)
+          const mine: { ref?: string; locator?: string } = same ? {} : r.ref !== c.ref || (place && now.ref !== c.ref) ? r : place ? { locator: r.locator } : {};
           // The same field changed by a collaborator under the open dialog (#688): theirs is not lost.
           const over = (['ref', 'locator'] as const).flatMap((f) => {
             const theirs = now[f] ?? '';

@@ -106,7 +106,9 @@ const toDraft = (e: BibleEntity, bible?: ProjectBible): Draft => ({
   dayRate: e.dayRate ? formatNumber(e.dayRate) : '',
 });
 
-const sameField = (a: Draft, b: Draft, f: DraftField) => JSON.stringify(a[f]) === JSON.stringify(b[f]);
+/** (A rate is a number however it is written: „1000“ = „1 000“.) */
+const sameField = (a: Draft, b: Draft, f: DraftField) =>
+  JSON.stringify(a[f]) === JSON.stringify(b[f]) || (f === 'dayRate' && parseAmount(a.dayRate) !== null && parseAmount(a.dayRate) === parseAmount(b.dayRate));
 
 const KIND_COLOR: Record<BibleKind, string> = { character: '#8e4ec6', location: '#12a594', prop: '#d4a20a' };
 
@@ -140,7 +142,8 @@ export class BibleView {
   /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
   private draft: Draft | null = null;
   private orig: Draft | null = null;
-  /** The description both sides started from when they first changed the same place of it (told when it is saved, #688). */
+  /** Once both sides changed the same place of the description: what they started from there, with all else the
+   *  collaborator changed (taken in already) – told when it is saved (#688). */
   private clashBase = new WeakMap<Draft, string>();
   /** The drawn fields of the entry and what shows their content beside them. */
   private shown = new Map<Exclude<DraftField, 'images'>, { el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; after?: () => void }>();
@@ -330,8 +333,9 @@ export class BibleView {
       }
       if (edited && f === 'description') {
         const m = savedOver(o.description, d.description, now.description, 'marks');
+        const from = this.clashBase.get(d) ?? (m.other !== undefined ? o.description : undefined);
+        if (from !== undefined) this.clashBase.set(d, savedOver(d.description, from, m.value, 'marks').value);
         d.description = m.value;
-        if (m.other !== undefined && !this.clashBase.has(d)) this.clashBase.set(d, o.description);
       } else if (edited && f === 'aliases') {
         const both = savedList(names(o.aliases), names(d.aliases), names(now.aliases)).join(', ');
         if (both !== names(d.aliases).join(', ')) d.aliases = both; // (else as it is typed, a comma at its end too)
@@ -805,6 +809,7 @@ export class BibleView {
       e.kind === 'character' ? 'Věk, povaha, motivace, oblouk postavy…' : e.kind === 'location' ? 'Jak místo vypadá, atmosféra, kde se točí…' : 'Popis, kde se používá, kdo ji má…';
     desc.addEventListener('input', () => {
       dr.description = desc.value;
+      if (dr.description === this.orig?.description) this.clashBase.delete(dr); // (theirs taken over by hand)
       edited();
     });
     let citesOf: ReturnType<typeof citeField> | undefined;

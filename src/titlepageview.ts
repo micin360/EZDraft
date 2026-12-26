@@ -251,13 +251,19 @@ export class TitlePageView {
 
   /** The project is being closed with the dialog open (#688): what is written there is saved first, without asking. */
   finish() {
-    if (!this.dlg.open) return;
+    if (this.isDirty()) this.save(true);
+  }
+
+  /** Something written in the open dialog is not saved yet. */
+  isDirty(): boolean {
+    if (!this.dlg.open) return false;
     const now = this.values();
-    if (this.size() !== this.initial.size || this.lang() !== this.initial.lang || EDIT_FIELDS.some((f) => now[f] !== this.initial.values[f])) this.save(true);
+    return this.size() !== this.initial.size || this.lang() !== this.initial.lang || EDIT_FIELDS.some((f) => now[f] !== this.initial.values[f]);
   }
 
   private save(closing = false) {
-    if (this.host.locked()) return;
+    const locked = this.host.locked();
+    if (locked) return showNote(this.lockNote, locked); // (read-only since it was opened)
     const c = this.changes();
     const over = this.over(c.next);
     const done = () => {

@@ -5999,7 +5999,7 @@ if (window.visualViewport) {
 }
 window.addEventListener('beforeunload', (e) => {
   // Also a project on Drive whose last save failed ("⚠ Neuloženo").
-  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error) || cloud.signingOut) && !isTauri()) e.preventDefault();
+  if ((state.dirty || bibleView.isDirty() || titleView.isDirty() || (store.pending && store.error) || cloud.signingOut) && !isTauri()) e.preventDefault();
 });
 
 // The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
@@ -6025,6 +6025,9 @@ if (isTauri()) {
         closeRefused();
         return;
       }
+      // What is written in the title page's dialog or a footnote's bubble goes into the project first (#688).
+      footnotes.close(true);
+      titleView.finish();
       // Finish the autosave before closing: the current content, not only a save already running (#114).
       if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();

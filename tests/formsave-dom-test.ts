@@ -250,6 +250,26 @@ for (const inField of [true, false]) {
   }
 }
 {
+  // After a clash: a word of theirs deleted here on purpose stays deleted; theirs taken over by hand is no clash.
+  const x = await bible();
+  const el = x.type('description', 'Hana je archivářka v Praze.');
+  x.a((e) => (e.description = 'Starší Hana je archivářka v Olomouci.'));
+  x.type('description', el.value.replace('Starší ', ''));
+  x.a((e) => (e.description = 'Starší Hana je archivářka v Olomouci. Má psa.'));
+  x.view.save();
+  eq('Bible: their word deleted after a clash stays deleted, one record', [x.e().description, open(x.t.b).length], ['Hana je archivářka v Praze. Má psa.', 1]);
+  x.t.b.mergeConflicts = [];
+  x.type('description', 'Hana je archivářka v Plzni. Má psa.');
+  x.a((e) => (e.description = 'Hana je archivářka v Opavě. Má psa.'));
+  x.type('description', 'Hana je archivářka v Opavě. Má psa.');
+  x.type('description', 'Hana je archivářka v Chebu. Má psa.');
+  x.type('dayRate', '1000');
+  x.a((e) => (e.dayRate = 2000));
+  x.view.save();
+  eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu. Má psa.', 2000, []]);
+  x.root.remove();
+}
+{
   // A name half written in the list is never joined with one that came; Enter saves; a field that can't be saved.
   const x = await bible();
   const el = x.type('aliases', 'HANKA, HANIČKA, HANI') as HTMLInputElement;
@@ -397,6 +417,7 @@ const title = () => {
   x.view.finish();
   const y = title();
   y.view.finish();
+  eq('… what is not saved is known', [y.view.isDirty(), (y.type('author', 'X'), y.view.isDirty())], [false, true]);
   eq('… nothing written: no step', [x.steps.length, y.steps.length], [1, 0]);
 }
 {
@@ -404,6 +425,7 @@ const title = () => {
   const src = (await import('node:fs')).readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const has = (s: string) => src.includes(s);
   eq('main.ts: the dialog is saved when the project closes, without a question; the language only when chosen', [/function finishEditing\(\) \{[^}]*titleView\.finish\(\);[^}]*d\.close\(\)/.test(src), has("if (closing) return titleStep(next, state.project.pageSize);"), has('ok === true && chosen && setProjectLang(lang)'), has("titleStepNow(s) || 'changed'")], [true, true, true, true]);
+  eq('main.ts: … and when the window closes', [/footnotes\.close\(true\);\n\s*titleView\.finish\(\);\n\s*\/\/ Finish the autosave before closing/.test(src), has('|| titleView.isDirty() ||')], [true, true]);
   eq('main.ts: another version of a footnote goes into the script', [has("const marksToo = JSON.stringify(p.textMarks ?? []) !== JSON.stringify(before.textMarks ?? []);"), has('const marksDiffer = marksToo ||'), has('side || marksToo ? (p.textMarks ?? []) : undefined')], [true, true, true]);
 }
 
@@ -451,6 +473,12 @@ const title = () => {
   eq('… a page under a source changed there: both mine', await again({ locator: '34' }, { ref: r3 }), [r1, '34', [['ref', r1, r3]]]);
   eq('… a page removed there: its place is known', await again({ locator: '34' }, { locator: '' }), [r1, '34', [['locator', '34', '']]]);
   resolveConflict(p, rec(p, 'locator').id, 'other');
+  eq('… used: no place at all', 'locator' in p.research!.cites.find((x) => x.id === c.id)!, false);
+  eq('… the same source chosen by both: its page theirs', await again({ ref: r2 }, { ref: r2, locator: '56' }), [r2, '56', []]);
+  await again({ ref: r2 }, { ref: r3 });
+  p.research!.refs = p.research!.refs.filter((r) => r.id !== r3);
+  eq('… their source deleted since: not used', resolveConflict(p, rec(p, 'ref').id, 'other').ok, false);
+  p.research!.refs.push({ ...p.research!.refs[0], id: r3 });
   eq('… nothing changed here: theirs', await again({}, { ref: r3, locator: '7' }), [r3, '7', []]);
 }
 {
