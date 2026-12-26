@@ -2,7 +2,7 @@
 // shown, the window that handed editing over.
 import './offline-setup';
 import { readProjectFile } from './css-util';
-import { takenText, waitingText } from '../src/statuswords';
+import { downText, takenText, waitingText } from '../src/statuswords';
 import type { WaitWhy } from '../src/local/syncqueue';
 import { fromDrive, inBrackets, netErrText, webErrText } from '../src/neterror';
 import { errText } from '../src/local/access';
@@ -39,6 +39,19 @@ eq('a long name of more lines: one line, cut', say(1, [at('a', `A\n${'b'.repeat(
 eq('a name of just the length: whole', say(1, [at('a', 'c'.repeat(40))]).includes(`„${'c'.repeat(40)}“`), true);
 eq('more other projects', say(3, [at('a', 'Film'), at('b')]), '⏸ 3 změny v jiných projektech čekají – odešlou se, až je otevřete s právem úprav');
 eq('this one and another', say(2, [at('here'), at('b', 'Film')]), '⏸ 2 změny čekají v tomto a v jiném projektu – odešlou se, až je otevřete s právem úprav');
+// #682: which service doesn't answer and what waits for it
+{
+  const d = (down: ('drive' | 'firebase')[], drive: number, firebase: number, versions = 0) => downText({ down, pending: drive + firebase, pendingOf: { drive, firebase }, versions });
+  eq('#682 both answer: nothing', d([], 1, 1, 1), '');
+  eq('#682 none answers: offline, everything waits', [d(['drive', 'firebase'], 1, 1), d(['drive', 'firebase'], 1, 4), d(['drive', 'firebase'], 0, 0, 1), d(['drive', 'firebase'], 0, 0)], [
+    '⏸ Offline · 2 změny čekají na odeslání',
+    '⏸ Offline · 5 změn čeká na odeslání',
+    '⏸ Offline · 1 verze čeká na uložení na Google Disk',
+    '⏸ Offline – pracujete lokálně',
+  ]);
+  eq('#682 only Drive: its own changes, else its versions', [d(['drive'], 1, 7), d(['drive'], 0, 7, 3), d(['drive'], 0, 7)], ['⏸ Google Disk neodpovídá · 1 změna čeká na odeslání', '⏸ Google Disk neodpovídá · 3 verze čekají na uložení', '⏸ Google Disk neodpovídá']);
+  eq('#682 only the sharing: its own changes, never Drive’s', [d(['firebase'], 7, 5), d(['firebase'], 7, 0, 2)], ['⏸ Živé sdílení neodpovídá · 5 změn čeká na odeslání', '⏸ Živé sdílení neodpovídá']);
+}
 // #672: what they wait for – the sentence about opening only where the project is not open with the right to edit
 {
   const here = (why: WaitWhy, n = 1) => say(n, [at('here', 'Film', why)], undefined, true);

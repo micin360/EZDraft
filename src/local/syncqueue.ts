@@ -11,7 +11,7 @@
  *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
 import { currentAccount, db, getDoc, itemForAccount, QueueItem, QueueKind, shareKey } from './db';
-import { connectivity, isNetworkError } from './connectivity';
+import { connectivity, isNetworkError, SERVICES, type Service } from './connectivity';
 import { firestoreErrText } from '../cloud/firestoreerrors';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
@@ -84,6 +84,12 @@ export interface HandlerOptions {
   lanes?: number;
 }
 
+/** Where the items of a kind go (#682): a service not answering never holds up the other one's. */
+const serviceOf = (kind: QueueKind): Service => (kind === 'yjs' ? 'firebase' : 'drive');
+const serviceOfTarget = (t: string): Service => serviceOf(t.slice(0, t.indexOf('\u0000')) as QueueKind);
+/** The services not answering now. */
+const notUp = () => SERVICES.filter((s) => !connectivity.up(s));
+
 type Result = 'ok' | 'notReady' | 'failed' | 'refused' | 'busy';
 /** What a delivery tells besides its result; `net` = the target's last real answer was a network error (per target: others may fail meanwhile). */
 type Out = { refusal?: Refused; confirmations?: number; again?: boolean; why?: WaitWhy; net?: boolean };
@@ -100,14 +106,18 @@ export interface QueueStatus {
   waiting: number;
   /** The targets of the `waiting` items (`n` of them); `title` = the shared project's name as this account knows it (#645), null = not known. */
   waitingFor: { kind: QueueKind; key: string; title: string | null; why: WaitWhy; n: number }[];
+  /** Every service answers (as far as is known). */
   online: boolean;
+  /** Those that don't (#682; all of them = offline), and how many of `pending` go to each service. */
+  down: Service[];
+  pendingOf: Record<Service, number>;
   flushing: boolean;
   lastError: string | null;
   /** A target refusing its items for good (a Refused handler error, #78) – the first one; null = none. */
   refused: { kind: QueueKind; key: string; short: string; detail: string; code: string } | null;
 }
 
-/** Targets delivered at the same time (D-082). */
+/** Targets of one service delivered at the same time (D-082) – each service has its own (#682: a silent one would keep them all). */
 const LANES = 4;
 
 export class SyncQueue {
@@ -140,18 +150,18 @@ export class SyncQueue {
    */
   private wakes = 0;
   /**
-   * When this queue itself reported the connection down (a network error while delivering): the time
+   * Per service: when this queue itself reported it down (a network error while delivering), the time
    * of the next delivery attempt as a probe (D-082). Without it the outbox would wait for the browser's
    * `online` event, which never comes while the device stays connected (only Drive in use). 0 = none.
    */
-  private probeAt = 0;
+  private probeAt: Record<Service, number> = { drive: 0, firebase: 0 };
   /**
    * The targets that report is about (#675). Once none of them can be tried any more (its project closed, another
    * account, nothing left to send), the report is taken back – there would be nobody to find out the server is back.
    */
   private downBy = new Set<string>();
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, flushing: false, lastError: null, refused: null };
+  private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, down: notUp(), pendingOf: { drive: 0, firebase: 0 }, flushing: false, lastError: null, refused: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -160,19 +170,21 @@ export class SyncQueue {
   constructor(opts: { locks?: LockApi | null; busyMs?: () => number } = {}) {
     this.locks = opts.locks ?? null;
     this.busyMs = opts.busyMs ?? (() => 1_000 + Math.random() * 1_000);
-    connectivity.onChange((online, sure) => {
-      this.status.online = online;
+    for (const service of SERVICES) connectivity.onChange(service, (up, sure) => {
+      this.status.online = connectivity.online;
+      this.status.down = notUp();
+      this.status.refused = this.firstRefused();
       this.emit();
-      if (online) {
+      if (up) {
         // Nobody's report is left: a target kept here would hold back taking back a later one (#675).
-        this.downBy.clear();
+        for (const t of [...this.downBy]) if (serviceOfTarget(t) === service) this.downBy.delete(t);
         this.wakes++;
         this.dirty = true;
         // Failed for the connection: tried at once. Refused (the target answered – a full or damaged
         // Drive file, no permission): the connection was never the reason, its retry stands (#185).
         // A report only taken back says nothing new about the target: its growing gaps stand (#675).
         for (const t of [...this.retryAt.keys()]) {
-          if (!sure || this.refusedBy.has(t)) continue;
+          if (!sure || serviceOfTarget(t) !== service || this.refusedBy.has(t)) continue;
           this.retryAt.delete(t);
           this.backoffs.delete(t);
         }
@@ -225,7 +237,10 @@ export class SyncQueue {
     if (ok && !coalesce) {
       if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) {
         if (kind === 'drive-version') this.status.versions++;
-        else this.status.pending++;
+        else {
+          this.status.pending++;
+          this.status.pendingOf = { ...this.status.pendingOf, [serviceOf(kind)]: this.status.pendingOf[serviceOf(kind)] + 1 };
+        }
       }
       this.emit();
     } else await this.refreshCount();
@@ -334,7 +349,10 @@ export class SyncQueue {
 
   /** The refusal to be told: Drive's first – the user can do something about it. */
   private firstRefused() {
-    const all = [...this.refusedBy.values()];
+    // (One whose service doesn't answer now says nothing new: its outage is said.)
+    const known = [...this.refusedBy.values()];
+    const now = known.filter((r) => connectivity.up(serviceOf(r.kind)));
+    const all = now.length ? now : known;
     return all.find((r) => r.kind !== 'yjs') ?? all[0] ?? null;
   }
 
@@ -348,8 +366,8 @@ export class SyncQueue {
    * file's refusal, a backoff after a failure keep their time). True = a try started.
    */
   retryRefused(minGapMs = 90_000): boolean {
-    const due = [...this.refusedBy].filter(([, r]) => r.code).map(([t]) => t);
-    if (!this.status.online || !due.length) return false;
+    const due = [...this.refusedBy].filter(([t, r]) => r.code && connectivity.up(serviceOfTarget(t))).map(([t]) => t);
+    if (!due.length) return false;
     if (Date.now() - this.refusedRetried < minGapMs) return false;
     this.refusedRetried = Date.now();
     for (const t of due) this.retryAt.delete(t);
@@ -359,11 +377,18 @@ export class SyncQueue {
     return true;
   }
 
-  /** Try to deliver now (also called when a target connects): also targets waiting after a failure. */
-  flushSoon() {
+  /** Try to deliver now (also called when a target connects): also targets waiting after a failure (`only` = one service's). */
+  flushSoon(only?: Service) {
     this.wakes++;
     this.dirty = true;
-    void this.pass(true);
+    void this.pass(only ?? true);
+  }
+
+  /** Something may be queued by another window (#682): looked at; what failed here waits for its time. */
+  look() {
+    this.wakes++;
+    this.dirty = true;
+    this.schedule(0);
   }
 
   /** A scheduled pass in `ms` – the earliest one asked for wins. */
@@ -404,26 +429,30 @@ export class SyncQueue {
 
   /**
    * Starts a lane for every target with items that is not being delivered (at most LANES at once).
-   * `force`: also targets waiting after a failure; `skip`: targets not started. Returns the lanes started.
+   * `force`: also targets waiting after a failure (one service's, or all); `skip`: targets not started. Returns the lanes started.
    */
-  private pass(force: boolean, skip: Set<string> = new Set()): Promise<Map<string, Promise<Result>>> {
+  private pass(force: boolean | Service, skip: Set<string> = new Set()): Promise<Map<string, Promise<Result>>> {
     const p = this.passes.then(() => this.startLanes(force, skip));
     this.passes = p.catch(() => undefined);
     return p;
   }
 
-  private async startLanes(force: boolean, skip: Set<string>): Promise<Map<string, Promise<Result>>> {
+  /** May `service` be tried now? */
+  private open(service: Service): boolean {
+    if (connectivity.up(service)) return true;
+    // Down by another report, or no network at all: waits for the connection to come back.
+    if (!this.probeAt[service] || !connectivity.browser) return false;
+    const wait = this.probeAt[service] - Date.now();
+    // Probe: tried as when online (a success reports the connection back).
+    if (wait <= 0) return true;
+    this.schedule(wait);
+    return false;
+  }
+
+  private async startLanes(force: boolean | Service, skip: Set<string>): Promise<Map<string, Promise<Result>>> {
     const started = new Map<string, Promise<Result>>();
-    if (!connectivity.online) {
-      // Down by another report, or no network at all: waits for the connection to come back.
-      if (!this.probeAt || !connectivity.browser) return started;
-      const wait = this.probeAt - Date.now();
-      if (wait > 0) {
-        this.schedule(wait);
-        return started;
-      }
-      // Probe: tried as when online (a success reports the connection back).
-    }
+    const open = SERVICES.filter((s) => this.open(s));
+    if (!open.length) return started;
     let items: QueueItem[];
     try {
       items = await db.sync_queue.orderBy('seq').toArray();
@@ -449,7 +478,8 @@ export class SyncQueue {
     this.status.waiting = this.countWaiting();
     const now = Date.now();
     for (const [t, groups] of lanes) {
-      if (skip.has(t)) continue;
+      const service = serviceOfTarget(t);
+      if (skip.has(t) || !open.includes(service)) continue;
       // Being delivered: waited for (what was queued meanwhile goes with the next pass).
       const running = this.active.get(t);
       if (running) {
@@ -457,7 +487,7 @@ export class SyncQueue {
         continue;
       }
       const at = this.retryAt.get(t) ?? 0;
-      if (!force && at > now) {
+      if (force !== true && force !== service && at > now) {
         this.schedule(at - now);
         continue;
       }
@@ -478,13 +508,15 @@ export class SyncQueue {
 
   /** `t` says nothing about the connection any more. */
   private notDown(t: string) {
-    if (this.downBy.delete(t) && !this.downBy.size) connectivity.release(this);
+    const service = serviceOfTarget(t);
+    if (this.downBy.delete(t) && ![...this.downBy].some((x) => serviceOfTarget(x) === service)) connectivity.release(this, service);
   }
 
-  /** Starts waiting targets while a lane is free (at most LANES at once, in their order). */
+  /** Starts waiting targets while their service has a lane free (at most LANES at once, in their order). */
   private fill() {
     for (const [t, job] of this.todo) {
-      if (this.active.size >= LANES) break;
+      const service = serviceOfTarget(t);
+      if ([...this.active.keys()].filter((a) => serviceOfTarget(a) === service).length >= LANES) continue;
       const kind = t.slice(0, t.indexOf('\u0000')) as QueueKind;
       const max = this.handlers.get(kind)?.opts.lanes;
       if (max !== undefined && [...this.active.keys()].filter((a) => a.startsWith(`${kind}\u0000`)).length >= max) continue;
@@ -502,6 +534,7 @@ export class SyncQueue {
 
   /** One target's groups, one after another; then its retry is planned. */
   private async lane(t: string, groups: QueueItem[][]): Promise<Result> {
+    const service = serviceOfTarget(t);
     const wakes = this.wakes;
     let failed = false;
     let refused = false;
@@ -554,7 +587,7 @@ export class SyncQueue {
         this.retryAt.set(t, Date.now() + b);
         // Reported down by this delivery (network error): probed again after the backoff. Down by
         // another report only: waits for the connection, as before.
-        if (!connectivity.online && out.net) this.probeAt = Date.now() + b;
+        if (!connectivity.up(service) && out.net) this.probeAt[service] = Date.now() + b;
         next = b;
       } else {
         this.backoffs.delete(t);
@@ -576,7 +609,7 @@ export class SyncQueue {
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     this.schedule(next);
     await this.refreshCount();
-    if (connectivity.online) this.probeAt = 0;
+    if (connectivity.up(service)) this.probeAt[service] = 0;
     return refused ? 'refused' : failed ? 'failed' : notReady ? 'notReady' : busy ? 'busy' : 'ok';
   }
 
@@ -606,11 +639,12 @@ export class SyncQueue {
     // Its answer decides; not handed over = none (as told before).
     const net = out.net;
     out.net = false;
+    const service = serviceOf(items[0].kind);
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
       this.status.lastError = null;
-      connectivity.report(true);
+      connectivity.report(true, this, service);
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) {
@@ -627,7 +661,7 @@ export class SyncQueue {
         // The target answered (e.g. Drive with a damaged file): the connection is fine – nothing is removed.
         this.status.lastError = e.message;
         out.refusal = e;
-        connectivity.report(true);
+        connectivity.report(true, this, service);
         await this.countAttempt(items, e.message);
         return 'refused';
       }
@@ -638,7 +672,7 @@ export class SyncQueue {
         // The reason stays said while it waits (#649).
         out.refusal = new Refused(REFUSED[code], REFUSED_RETRY_MS, REFUSED_SHORT[code], code === LIMIT ? code : '');
         out.confirmations = this.confirmations;
-        connectivity.report(true);
+        connectivity.report(true, this, service);
         await this.countAttempt(items, e instanceof Error ? e.message : String(e));
         return 'refused';
       }
@@ -647,7 +681,7 @@ export class SyncQueue {
       if (isNetworkError(e)) {
         out.net = true;
         this.downBy.add(`${items[0].kind}\u0000${items[0].key}`);
-        connectivity.report(false, this);
+        connectivity.report(false, this, service);
       }
       await this.countAttempt(items, msg);
       return 'failed';
@@ -676,8 +710,11 @@ export class SyncQueue {
       const mine = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc));
       this.status.versions = mine.filter((i) => i.kind === 'drive-version').length;
       this.status.pending = mine.length - this.status.versions;
+      const firebase = mine.filter((i) => serviceOf(i.kind) === 'firebase').length;
+      this.status.pendingOf = { firebase, drive: this.status.pending - firebase };
     } catch {
       this.status.pending = 0;
+      this.status.pendingOf = { drive: 0, firebase: 0 };
       this.status.versions = 0;
     }
     this.status.waiting = Math.min(this.status.waiting, this.status.pending);

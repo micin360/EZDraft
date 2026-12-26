@@ -689,7 +689,7 @@ async function readOrGiveUp(key: string, uid: string, read: () => Promise<string
     readTries.delete(key);
     return { content };
   } catch (e) {
-    if (currentAccount() !== uid || !connectivity.online) throw e;
+    if (currentAccount() !== uid || !connectivity.up('drive')) throw e;
     const n = (readTries.get(key) ?? 0) + 1;
     readTries.set(key, n);
     if (n < READ_TRIES) throw e;
@@ -3810,7 +3810,7 @@ export class ProjectStore {
       this.verifyTimer = 0;
       if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId || this.pending || this.saving) return;
       // Offline just now: asked once it is back, with the ones left by earlier runs.
-      if (!connectivity.online) {
+      if (!connectivity.up('drive')) {
         this.verifiedFor = null;
         return this.verifyLeft(uid);
       }
@@ -3826,7 +3826,7 @@ export class ProjectStore {
     if (!uid || uid === this.verifiedFor || !this.driveIO.state) return;
     this.verifiedFor = uid;
     const later = () => {
-      const off = connectivity.onChange((on) => {
+      const off = connectivity.onChange('drive', (on) => {
         if (!on) return;
         off();
         void run();
@@ -3834,7 +3834,7 @@ export class ProjectStore {
     };
     const run = async () => {
       if (currentAccount() !== uid) return void (this.verifiedFor = null);
-      if (!connectivity.online) {
+      if (!connectivity.up('drive')) {
         return later();
       }
       for (const k of (await keysWithPrefix(verifyPrefix(uid)).catch(() => [])).slice(0, 20)) {

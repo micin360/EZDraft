@@ -49,7 +49,7 @@ import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { takenText, waitingText } from './statuswords';
+import { downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -2735,18 +2735,16 @@ const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
-  const refused = s.online && s.refused
+  const refused = s.refused && !s.down.includes(s.refused.kind === 'yjs' ? 'firebase' : 'drive')
     ? // A full Drive is the account's, not one project's (#185): no "another project" note.
       `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && s.refused.code !== 'drive-full' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
     : '';
+  // Refused by one service while the other doesn't answer (#682): both said.
+  const down = refused && s.down.length ? ` · ${downText(s).replace(/^⏸ /, '')}` : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online
-    ? s.pending
-      ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
-      : s.versions
-        ? `⏸ Offline · ${s.versions} ${s.versions === 1 ? 'verze čeká' : s.versions < 5 ? 'verze čekají' : 'verzí čeká'} na uložení na Google Disk`
-        : '⏸ Offline – pracujete lokálně'
+    : s.down.length
+    ? downText(s)
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
@@ -2757,7 +2755,7 @@ syncQueue.subscribe((s) => {
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
           : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
-  const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
+  const sig = `${text}\u0000${refused}${down}\u0000${s.refused?.code ?? ''}`;
   // Refused for good: said once, until all is sent (#598).
   if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
   else if (s.online && !s.pending) refusedSaid.reset();
@@ -2771,7 +2769,7 @@ syncQueue.subscribe((s) => {
     if (refused) {
       why = document.createElement('span');
       why.className = 'sync-why';
-      why.textContent = refused.replace(/^⚠ Neodesláno/, '');
+      why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
     // sent at once – not after the half hour.
@@ -3908,7 +3906,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.browser ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
@@ -3916,7 +3914,7 @@ const versionsDialog = new VersionsDialog({
     const to = versionsToDrive(v.proj);
     return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
   },
-  online: () => connectivity.online,
+  online: () => connectivity.browser,
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);

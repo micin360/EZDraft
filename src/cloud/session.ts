@@ -19,7 +19,7 @@ import type { Role } from './firestore';
 import { ancestorPrefix, copyKey, currentAccount, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
-import { lockApiFrom, lockName, type LockApi } from '../local/projectlock';
+import { lockApiFrom, lockBusFrom, lockName, type LockApi, type LockBus } from '../local/projectlock';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
@@ -82,6 +82,82 @@ async function writtenElsewhere(locks: LockApi | null, uid: string | null, pid: 
 }
 const locks = lockApiFrom(globalThis);
 const live = new LiveSessions(clientId, locks);
+
+/** How long another window has to send its own edits, and how soon after it left the project this one looks. */
+const OTHERS_MS = 2_000;
+const LEFT_MS = 200;
+/**
+ * What another window queued and then left (the project closed, the window gone – #682): the queue wakes only for its own
+ * window's edits, so an idle window with the same project open would never find out. It is told of them and lets its own
+ * queue look once the one that wrote them has the project connected no more – told by its lock, freed also by a crash.
+ * Never a second sender of the same rows: until then nothing is done here, afterwards the target's outbox lock decides
+ * and the rows are read again under it, in their order (`exclusive`).
+ */
+export class OtherWindows {
+  /** Per project: the windows that wrote, not known to have left yet. */
+  private wrote = new Map<string, Set<string>>();
+  private timer = 0;
+  private at = 0;
+  constructor(
+    private live: Map<string, LiveSession>,
+    private win: string,
+    private locks: LockApi | null,
+    private queue: Pick<typeof syncQueue, 'pendingFor' | 'look'>,
+    private bus: LockBus | null,
+  ) {
+    bus?.listen((m) => this.heard(m));
+  }
+
+  /** This window's edit of `pid` is queued / this window has left `pid`. */
+  tell(what: 'wrote' | 'left', pid: string, uid: string) {
+    this.bus?.post({ t: 'edits', what, pid, uid, win: this.win });
+  }
+
+  private heard(m: unknown) {
+    const { t, what, pid, uid, win } = (m ?? {}) as Record<string, unknown>;
+    if (t !== 'edits' || typeof pid !== 'string' || typeof win !== 'string' || !this.sends(pid, uid)) return;
+    // Without locks it isn't known whether the other window still sends: only once it says it left.
+    if (!this.locks && what !== 'left') return;
+    if (!this.wrote.has(pid)) this.wrote.set(pid, new Set());
+    this.wrote.get(pid)!.add(win);
+    this.soon(what === 'left' ? LEFT_MS : OTHERS_MS);
+  }
+
+  /** This window may send the project's edits of the account. */
+  private sends(pid: string, uid: unknown): boolean {
+    const l = this.live.get(pid);
+    return !!l?.canWrite && l.uid === uid;
+  }
+
+  private soon(ms: number) {
+    const at = Date.now() + ms;
+    if (this.timer && this.at <= at) return;
+    clearTimeout(this.timer);
+    this.at = at;
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      void this.check();
+    }, ms);
+  }
+
+  private async check() {
+    const held = this.locks ? await this.locks.query().then((q) => new Set((q.held ?? []).map((x) => x.name)), () => null) : new Set<string>();
+    for (const [pid, wins] of [...this.wrote]) {
+      const uid = this.live.get(pid)?.uid;
+      // Left here too, or no right to edit: whoever connects next looks at the queue by itself.
+      if (!uid || !this.sends(pid, uid) || !(await this.queue.pendingFor('yjs', pid, uid)).length) {
+        this.wrote.delete(pid);
+        continue;
+      }
+      if (!held) continue; // not known now
+      for (const w of [...wins]) if (!held.has(lockName.live(uid, pid, w))) wins.delete(w);
+      if (wins.size) continue; // it sends them itself
+      this.wrote.delete(pid);
+      this.queue.look(); // (a failure is tried again by the queue)
+    }
+    if (this.wrote.size) this.soon(OTHERS_MS);
+  }
+}
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -202,6 +278,7 @@ export function leanUpdate(doc: Y.Doc, payloads: Uint8Array[]): Uint8Array | nul
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId, locks), { exclusive: true });
+const others = new OtherWindows(live, clientId, locks, syncQueue, lockBusFrom('aidraft-edits'));
 // Any write confirmed: the daily limit is not used up (#649).
 writes.onSettled(() => syncQueue.limitOver());
 
@@ -313,7 +390,7 @@ export class CollabSession {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
-            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok ? others.tell('wrote', this.pid!, this.uid) : this.unqueued++));
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
@@ -579,11 +656,11 @@ export class CollabSession {
         status: (s, m) => {
           if (this.stopped) return;
           // Down as long as this connection lives: Firestore itself finds out when the server is back (#675).
-          connectivity.report(s !== 'offline', this);
+          connectivity.report(s !== 'offline', this, 'firebase');
           if (s === 'online' && this.lastStatus !== 'online') writes.resumed();
           // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
-          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon();
+          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon('firebase');
           this.lastStatus = s;
           this.ev.status(s, m);
         },
@@ -624,7 +701,7 @@ export class CollabSession {
       }
       live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid, wrote: (c) => this.ancestors?.wroteAs(c) });
       this.hasState = true;
-      syncQueue.flushSoon();
+      syncQueue.flushSoon('firebase');
       void this.persist();
     }
     this.connected = true;
@@ -729,7 +806,7 @@ export class CollabSession {
       skip = false;
       await new Promise<void>((res) => {
         const t = window.setTimeout(done, delay);
-        const off = connectivity.onChange((on, sure) => on && sure && done());
+        const off = connectivity.onChange('firebase', (on, sure) => on && sure && done());
         function done() {
           clearTimeout(t);
           off();
@@ -808,7 +885,10 @@ export class CollabSession {
       if (this.pid) await this.persist();
     } finally {
       // Even if writing the local copy failed: no listener / presence may stay behind.
-      if (this.pid) live.delete(this.pid);
+      if (this.pid) {
+        live.delete(this.pid);
+        if (this.canWrite) others.tell('left', this.pid, this.uid); // what is still queued goes from another window (#682)
+      }
       connectivity.release(this); // nobody would find out the server is back (#675)
       if (this.connected) await this.transport.stop();
       this.engine.doc.destroy();

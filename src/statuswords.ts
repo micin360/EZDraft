@@ -3,6 +3,20 @@ import { clipGraphemes, stripInvisible } from './shorttext';
 import type { QueueStatus, WaitWhy } from './local/syncqueue';
 import { pluralForm } from './plural';
 
+const waits = (n: number, one: string, few: string, many: string) => `${n} ${pluralForm(n, `${one} čeká`, `${few} čekají`, `${many} čeká`)}`;
+const changes = (n: number) => `${waits(n, 'změna', 'změny', 'změn')} na odeslání`;
+const versions = (n: number) => `${waits(n, 'verze', 'verze', 'verzí')} na uložení`;
+
+/** No connection (no service answers), or which service doesn't (#682) and what waits for it; '' = all answer. */
+export function downText(s: Pick<QueueStatus, 'down' | 'pending' | 'pendingOf' | 'versions'>): string {
+  if (!s.down.length) return '';
+  if (s.down.length > 1) return s.pending ? `⏸ Offline · ${changes(s.pending)}` : s.versions ? `⏸ Offline · ${versions(s.versions)} na Google Disk` : '⏸ Offline – pracujete lokálně';
+  const [service] = s.down;
+  const n = s.pendingOf[service];
+  const what = n ? changes(n) : service === 'drive' && s.versions ? versions(s.versions) : '';
+  return `⏸ ${service === 'drive' ? 'Google Disk' : 'Živé sdílení'} neodpovídá${what ? ` · ${what}` : ''}`;
+}
+
 const NAME_MAX = 40;
 
 /** `connect`: the shared project is open with the right to edit, its connection isn't there yet. */
