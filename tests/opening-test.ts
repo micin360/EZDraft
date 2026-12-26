@@ -583,7 +583,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   onDrive('dR5', proj('R5', 'R5 soubor'));
   const id = await crashedWith('R5', 'dR5', 'R5 neuloženo');
   const raw = ls.getItem(slotKey(id));
-  await db.docs.delete('cache:drive:uT:dR5');
+  await db.docs.bulkDelete(['cache:drive:uT:dR5', 'base:drive:uT:dR5']);
   driveOffline = true;
   const B = win('R5b');
   let open!: () => void;
@@ -792,10 +792,10 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 {
-  // D4 (as before): offline, no copy on this device – the backup is bound and saved once Drive is back
+  // D4 (as before): offline, nothing of it on this device – the backup is bound and saved once Drive is back
   onDrive('dD4', proj('D4', 'původní'));
   await crashedWith('D4', 'dD4', 'offline napsáno');
-  await db.docs.delete('cache:drive:uT:dD4');
+  await db.docs.bulkDelete(['cache:drive:uT:dD4', 'base:drive:uT:dD4']);
   driveOffline = true;
   const B = win('D4b');
   const res = await B.opener.restoreLast();
@@ -805,6 +805,19 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const q = await queued('dD4');
   eq('D4: offline without a device copy – bound to the file, the backup queued for it', [res.r, B.store.locKey, B.store.lockState, q.length > 0 && texts(JSON.parse(q[q.length - 1].payload as string)).includes('offline napsáno')], [true, 'drive:dD4', 'own', true]);
   eq('D4b: the name is the backup’s (not the project open before)', B.store.name, 'dD4');
+  await db.sync_queue.clear();
+}
+{
+  // Offline, the copy didn't fit but the base is there (#693): what was sent last opens, the unsaved backup is kept
+  onDrive('dD5', proj('D5', 'původní'));
+  const id = await crashedWith('D5', 'dD5', 'offline napsáno');
+  const raw = ls.getItem(slotKey(id));
+  await db.docs.delete('cache:drive:uT:dD5');
+  driveOffline = true;
+  const B = win('D5b');
+  const res = await B.opener.restoreLast();
+  driveOffline = false;
+  eq('#693 offline with the base only: the last sent version opens, the backup with unsaved work is kept', [res.r, B.store.locKey, texts(B.w.shown), !!raw && ls.getItem(slotKey(id)) === raw], [true, 'drive:dD5', ['původní'], true]);
   await db.sync_queue.clear();
 }
 {

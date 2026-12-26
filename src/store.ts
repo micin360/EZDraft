@@ -4222,7 +4222,8 @@ export class ProjectStore {
     if (!uid) return false;
     try {
       const a = await driveAcc(fileId, uid, false);
-      return !!(await readDriveRow('cache', fileId, a))?.content || (await driveQueued(fileId, a)).length > 0;
+      // The base alone too: the copy may not have fitted (D-244).
+      return !!(await readDriveRow('cache', fileId, a))?.content || !!(await readDriveRow('base', fileId, a))?.content || (await driveQueued(fileId, a)).length > 0;
     } catch {
       return true;
     }
