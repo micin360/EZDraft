@@ -1016,7 +1016,8 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   }
   // A comment only being written: taken for the list once nobody writes in it.
   {
-    const { goneDrafts, renderThread, unsentDraft } = await import('../src/thread');
+    const { clearDrafts, goneDrafts, renderThread, unsentDraft } = await import('../src/thread');
+    clearDrafts(); // (written above and left)
     const box = div();
     renderThread(box, { comments: [], onChange: () => {}, draftKey: 'note:nx' });
     const ta = box.querySelector<HTMLTextAreaElement>('.thread-input')!;
