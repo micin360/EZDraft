@@ -164,6 +164,11 @@ export class ChatView {
     if (document.hasFocus()) this.host.seen();
   }
 
+  /** Whether a message is written and not sent. */
+  get unsent(): boolean {
+    return !!this.input.value.trim();
+  }
+
   /** Another project: the reply and the text being written belong to the previous one. */
   reset() {
     this.quote = null;

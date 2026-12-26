@@ -692,6 +692,8 @@ await rejects('zip: encrypted entry refused', () => openZip(zip([{ name: 'word/d
   await rejects('zip: a declared size over the cap refused before inflating', () => openZip(zip([{ name: 'x', data: enc('abc'), size: 5_000_000 }])).text('x', 1000), 'příliš velký', ZipError);
   const cut = zip([{ name: 'word/document.xml', data: doc(para('A')) }]);
   await rejects('zip: truncated archive', () => readDocx(cut.slice(0, cut.length - 30)), 'Wordu', ZipError);
+  await rejects('#680 docx with a plain DOCTYPE refused too', () => readDocx(zip([{ name: 'word/document.xml', data: enc('<!DOCTYPE x><w:document/>') }])), 'DTD', Error);
+  await rejects('#680 … nor in its styles', () => readDocx(zip([{ name: 'word/document.xml', data: doc(para('A')) }, { name: 'word/styles.xml', data: enc('<!DOCTYPE x><w:styles/>') }])), 'DTD', Error);
   await rejects('docx with a DTD (XML entity bomb) refused', () => readDocx(zip([{ name: 'word/document.xml', data: enc('<!DOCTYPE x [<!ENTITY a "aaaa">]><w:document/>') }])), 'DTD', Error);
 }
 eq('zip: stored entries read; first of two same names wins', await openZip(zip([{ name: 'a', data: enc('první'), stored: true }, { name: 'a', data: enc('druhý') }])).text('a', 100), 'první');
