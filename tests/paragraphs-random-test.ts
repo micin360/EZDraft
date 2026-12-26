@@ -1,8 +1,8 @@
 // Random orders of edits of the script by two and three people (#577 with #614, fixed seeds): written, taken away,
 // split, joined, moved, put into the stash, written over, deleted – also over what has not been read yet. With emoji
 // and without: the copies end the same, no emoji is ever broken, and no word is lost without a record.
-// A letter twice after a split, a deletion taken back or a line nearly all deleted is a known limit (D-238): it is
-// counted and printed, it fails nothing. The seeds are fixed: every run is the same.
+// A letter twice is a known limit when two have taken steps back, or somebody has split and somebody taken back,
+// deleted nearly all of a line or switched alternates (D-238): it is counted and printed, it fails nothing. The seeds are fixed: every run is the same.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
@@ -80,8 +80,10 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   /** Taken away by someone who had it on the screen. */
   const known = new Set<string>();
   const forget = (w: Person, t: string) => (t.match(LETTER) ?? []).forEach((c) => (known.add(c), w.gone.add(c)));
-  /** Split by anybody, taken back, nearly all of a line deleted: a letter may end up twice (D-238); put into the stash (a value, no shared text). */
-  let [may, stashed] = [false, false];
+  /** Split by anybody, nearly all of a line deleted, alternates switched; put into the stash (a value, no shared text). */
+  let [split, nearly, switched, stashed] = [false, false, false, false];
+  /** Who has taken a step back. */
+  const undid = new Set<Person>();
   // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places), and nothing
   // written over what is not read yet (a split over it cannot say what it took).
   const once = seed % 3 === 0;
@@ -113,7 +115,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       w.was = null;
       const stay = new Set(was.map((x) => x.text).join(''));
       forget(w, blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
-      may = true;
+      undid.add(w);
       // (Back, and nobody else took it away: it may not be lost. In the stash and the alternates it may today, D-238.)
       for (const c of stay) if (w.gone.delete(c) && !all.some((x) => x.gone.has(c))) back.add(c);
       w.p.blocks = was;
@@ -126,6 +128,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       w.was = null;
       const v = cycleAlt(w.p, b, R() < 0.5 ? 1 : -1, 1000 + i, `x${++ids}`);
       if (v) Object.assign(b, { type: v.type, text: v.text });
+      if (v) switched = true;
       if (v) did(`přepne ${b.id}`);
       continue;
     }
@@ -137,7 +140,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       did(`píše ${t} do ${b.id}`);
     } else if (op < 0.72) {
       forget(w, b.text.slice(x, y));
-      if ((b.text.length - y + x) * 5 <= b.text.length) may = true;
+      if ((b.text.length - y + x) * 5 <= b.text.length) nearly = true;
       b.text = b.text.slice(0, x) + (R() < 0.5 && emoji ? PICS[int(PICS.length)] : '') + b.text.slice(y);
       did(`maže ${x}-${y} v ${b.id}`);
     } else if (op < 0.8 && !once) {
@@ -145,7 +148,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       blocks.splice(1 + int(blocks.length), 0, it);
       did(`přesune ${b.id}`);
     } else if (op < (once ? 0.9 : 0.86) && x > 0 && x < b.text.length) {
-      may = true;
+      split = true;
       blocks.splice(n + 1, 0, { id: `n${++ids}`, type: 'action', text: b.text.slice(x) });
       b.text = b.text.slice(0, x);
       did(`rozdělí ${b.id}`);
@@ -197,6 +200,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   // Nothing twice: in the script and the stash together.
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
   const two = Array.from({ length: once ? next - 0x4e00 : 0 }, (_, i) => String.fromCharCode(0x4e00 + i)).filter((c) => text.split(c).length > 2);
+  const may = undid.size > 1 || (split && (undid.size > 0 || nearly || switched));
   if (two.length && !may) return bad(`zdvojené ${two.join('')}`);
   if (two.length) twice.push(seed);
   return null;
@@ -251,10 +255,10 @@ for (const emoji of [false, true]) {
     eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, emoji, t))], [{}]);
   }
 }
-// … with alternates switched in between. (Seed 42849285 for three: the same one taken by two and split by one of them
-// at once, its end stays in two places – a known limit, D-219.)
+// … with alternates switched in between. (Of the letters twice seed 42849285 is the limit of D-219: the same one taken
+// by two and split by one of them at once.)
 for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
-  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).flatMap((e) => (e && e.s !== 42_849_285 ? [e] : []));
+  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).flatMap((e) => (e ? [e] : []));
   eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
 }
 
