@@ -198,7 +198,7 @@ let ro = false;
   type(len, '2 3', 1);
   await remote((x) => {
     x.schedule.days[1].title = 'Při délce';
-    x.schedule.days[2].items.unshift({ id: 'st2', sceneId: 's2' } as never);
+    x.schedule.days[2].items.unshift({ id: 'st2', sceneId: 's2', rank: 0.5 } as never);
   }, refresh);
   eq('… a length being written: stays in its strip', [title('d1').value, len.closest<HTMLElement>('.strip')?.dataset.id, ...caret(len), [...sec('d2').querySelectorAll<HTMLElement>('.strip')].map((x) => x.dataset.id)], ['Při délce', 'st1', '2 3', 1, true, p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id)]);
   eq('(both strips there)', p.schedule.days.find((d) => d.id === 'd2')!.items.map((x) => x.id), ['st2', 'st1']);
@@ -470,13 +470,15 @@ const near = async (edit: () => void, refresh: () => void) => {
   board.refreshExternal();
   await settle();
   const at = labels().findIndex((x) => !without.includes(x));
-  eq('(a linked card has a button of its own)', at >= 0, true);
   const b = ins.querySelectorAll<HTMLButtonElement>('button')[at];
   b?.focus();
+  eq('(a linked card has a button of its own)', [at >= 0, document.activeElement === b, b?.outerHTML.slice(0, 0)], [true, true, '']);
+  if (process.env.GITHUB_ACTIONS) console.log('dbg', b?.outerHTML.slice(0, 200));
   delete beat.sceneId;
   beat.title = 'K1 od kolegy';
   board.refreshExternal();
   await settle();
+  console.log('dbg2', (document.activeElement as HTMLElement)?.outerHTML.slice(0, 200));
   eq('Nástěnka: the button gone – the inspector is drawn, the focus stays in it', [b?.isConnected, host.querySelector<HTMLInputElement>('.bb-title-input')!.value, ins.contains(document.activeElement)], [false, 'K1 od kolegy', true]);
   host.remove();
 }
