@@ -603,6 +603,84 @@ const STYLES = enc(
   ]);
   eq('flat text with empty paragraphs: kept as lines', flatToFountain(['A', '', 'B']), 'A\n\nB');
 }
+{
+  // #690: every element its own paragraph, with stray empty ones – read as without them.
+  const flat = ['INT. DŮM - DEN', 'Petr jde.', 'Sedne si.', 'PETR', 'Ahoj.', 'JANA', '(směje se)', 'Čau.', 'STŘIH NA:', 'EXT. ULICE - NOC', 'Prší.', 'Petr čeká.', 'PETR', 'Kde je?', 'Ticho.'];
+  const read = (ps: string[]) => shape(parseFountain(flatToFountain(ps)).blocks);
+  const want = read(flat);
+  eq('#690 without empty paragraphs: every one an element', want.map((x) => x[0]), ['scene', 'action', 'action', 'character', 'dialogue', 'character', 'parenthetical', 'dialogue', 'transition', 'scene', 'action', 'action', 'character', 'dialogue', 'action']);
+  const put = (...at: number[]) => flat.flatMap((p, i) => (at.includes(i) ? ['', p] : [p]));
+  const eqAll = (name: string, docs: string[][], exp = want) => docs.forEach((d, i) => eq(`#690 ${name} ${i}`, read(d), exp));
+  eqAll('empty at the start, at the end, at both', [['', ...flat], [...flat, ''], ['', ' ', ...flat, '', '']]);
+  eqAll('one empty paragraph anywhere', flat.map((_, i) => put(i)).slice(1));
+  eqAll('only between scenes, a few of them', [put(9), put(9, 1), put(2, 9), put(9, 9), put(3, 10)]);
+  const titled = ['Můj film', 'Jana Nováková', ...flat];
+  eq('#690 only between the title and the text', read(['Můj film', 'Jana Nováková', '', ...flat]), read(titled));
+  const quiet = ['INT. DŮM - DEN', 'Petr jde.', 'Sedne si.', '', 'INT. SKLEP - DEN', 'Tma.', 'Nikdo tu není.'];
+  eq('#690 only between scenes, nobody speaks', read(quiet).map((x) => x[1]), quiet.filter(Boolean));
+  const field = parseFountain(flatToFountain(['Title: Můj film', 'Author: Jana', '', ...flat]));
+  eq('#690 the fields of a title page stay together', [field.meta.title, field.meta.author, shape(field.blocks)], ['Můj film', 'Jana', want]);
+  // A speech of more paragraphs: never joined with what is around, the same as without the empty one.
+  const long = ['INT. DŮM - DEN', 'PETR', 'Ahoj.', 'Jak je?', 'JANA', 'Dobře.', 'Petr jde.', 'STŘIH NA:'];
+  eq('#690 a speech of more paragraphs', [read([...long, '']), read(long).length], [read(long), 8]);
+  // An empty paragraph between every two: names that come again keep their speeches.
+  const apart = ['INT. DŮM - DEN', 'Petr jde.', 'PETR', 'Ahoj.', 'JANA', 'Čau.', 'PETR', 'Jdeme?', 'JANA', 'Jo.'];
+  eq('#690 an empty one between every two', read(apart.flatMap((p) => [p, ''])), read(apart));
+  const captions = ['INT. DŮM - DEN', '', 'TITULEK', '', 'Petr jde.', '', 'STŘIH', '', 'Tma.', '', 'STŘIH', '', 'Den.', '', 'TITULEK', '', 'Konec.'];
+  eq('#690 … captions are no names', read(captions).filter((x) => x[0] === 'character'), []);
+  // Documents whose empty paragraphs do separate the elements: as before.
+  const same = (name: string, ps: string[]) => eq(`#690 as before: ${name}`, flatToFountain(ps), ps.join('\n'));
+  same('a speech and an action of more lines', ['INT. DŮM - DEN', '', 'Petr jde.', 'Sedne si.', '', 'PETR', 'Ahoj.', 'Jak je?', '', 'Ticho.']);
+  same('no empty one under the headings', ['INT. DŮM - DEN', 'Petr jde.', 'Sedne si.', '', 'PETR', 'Ahoj.', '', 'JANA', 'Čau.', 'Jdeš?', '', 'EXT. ULICE - NOC', 'Prší.', '', 'PETR', 'Fuj.']);
+  same('lines of a wrapped text', ['INT. DŮM - DEN', 'Petr jde pomalu po schodech', 'nahoru a nikoho nevidí.', '', 'INT. SKLEP - DEN', 'Tma je tu taková, že nejde', 'vidět vůbec nic.']);
+  same('an inscription within an action', ['INT. DŮM - DEN', '', 'Na dveřích je nápis.', 'ZAVŘENO', 'Petr odejde.', '', 'Prší.', '', 'Petr čeká.']);
+  same('shouting', ['INT. DŮM - DEN', '', 'PETR', 'Ne.', 'DOST!', 'Jdi pryč.', '', 'JANA', 'Ano.', '', 'Odejde.']);
+  same('one careless place in a long script', [...Array.from({ length: 6 }, () => ['PETR', 'Ahoj.', '', 'Jde dál.', '']).flat(), 'Prší.', 'JANA', 'Čau.']);
+  same('nothing but empty ones', ['', ' ']);
+  const file = zip([{ name: 'word/document.xml', data: doc(put(4).concat('').map((t) => para(t)).join('')) }]);
+  for (const mode of ['auto', 'fountain'] as const) eq(`#690 the whole import (${mode})`, shape((await parseImport({ name: 'a.docx', bytes: file }, mode)).blocks), want);
+  const t = cpuMs();
+  flatToFountain(Array.from({ length: 200_000 }, (_, i) => (i % 50 ? 'PETR '.repeat(8) : '')));
+  flatToFountain(['A'.repeat(200_000) + '.', '', `${'( '.repeat(100_000)}`, 'B'.repeat(200_000)]);
+  eq('#690 a large document quickly', cpuMs() - t < 4000, true);
+}
+{
+  // #690: a name with a full stop, an extension in square brackets. Own short texts in the places of a printed script.
+  const cueAt = 37;
+  const talk = (y: number, name: string, ...said: string[]) => [...line(y, [cueAt, name]), ...said.flatMap((s, i) => line(y - 12 * (i + 1), [s.startsWith('(') ? 31 : 25, s]))];
+  const read = (...rows: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows.flat(), ...line(400, [15, 'Voda teče.']), ...line(388, [15, 'Pořád teče.'])])])).blocks).slice(1, -1);
+  const others = [...talk(676, 'OLGA', 'Kdo je tam?'), ...talk(640, 'PETR', 'Já.')];
+  const known = [['character', 'OLGA'], ['dialogue', 'Kdo je tam?'], ['character', 'PETR'], ['dialogue', 'Já.']];
+  for (const name of ['VIC JR.', 'DR. NOVÁK', 'MRS. K.', 'S.', 'G.', 'HANA.', 'KAREL SR.'])
+    eq(`#690 a name: ${name}`, read(others, talk(600, name, 'Pojď sem.', 'Hned.')), [...known, ['character', name], ['dialogue', 'Pojď sem. Hned.']]);
+  eq('#690 … with an aside under it', read(others, talk(600, 'S.', '(tiše)', 'Pojď sem.')), [...known, ['character', 'S.'], ['parenthetical', '(tiše)'], ['dialogue', 'Pojď sem.']]);
+  eq('#690 … only such names in the script', read(talk(676, 'S.', 'Kdy?'), talk(640, 'G.', 'Hned.'), talk(604, 'S.', 'Dobře.')), [['character', 'S.'], ['dialogue', 'Kdy?'], ['character', 'G.'], ['dialogue', 'Hned.'], ['character', 'S.'], ['dialogue', 'Dobře.']]);
+  eq('#690 … the only name in it', read(talk(676, 'S.', 'Kdy?')), [['character', 'S.'], ['dialogue', 'Kdy?']]);
+  eq('#690 an extension in square brackets', read(others, talk(600, 'VICTOR [CONT’d]', 'Tady.'), talk(564, 'S. [V.O.]', 'Kde?')), [...known, ['character', 'VICTOR (CONT’d)'], ['dialogue', 'Tady.'], ['character', 'S. (V.O.)'], ['dialogue', 'Kde?']]);
+  for (const word of ['PRÁSK.', 'KONEC.', 'RUM.'])
+    eq(`#690 no name in an action: ${word}`, read(others, line(600, [15, word]), line(588, [15, 'Petr padá.'])), [...known, ['action', `${word} Petr padá.`]]);
+  eq('#690 no name: alone in the middle, a line of the action under it', [read(others, line(600, [cueAt, 'PRÁSK.'])), read(others, line(600, [cueAt, 'PRÁSK.']), line(588, [15, 'Petr padá.'])), read(others, line(600, [cueAt, 'KONEC.']), line(588, [25, 'Hrál Petr.']))].map((x) => x.slice(4).filter((b) => b[0] === 'character').length), [0, 0, 0]);
+  eq('#690 no name: the end of a speech, a sentence', [read(others, talk(600, 'OLGA', 'Řekl jen', 'NE.', 'A šel.')).slice(4), read(others, talk(600, 'NIKDO TU DNES VEČER NENÍ.', 'Ticho.')).filter((b) => b[0] === 'character').length], [[['character', 'OLGA'], ['dialogue', 'Řekl jen NE. A šel.']], 2]);
+  eq('#690 [ZAVŘENO] is no name', read(others, line(600, [cueAt, '[ZAVŘENO]'])).at(-1), ['action', '[ZAVŘENO]']);
+  const t = cpuMs();
+  layoutToScript(Array.from({ length: 100_000 }, (_, i) => ({ text: i % 2 ? '('.repeat(60) : 'S. ['.repeat(12) + ']', indent: i % 2 ? 10 : 22, blank: !(i % 2) })));
+  eq('#690 many such lines quickly', cpuMs() - t < 6000, true);
+}
+{
+  // #690: the subtitle of a PDF's title page. [y, text, height of the letters]
+  const front = (...rows: [number, string, number?][]) => layoutToScript(pdfLines([page(rows.map(([y, str, h = 12]) => ({ str, x: 306 - (str.length * CW) / 2, y, w: str.length * CW, h }))), P2])).meta;
+  const by: [number, string][] = [[420, 'Napsala'], [408, 'Jana Nováková']];
+  const of = (...rows: [number, string, number?][]) => { const m = front(...rows, ...by); return [m.title, m.subtitle ?? '', m.author]; };
+  eq('#690 a space and other letters', of([500, 'MŮJ FILM'], [476, 'Příběh z hor']), ['MŮJ FILM', 'Příběh z hor', 'Jana Nováková']);
+  eq('#690 smaller letters', [of([500, 'Můj film', 24], [484, 'Příběh z hor']), of([500, 'MŮJ FILM', 24], [484, 'PŘÍBĚH Z HOR', 14])], [['Můj film', 'Příběh z hor', 'Jana Nováková'], ['MŮJ FILM', 'PŘÍBĚH Z HOR', 'Jana Nováková']]);
+  eq('#690 a space, the page not spaced throughout', of([500, 'Můj film'], [476, 'Příběh z hor']), ['Můj film', 'Příběh z hor', 'Jana Nováková']);
+  eq('#690 a title of two lines, then a space', of([500, 'MŮJ FILM'], [488, 'O HORÁCH'], [464, 'DRAMA']), ['MŮJ FILM O HORÁCH', 'DRAMA', 'Jana Nováková']);
+  eq('#690 in doubt one title: right under it, the same capitals apart, a sentence that goes on, larger letters', [
+    of([500, 'MŮJ FILM'], [488, 'Příběh z hor']), of([500, 'MŮJ FILM'], [476, 'O HORÁCH']), of([500, 'Můj film'], [476, 'o horách']), of([500, 'Můj'], [484, 'FILM', 24]),
+  ].map((x) => x.slice(0, 2)), [['MŮJ FILM Příběh z hor', ''], ['MŮJ FILM O HORÁCH', ''], ['Můj film o horách', ''], ['Můj FILM', '']]);
+  const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
+  eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
+}
 await rejects('zip: not a zip', () => readDocx(enc('hello world, not a zip at all')), 'není dokument Wordu', ZipError);
 await rejects('zip: no document.xml', () => readDocx(zip([{ name: 'a.txt', data: enc('x') }])), 'chybí jeho text', Error);
 await rejects('zip: encrypted entry refused', () => openZip(zip([{ name: 'word/document.xml', data: enc('x'), flags: 1 }])).text('word/document.xml', 100), 'zašifrovaný', ZipError);

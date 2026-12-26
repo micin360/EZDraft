@@ -42,6 +42,8 @@ interface Seg {
 interface RawLine {
   page: number;
   y: number;
+  /** The height of its letters. */
+  size: number;
   segs: Seg[];
   width: number;
   gap: boolean;
@@ -326,7 +328,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
       for (const s of segs) s.text = s.parts.join('');
       const kept = segs.filter((s) => !(MARKS.test(s.text.trim()) && s.x0 > p.width * 0.75)).map((s) => ({ ...s, text: withoutMarks(s.text.replace(/\s+/g, ' ').trim()) }));
       if (!kept.length) return;
-      raw.push({ page: pi + 1, y: l.y, segs: kept, width: p.width, gap: li > 0 && lines[li - 1].y - l.y > lh * 1.5, lh, text: kept.map((s) => s.text).join(' '), drop: false });
+      raw.push({ page: pi + 1, y: l.y, size: l.h, segs: kept, width: p.width, gap: li > 0 && lines[li - 1].y - l.y > lh * 1.5, lh, text: kept.map((s) => s.text).join(' '), drop: false });
     });
   });
 
@@ -363,7 +365,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     const segs = l.segs;
     const x0 = segs[0].x0;
     const x1 = segs[segs.length - 1].x1;
-    const base = { page: l.page, blank: l.gap && !(everyOther && spaced(i)), indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}) };
+    const base = { page: l.page, blank: l.gap && !(everyOther && spaced(i)), indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}), ...(l.page === front ? { size: l.size } : {}) };
     if (l.drop || isPageNoise(l.text)) {
       out.push({ ...base, text: l.text });
       return;

@@ -44,6 +44,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: stri
   return e;
 }
 
+/** The authors of a title page (one on each line) in one line: „Jan Novák, Eva Malá“, „Jan Novák a Eva Malá“. */
+const authorLine = (author: string): string =>
+  author
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .reduce((s, l) => (!s ? l : `${s}${/[,;]$|(?:^|\s)(?:a|and|&)$/i.test(s) || /^(?:a|and|&)(?:\s|$)/i.test(l) ? '' : ','} ${l}`), '');
+
 /**
  * Shows the preview. `reparse` reads the file again in another mode (offered when `result.modes`).
  * Resolves to the result to import with what of it is taken (revisions, notes – both on by default), or null
@@ -134,7 +142,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
     const render = () => {
       file.textContent = `„${fileName}“ · ${FORMAT_LABELS[result.format]}${result.layout ? ' · rozpoznáno podle odsazení' : ''}`;
       const m = result.meta;
-      title.textContent = m.title ? `Titulní strana: ${m.title}${m.author ? ` – ${m.author}` : ''}` : '';
+      title.textContent = m.title ? `Titulní strana: ${m.title}${m.author ? ` – ${authorLine(m.author)}` : ''}` : '';
       title.hidden = !m.title;
       summary.textContent = summaryText(result);
       notes.replaceChildren(...result.notes.map((n) => el('li', '', n)));

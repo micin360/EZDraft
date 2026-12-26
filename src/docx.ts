@@ -9,7 +9,8 @@
  * capitals (`layoutimport.ts`). A document with neither is read as Fountain-like text.
  */
 import { kid, kids, parseXml, type XNode } from './fdx';
-import { isAllCaps, looksLaidOut, type LayoutLine } from './layoutimport';
+import { isTitleField } from './fountain';
+import { cueName, isAllCaps, looksLaidOut, TRANSITION, type LayoutLine } from './layoutimport';
 import { SCENE_RE } from './scenes';
 import { openZip } from './unzip';
 import { hasFormat, sameFormat, type Format, type HlColor, type Run } from './textmarks';
@@ -243,19 +244,80 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
   return { lines, laidOut, text: flatToFountain(plain), runs: formatted ? runs : null };
 }
 
+/** A name of a character in a document without a layout: a short line in capitals. */
+const isCue = (t: string) => t.length <= 40 && isAllCaps(t) && !SCENE_RE.test(t) && !/:$/.test(t) && !t.endsWith('.');
+
 /**
- * Paragraphs of a document without a screenplay layout → Fountain text. With empty paragraphs between
- * elements they are the blank lines; without them every paragraph is its own element, except that a cue
- * (a short line in capitals) keeps the paragraphs after it as its dialogue.
+ * Whether every paragraph is its own element although the document has empty ones (#690): a few of them, or only
+ * between scenes. Compared are the places where an element surely begins: without an empty paragraph before it
+ * (a heading, a transition, a name after a finished sentence), and with one. A sentence right under another one
+ * counts less, and not at all where lines are broken in the middle of sentences (a text wrapped line by line).
+ */
+function ownElements(paras: readonly string[]): boolean {
+  let [strong, weak, wrapped, apart, together] = [0, 0, 0, 0, 0];
+  let prev = '';
+  let gap = false;
+  let speech = false;
+  /** Names with a text after them (behind an empty paragraph). */
+  const names = new Map<string, number>();
+  const done = (t: string) => /[.!?…:;][)"“”’»]*$/.test(t.slice(-10));
+  const heading = (t: string) => SCENE_RE.test(t);
+  const transition = (t: string) => t.endsWith(':') && t.length <= 200 && isAllCaps(t);
+  paras.forEach((p, i) => {
+    const t = p.trim();
+    if (!t) {
+      gap = true;
+      return;
+    }
+    const cue = isCue(t) && !/[!?…,;]$/.test(t);
+    if (prev && gap) {
+      if (!heading(t)) apart++;
+      speech = false;
+      const before = cueName(prev).toUpperCase();
+      if (isCue(prev) && !TRANSITION.test(prev) && !isCue(t) && !heading(t)) names.set(before, (names.get(before) ?? 0) + 1);
+    } else if (prev) {
+      together++;
+      if (heading(t) || transition(t)) strong++;
+      else if (cue && !isCue(prev) && (done(prev) || heading(prev))) strong += paras[i + 1]?.trim() ? 1 : 0;
+      else if (!speech && !heading(prev) && !isCue(prev)) {
+        if (done(prev) && !/^\p{Ll}/u.test(t)) weak++;
+        else wrapped++;
+      }
+    }
+    speech = cue || (speech && !heading(t) && !transition(t));
+    prev = t;
+    gap = false;
+  });
+  // An empty paragraph between every two: the names are told from captions by coming again (a dialogue of two).
+  if (!together) return [...names.values()].filter((n) => n > 1).length > 1;
+  const score = strong + (wrapped >= weak ? 0 : weak / 4);
+  return strong ? score >= apart : score > apart;
+}
+
+/**
+ * Paragraphs of a document without a screenplay layout → Fountain text. Where empty paragraphs separate the
+ * elements they are the blank lines; else (none, or only here and there, #690) every paragraph is its own element,
+ * except that a cue (a short line in capitals) keeps the paragraphs after it as its dialogue.
  */
 export function flatToFountain(paras: string[]): string {
-  if (paras.some((p) => !p.trim())) return paras.join('\n');
+  const from = paras.findIndex((p) => p.trim());
+  if (from < 0) return paras.join('\n');
+  let to = paras.length;
+  while (!paras[to - 1].trim()) to--;
+  let body = paras.slice(from, to);
   const out: string[] = [];
+  if (body.some((p) => !p.trim())) {
+    // The fields of a title page („Title: …“) end with the first empty paragraph.
+    const head = isTitleField(body[0]) ? body.findIndex((p) => !p.trim()) : 0;
+    const script = body.slice(body.findIndex((p, i) => i >= head && !!p.trim()));
+    if (script.some((p) => !p.trim()) ? !ownElements(script) : !head) return paras.join('\n');
+    if (head) out.push(...body.slice(0, head), '');
+    body = script.filter((p) => p.trim());
+  }
   let inDialogue = false;
-  for (const p of paras) {
+  for (const p of body) {
     const t = p.trim();
-    const cue = isAllCaps(t) && t.length <= 40 && !SCENE_RE.test(t) && !/:$/.test(t) && !t.endsWith('.');
-    if (cue) {
+    if (isCue(t)) {
       if (out.length && out[out.length - 1] !== '') out.push('');
       out.push(t);
       inDialogue = true;

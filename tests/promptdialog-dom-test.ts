@@ -84,6 +84,12 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   pv()?.close();
   await settle(10);
   eq('import preview: unticked, the notes are not picked', (await p4)?.pick, { revisions: true, notes: false });
+  for (const [author, line] of [['Jan Novák\nEva Malá', 'Jan Novák, Eva Malá'], ['Jan Novák\na\nEva Malá', 'Jan Novák a Eva Malá'], ['Jan Novák,\nEva Malá\n& Olga', 'Jan Novák, Eva Malá & Olga'], ['Jan Novák', 'Jan Novák']]) {
+    const pa = showImportPreview('a.pdf', { ...result, meta: { title: 'Dům', author } });
+    eq(`#690 the authors in the preview: ${line}`, pv()!.querySelector('.ip-title')!.textContent, `Titulní strana: Dům – ${line}`);
+    pv()!.close();
+    await pa;
+  }
   const p5 = showImportPreview('a.fountain', { ...result, scriptNotes: [{ blockId: 'b1', text: 'x' }] });
   eq('import preview: Fountain notes as before', noteLab().textContent, 'Importovat poznámky [[ ]]: 1 jako ScriptNotes na okraji');
   pv()!.close();
