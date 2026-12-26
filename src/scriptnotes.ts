@@ -642,12 +642,16 @@ export class ScriptNotes {
         color.type = 'color';
         color.value = /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : '#9a9ca8';
         color.setAttribute('aria-label', `Barva štítku ${t.name}`);
+        let shown = t.color;
         color.addEventListener('input', () => {
           const now = this.tagNow(t.id);
           if (!now) return;
+          const theirs = now.color;
           now.color = color.value;
           this.host.change();
           this.refresh();
+          if (theirs !== shown) clashed({ kept: color.value, other: theirs }); // written over a collaborator's (#688)
+          shown = color.value;
         });
         const name = h('input');
         name.type = 'text';

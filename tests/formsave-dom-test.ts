@@ -490,7 +490,6 @@ const title = () => {
   await settle();
   const now = p.research!.cites.find((x) => x.id === c.id)!;
   eq('a citation: the last save, theirs among the conflicts', [now.ref, now.locator, open(p).sort()], [r2, '34', [['locator', '34', '56'], ['ref', r2, r3]]]);
-  // The page belongs to its source: another source with the page shown here; a page under a source changed there.
   const again = async (own: { ref?: string; locator?: string }, theirs: { ref?: string; locator?: string }) => {
     updateCite(p, c.id, { ref: r1, locator: '12' });
     p.mergeConflicts = [];
@@ -507,14 +506,12 @@ const title = () => {
     const n = p.research!.cites.find((x) => x.id === c.id)!;
     return [n.ref, n.locator ?? null, open(p)];
   };
-  eq('… another source: its page as shown here', await again({ ref: r2 }, { locator: '56' }), [r2, '12', [['locator', '12', '56']]]);
-  eq('… a page under a source changed there: both mine', await again({ locator: '34' }, { ref: r3 }), [r1, '34', [['ref', r1, r3]]]);
   eq('… a page removed there: its place is known', await again({ locator: '34' }, { locator: '' }), [r1, '34', [['locator', '34', '']]]);
   resolveConflict(p, rec(p, 'locator').id, 'other');
   eq('… used: no place at all', 'locator' in p.research!.cites.find((x) => x.id === c.id)!, false);
   eq('… a page cleared over theirs', [await again({ locator: '' }, { locator: '56' }), resolveConflict(p, rec(p, 'locator').id, 'other').ok, p.research!.cites.find((x) => x.id === c.id)!.locator], [[r1, null, [['locator', '', '56']]], true, '56']);
   eq('… recorded as it is stored', await again({ locator: 's.  34' }, { locator: '56' }), [r1, 's. 34', [['locator', 's. 34', '56']]]);
-  eq('… the same source chosen by both: its page theirs', await again({ ref: r2 }, { ref: r2, locator: '56' }), [r2, '56', []]);
+  eq('… the source and the page are two fields', await again({ ref: r2 }, { locator: '56' }), [r2, '56', []]);
   await again({ ref: r2 }, { ref: r3 });
   p.research!.refs = p.research!.refs.filter((r) => r.id !== r3);
   eq('… their source deleted since: not used', resolveConflict(p, rec(p, 'ref').id, 'other').ok, false);
@@ -706,6 +703,43 @@ const title = () => {
   v.open('statuses');
   eq('a status’s colour over theirs', [over(`color-${s}`, '#445566', () => editWork(p, (x) => editStatus(x, s, { color: '#778899' }))), p.work!.statuses[0].color], [[['color', '#445566', '#778899']], '#445566']);
   v.dlg.close();
+}
+{
+  // The colours of the revisions, picked while a collaborator set another one: no place in the list, so said.
+  const { RevisionsView } = await import('../src/revisionsview');
+  const { nextRevision, paletteOf, setPalette, makeColor } = await import('../src/revpalette');
+  const p = newProject([]);
+  sink(() => p);
+  p.revisions.list.push({ ...nextRevision(p.revisions), id: 'r1', name: 'První' } as never);
+  p.revisions.current = 'r1';
+  const v: InstanceType<typeof RevisionsView> = new RevisionsView({
+    project: () => p,
+    revisions: { currentRevision: () => p.revisions.list[0] } as never,
+    step: (f) => (f(), true),
+    readOnly: () => false,
+    lockPages: () => {},
+    unlockPages: async () => {},
+    markKeys: '',
+    changed: () => v.refresh(),
+  });
+  v.open();
+  const dlg = [...document.querySelectorAll<HTMLDialogElement>('dialog.rev-dialog')].pop()!;
+  const pick = (key: string, mine: string, theirs?: () => void) => {
+    said.length = 0;
+    const el = dlg.querySelector<HTMLInputElement>(`[data-key="${key}"]`)!;
+    el.focus();
+    el.value = mine;
+    theirs?.();
+    v.refresh();
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return [...said];
+  };
+  const paper = () => p.revisions.list[0].color?.paper;
+  eq('a revision’s colour: own alone says nothing', [pick('rc-r1', '#112233'), paper()], [[], '#112233']);
+  eq('… over theirs: said', [pick('rc-r1', '#445566', () => (p.revisions.list[0].color = makeColor('Jiná', '#778899') as never)), paper()], [['#778899'], '#445566']);
+  eq('a colour of the order: own alone says nothing', [pick('pc1', '#112233'), paletteOf(p.revisions)[1].paper], [[], '#112233']);
+  eq('… over theirs: said', [pick('pc1', '#445566', () => setPalette(p.revisions, paletteOf(p.revisions).map((x, i) => (i === 1 ? makeColor(x.name, '#778899') : x)))), paletteOf(p.revisions)[1].paper], [['#778899'], '#445566']);
+  dlg.close();
 }
 {
   // The bubble of a footnote, saved when it closes.

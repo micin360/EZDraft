@@ -56,10 +56,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 
 /** Images chosen here, with those a collaborator added or took away since the entry was opened (#575). */
 function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
-  // The order not changed here: the project's (its first one = the avatar), the pictures added here after them.
+  // The order not changed here: the project's (its first one = the avatar), the pictures added here after those of before.
   const added = mine.filter((x) => !was.includes(x));
   if (JSON.stringify(mine) === JSON.stringify([...was.filter((x) => mine.includes(x)), ...added]))
-    return [...now.filter((x) => !was.includes(x) || mine.includes(x)), ...added.filter((x) => !now.includes(x))];
+  {
+    const out = now.filter((x) => !was.includes(x) || mine.includes(x));
+    out.splice(out.map((x) => was.includes(x)).lastIndexOf(true) + 1, 0, ...added.filter((x) => !now.includes(x)));
+    return out;
+  }
   return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
 }
 

@@ -8,7 +8,7 @@ import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
 import { leavingField } from './leftbehind';
-import { fieldPlace, followProject, syncActive } from './livefield';
+import { clashed, fieldPlace, followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -217,11 +217,16 @@ export class RevisionsView {
       color.title = `Barva revize ${look.name}`;
       color.setAttribute('aria-label', color.title);
       color.style.borderColor = look.color.mark;
-      color.addEventListener('change', () =>
+      let shown = look.color.paper;
+      color.addEventListener('change', () => {
+        const [was, own] = [this.rs.list.find((x) => x.id === r.id), color.value];
+        const theirs = was ? revisionLook(this.rs, was).color.paper : shown;
         this.editRevision(r.id, (x) => {
-          x.color = { ...makeColor(x.color?.name ?? look.color.name, color.value), name: x.color?.name ?? look.color.name };
-        }),
-      );
+          x.color = { ...makeColor(x.color?.name ?? look.color.name, own), name: x.color?.name ?? look.color.name };
+        });
+        if (theirs !== shown) clashed({ kept: own, other: theirs }); // written over a collaborator's (#688)
+        shown = own;
+      });
       const name = h('input', 'rev-name');
       name.value = look.name;
       name.maxLength = REV_COLOR_NAME_MAX;
@@ -276,7 +281,12 @@ export class RevisionsView {
       col.dataset.key = `pc${i}`;
       col.title = `Barva ${c.name}`;
       col.setAttribute('aria-label', col.title);
-      col.addEventListener('change', () => this.editPalette((l, k) => paletteEdits.update(l, k, makeColor(l[k].name, col.value)), c, i, pal.length));
+      col.addEventListener('change', () => {
+        const [own, shown] = [col.value, c.paper];
+        const theirs = paletteOf(this.rs)[this.placeOf(c, i, pal.length)]?.paper;
+        this.editPalette((l, k) => paletteEdits.update(l, k, makeColor(l[k].name, own)), c, i, pal.length);
+        if (theirs !== undefined && theirs !== shown) clashed({ kept: own, other: theirs }); // (as a revision's)
+      });
       const nm = h('input', 'rev-name');
       nm.value = c.name;
       nm.maxLength = REV_COLOR_NAME_MAX;
