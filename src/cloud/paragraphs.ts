@@ -894,8 +894,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const ids = noteIds([stays]);
     const fm = spansRecord(spans ? [...spans.filter((x) => !x.n || !ids.has(x.n.id)), ...shiftMany(stays, was, text)] : shiftMany(cleanSpans(had, was.length), was, text), text.length);
     const kept = noteIds([fm ?? []]);
-    const rest = later.flatMap((x) => (kept.has(x.n!.id) && !own.has(x.n!.id) ? [] : [x.n!]));
-    if (rest.length) droppedNotes(id, rest);
+    const unread = later.flatMap((x) => (kept.has(x.n!.id) && !own.has(x.n!.id) ? [] : [x.n!]));
+    if (unread.length) droppedNotes(id, unread);
     keepSaved(id, at[0], at[1]);
     alts.set(at[0], stableStringify({ ...rest, text, ...(fm ? { fm } : {}) }));
     if (!said.has(id)) said.set(id, 'text');
