@@ -3,8 +3,10 @@
 // script once, at its place, on every device alike. The shortest orders of steps found by random series.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { groupMarks, type Span } from '../src/textmarks';
 import { cycleAlt } from '../src/alts';
 import { watchOverwrites } from '../src/cloud/overwrites';
+import { cpuMs } from './cputime';
 import { type Block, newProject, type Project } from '../src/types';
 
 let fails = 0;
@@ -317,6 +319,57 @@ for (const marks of [true, false]) for (const [x, y] of [[1, 2], [2, 1]]) {
   take(a, b);
   const own = [...a.e.doc.getMap<string>('pd').entries()].filter(([k]) => k.startsWith('u:') && k.endsWith('|1'));
   eq('the marks: one per paragraph and device, not long', [own.length, own[0][1].length < 5000, b.p.blocks[1].text], [1, true, 'abcd']);
+}
+// A footnote on a letter deleted and put back goes along with it: into the split off part, elsewhere with the paragraph.
+for (const how of ['split', 'move', 'stash'] as const) for (const [x, y] of [[1, 2], [2, 1]]) {
+  const [a, b] = [new Dev(x, true), new Dev(y, true)];
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: 'abcd' }, { id: 'z', type: 'action', text: 'Konec.' }]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  a.text('p', 'ab');
+  a.undo();
+  a.p.textMarks = [{ blockId: 'p', start: 3, end: 4, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+  a.e.pushBlocks(a.p.blocks, groupMarks(a.p.textMarks), () => a.p.alts);
+  a.e.pushData(a.p);
+  if (how === 'split') b.split('p', 1, 'n');
+  if (how === 'move') b.move('p', 2);
+  if (how === 'stash') b.stash('p');
+  for (let i = 0; i < 4; i++) {
+    take(a, b);
+    take(b, a);
+  }
+  const at = how === 'stash'
+    ? a.p.stash?.paras.flatMap((q) => ((q as { fm?: { k: string; s: number; e: number }[] }).fm ?? []).filter((m) => m.k === 'footnote').map((m) => q.text.slice(m.s, m.e)))
+    : a.p.textMarks?.filter((m) => m.kind === 'footnote').map((m) => a.p.blocks.find((q) => q.id === m.blockId)?.text.slice(m.start, m.end));
+  eq(`a footnote on a letter put back × ${how}, ${x}/${y}`, [at, (a.p.mergeConflicts ?? []).length, JSON.stringify(a.p) === JSON.stringify(b.p)], [['d'], 0, true]);
+}
+// A long script split many times: a letter put back costs little.
+{
+  const [a, b] = [new Dev(1, true), new Dev(2, true)];
+  const line = 'Jde pomalu k oknu a dlouho se dívá ven na prázdnou ulici.';
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, ...Array.from({ length: 1500 }, (_, i): Block => ({ id: `p${i}`, type: 'action', text: line }))]);
+  a.e.seed(p);
+  a.e.pushData(p);
+  a.read();
+  take(a, b);
+  for (let i = 0; i < 1000; i++) {
+    const n = a.p.blocks.findIndex((q) => q.id === `p${i}`);
+    a.p.blocks.splice(n + 1, 0, { id: `n${i}`, type: 'action', text: line.slice(20) });
+    a.p.blocks[n].text = line.slice(0, 20);
+    if (i % 100 === 99) a.send();
+  }
+  take(a, b);
+  b.text('p1400', line.slice(0, -5));
+  b.undo();
+  const t = cpuMs();
+  for (let i = 0; i < 10; i++) {
+    b.text('p1401', `${line}${'x'.repeat(i)}`);
+    take(b, a);
+  }
+  const ms = cpuMs() - t;
+  eq('ten letters typed and read after a thousand splits, under two seconds', ms < 2000 || ms, true);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
