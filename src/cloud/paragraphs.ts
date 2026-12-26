@@ -1378,9 +1378,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
-    // (Nor a copy put in elsewhere again from here: of the two places it is in `settle` chooses – cut out in one of
-    // them, taken for the second copy in the other one, it would be nowhere. A character written here is no copy:
-    // `settle` does not know its place, it is cut out.)
+    // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
+    // for the second copy in the other one, it would be nowhere.)
     const { root } = s.x ? lineage() : { root: (x: string) => x };
     const again = s.x ? copies().again : new Set<string>();
     const twin = new Set(s.x ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
@@ -1399,7 +1398,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && root(`${c}:${k}`) !== `${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again.has(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 

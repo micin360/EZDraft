@@ -174,6 +174,8 @@ const replay = (start: Block[], order: number[], marks: boolean, ops: Op[], trac
   for (const x of all) { if (x !== all[0]) give(all[0], x); x.read(); }
   const known = new Set<string>();
   const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
+  // (An overwritten text may keep a letter of the old one.)
+  const kept = new Set<string>();
   const letters = new Set((start.map((x) => x.text).join('').match(LETTER)) ?? []);
   for (const o of ops) {
     const w = all.find((x) => x.client === o.w)!;
@@ -194,7 +196,7 @@ const replay = (start: Block[], order: number[], marks: boolean, ops: Op[], trac
     const L = b.text.length;
     w.was = clone(w.p.blocks);
     if (o.k === 'type') { b.text = b.text.slice(0, Math.min(o.x!, L)) + o.t + b.text.slice(Math.min(o.x!, L)); (o.t!.match(LETTER) ?? []).forEach((c) => letters.add(c)); }
-    else if (o.k === 'cut') { forget(b.text.slice(o.x, o.y)); b.text = b.text.slice(0, o.x) + o.t + b.text.slice(o.y); }
+    else if (o.k === 'cut') { if (o.t) for (const c of b.text.slice(0, o.x) + b.text.slice(o.y)) kept.add(c); forget(b.text.slice(o.x, o.y)); b.text = b.text.slice(0, o.x) + o.t + b.text.slice(o.y); }
     else if (o.k === 'over') { forget(b.text); b.text = o.t!; (o.t!.match(LETTER) ?? []).forEach((c) => letters.add(c)); }
     else if (o.k === 'split') { if (!(o.x! > 0 && o.x! < L)) continue; w.p.blocks.splice(n + 1, 0, { id: o.id!, type: 'action', text: b.text.slice(o.x) }); b.text = b.text.slice(0, o.x); }
     w.push();
@@ -206,13 +208,13 @@ const replay = (start: Block[], order: number[], marks: boolean, ops: Op[], trac
   }
   const there = everywhere(all[0].p);
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
-  for (const c of letters) if (text.split(c).length > 2) return 'twice';
+  for (const c of letters) if (!kept.has(c) && text.split(c).length > 2) return 'twice';
   for (const c of letters) if (!known.has(c) && !there.includes(c)) return 'lost';
   if (all.some((x) => shown(x.p) !== shown(all[0].p))) return 'differ';
   return null;
 };
 const say = (ops: Op[]) => ops.map((o) => (o.k === 'give' ? `${o.w}⇒${o.v}${o.reads ? '' : '(nečte)'}` : o.k === 'undo' ? `${o.w} zpět` : o.k === 'type' ? `${o.w} píše ${o.t}@${o.x} v ${o.b}` : o.k === 'cut' ? `${o.w} maže ${o.x}-${o.y}${o.t ? ` +${o.t}` : ''} v ${o.b}` : o.k === 'split' ? `${o.w} dělí ${o.b}@${o.x}→${o.id}` : `${o.w} přepíše ${o.b}=${o.t}`)).join(' ; ');
-const until = Date.now() + 75_000;
+const until = Date.now() + 70_000;
 const shapes = new Map<string, { n: number; text: string }>();
 let tried = 0;
 let found = 0;
@@ -224,20 +226,21 @@ for (const [seed, people, emoji] of seeds) {
   const g = gen(seed, people, emoji);
   const marks = seed % 2 === 0;
   let { ops, start } = g;
-  if (replay(start, g.order, marks, ops) !== 'twice') { if (tried <= 6) console.log(`FAIL not again ${seed}`); continue; }
+  if (replay(start, g.order, marks, ops) === null) { if (tried <= 5) console.log(`OK fixed ${seed}`); continue; }
+  const why = replay(start, g.order, marks, ops);
   found++;
   if (shapes.size > 40) continue;
   for (let again = true; again; ) {
     again = false;
-    for (let i = ops.length - 1; i >= 0; i--) { const less = ops.filter((_, j) => j !== i); if (replay(start, g.order, marks, less) === 'twice') { ops = less; again = true; } }
-    for (let i = start.length - 1; i > 0; i--) { const less = start.filter((_, j) => j !== i); if (less.length > 1 && replay(less, g.order, marks, ops) === 'twice') { start = less; again = true; } }
+    for (let i = ops.length - 1; i >= 0; i--) { const less = ops.filter((_, j) => j !== i); if (replay(start, g.order, marks, less) === why) { ops = less; again = true; } }
+    for (let i = start.length - 1; i > 0; i--) { const less = start.filter((_, j) => j !== i); if (less.length > 1 && replay(less, g.order, marks, ops) === why) { start = less; again = true; } }
   }
-  const key = `${people} ${ops.map((o) => `${o.w}${o.k}`).join(' ')}`;
+  const key = `${why} ${people} ${ops.map((o) => `${o.w}${o.k}`).join(' ')}`;
   const had = shapes.get(key);
   if (had) { had.n++; continue; }
   const lines: string[] = [];
   replay(start, g.order, marks, ops, (t) => lines.push(t));
-  shapes.set(key, { n: 1, text: `seed ${seed} ${people}p${emoji ? ' emoji' : ''} marks ${marks} order ${g.order.join('')} [${start.slice(1).map((b) => `${b.id}=${b.text}`).join(' ')}] ${say(ops)}\n    ${lines.join('\n    ')}` });
+  shapes.set(key, { n: 1, text: `${why} seed ${seed} ${people}p${emoji ? ' emoji' : ''} marks ${marks} order ${g.order.join('')} [${start.slice(1).map((b) => `${b.id}=${b.text}`).join(' ')}] ${say(ops)}\n    ${lines.join('\n    ')}` });
 }
 console.log(`FAIL tried ${tried}, twice ${found}, shapes ${shapes.size}`);
 for (const { n, text } of [...shapes.values()].sort((a, b) => a.text.length - b.text.length)) console.log(`FAIL SHAPE ${n}x ${text.replace(/\n/g, ' // ')}`);
