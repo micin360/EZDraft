@@ -45,6 +45,8 @@ const said = async (act: () => unknown): Promise<[boolean, string]> => {
 eq('the sentence never sends to a sign-in', WRONG.test(NO_CLOUD), false);
 const button = document.querySelector<HTMLButtonElement>('#account button')!;
 eq('the bar’s „☁ Cloud“: its title and the dialog', [button.textContent, button.title, await said(() => button.click())], ['☁ Cloud', NO_CLOUD, [true, NO_CLOUD]]);
+const texts = (a: string) => (dlg.getAttribute(a) ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? null);
+eq('#694 a message: named by its heading, its text read with it', [texts('aria-labelledby'), texts('aria-describedby')], [['Verze bez cloudu'], [NO_CLOUD]]);
 eq('… nothing for developers in it', WRONG.test(dlg.textContent ?? ''), false);
 const items = cloud.shareMenuItems();
 eq('the menu’s sharing items can be chosen', items.map((i) => [i.label, !!i.disabled]), [['Sdílet s kolegy…', false], ['Otevřít sdílený odkaz…', false]]);

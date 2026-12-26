@@ -60,7 +60,7 @@ import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
-import { blockNativeMenu } from './nativemenu';
+import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
@@ -5863,8 +5863,9 @@ window.addEventListener('keydown', (e) => {
 
 // Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
 // suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
-// with Shift + right-click anywhere – the native menu stays (D-129). Also over a selection: Shift + the right button
-// first extends the selection from the caret to the click (#541), so it is checked before the selection is.
+// with Shift + right-click anywhere, also over a selection – the native menu stays (D-129). Shift + the right button
+// leaves the caret and the selection as they are (#694).
+keepSelectionOnShiftMenu($('#script'), () => void (editor.restoreCaret() || $('#script').focus({ preventScroll: true })));
 $('#script').addEventListener('contextmenu', (e) => {
   if (e.shiftKey) return;
   const sel = window.getSelection();

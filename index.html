@@ -199,9 +199,9 @@
     <!-- Title page, intro pages, header and footer (#344): built by titlepageview.ts -->
     <dialog id="dlg-title"></dialog>
 
-    <dialog id="dlg-stats" class="stats-dialog">
+    <dialog id="dlg-stats" role="dialog" aria-labelledby="dlg-stats-h" class="stats-dialog">
       <form method="dialog">
-        <h2>Statistiky scénáře</h2>
+        <h2 id="dlg-stats-h">Statistiky scénáře</h2>
         <div id="stats-tabs" class="stats-tabs" role="tablist" aria-label="Části statistik"></div>
         <div id="stats-panel" class="stats-panel" role="tabpanel"></div>
         <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta (vždy podle standardních stran, i při přizpůsobeném rozvržení). Délky jsou ve stranách a osminách stránky jako v natáčecím plánu.</p>
@@ -212,9 +212,9 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-print" class="export-dialog">
+    <dialog id="dlg-print" role="dialog" aria-labelledby="dlg-print-h" class="export-dialog">
       <form id="form-print" method="dialog">
-        <h2>Exportovat scénář</h2>
+        <h2 id="dlg-print-h">Exportovat scénář</h2>
         <div class="export-presets">
           <label>Předvolba <select name="preset" aria-label="Předvolba exportu"></select></label>
           <button type="button" class="btn" data-preset="save" title="Uložit současné volby jako pojmenovanou předvolbu (jen v tomto zařízení)">Uložit jako…</button>
@@ -276,9 +276,9 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-sides" class="sides-dialog">
+    <dialog id="dlg-sides" role="dialog" aria-labelledby="dlg-sides-h" class="sides-dialog">
       <form id="form-sides" method="dialog">
-        <h2>Sides pro herce (PDF)</h2>
+        <h2 id="dlg-sides-h">Sides pro herce (PDF)</h2>
         <p class="muted">Jen strany s vybranými scénami, s původními čísly stran; ostatní scény na nich budou přeškrtnuté. Postava vybere všechny scény, kde mluví nebo je s ní scéna propojená v Bibli; scény můžete přidat nebo ubrat i ručně.</p>
         <div class="sides-cols">
           <fieldset>
@@ -301,9 +301,9 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-outline">
+    <dialog id="dlg-outline" role="dialog" aria-labelledby="dlg-outline-h">
       <form id="form-outline" method="dialog">
-        <h2>Export osnovy</h2>
+        <h2 id="dlg-outline-h">Export osnovy</h2>
         <p class="muted">Akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná; volitelně štítky kartiček.</p>
         <fieldset>
           <legend>Formát</legend>
@@ -323,9 +323,9 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-treatment">
+    <dialog id="dlg-treatment" role="dialog" aria-labelledby="dlg-treatment-h">
       <form id="form-treatment" method="dialog">
-        <h2>Export treatmentu a bible příběhu</h2>
+        <h2 id="dlg-treatment-h">Export treatmentu a bible příběhu</h2>
         <p class="muted">Akty, sekvence a beaty jako souvislá próza; k tomu postavy a místa z Bible a dějové linky. Kartičky typu Poznámka se nevypisují.</p>
         <fieldset>
           <legend>Formát</legend>
@@ -347,9 +347,9 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-sched-print">
+    <dialog id="dlg-sched-print" role="dialog" aria-labelledby="dlg-sched-print-h">
       <form id="form-sched-print" method="dialog">
-        <h2>Export natáčecího plánu do PDF</h2>
+        <h2 id="dlg-sched-print-h">Export natáčecího plánu do PDF</h2>
         <fieldset>
           <legend>Výstup</legend>
           <label class="check"><input type="radio" name="mode" value="days" /> Denní call sheety – každý den na samostatných stránkách</label>
