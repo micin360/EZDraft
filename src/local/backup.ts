@@ -578,8 +578,9 @@ export class WindowBackups {
       const q = await this.o.locks!.query();
       for (const l of q.held ?? []) {
         const n = l.name ?? '';
-        const client = (l as { clientId?: unknown }).clientId;
-        if (typeof client === 'string' && client) by.set(n, client);
+        // A window only learning whether a project is free (`watchFree`) doesn't edit it.
+        if (l.mode === 'shared') continue;
+        if (l.clientId) by.set(n, l.clientId);
         if (n.startsWith(lockName.backup(''))) backups.add(n.slice(lockName.backup('').length));
         else if (n.startsWith(lockName.edit(''))) edited.add(n.slice(lockName.edit('').length));
       }

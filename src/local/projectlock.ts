@@ -104,6 +104,10 @@ export function localLockKey(dir: string, file: string): string {
   return `local:${unc ? '//' : p.startsWith('/') ? '/' : ''}${out.join('/')}`.toLowerCase();
 }
 
+/** How often and how many times it is checked who holds a lock whose answer is late (#706). */
+const LATE_MS = 250;
+const LATE_CHECKS = 40;
+
 /** Waiting for the short lock took too long (another window holds it and doesn't finish). */
 export class IoBusy extends Error {
   constructor() {
@@ -207,6 +211,8 @@ export class ProjectLocks {
   private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
   private readonly id = Math.random().toString(36).slice(2, 10);
+  /** This window among the holders `query()` tells ('' = the browser doesn't say). */
+  private client: Promise<string> | null = null;
 
   constructor(
     private api: LockApi | null,
@@ -271,9 +277,9 @@ export class ProjectLocks {
   }
 
   /**
-   * Takes the edit lock. `waitMs` 0 = only if free right now; otherwise waits that long (a window
-   * learning that the project is free holds it for a moment). True = held by this window. `sharing`: told to the
-   * others (`taken`, D-203).
+   * Takes the edit lock. `waitMs` 0 = only if free right now; otherwise a lock another window holds is waited
+   * for that long. True = held by this window. The time alone never means "no" (#706): on a busy device the browser's
+   * answer comes later. `sharing`: told to the others (`taken`, D-203).
    */
   acquire(key: string, waitMs = 0, sharing = false): Promise<boolean> {
     const api = this.api;
@@ -296,10 +302,27 @@ export class ProjectLocks {
     return new Promise<boolean>((resolve) => {
       let timer = 0;
       let mine: (() => void) | null = null;
+      /** The browser answered / given up: a lock that comes after all is let go. */
+      let over = false;
       const ctrl = waitMs ? new AbortController() : null;
-      if (ctrl) timer = window.setTimeout(() => ctrl.abort(), waitMs);
+      let checks = 0;
+      const check = async () => {
+        const by = await this.holder(key);
+        if (over) return;
+        // This window's own (the answer is on its way, or just let go), or nobody's: it comes.
+        if (by === 'here' || (by === 'nobody' && ++checks < LATE_CHECKS)) {
+          timer = window.setTimeout(check, this.times.lateMs ?? LATE_MS);
+          return;
+        }
+        over = true;
+        ctrl!.abort();
+        resolve(false);
+      };
+      if (ctrl) timer = window.setTimeout(check, waitMs);
       api
         .request(lockName.edit(key), ctrl ? { signal: ctrl.signal } : { ifAvailable: true }, (lock) => {
+          if (over) return undefined;
+          over = true;
           clearTimeout(timer);
           if (!lock || this.held.has(key)) {
             resolve(this.held.has(key));
@@ -313,12 +336,54 @@ export class ProjectLocks {
           });
         })
         .catch(() => {
+          over = true;
           clearTimeout(timer);
           // Held, then the request ended by itself: another window forced it away (#53).
           if (mine) this.stolen(key, mine);
           resolve(this.held.has(key));
         });
     });
+  }
+
+  /**
+   * Who edits the project by the browser's list of locks. A window that only learns whether it is free (`watchFree`,
+   * shared) doesn't edit it. 'unknown' = the question failed or nothing was answered; that waiting is counted in
+   * timers, not measured: a page that stood still gets the answer it finds after waking up.
+   */
+  private async holder(key: string): Promise<'nobody' | 'here' | 'other' | 'unknown'> {
+    let timer = 0;
+    const silent = new Promise<'unknown'>((resolve) => {
+      let n = 0;
+      const tick = () => (++n > LATE_CHECKS ? resolve('unknown') : (timer = window.setTimeout(tick, this.times.lateMs ?? LATE_MS)));
+      tick();
+    });
+    const asked = async () => {
+      const l = (await this.api!.query()).held?.find((x) => x.name === lockName.edit(key) && x.mode !== 'shared');
+      if (!l) return 'nobody';
+      return l.clientId && l.clientId === (await this.me()) ? 'here' : 'other';
+    };
+    try {
+      return await Promise.race([asked(), silent]);
+    } catch {
+      return 'unknown';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Learned once, from a lock only this window can hold. */
+  private me(): Promise<string> {
+    const name = `aidraft:me:${this.id}:${Math.random().toString(36).slice(2, 10)}`;
+    return (this.client ??= (async () => {
+      let id = '';
+      await this.api!.request(name, {}, async () => {
+        id = (await this.api!.query()).held?.find((x) => x.name === name)?.clientId ?? '';
+      });
+      return id;
+    })().catch(() => {
+      this.client = null;
+      return '';
+    }));
   }
 
   /** The lock generation now in the device's storage, remembered as this window's (#53). */
@@ -348,12 +413,9 @@ export class ProjectLocks {
   /** Another window holds the edit lock of the project. */
   async heldElsewhere(key: string): Promise<boolean> {
     if (!this.api || this.held.has(key)) return false;
-    try {
-      const q = await this.api.query();
-      return !!q.held?.some((l) => l.name === lockName.edit(key));
-    } catch {
-      return true; // unknown: the safe answer (nothing is delivered or written)
-    }
+    const by = await this.holder(key);
+    // This window's own is only on its way in or out. Unknown: the safe answer (nothing is delivered or written).
+    return by === 'other' || by === 'unknown';
   }
 
   /**
@@ -367,7 +429,7 @@ export class ProjectLocks {
     try {
       const q = await this.api.query();
       for (const l of q.held ?? []) {
-        const key = l.name?.startsWith(prefix) ? l.name.slice(prefix.length) : '';
+        const key = l.mode !== 'shared' && l.name?.startsWith(prefix) ? l.name.slice(prefix.length) : '';
         if (key && !this.held.has(key)) out.add(key);
       }
     } catch {
@@ -416,7 +478,8 @@ export class ProjectLocks {
 
   /**
    * Calls `onFree` once when nobody edits the project any more (the holder closed or opened another
-   * project). Learning it holds the lock for a moment and releases it right away – it is never kept.
+   * project). Learning it holds the lock for a moment (shared: not as an editor, #706) and releases it right away –
+   * it is never kept.
    * A lock released while editing is handed over is taken by the new holder a moment later: it counts
    * as free only when nobody took it within `settleMs` (otherwise watched again).
    */
@@ -426,7 +489,7 @@ export class ProjectLocks {
     const ctrl = new AbortController();
     this.watchers.set(key, ctrl);
     api
-      .request(lockName.edit(key), { signal: ctrl.signal }, () => {
+      .request(lockName.edit(key), { signal: ctrl.signal, mode: 'shared' }, () => {
         if (this.watchers.get(key) !== ctrl) return undefined; // stopped meanwhile
         window.setTimeout(async () => {
           if (this.watchers.get(key) !== ctrl) return;
