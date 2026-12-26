@@ -174,7 +174,7 @@ class Device {
   }
 }
 
-const TRACE = { on: false, want: true };
+const TRACE = { on: false, want: false };
 /** One shared project on two devices; `ids` = which of two concurrent versions the document shows depends on them. */
 const pair = (ids: readonly [number, number], delay: number) => {
   const clock = new Clock();

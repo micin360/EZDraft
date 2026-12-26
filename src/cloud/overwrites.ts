@@ -898,9 +898,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const goesOn = (a: Side, b: Side, rest: Side): boolean => {
       if (a.text === b.text) return true;
       // (A version that has another text there says nothing about who wrote this one.)
-      if (![a, b].every((x) => fieldOf(where, rawAt(x.v), field) === x.text) || by(a) !== by(b)) return false;
+      const known = [a, b].map((x) => fieldOf(where, rawAt(x.v), field));
+      if (known.some((t, i) => t !== undefined && t !== [a, b][i].text) || by(a) !== by(b)) return false;
       const how = writtenOn(a.text, b.text);
-      return how === 'whole' || (how === 'word' && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
+      return how === 'whole' || (how === 'word' && known.every((t) => t !== undefined) && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
     };
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
@@ -1277,7 +1278,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
           // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
-          if (now !== opposite && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
+          const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
+          if (now === opposite && (merge || (burst && samePlace(burst.place, p) && burst.texts.has(opposite)))) continue;
+          if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
