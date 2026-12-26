@@ -53,6 +53,11 @@ const LATE_MS = 60_000;
 const COPIES = 200_000;
 /** Marks of the alternates put back (`l:<entry>`): once – thrown away by the user, one never comes again. */
 const BACK = 'l:';
+/** Marks of the characters a user deleted and put back (`u:<paragraph>|<client>`, #686): paragraphs and pieces kept at most. */
+const AGAIN = 'u:';
+const AGAIN_MAX = { paras: 300, pieces: 50 };
+/** Characters deleted on this device whose text is remembered (for the one session, to know them put back). */
+const CUT_MAX = 20_000;
 /** The values of a paragraph beside its text. */
 const KEYS = ['type', 'synopsis', 'color', 'dual', 'img'] as const;
 /** Values of a line that are told when the line is gone (#624). */
@@ -299,7 +304,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in arrived, or anything a shot waits for. */
   let marked = true;
   /** Characters put in (`copies`), as read last; null = to be read again. */
-  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string> } | null = null;
+  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string>; from: ReadonlyMap<string, string> } | null = null;
+  /** Which characters are the same ones (`lineage`); null = to be read again. */
+  let lines: { root: (key: string) => string; twice: [number, number][][] } | null = null;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
   /** Of every writer: where its characters are in the entries (null = to be read again). */
@@ -311,16 +318,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** The ones some of whose characters are still to come. */
   const partial = new Set<string>();
   const learn = (key: string) => {
-    if (key.startsWith('w:')) {
+    if (key.startsWith('w:') || key.startsWith(AGAIN)) {
       marked = true;
-      marks = null;
+      marks = lines = null;
       return;
     }
     if (key.startsWith('z:') || key.startsWith(BACK)) return;
     const had = known.get(key);
     const raw: unknown = pd().get(key);
     if (had && had.raw === raw) return;
-    index = null;
+    index = lines = null;
     splits.delete(mapOf(key));
     if (had) {
       chars -= str(had.raw).length;
@@ -589,6 +596,62 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       addId(n, x[0], x[1], 1);
     }
     if (total(n) === total(e.r)) put(g.key, { ...e, n });
+  };
+  /** Characters deleted here in this session: what each was, and by which edit. */
+  const cutHere = new Map<string, { s: string; n: number }>();
+  let cuts = 0;
+  /** Of an edit written here: `was` = the text and the characters before it, `len` new ones are at `at` of `yt` now. */
+  const typedOver = (m: Y.Map<unknown>, yt: Y.Text, was: { text: string; ids: Ids }, at: number, len: number) => {
+    if (!m._item) return;
+    const units: { key: string; there: boolean }[] = [];
+    for (const it of itemsOf(yt)) {
+      if (!(it.content instanceof Y.ContentString) && !(it.content instanceof Y.ContentDeleted)) continue;
+      for (let j = 0; j < it.length; j++) units.push({ key: `${it.id.client}:${it.id.clock + j}`, there: !it.deleted });
+    }
+    if (len > 0) {
+      // (What was deleted at that very place before: put back only when it is all of it, or all of the last edits.)
+      const shown = units.flatMap((x, i) => (x.there ? [i] : []));
+      const isBack = new Set(shown.slice(at, at + len));
+      const [from, to] = [at > 0 ? shown[at - 1] + 1 : 0, shown[at + len] ?? units.length];
+      const gap = units.slice(from, to).flatMap((x, i) => (isBack.has(from + i) || x.there || !cutHere.has(x.key) ? [] : [{ key: x.key, ...cutHere.get(x.key)! }]));
+      const text = yt.toString().slice(at, at + len);
+      for (const n of [...new Set(gap.map((x) => x.n))].sort((x, y) => y - x)) {
+        const list = gap.filter((x) => x.n >= n);
+        if (list.length !== len || list.map((x) => x.s).join('') !== text) continue;
+        same(m, list.map((x) => x.key), [...isBack].map((i) => units[i].key));
+        for (const x of list) cutHere.delete(x.key);
+        break;
+      }
+    }
+    const there = new Set(units.flatMap((x) => (x.there ? [x.key] : [])));
+    cuts++;
+    each(was.ids).forEach((c, i) => !there.has(c.join(':')) && cutHere.set(c.join(':'), { s: was.text[i], n: cuts }));
+    for (const key of cutHere.keys()) {
+      if (cutHere.size <= CUT_MAX) break;
+      cutHere.delete(key);
+    }
+  };
+  /** Says that the characters `to`, written here, are the ones `of` was. */
+  const same = (m: Y.Map<unknown>, of: readonly string[], to: readonly string[]) => {
+    const key = `${AGAIN}${keyOf(m._item!.id)}|${doc.clientID}`;
+    const had = obj(pd().get(key))?.u;
+    const list = Array.isArray(had) ? (had as number[][]).map((x) => [...x]) : [];
+    let last: number[] | null = null;
+    of.forEach((x, i) => {
+      const [[c, k], [, t]] = [x.split(':').map(Number), to[i].split(':').map(Number)];
+      if (last && last[0] === c && last[1] + last[2] === k && last[3] + last[2] === t) last[2]++;
+      else list.push((last = [c, k, 1, t]));
+    });
+    pd().set(key, stableStringify({ d: Math.floor(Date.now() / 60_000), u: list.slice(-AGAIN_MAX.pieces) }));
+    const all = [...pd().keys()].filter((x) => x.startsWith(AGAIN));
+    if (all.length <= AGAIN_MAX.paras) return;
+    const when = (x: string) => Number(obj(pd().get(x))?.d) || 0;
+    for (const x of all.sort((a, b) => when(a) - when(b)).slice(0, AGAIN_MAX.paras / 10)) pd().delete(x);
+  };
+  /** Nearly all of a text deleted here, the rest (`p` characters at its beginning, `end` at its end) written anew as `yt`: the same ones. */
+  const rest = (m: Y.Map<unknown>, yt: Y.Text, was: Ids, p: number, end: number) => {
+    const [old, now] = [each(was).map((c) => c.join(':')), each(idsOf(yt)).map((c) => c.join(':'))];
+    if (m._item && now.length === p + end && now.length) same(m, [...old.slice(0, p), ...old.slice(old.length - end)], now);
   };
   /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again: `alt` = the alternate it was). */
   const back = (id: string, yt: unknown, alt?: string) => {
@@ -1315,11 +1378,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
-    // (Nor a copy put in elsewhere again from here: of the two places it is in `settle` chooses – cut out in one of
-    // them, taken for the second copy in the other one, it would be nowhere. A character written here is no copy:
-    // `settle` does not know its place, it is cut out.)
-    const { root, list, again } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>(), again: new Set<string>() };
-    const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
+    // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
+    // for the second copy in the other one, it would be nowhere.)
+    const { root } = s.x ? lineage() : { root: (x: string) => x };
+    const again = s.x ? copies().again : new Set<string>();
+    const twin = new Set(s.x ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
     const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
     const went = new Set(before.flatMap((x) => [...x.went.keys()]));
@@ -1335,7 +1398,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && root(`${c}:${k}`) !== `${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again.has(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
@@ -1379,7 +1442,57 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (had) had.push(at);
       else list.set(src, [at]);
     }
-    return (marks = { root, list, again: new Set(from.values()), into });
+    return (marks = { root, list, again: new Set(from.values()), into, from });
+  };
+  /**
+   * The same characters by whatever way they got a new id (#686): put in by a device (`copies`), taken elsewhere by a
+   * split or a text put back (`splitsOf`), deleted and put back by the user (`typedOver`, `rest`). `root` = the first one;
+   * `twice` = the places of each that has more, the one it stays in first – by numbers that never change, so every
+   * device leaves the same one, whatever it has heard of so far.
+   */
+  const lineage = () => {
+    if (lines) return lines;
+    readAll();
+    const up = new Map<string, { of: string; rank: number }>();
+    const add = (copy: string, of: string, rank = Infinity) => void (copy === of || up.has(copy) || up.set(copy, { of, rank }));
+    for (const [copy, of] of copies().from) add(copy, of);
+    for (const [key, raw] of pd().entries()) {
+      if (!key.startsWith(AGAIN)) continue;
+      // (Another device's word: only of what its writer put in itself, only of characters there are.)
+      const by = pd()._map.get(key)?.id.client;
+      const list = by !== undefined && str(raw).length <= RAW ? obj(raw)?.u : null;
+      for (const x of Array.isArray(list) ? (list as unknown[]).slice(0, AGAIN_MAX.pieces) : []) {
+        if (!Array.isArray(x) || x.length !== 4 || !x.every(count)) continue;
+        const [c, k, len, to] = x as number[];
+        if (len > PIECES || k + len > Y.getState(doc.store, c) || to + len > Y.getState(doc.store, by!)) continue;
+        for (let i = 0; i < len; i++) add(`${by}:${to + i}`, `${c}:${k + i}`);
+      }
+    }
+    // (One split alone, and nothing put in anywhere: no character is in two places.)
+    const any = up.size > 0;
+    for (const m of byMap.keys()) {
+      const list = splitsOf(m);
+      if (any || list.length > 1) list.forEach((x, rank) => x.went.forEach((at, of) => add(at.join(':'), of, rank)));
+    }
+    /** The first one, and which of the splits of its paragraph took it from there. */
+    const origin = (key: string): { of: string; rank: number } => {
+      let rank = Infinity;
+      for (let n = 0, x = up.get(key); x && n < 100; n++, x = up.get(key)) {
+        key = x.of;
+        if (x.rank < Infinity) rank = x.rank;
+      }
+      return { of: key, rank };
+    };
+    const by = new Map<string, { at: [number, number]; rank: number }[]>();
+    for (const copy of up.keys()) {
+      const { of, rank } = origin(copy);
+      const x = { at: copy.split(':').map(Number) as [number, number], rank };
+      const had = by.get(of);
+      if (had) had.push(x);
+      else by.set(of, [x]);
+    }
+    const twice = [...by.values()].filter((l) => l.length > 1).map((l) => l.sort((x, y) => (x.rank === y.rank ? 0 : x.rank - y.rank) || x.at[0] - y.at[0] || x.at[1] - y.at[1]).map((x) => x.at));
+    return (lines = { root: (key) => origin(key).of, twice });
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {
@@ -2011,35 +2124,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     marked = false;
     let wrote = false;
     readAll();
-    // The same characters put in by two devices: those of the lowest client stay.
+    // The same characters in more places: put in by two devices, taken elsewhere by two people at once (`splitsOf`), put
+    // back by the one who had deleted them. They stay in the first place where they still are. (Only a second one goes,
+    // never the last: who deleted the first is not known.)
     const twice = new Map<string, { at: [number, number]; stays: [number, number] }>();
-    for (const list of copies().list.values()) {
-      if (list.length < 2) continue;
-      // (Only those still there, each place once: a copy moved on is the same one.)
+    for (const list of lineage().twice) {
+      // (Each place once: a copy moved on is the same one.)
       const at = new Map<string, [number, number]>();
-      for (const [c, k] of [...list].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
-        const x = alive(c, k);
-        if (x && !at.has(`${x.c}:${x.k}`)) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
-      }
+      for (const x of list.map((c) => alive(...c))) if (x) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
       const [stays, ...rest] = at.values();
       for (const x of rest) twice.set(x.join(':'), { at: x, stays });
-    }
-    // The same characters taken elsewhere by two people at once (`splitsOf`): they stay in the first place
-    // where they still are. (Only a second one goes, never the last: who deleted the first is not known.)
-    for (const m of crossed) {
-      const list = splitsOf(m);
-      if (list.length < 2) continue;
-      for (const id of new Set(list.slice(1).flatMap((x) => [...x.went.keys()]))) {
-        const to = placesOf(list, id);
-        if (to.length < 2) continue;
-        const at = new Map<string, [number, number]>();
-        for (const c of to) {
-          const x = alive(...c);
-          if (x) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
-        }
-        const [stays, ...rest] = at.values();
-        for (const x of rest) twice.set(x.join(':'), { at: x, stays });
-      }
     }
     crossed.clear();
     if (twice.size) {
@@ -2616,5 +2710,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, typedOver, rest, isSwitchType, shownAs, putIds, giveBack, said };
 }
