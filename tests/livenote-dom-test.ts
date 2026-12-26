@@ -269,7 +269,7 @@ const clashes: { kept: string; other: string }[] = [];
   onClash({ value: () => of.v, keep: (c) => seen.push({ kept: c.kept, other: c.other }) });
   const put = (el: HTMLInputElement, v: string, saves = false) => {
     el.value = v;
-    el.setSelectionRange?.(v.length, v.length);
+    if (el.type === 'text') el.setSelectionRange(v.length, v.length);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     if (saves) el.dispatchEvent(new Event('change', { bubbles: true }));
   };

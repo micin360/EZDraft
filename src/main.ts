@@ -760,19 +760,21 @@ function lostEdit(...a: Parameters<LostEdit>) {
   );
 }
 
+/** Characters of the other version in a message (these fields are names, much shorter). */
+const OTHER_SHOWN = 500;
 // The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
 onClash({
   value: (place) => placeValue(state.project, place),
   keep: ({ place, kept, other }) => {
     if (!place || isReadOnly()) {
       // Not an item of the conflict list (a tag's name, a colour's): said with their version.
-      return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${clipText(iso(other), 300) || '(prázdné)'}“`, 0);
+      return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
     }
     if (!keepOverwritten(state.project, place, kept, other)) return;
     setDirty(true);
     scheduleAutosave();
     conflictPanel.refresh();
-    showNotice(CLASH_MSG, 0);
+    showNotice(CLASH_MSG, 1);
   },
 });
 
