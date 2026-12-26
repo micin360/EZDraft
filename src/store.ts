@@ -299,7 +299,8 @@ const DRIVE_IO: DriveIO = {
  * changed meanwhile (another device wrote) = merged again in the same run (at most DRIVE_ROUNDS).
  * A write during the upload itself is told by the marks both leave on the file (D-230): what was
  * overwritten is taken from Drive's revisions, merged in and uploaded – only then is the save delivered.
- * `elsewhere`: another window edits the project now (it may show the version from before this delivery – D-242).
+ * `elsewhere`: the project is edited by a window this delivery isn't shown in (it may have the version from before it –
+ * D-242); null = it is shown in the window that edits it.
  */
 export async function deliverDriveSnapshot(
   fileId: string,
@@ -307,13 +308,15 @@ export async function deliverDriveSnapshot(
   io: DriveIO,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
   acc?: DriveAcc,
-  elsewhere?: () => Promise<boolean>,
+  elsewhere?: () => Promise<boolean | null>,
 ): Promise<void> {
   const a = acc ?? (await accountFor(fileId));
   const queued: number[] = [];
+  /** What of this delivery the outbox has. */
+  const outbox = new Set([content]);
   let snapshot = content;
   for (let round = 0; round < DRIVE_ROUNDS; round++) {
-    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged, elsewhere);
+    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged, outbox, elsewhere);
     queued.push(...r.queued);
     if (r.done) {
       // The merged snapshots queued for a retry are delivered now, and with them the older ones they contain (at once: an
@@ -816,7 +819,8 @@ async function deliverDriveRound(
   io: DriveIO,
   a: DriveAcc,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
-  elsewhere?: () => Promise<boolean>,
+  outbox = new Set([content]),
+  elsewhere?: () => Promise<boolean | null>,
 ): Promise<DriveRound> {
   const base = await readDriveRow('base', fileId, a).catch(() => undefined);
   // A snapshot or a base of a newer app (#128: queued by its window, or this device went back to an older
@@ -870,8 +874,10 @@ async function deliverDriveRound(
     // A newer snapshot was saved while merging: it is merged on the next run instead (this one
     // would drop it – the outbox sends its newest item, D-037 K0).
     if (q === 'stale') throw new NotReady('Mezitím se uložila novější verze.', 'merge');
-    if (q !== null) queued.push(q);
-    else unrecorded = true;
+    if (q !== null) {
+      queued.push(q);
+      outbox.add(upload);
+    } else unrecorded = true;
     recorded = upload;
   };
   /** Nothing to merge Drive's version against: kept as a conflict copy before this snapshot replaces it. */
@@ -1057,11 +1063,16 @@ async function deliverDriveRound(
         await db.docs.put(noted);
         await pushHistory(a.uid, fileId, more);
       }),
-    ).catch(() => undefined);
+    ).catch(() => (outbox.has(upload) ? undefined : deleteDocs(driveSentKey(a.uid, fileId)))); // (an older note would vouch for the outbox)
   // What is sent isn't what the outbox has (a conflict copy's record, a merge the storage refused) and another window
   // edits the project: it would never learn of it and save over it – that window sends it (D-242). Asked after the note
   // above, which it reads under its edit lock (`unsentHere`): one of the two always sees the other.
-  if ((unrecorded || upload !== recorded) && (await elsewhere?.())) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+  if (elsewhere && !outbox.has(upload)) {
+    const there = await elsewhere();
+    if (there) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+    // Such a window saved and is gone again: its save goes first (it would go over this upload).
+    if (there === false && (await savedMeanwhile(fileId, a, outbox))) throw new NotReady('Mezitím se uložila novější verze.', 'merge');
+  }
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
@@ -1728,6 +1739,18 @@ function withoutShare(content: string): string {
  */
 async function driveQueued(fileId: string, a: DriveAcc): Promise<QueueItem[]> {
   return (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => queuedFor(i, a)).sort((x, y) => x.seq! - y.seq!);
+}
+
+/** The device has a save that isn't one of `outbox` (what a delivery took from there and recorded); one not queued yet is queued. */
+async function savedMeanwhile(fileId: string, a: DriveAcc, outbox: Set<string>): Promise<boolean> {
+  return db.transaction('rw', db.docs, db.sync_queue, async () => {
+    const { newest, copy } = await driveState(fileId, a);
+    if (unqueued(newest, copy)) {
+      await queueCopy(fileId, copy.content, a);
+      return true;
+    }
+    return !!newest && !outbox.has(newest.payload as string);
+  });
 }
 
 /** The account's newest queued Drive snapshot of a file and its device copy (read inside a transaction). */
@@ -3787,6 +3810,8 @@ export class ProjectStore {
   }
 
   private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+    const key = `drive:${fileId}`;
+    const had = !!this.locks?.holds(key);
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report, recorded) => {
       // … made from a snapshot this window knows (#117): another window's (no locks) would be merged against
       // as if this window had removed what only that one wrote – merged here when it saves (takeMissed).
@@ -3826,7 +3851,11 @@ export class ProjectStore {
         else saveShown();
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
-    }, a, async () => !!(await this.locks?.heldElsewhere(`drive:${fileId}`)));
+    }, a, async () => {
+      const L = this.locks;
+      if (!L || (had && L.holds(key))) return null;
+      return L.holds(key) || L.heldElsewhere(key); // (this window only just opening it: not shown there either)
+    });
   }
 
   // ------------------------------------------------------------------ a save overwritten by another device (#641, D-230)

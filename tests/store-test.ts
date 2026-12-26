@@ -1400,6 +1400,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       eq(`#683 (${what}) not in the outbox: left to the window that edits, else sent`, [first, noted, d.uploads.length, count(d.content, 'w1m'), what === 'copy' ? (JSON.parse(d.content) as Project).mergeConflicts?.length : count(d.content, 'w1r')], [['window', 1, 0], false, 1, 1, 1]);
     await syncQueue.discard('drive-save', id);
   }
+  // … nor when that window has saved and is gone again: its save goes first, then nothing is missing
+  {
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'v1r', 'Z druhého zařízení.')), 2);
+    const S = JSON.stringify(withBlock(B, 'v1m', 'Moje.'));
+    const S2 = JSON.stringify(withBlock(JSON.parse(S) as Project, 'v1n', 'Novější.'));
+    await syncQueue.enqueue('drive-save', 'd683v', S, true);
+    const free = async () => (await syncQueue.enqueue('drive-save', 'd683v', S2, true), false);
+    const err = await deliverDriveSnapshot('d683v', S, io, undefined, undefined, free).catch((e: unknown) => e);
+    const first = [err instanceof NotReady && err.why, d.uploads.length];
+    await deliverDriveSnapshot('d683v', (await outbox('d683v')).pop()!, io, undefined, undefined, async () => false);
+    eq('#683 a window that saved meanwhile and is gone: its save goes first, with the copy’s record', [first, d.uploads.length, count(d.content, 'v1n'), (JSON.parse(d.content) as Project).mergeConflicts?.length], [['merge', 0], 1, 1, 1]);
+    await syncQueue.discard('drive-save', 'd683v');
+  }
+  // … and the note of what is being uploaded doesn't stay an old one when the new one can't be written
+  {
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'u1r', 'Z druhého zařízení.')), 2);
+    const S = JSON.stringify(withBlock(B, 'u1m', 'Moje.'));
+    await syncQueue.enqueue('drive-save', 'd683u', S, true);
+    await putDoc({ key: 'sent:drive:uT:d683u', content: S });
+    const full = (_mods: unknown, k: unknown) => {
+      if (k === 'sent:drive:uT:d683u') throw new Error('úložiště je plné');
+    };
+    db.docs.hook('updating', full as never);
+    let noted: unknown = 'neptalo se';
+    await deliverDriveSnapshot('d683u', S, io, undefined, undefined, async () => ((noted = await getDoc('sent:drive:uT:d683u')), false));
+    db.docs.hook('updating').unsubscribe(full as never);
+    eq('#683 the new note can’t be written: the old one is gone before anything is sent', [noted, d.uploads.length], [undefined, 1]);
+    await syncQueue.discard('drive-save', 'd683u');
+  }
 }
 
 // K0 local: the file changes again between the failed write and the retry – merged against the new base

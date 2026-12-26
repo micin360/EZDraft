@@ -76,6 +76,7 @@ const io: DriveIO = {
     f.uploads.push(content);
     return { version: String(f.version) };
   },
+  copy: async () => undefined,
   open: async (id) => {
     driveOpens++;
     if (openGate) await openGate;
@@ -2609,6 +2610,10 @@ eq('no network request was made', network, 0);
     const early = await soon(p);
     eq('#683 the change being sent: the second window shows its project before it ends, editable', [early, S.store.locKey, texts(S.w.shown), S.store.lockState, drive.get(c.file)!.uploads.length], [true, `drive:${c.file}`, ['původní', 'připsáno'], 'own', 0]);
     S.type('psáno během odesílání');
+    // Editing being handed over just then, but it stays here: the merge is shown all the same
+    const st = S.store as unknown as { handing: boolean };
+    st.handing = true;
+    setTimeout(() => (st.handing = false), 100);
     up.end();
     const sent = await up.done;
     await p;
@@ -2634,6 +2639,28 @@ eq('no network request was made', network, 0);
     const left = (await queued(c.file)).map((i) => texts(JSON.parse(i.payload as string)));
     await S.store.deliverQueued(await queued(c.file));
     eq('#683 saved during the sending: waits in the outbox, then reaches Drive', [left, texts(JSON.parse(drive.get(c.file)!.content)), texts(S.w.shown)], [[['původní', 'připsáno', 'uloženo během odesílání']], ['původní', 'připsáno', 'uloženo během odesílání'], ['původní', 'připsáno', 'uloženo během odesílání']]);
+  }
+  for (const who of ['the same window', 'another window']) {
+    // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
+    // upload) and the project was shown meanwhile – the window that shows it sends it, the record isn't lost
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    await db.docs.delete(`base:drive:uT:${c.file}`);
+    const other = JSON.parse(drive.get(c.file)!.content) as Project;
+    drive.get(c.file)!.content = JSON.stringify({ ...other, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    drive.get(c.file)!.version++;
+    const { F, S, start } = await started(c);
+    const up = await sending(who === 'another window' ? F : S, c.file, 'read');
+    const p = S.opener.restoreLast(undefined, start);
+    const early = await soon(p);
+    up.end();
+    const done = await up.done;
+    S.type('psáno');
+    await S.store.saveCurrent();
+    const n0 = drive.get(c.file)!.uploads.length;
+    await S.store.deliverQueued(await queued(c.file));
+    const fin = JSON.parse(drive.get(c.file)!.content) as Project;
+    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
   }
   {
     // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins
