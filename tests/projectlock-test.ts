@@ -9,7 +9,7 @@
 // The outbox is driven by hand (`deliver`) – the queues stay offline so nothing runs on its own.
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
-import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import { FakeBusHub, FakeLockHub, lateAnswers } from './fakes/locks';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const dialogs: string[] = [];
@@ -150,10 +150,10 @@ type Win = {
   locks: InstanceType<typeof ProjectLocks>;
   store: InstanceType<typeof ProjectStore>;
 };
-function win(id: string, withCopies = false): Win {
+function win(id: string, withCopies = false, api = hub.client(id)): Win {
   const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], times: { ...TIMES } } as unknown as Win;
   w.queue = new SyncQueue();
-  w.locks = new ProjectLocks(hub.client(id), bus.client(id), w.times);
+  w.locks = new ProjectLocks(api, bus.client(id), w.times);
   w.store = new ProjectStore(
     {
       project: () => w.shown,
@@ -270,6 +270,80 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('PL6: an error under the io lock releases it', ioAfter, [undefined, 'ran']);
   const none = new ProjectLocks(null, null);
   eq('PL7: no Web Locks -> not supported, everything allowed', [none.supported, await none.acquire('k'), await none.heldElsewhere('k')], [false, true, false]);
+}
+
+// ==================================================================== LA (#706): the browser's answer comes late
+{
+  /** The browser's answers reach the window long after the waiting (250–300 ms) is over. */
+  const LATE = 500;
+  const edit = (id: string) => lockName.edit(`drive:${id}`);
+  const slow = (id: string, ms: () => number = () => LATE) => win(id, false, lateAnswers(hub.client(id), ms));
+
+  onDrive('dLA1', proj('LA.'));
+  const a = slow('la1');
+  await openIn(a, 'dLA1');
+  eq('LA1: nobody has the project, the answer comes after the waiting -> opened for editing', [a.store.lockState, a.store.readOnly, hub.holder(edit('dLA1'))], ['mine', false, 'la1']);
+  // The other one asks while it is held: read-only, nothing taken, nothing left waiting but its watching
+  const b = slow('la2');
+  await openIn(b, 'dLA1');
+  eq('LA2: another window really edits it -> read-only, nothing taken from it', [b.store.lockState, b.store.readOnly, b.locks.holds('drive:dLA1'), a.store.lockState, hub.holder(edit('dLA1'))], ['elsewhere', true, false, 'mine', 'la1']);
+  b.locks.stopWatch('drive:dLA1');
+
+  // The request itself reaches the browser late (the page was busy before sending it)
+  onDrive('dLA3', proj('LA3.'));
+  const hubC = hub.client('la3');
+  const c = win('la3', false, { query: () => hubC.query(), request: (n, o, cb) => wait(n === edit('dLA3') ? LATE : 0).then(() => hubC.request(n, o, cb)) });
+  await openIn(c, 'dLA3');
+  eq('LA3: the request reached the browser after the waiting -> opened for editing', [c.store.lockState, hub.holder(edit('dLA3'))], ['mine', 'la3']);
+
+  // Two windows at once; whichever gets its answer late, one edits and the other knows it
+  for (const [n, msA, msB] of [[1, LATE, 0], [2, 0, LATE], [3, LATE, LATE + 200], [4, LATE + 200, LATE]] as const) {
+    const id = `dLA4${n}`;
+    onDrive(id, proj('LA4.'));
+    const x = slow(`la4x${n}`, () => msA);
+    const y = slow(`la4y${n}`, () => msB);
+    const both: number[] = [];
+    const seen = setInterval(() => both.push([x, y].filter((w) => w.locks.holds(`drive:${id}`)).length), 5);
+    await Promise.all([openIn(x, id), openIn(y, id)]);
+    await wait(LATE + 300); // an answer still on its way would change it now
+    clearInterval(seen);
+    const states = [x, y].map((w) => [w.store.lockState, w.locks.holds(`drive:${id}`), w.store.readOnly]);
+    eq(`LA4.${n}: two windows at once (answers after ${msA} / ${msB} ms) -> exactly one edits, never both`, [states.map((s) => s.join()).sort(), Math.max(...both)], [['elsewhere,false,true', 'mine,true,false'], 1]);
+    x.locks.stopWatch(`drive:${id}`);
+    y.locks.stopWatch(`drive:${id}`);
+  }
+
+  // The lock itself, for all who wait for it (a new project, renaming, a shared folder, taking the lock again)
+  const raw = (id: string, times: LockTimes = {}, api = lateAnswers(hub.client(id), () => LATE)) => new ProjectLocks(api, bus.client(id), times);
+  const l1 = raw('la5');
+  eq('LA5: acquire with a short waiting -> held', [await l1.acquire('kLA5', 50), hub.holder(lockName.edit('kLA5'))], [true, 'la5']);
+  // Let go and taken again at once: this window's own lock on its way out is nobody else's
+  l1.release('kLA5');
+  eq('LA6: released and taken again at once -> held', [await l1.acquire('kLA5', 50), l1.holds('kLA5')], [true, true]);
+  // Taking over: the holder hands over, the answer about its lock comes late
+  const l2 = raw('la7', { acquireMs: 50, ackMs: 5000 });
+  eq('LA7: taken over with a late answer -> held here only', [await l2.takeOver('kLA5'), l2.holds('kLA5'), l1.holds('kLA5'), hub.holder(lockName.edit('kLA5'))], [{ ok: true }, true, false, 'la7']);
+  // Its own request is on its way: nobody is asked to hand over
+  const l3 = raw('la8', { acquireMs: 50, ackMs: 100 });
+  const own = l3.acquire('kLA8', 50);
+  eq('LA8: taking over while its own request is on its way -> held, no "doesn’t answer"', [await l3.takeOver('kLA8'), await own], [{ ok: true }, true]);
+
+  // Only watched by a read-only window (it takes the lock for a moment): never taken for an editor
+  const slowWatch = raw('la9');
+  slowWatch.watchFree('kLA9', () => undefined);
+  await until('the watching window has it for a moment', () => hub.holder(lockName.edit('kLA9')) === 'la9');
+  const l4 = raw('la10', {}, hub.client('la10'));
+  eq('LA9: another window only learns whether it is free -> not edited elsewhere, taken', [await l4.heldElsewhere('kLA9'), [...(await l4.editedElsewhere())].includes('kLA9'), await l4.acquire('kLA9', 50)], [false, false, true]);
+  slowWatch.stopWatch('kLA9');
+
+  // Nothing known: as before, never both. The browser answers nothing at all -> it ends, and a late answer is let go
+  const dumb = raw('la11', { lateMs: 1 }, { request: () => new Promise(() => undefined), query: () => new Promise(() => undefined) });
+  const broken = raw('la12', {}, { request: () => new Promise(() => undefined), query: () => Promise.reject(new Error('x')) });
+  eq('LA10: no answer to anything / the question fails -> not held', await Promise.all([dumb.acquire('kLA10', 20), broken.acquire('kLA10', 20)]), [false, false]);
+  let lateCb: ((l: unknown) => unknown) | null = null;
+  const old = raw('la13', {}, { request: (_n, _o, cb) => new Promise(() => (lateCb = cb)), query: async () => ({ held: [{ name: lockName.edit('kLA11'), clientId: 'other', mode: 'exclusive' }] }) });
+  const refused = await old.acquire('kLA11', 20);
+  eq('LA11: answered "no", the lock comes after all -> let go at once', [refused, lateCb!({}) === undefined, old.holds('kLA11')], [false, true, false]);
 }
 
 // ==================================================================== LL (#52): a local file's short lock

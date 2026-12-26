@@ -26,10 +26,18 @@
  * `moved` message when a window renames the project (the others follow it to the new path).
  */
 
+/** One lock as `navigator.locks.query()` tells it. */
+export interface LockSeen {
+  name?: string;
+  /** The window holding it / waiting for it. */
+  clientId?: string;
+  mode?: string;
+}
+
 /** The part of `navigator.locks` used here (replaceable in tests). */
 export interface LockApi {
-  request(name: string, options: { ifAvailable?: boolean; signal?: AbortSignal; steal?: boolean }, cb: (lock: unknown) => unknown): Promise<unknown>;
-  query(): Promise<{ held?: { name?: string }[]; pending?: { name?: string }[] }>;
+  request(name: string, options: { ifAvailable?: boolean; signal?: AbortSignal; steal?: boolean; mode?: 'exclusive' | 'shared' }, cb: (lock: unknown) => unknown): Promise<unknown>;
+  query(): Promise<{ held?: LockSeen[]; pending?: LockSeen[] }>;
 }
 
 /** Messages between the windows (BroadcastChannel; replaceable in tests). */
@@ -167,6 +175,8 @@ export interface LockTimes {
   acquireMs?: number;
   /** After the lock fell free: how long before it counts as free (a window taking over takes it meanwhile). */
   settleMs?: number;
+  /** How often it is checked who holds a lock whose answer is late (#706). */
+  lateMs?: number;
 }
 
 export class ProjectLocks {
