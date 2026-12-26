@@ -37,16 +37,16 @@ interface Field {
   get(p: Project): string;
   set(p: Project, v: string): void;
 }
-const field = (name: string, place: ConflictPlace, of: (p: Project) => Record<string, unknown>, key = place.field): Field => ({ name, place, get: (p) => (of(p)[key] as string | undefined) ?? '', set: (p, v) => void (of(p)[key] = v) });
-const obj = (x: unknown) => x as Record<string, unknown>;
-const NOTES = field('Rešerše', NOTE_PLACE, (p) => obj(p.research!.notes[0]));
+const field = (name: string, place: ConflictPlace, of: (p: Project) => Record<string, unknown> | undefined, key = place.field): Field => ({ name, place, get: (p) => (of(p)?.[key] as string | undefined) ?? '', set: (p, v) => void (of(p)![key] = v) });
+const obj = (x: unknown) => x as Record<string, unknown> | undefined;
+const NOTES = field('Rešerše', NOTE_PLACE, (p) => obj(p.research?.notes[0]));
 const FIELDS: Field[] = [
-  field('Záběry, popis', { col: 'shots', item: 'z1', field: 'description' }, (p) => obj(p.shots!.find((x) => x.id === 'z1'))),
+  field('Záběry, popis', { col: 'shots', item: 'z1', field: 'description' }, (p) => obj(p.shots?.find((x) => x.id === 'z1'))),
   field('Beat Board, text kartičky', { col: 'beats', item: 'k1', field: 'text' }, (p) => obj(p.beatBoard.beats.find((x) => x.id === 'k1'))),
   field('Beat Board, název kartičky', { col: 'beats', item: 'k1', field: 'title' }, (p) => obj(p.beatBoard.beats.find((x) => x.id === 'k1'))),
   field('synopse scény', { col: 'blocks', item: 's1', field: 'synopsis' }, (p) => obj(p.blocks[0])),
-  field('Alternativy', { col: 'alt', item: 'l1', field: 'text' }, (p) => obj(p.alts!.find((x) => x.id === 'l1'))),
-  field('Překlad', { col: 'tr', item: 'en:s1', field: 'text' }, (p) => obj(p.translations!.find((x) => x.id === 'en:s1'))),
+  field('Alternativy', { col: 'alt', item: 'l1', field: 'text' }, (p) => obj(p.alts?.find((x) => x.id === 'l1'))),
+  field('Překlad', { col: 'tr', item: 'en:s1', field: 'text' }, (p) => obj(p.translations?.find((x) => x.id === 'en:s1'))),
   field('název projektu', { col: 'f', item: 'meta', field: 'title' }, (p) => obj(p.meta)),
 ];
 const RATE_PLACE: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
@@ -200,7 +200,7 @@ class Device {
   }
 }
 
-const TRACE = { on: false, want: false };
+const TRACE = { on: false, want: true };
 /** One shared project on two devices; `ids` = which of two concurrent versions the document shows depends on them. */
 const pair = (ids: readonly [number, number], delay: number, at = NOTES) => {
   const clock = new Clock();
@@ -244,7 +244,7 @@ const B = ' i jedno malé okno na dvůr';
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const [delay, ea, eb] of [[60, 170, 210], [300, 170, 210], [700, 120, 260]] as const) {
     const { clock, a, b } = pair(ids, delay);
-    TRACE.on = delay === (ids[0] === 1 ? 300 : 700);
+    TRACE.on = ids[0] === 1 && delay === 300;
     write(clock, a, A, ea);
     write(clock, b, B, eb, 90);
     clock.run();
@@ -307,7 +307,6 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {
     for (const [what, second, third] of [['at once', 100, 900], ['within a second', 500, 1600], ['one after the other', 3000, 9000]] as const) {
       const { clock, a, b } = pair(ids, delay);
-      TRACE.on = ids[0] === 1 && delay === 300 && what === 'at once';
       a.enter();
       clock.at(0, () => a.digits('1'));
       clock.at(200, () => a.digits('15'));
