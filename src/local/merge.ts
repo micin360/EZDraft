@@ -371,6 +371,8 @@ export function otherNotes(col: string, kept: unknown, other: unknown): Candidat
   const had = new Map(copyOf(col, kept).marks.flatMap((m) => (m.n ? [[m.n.id, m.n.text] as const] : [])));
   return copyOf(col, other).marks.flatMap((m) => (m.n?.text && had.get(m.n.id) !== m.n.text ? [noteRecord(m.n.id, had.get(m.n.id) ?? '', m.n.text)] : []));
 }
+/** The text of one of its footnotes; undefined = it has none such. */
+export const noteTextIn = (col: string, side: unknown, id: string): string | undefined => copyOf(col, side).marks.find((m) => m.n?.id === id)?.n?.text;
 /** Whether two versions of such a copy differ in the formatting (its footnotes aside). */
 export function otherFormat(col: string, a: unknown, b: unknown): boolean {
   const of = (x: unknown) => copyOf(col, x).marks.filter((m) => m.k !== 'footnote');

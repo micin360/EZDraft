@@ -28,11 +28,11 @@
  */
 import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
-import { fieldText, mergeItem, otherFormat, otherNotes, overwrittenFields, type Candidate } from '../local/merge';
+import { fieldText, mergeItem, otherFormat, otherNotes, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
 import { conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
 import { CONFLICT_LIMITS } from '../types';
 import { REF_COLLECTIONS } from './doclayout';
-import { noteNow, placedNotes } from './noterecords';
+import { noteTextNow, placedNotes } from './noterecords';
 import { watchParagraphs } from './paragraphs';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
@@ -372,11 +372,16 @@ const recordOf = (raw: unknown): (RecordLike & { place: Candidate['place'] }) | 
 const placeField = (rec: string): string => (parse(rec) as RecordLike | undefined)?.place?.field ?? '';
 const placeKey = (w: Where) => `${w.col}/${w.item}/${w.metaField ?? w.field ?? ''}`;
 
+/** A footnote of a copy of the script's text (an alternate, the stash) as a field of it: its record has a place of its own (#631). */
+const NOTE = 'footnote:';
+const fieldAt = (p: Candidate['place']): string => (p.col === 'footnote' ? `${NOTE}${p.item}` : p.field);
 /** The value of a record's field in a version of an item, as the record writes it; undefined = the version has no such place. */
 function fieldOf(where: Where, raw: unknown, field: string): string | undefined {
   if (raw === undefined) return undefined; // (not known – never taken for an empty one)
   if (!where.json) return fieldText(raw);
   let v = parse(raw);
+  // (A footnote of a copy of the script's text, `fieldAt`.)
+  if (field.startsWith(NOTE)) return noteTextIn(where.col, v, field.slice(NOTE.length));
   if (!field || where.metaField !== undefined || (where.col === 'f' && field === where.item)) return fieldText(v);
   // A setting's own list (`noteTags[<id>].name`): its value is the list itself.
   if (where.col === 'f' && (field.startsWith(`${where.item}[`) || field.startsWith(`${where.item}.`))) v = { [where.item]: v };
@@ -751,7 +756,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return it ? idKey(verId(it)) : null;
   };
   /** An edited text of a footnote that is in the script now with that very text (its paragraph or alternate is back there, #631): nothing to tell or bring back. */
-  const stands = (c: Candidate): boolean => c.place.col === 'footnote' && placedNotes(doc).has(c.place.item) && noteNow(doc, c.place.item, '')?.text === c.kept;
+  const stands = (c: Candidate): boolean => c.place.col === 'footnote' && placedNotes(doc).has(c.place.item) && noteTextNow(doc, c.place.item) === c.kept;
   /** The records of an edit of a deleted item (`by` = the version that brought it back: the same on every device). */
   const toldEdits = (col: string, item: string, was: unknown, now: unknown, by: string, at: string) => {
     const out = new Map<string, string>();
@@ -810,6 +815,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       return index.get(`${col}/${item}`) ?? [];
     };
+    /** Those of the footnotes of copies of the script's text: whose they are, their versions say. */
+    let ofNotes: [string, RecordLike][] | null = null;
+    const noteRecords = (): [string, RecordLike][] =>
+      (ofNotes ??= [...recs.entries()].flatMap(([id, raw]): [string, RecordLike][] => {
+        const rec = typeof raw === 'string' && raw.includes('"footnote"') && versionsOf(id).length ? (parse(raw) as RecordLike | null | undefined) : null;
+        return rec?.place?.col === 'footnote' && typeof rec.place.item === 'string' && rec.place.field === 'text' ? [[id, rec]] : [];
+      }));
     const wholeOf = (col: string, v: unknown): boolean => {
       const w = WHOLE[col];
       const id = w && (v as Record<string, unknown> | undefined)?.[w.field];
@@ -918,7 +930,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const found: { c: Candidate; of: string[] }[] = [];
       const got = [curId];
       /** Which of the versions merged so far has the value. */
-      const holder = (c: Candidate, v: string): string => got.find((x) => fieldOf(where, r.others.get(x) ?? (x === curId && !cur.deleted ? valueOf(cur) : anc.get(x)), c.place.field) === v) ?? curId;
+      const holder = (c: Candidate, v: string): string => got.find((x) => fieldOf(where, r.others.get(x) ?? (x === curId && !cur.deleted ? valueOf(cur) : anc.get(x)), fieldAt(c.place)) === v) ?? curId;
       if (cur.deleted) {
         // The item (a field) changed and then deleted on the other side, edited here before knowing either.
         const last = anc.get(curId);
@@ -1011,22 +1023,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // A record about a version of a series, continued by its own device without knowing of the conflict: the later
       // value in place of the earlier one.
       const tips = [curId, ...others].map((id) => ({ id, set: closure([id]).set, v: id === curId ? shown : r.others.get(id) }));
-      for (const [id, rec] of recordsAt(where.col, where.item)) {
+      for (const [id, rec] of [...recordsAt(where.col, where.item), ...(where.col === 'alt' || where.col === 'sblk' || where.col === 'stash' ? noteRecords() : [])]) {
         if (goneMap.has(id) || resolved.has(id)) continue;
         const p = rec.place;
         const [kv, ov] = versionsOf(id);
         if (!kv || !ov) continue;
         if (rec.kind !== 'value' || !p || typeof rec.kept !== 'string' || typeof rec.other !== 'string') continue;
-        if (p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field) continue;
+        if (p.col !== 'footnote' && (p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field)) continue;
         for (const t of tips) {
           const [hk, ho] = [t.set.has(kv), t.set.has(ov)];
           if (hk === ho) continue;
           const [x, opposite, ver] = hk ? [rec.kept, rec.other, ov] : [rec.other, rec.kept, kv];
-          const now = fieldOf(where, t.v, p.field);
+          const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
           out.gone.add(id);
           if (now === opposite) break;
-          const theirs = fieldOf(where, value, p.field) === opposite;
+          const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
           found.push({ c: { kind: 'value', place: p, kept: theirs ? opposite : now, other: theirs ? now : opposite }, of: theirs ? [ver, t.id] : [t.id, ver] });
           break;
         }
@@ -1035,7 +1047,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const { c, of } of found) {
         const [own, rec] = conflictRecord(c, at);
         // (The versions that brought the two values: another device may have the same conflict in other merged ones.)
-        const at0 = (v: string) => originOf(where, v, c.place.field, v === curId ? shown : r.others.get(v));
+        const at0 = (v: string) => originOf(where, v, fieldAt(c.place), v === curId ? shown : r.others.get(v));
         const versions = of[2] ? of : [at0(of[0]), at0(of[1])];
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
         if (recs.has(id) || goneMap.has(id)) continue;

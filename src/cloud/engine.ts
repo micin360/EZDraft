@@ -31,7 +31,7 @@ import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, notesOfText, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1411,14 +1411,17 @@ export class SyncEngine {
           convertNotes(old);
           // (A collaborator's footnote or its new text there, not read here yet: it goes with that text, into its alternate, #631.)
           const known = new Map((this.shadowFmt.get(b.id)?.s ?? []).map((x) => [x.n?.id, x.n?.text]));
-          const later = readSpans(old, noteIndex(this.doc)).filter((x) => x.k === 'footnote' && x.n?.text && known.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id));
+          // (That one's switch lost here: it goes with its version, `gone`.)
+          const later = g?.lost ? [] : readSpans(old, noteIndex(this.doc)).filter((x) => x.k === 'footnote' && x.n?.text && known.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id));
           if (later.length) {
-            const put = sw.p?.text ?? '';
+            // (Saved by the user before: that one stays as it was.)
+            const p = sw.p && !this.map('alt').has(sw.p.id) ? sw.p : undefined;
+            const put = p?.text ?? '';
             const ids = noteIds([later]);
-            const fm = spansRecord([...(sw.p?.fm ?? []).filter((x) => !x.n || !ids.has(x.n.id)), ...shiftMany(later, there, put)], put.length);
+            const fm = spansRecord([...(p?.fm ?? []).filter((x) => !x.n || !ids.has(x.n.id)), ...shiftMany(later, there, put)], put.length);
             const has = noteIds([fm ?? []]);
-            if (sw.p && fm) sw.put = stableStringify({ ...sw.p, fm });
-            const rest = later.filter((x) => !sw.p || !has.has(x.n!.id)).map((x) => x.n!);
+            if (p && fm) sw.put = stableStringify({ ...p, fm });
+            const rest = later.filter((x) => !p || !has.has(x.n!.id)).map((x) => x.n!);
             if (rest.length) paras!.droppedNotes(b.id, rest);
             for (const id of ids) leaveNote(this.doc, id);
           }
@@ -1436,7 +1439,7 @@ export class SyncEngine {
           const fmt = this.shadowFmt.get(b.id);
           if (shadow !== b.text || (spans && fmt && !sameSpans(spans, fmt.s))) {
             this.edited = true;
-            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene);
+            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene, new Map((fmt?.s ?? []).flatMap((x) => (x.n ? [[x.n.id, x.n.text] as const] : []))));
             this.shadowText.set(b.id, b.text);
             if (fmt) this.shadowFmt.set(b.id, { t: b.text, s: spans ? [...spans] : shiftMarks(fmt.s, fmt.t, b.text) });
           }
@@ -1702,10 +1705,12 @@ export class SyncEngine {
         const scene = near().scenes[i];
         const to = had === undefined ? undefined : joinedTo(i, had);
         const seen = new Map((this.shadowFmt.get(id)?.s ?? []).flatMap((x) => (x.k === 'footnote' && x.n ? [[x.n.id, x.n.text] as const] : [])));
-        const unseen = readSpans(m.get('text'), (index ??= noteIndex(this.doc))).flatMap((x) => (x.k === 'footnote' && x.n?.text && seen.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id) ? [x.n] : []));
+        // (Also one a cleared text cannot show, #631.)
+        const unseen = notesOfText(m.get('text'), (index ??= noteIndex(this.doc))).filter((n) => n.text && seen.get(n.id) !== n.text && !ctx.now?.().has(n.id));
         const g = paras.gone(m, id);
         if (g && to) joins.push([g, to]);
         if (unseen.length) paras.droppedNotes(id, unseen);
+        for (const n of unseen) leaveNote(this.doc, n.id); // (in the list now: never there again with the paragraph)
         // A collaborator's edit of it not read yet (#577): told.
         if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
         const synopsis = String(m.get('synopsis') ?? '');

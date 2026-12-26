@@ -252,6 +252,14 @@ export function notesIn(yt: Y.Text, index?: NoteIndex): { key: string; n: FootNo
   return out;
 }
 
+/** All the footnotes of a text, also those it has no character to show at (a cleared one, #631). */
+export function notesOfText(yt: unknown, index: NoteIndex): FootNote[] {
+  const doc = yt instanceof Y.Text ? yt.doc : null;
+  if (!doc || !(yt instanceof Y.Text)) return [];
+  const old = marksIn(yt).filter((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key)).map((m) => cleanFootNote({ id: idOf(m.key), text: textOf(doc, m.key) ?? m.text ?? '' }));
+  return [...(index.get(yt) ?? []).map((x) => x.n), ...old.filter((n) => n !== null)];
+}
+
 function setAnchor(doc: Y.Doc, key: string, c: CharId, block: string, at: number) {
   const v = JSON.stringify([c[0], c[1], block, at]);
   if (anchors(doc).get(key) !== v) anchors(doc).set(key, v);
@@ -485,6 +493,8 @@ export function noteWriters(doc: Y.Doc, key: string): Set<number> {
 export function noteNow(doc: Y.Doc, key: string, text: string): FootNote | null {
   return gone(doc).has(key) ? null : cleanFootNote({ id: idOf(key), text: textOf(doc, key) ?? text });
 }
+/** The text of a footnote by its id, whichever issue of it is living now. */
+export const noteTextNow = (doc: Y.Doc, id: string): string | undefined => textOf(doc, liveKey(doc, id));
 /** The character of a footnote is another one now (its paragraph was moved, #577); not when someone placed it since. */
 export function carryNote(doc: Y.Doc, key: string, from: CharId, yt: Y.Text, to: CharId, text: string) {
   if (gone(doc).has(key)) return;
