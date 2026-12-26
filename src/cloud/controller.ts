@@ -18,7 +18,7 @@ import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
-import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
@@ -65,7 +65,7 @@ import {
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
-import { LIMIT, syncQueue, type QueueStatus } from '../local/syncqueue';
+import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
@@ -486,6 +486,13 @@ export class CloudController {
     if (room) {
       await this.startLocal(room, params.has('host'));
       return;
+    }
+    // Nobody signed in at the start: Firebase isn't loaded until another window signs in (#672).
+    if (cloudConfig) {
+      let told = false;
+      const follow = () => void (told && wasSignedIn() && this.watch(false, true));
+      onSignedInElsewhere(() => ((told = true), follow()));
+      connectivity.onChange((on) => on && follow()); // (Firebase couldn't be loaded then)
     }
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
@@ -2461,12 +2468,6 @@ export class CloudController {
     el.textContent = `👥 ${where} · ${role} · ${st}`;
     el.title = this.statusDetail;
     el.dataset.state = this.status === 'online' && this.limitHere ? 'offline' : this.status; // (its warning colour)
-  }
-
-  /** The open shared project's edits wait (maybe others' too) and its server doesn't answer: for the connection, not to be opened. */
-  waitsForServer(s: Pick<QueueStatus, 'pending' | 'waiting' | 'waitingFor'>): boolean {
-    const pid = this.info && !this.info.local ? this.info.pid : null;
-    return !!pid && this.status === 'offline' && s.waiting > 0 && s.waiting === s.pending && s.waitingFor.some((w) => w.key === pid);
   }
 
   /** Items for the "Soubor" menu. Without the cloud they stay and say why (#668) – a grey item would not. */

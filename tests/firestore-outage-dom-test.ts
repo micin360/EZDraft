@@ -200,10 +200,9 @@ await secs(2);
   eq('D: opened from the device', [await go(ctrl.openCloud(pid)), open.blocks.some((b) => b.text === 'D-výpadek')], [true, true]);
   eq('D: … never said to be in step before the server answered', [told.includes('online'), statusText().includes('offline')], [false, true]);
   priv.setStatus = set;
-  eq('D: … and the edits wait for the connection', await within(() => ctrl.waitsForServer(queue), 6), true);
   await type('D-návrat');
   await secs(120);
-  eq('D: said to wait for the connection, not for the project to be opened', [ctrl.waitsForServer(queue), statusText().includes('offline')], [true, true]);
+  eq('D: still offline', statusText().includes('offline'), true);
   const asked = serverAsks.n;
   await secs(600);
   const n = serverAsks.n - asked;
@@ -217,7 +216,7 @@ await secs(2);
   eq('D: others’ reports taken back don’t make it ask sooner', serverAsks.n - before <= 1, true);
   outage(false);
   eq('D: the server back – sent without the user', await within(() => has(pid, 'D-výpadek', 'D-návrat'), 90), true);
-  eq('D: … and no more said to wait', ctrl.waitsForServer(queue), false);
+  eq('D: … and no more offline', statusText().includes('offline'), false);
   await done('D');
 }
 
@@ -358,13 +357,12 @@ await secs(2);
   await secs(5);
   outage(true);
   await secs(40);
-  eq('N: only the closed one’s wait – it is to be opened', [queue.waiting > 0, ctrl.waitsForServer(queue)], [true, false]);
   await another();
   await secs(70);
   await go(ctrl.openCloud(pid));
   await type('N-druhý');
   await secs(20);
-  eq('N: the open one’s too – no connection is what it waits for', [queue.waitingFor.length, ctrl.waitsForServer(queue)], [2, true]);
+  eq('N: both wait', queue.waitingFor.map((w) => w.key).sort(), [first, pid].sort());
   outage(false);
   eq('N: the open one’s go by themselves', await within(() => has(pid, 'N-druhý'), 90), true);
   await another();
@@ -416,20 +414,6 @@ await secs(2);
   await go(ctrl.openCloud(pid, true));
   eq('P: returned to – sent at once', await within(() => has(pid, 'P-výpadek'), 10), true);
   await done('P');
-}
-
-// ---- the right to edit taken away while its edits wait: the server answers, no connection is what they wait for
-{
-  const pid = await cut('Q');
-  await another();
-  outage(false);
-  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`)!, link: 'view' });
-  await go(ctrl.openCloud(pid));
-  await secs(20);
-  eq('Q: read only – not said to wait for the server', [queue.waitingFor.map((w) => w.key), ctrl.waitsForServer(queue)], [[pid], false]);
-  await another();
-  await syncQueue.discard('yjs', pid);
-  await done('Q');
 }
 
 // ---- two Drive saves fail, one is given up: the other still says it down; the network back is tried at once
@@ -563,6 +547,7 @@ await secs(2);
   const off = connectivity.onChange((on) => seen.push(on));
   await secs(60);
   off();
+  { const z = syncQueue as unknown as Record<string, unknown>; console.log('DIAG', JSON.stringify({ now: Date.now(), timer: z.timer, timerAt: z.timerAt, probeAt: z.probeAt, active: [...(z.active as Map<string, unknown>).keys()], todo: [...(z.todo as Map<string, unknown>).keys()], retry: [...(z.retryAt as Map<string, unknown>)], tries: drive.tries, auth: auth.uid, rows: (await db.sync_queue.toArray()).map((r) => [r.kind, r.key, r.uid, r.attempts, r.lastError]) })); }
   eq('U: still down', [connectivity.online, seen], [false, []]);
   drive.how = 'ok';
   eq('U: Drive back – this account’s saved', await within(() => drive.sent.includes('U-společný'), 70), true);

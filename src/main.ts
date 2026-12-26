@@ -2741,7 +2741,7 @@ syncQueue.subscribe((s) => {
     : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online || cloud.waitsForServer(s)
+    : !s.online
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : s.versions
@@ -2750,8 +2750,8 @@ syncQueue.subscribe((s) => {
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
-        ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
-          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null])
+        ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59), or for another reason (#672).
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null], !isReadOnly())
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
