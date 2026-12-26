@@ -203,6 +203,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   const under = ed().value;
   restoreFocus(back);
   eq('under the open palette too, the caret back between the same letters', [under, ed().selectionStart, document.activeElement === ed().el], [`P ${all}`, all.length + 1, true]);
+  const drawn = window.getSelection()!;
+  eq('… the drawn caret too', [ed().el.contains(drawn.anchorNode), (drawn.anchorNode?.textContent ?? '').slice(0, drawn.anchorOffset).endsWith('B-druhe')], [true, true]);
   other.remove();
   updateNote(a.p, 'n1', { text: all });
   deliver(a, b);
