@@ -4,6 +4,7 @@
  * changes nothing. Plain text and Word documents can be read again as Fountain or by their indentation.
  * The file's text is only ever set as text (textContent), never as HTML.
  */
+import { describeDialog } from './announce';
 import { ELEMENT_LABELS, ELEMENT_ORDER } from './types';
 import { countTypes, FORMAT_LABELS, type ImportPick, type ImportResult, type TextMode } from './scriptimport';
 import { clipText } from './shorttext';
@@ -176,6 +177,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
     form.append(h2, file, title, ...(modes ? [modes] : []), summary, notes, extras, list, more, el('p', 'ip-hint muted', 'Importem vznikne nový projekt – otevřený projekt ani soubor se nezmění.'), actions);
     d.append(form);
     document.body.append(d);
+    describeDialog(d, [file, title, summary, notes]); // what was found and what is warned of: the focus is on „Importovat“ (#697)
     let chosen = false;
     form.addEventListener('submit', (e) => {
       chosen = (e as SubmitEvent).submitter === okBtn && !okBtn.disabled;
