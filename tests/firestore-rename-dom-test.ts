@@ -337,11 +337,12 @@ editor.dlg.close();
   eq('… also when the older one is being told', [names(owner), owner.said.length], [['q4'], 1]);
   clear();
   await during('Moje', () => undefined);
-  await during(String(title()), () => void owner.ctrl.leave());
+  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'q5' });
+  await during('q5', () => void owner.ctrl.leave());
   eq('the session ended while a name is being told: not told', names(owner), []);
   await owner.ctrl.openCloud(pid, true);
   await settle(10);
-  eq('… but when it is connected again', names(owner), [title()]);
+  eq('… but when it is connected again', names(owner), ['q5']);
   clear();
   const late = owner.ctrl.renamed('Moje', 'Jiný dřív');
   void owner.ctrl.leave();
@@ -349,6 +350,7 @@ editor.dlg.close();
   eq('the file renamed as the session ends: nothing said of that project', owner.said, []);
   await owner.ctrl.openCloud(pid, true);
   await settle(10);
+  await give('Moje');
 
   // „Vrátit můj název“ too late: the name in the notice is not the one now
   clear();
