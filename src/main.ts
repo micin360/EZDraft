@@ -47,9 +47,9 @@ import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
-import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { currentAccount, driveBaseKey, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
-import { downText, takenText, waitingText } from './statuswords';
+import { canRetry, downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -2831,8 +2831,8 @@ syncQueue.subscribe((s) => {
       why.textContent = refused.replace(/^⚠ Neodesláno/, '') + down;
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
-    // sent at once – not after the half hour.
-    if (refused && s.refused!.code.startsWith('drive-')) {
+    // sent at once – not after the half hour. The same with room made on the device (D-244).
+    if (refused && canRetry(s.refused!.code)) {
       // Too large for Drive and open here (#192, D-131): never stuck – its own copy saved as a file. Two
       // buttons at most (the bar's start clips a third): no „Zkusit znovu“ then – tried again on coming
       // back to the app and at once when it is saved small enough.
@@ -4029,7 +4029,8 @@ async function readByKey(key: string, auto = false): Promise<string> {
   if (key.startsWith('drive:')) {
     const id = key.slice('drive:'.length);
     const uid = currentAccount();
-    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content : undefined;
+    // The copy may not have fitted into the device: what was sent last then (D-244).
+    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content || (await getDoc(driveBaseKey(uid, id)))?.content : undefined;
     const at = (c: string | undefined) => {
       try {
         return c ? (normalizeProject(JSON.parse(c)).rev?.updatedAt ?? 0) : -1;
