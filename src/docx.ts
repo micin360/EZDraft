@@ -9,7 +9,8 @@
  * capitals (`layoutimport.ts`). A document with neither is read as Fountain-like text.
  */
 import { kid, kids, parseXml, type XNode } from './fdx';
-import { isAllCaps, looksLaidOut, type LayoutLine } from './layoutimport';
+import { isCharacterCue, isTitleField } from './fountain';
+import { cueName, isAllCaps, looksLaidOut, TRANSITION, type LayoutLine } from './layoutimport';
 import { SCENE_RE } from './scenes';
 import { openZip } from './unzip';
 import { hasFormat, sameFormat, type Format, type HlColor, type Run } from './textmarks';
@@ -243,23 +244,120 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
   return { lines, laidOut, text: flatToFountain(plain), runs: formatted ? runs : null };
 }
 
+/** A heading beyond doubt: „Cinematic gold!“ or „Cinematic Studio“ is none. */
+const isHeading = (t: string) => SCENE_RE.test(t) && (isAllCaps(t) || /^(?:INT|EXT)\b/i.test(t));
+/** A line in capitals that ends with a colon („STŘIH NA:“). */
+const isCut = (t: string) => t.endsWith(':') && t.length <= 200 && isAllCaps(t);
 /**
- * Paragraphs of a document without a screenplay layout → Fountain text. With empty paragraphs between
- * elements they are the blank lines; without them every paragraph is its own element, except that a cue
- * (a short line in capitals) keeps the paragraphs after it as its dialogue.
+ * A name of a character in a document without a layout: a short line in capitals („PETR (mimo obraz)“), or „@Petr“.
+ * Not a line Fountain forces to be something else („> ZATMÍVAČKA“, „!PRÁSK“).
+ */
+const isCue = (t: string) =>
+  t.length <= 40 && !/^(?:[>!~=#.]|\[\[)/.test(t) && (/^@\S/.test(t) || (isCharacterCue(t) && !SCENE_RE.test(t) && !TRANSITION.test(t) && !/[:.]$/.test(t)));
+
+/**
+ * Whether every paragraph is its own element although the document has empty ones (#690): a few of them, or only
+ * between scenes. Compared are the places where an element surely begins: without an empty paragraph before it
+ * (a heading, a transition, a name after a finished sentence – under an action half, it may be an inscription), and with one. A sentence right under another one
+ * counts less, and not at all where lines are broken in the middle of sentences (a text wrapped line by line).
+ */
+function ownElements(paras: readonly string[]): boolean {
+  let [strong, weak, wrapped, apart, together] = [0, 0, 0, 0, 0];
+  let prev = '';
+  let gap = false;
+  let speech = false;
+  /** Names with a text after them (behind an empty paragraph). */
+  const names = new Map<string, number>();
+  let asked = false;
+  const done = (t: string) => /[.!?…:;][)"“”’»]*$/.test(t.slice(-10));
+  const heading = (t: string) => SCENE_RE.test(t);
+  paras.forEach((p, i) => {
+    const t = p.trim();
+    if (!t) {
+      gap = true;
+      return;
+    }
+    const cue = isCue(t) && !/[!?…,;]$/.test(t);
+    if (prev && gap) {
+      if (!heading(t)) apart++;
+      speech = false;
+      if (isCue(prev) && !isCue(t) && !heading(t)) {
+        asked ||= t.endsWith('?');
+        const before = cueName(prev).toUpperCase();
+        names.set(before, (names.get(before) ?? 0) + 1);
+      }
+    } else if (prev) {
+      together++;
+      if (heading(t) || isCut(t)) strong++;
+      else if (cue && !isCue(prev) && (done(prev) || heading(prev))) strong += !paras[i + 1]?.trim() ? 0 : speech ? 1 : 0.5;
+      else if (!speech && !heading(prev) && !isCue(prev)) {
+        if (done(prev)) weak++;
+        else wrapped++;
+      }
+    }
+    speech = cue || (speech && !heading(t) && !isCut(t));
+    prev = t;
+    gap = false;
+  });
+  // An empty paragraph between every two: names are told from captions and places by coming again (a dialogue of two)
+  // and by a question under them.
+  if (!together) return asked && [...names.values()].filter((n) => n > 1).length > 1;
+  const score = strong + (wrapped * 2 >= weak ? 0 : weak / 4);
+  return strong ? score >= apart : score > apart;
+}
+
+/**
+ * Paragraphs of a document without a screenplay layout → Fountain text. Where empty paragraphs separate the
+ * elements they are the blank lines; else (none, or only here and there, #690) every paragraph is its own element,
+ * except that a cue (a short line in capitals) keeps the paragraphs after it as its dialogue.
  */
 export function flatToFountain(paras: string[]): string {
-  if (paras.some((p) => !p.trim())) return paras.join('\n');
+  const from = paras.findIndex((p) => p.trim());
+  if (from < 0) return paras.join('\n');
+  let to = paras.length;
+  while (!paras[to - 1].trim()) to--;
+  const body = paras.slice(from, to);
   const out: string[] = [];
+  // The fields of a title page („Title: …“) end with the first empty paragraph, or with a heading above it; without an
+  // empty paragraph with the first text that is no field.
+  let at = 0;
+  let sooner = false;
+  if (isTitleField(body[0])) {
+    const end = body.findIndex((p) => !p.trim());
+    const heading = body.findIndex((p) => isHeading(p.trim()) && !/^\p{Lu}\p{Ll}|^\p{Ll}/u.test(p.trim())); // „Ext. 204“ is a phone
+    sooner = heading > 0 && heading < end;
+    at = sooner ? heading : end > 0 ? end : body.findIndex((p) => !isTitleField(p));
+    if (at < 0) return paras.join('\n');
+  }
+  const script = body.slice(body.findIndex((p, i) => i >= at && !!p.trim()));
+  if (script.some((p) => !p.trim()) && !ownElements(script)) return (sooner ? [...body.slice(0, at), '', ...script] : paras).join('\n');
+  for (let i = 0; i < at; i++) out.push(body[i]);
+  if (at) out.push('');
+  /** How many times each name is there. */
+  const names = new Map<string, number>();
+  const nameOf = (t: string) => cueName(t).toUpperCase();
+  for (const p of script) if (isCue(p.trim())) names.set(nameOf(p.trim()), (names.get(nameOf(p.trim())) ?? 0) + 1);
+  const alone = (t: string) => {
+    if (out.length && out[out.length - 1] !== '') out.push('');
+    out.push(t, '');
+  };
   let inDialogue = false;
-  for (const p of paras) {
+  script.forEach((p, i) => {
     const t = p.trim();
-    const cue = isAllCaps(t) && t.length <= 40 && !SCENE_RE.test(t) && !/:$/.test(t) && !t.endsWith('.');
-    if (cue) {
+    if (!t) return;
+    // A heading and a transition are never said (but „Cinematic!“ and „POZOR:“ right under a name are).
+    if (SCENE_RE.test(t) ? !inDialogue || isHeading(t) : isCut(t) && (!inDialogue || TRANSITION.test(`${t.slice(0, -1)}.`))) {
+      inDialogue = false;
+      alone(t);
+      return;
+    }
+    if (isCue(t)) {
+      // With an empty paragraph under it: a name only when it comes again, or an aside follows (else a caption, a title).
+      const next = script[i + 1]?.trim() === '' ? script.slice(i + 1, i + 9).find((x) => x.trim())?.trim() : undefined;
+      inDialogue = script[i + 1]?.trim() !== '' || !!next?.startsWith('(') || (names.get(nameOf(t)) ?? 0) > 1;
       if (out.length && out[out.length - 1] !== '') out.push('');
       out.push(t);
-      inDialogue = true;
-      continue;
+      return;
     }
     if (inDialogue && (t.startsWith('(') || out[out.length - 1] !== '')) {
       out.push(t);
@@ -268,11 +366,10 @@ export function flatToFountain(paras: string[]): string {
         out.push('');
         inDialogue = false;
       }
-      continue;
+      return;
     }
     inDialogue = false;
-    if (out.length && out[out.length - 1] !== '') out.push('');
-    out.push(t, '');
-  }
+    alone(t);
+  });
   return out.join('\n');
 }

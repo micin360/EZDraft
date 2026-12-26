@@ -10,7 +10,7 @@
  * a field the previous / next field, Alt+Enter the paragraph in the Editor, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z (Ctrl+Y)
  * Zpět / Znovu – in the fields too (the workspace's history, not the field's).
  */
-import { announce } from './announce';
+import { announce, describeDialog } from './announce';
 import { ELEMENT_LABELS, TRANSLATION_TEXT_MAX, trId, type Block, type Project } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -825,6 +825,7 @@ const plural = (n: number, one: string, few: string, many: string) => (n === 1 ?
 function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: string, read: (submitter: HTMLElement | null) => T | null, extra?: HTMLButtonElement, focus?: HTMLElement): Promise<T | null> {
   return new Promise((resolve) => {
     const d = h('dialog', `prompt-dialog ${cls}`);
+    d.setAttribute('aria-label', title);
     let result: T | null = null;
     const form = h('form');
     form.method = 'dialog';
@@ -844,6 +845,7 @@ function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: stri
     }
     actions.append(cancel, okBtn);
     form.append(h('h2', '', title), ...body, actions);
+    if (!focus) describeDialog(d, body.filter((x) => x.tagName === 'P')); // what is sent and the consent: the focus is past it
     d.append(form);
     document.body.append(d);
     form.addEventListener('submit', (e) => {

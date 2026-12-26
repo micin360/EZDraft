@@ -583,7 +583,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   onDrive('dR5', proj('R5', 'R5 soubor'));
   const id = await crashedWith('R5', 'dR5', 'R5 neuloženo');
   const raw = ls.getItem(slotKey(id));
-  await db.docs.delete('cache:drive:uT:dR5');
+  await db.docs.bulkDelete(['cache:drive:uT:dR5', 'base:drive:uT:dR5']);
   driveOffline = true;
   const B = win('R5b');
   let open!: () => void;
@@ -792,10 +792,10 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 {
-  // D4 (as before): offline, no copy on this device – the backup is bound and saved once Drive is back
+  // D4 (as before): offline, nothing of it on this device – the backup is bound and saved once Drive is back
   onDrive('dD4', proj('D4', 'původní'));
   await crashedWith('D4', 'dD4', 'offline napsáno');
-  await db.docs.delete('cache:drive:uT:dD4');
+  await db.docs.bulkDelete(['cache:drive:uT:dD4', 'base:drive:uT:dD4']);
   driveOffline = true;
   const B = win('D4b');
   const res = await B.opener.restoreLast();
@@ -805,6 +805,19 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const q = await queued('dD4');
   eq('D4: offline without a device copy – bound to the file, the backup queued for it', [res.r, B.store.locKey, B.store.lockState, q.length > 0 && texts(JSON.parse(q[q.length - 1].payload as string)).includes('offline napsáno')], [true, 'drive:dD4', 'own', true]);
   eq('D4b: the name is the backup’s (not the project open before)', B.store.name, 'dD4');
+  await db.sync_queue.clear();
+}
+{
+  // Offline, the copy didn't fit but the base is there (#693): what was sent last opens, the unsaved backup is kept
+  onDrive('dD693', proj('D693', 'původní'));
+  const id = await crashedWith('D693', 'dD693', 'offline napsáno');
+  const raw = ls.getItem(slotKey(id));
+  await db.docs.delete('cache:drive:uT:dD693');
+  driveOffline = true;
+  const B = win('D693b');
+  const res = await B.opener.restoreLast();
+  driveOffline = false;
+  eq('#693 offline with the base only: the last sent version opens, the backup with unsaved work is kept', [res.r, B.store.locKey, texts(B.w.shown), !!raw && ls.getItem(slotKey(id)) === raw], [true, 'drive:dD693', ['původní'], true]);
   await db.sync_queue.clear();
 }
 {
@@ -2658,9 +2671,38 @@ eq('no network request was made', network, 0);
     for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
     eq('#683 nothing typed meanwhile: what the sending merged is shown', [before, texts(S.w.shown)], [['původní', 'připsáno'], ['z jiného zařízení', 'původní', 'připsáno']]);
   }
+  {
+    // The storage refuses the base after the upload (#693): the merge stays the device's newest version – the second
+    // window never takes its own text for deleted because the other device's version is all that is left
+    const c = await crashed('memory');
+    await cutUpload(c.file);
+    const f = drive.get(c.file)!;
+    const other = JSON.parse(f.content) as Project;
+    f.content = JSON.stringify({ ...other, rev: { ...other.rev, version: 99 }, blocks: [{ id: 'jine', type: 'action', text: 'z jiného zařízení' }, ...other.blocks] });
+    f.version++;
+    const { F, S, start } = await started(c);
+    let full = true;
+    const refuse = (_m: unknown, k: unknown) => {
+      if (full && f.uploads.length && String(k) === `base:drive:uT:${c.file}`) throw new Error('QuotaExceededError');
+    };
+    db.docs.hook('updating', refuse as never);
+    const up = await sending(F, c.file, 'read');
+    await S.opener.restoreLast(undefined, start);
+    up.end();
+    const sent = await up.done;
+    for (let i = 0; i < 100 && texts(S.w.shown).length < 3; i++) await wait(10);
+    const all = ['z jiného zařízení', 'původní', 'připsáno'];
+    eq('#693 the base refused after the upload: said, still in the outbox, both texts in the second window', [/plné/.test(sent ?? ''), texts(JSON.parse((await queued(c.file)).pop()?.payload as string)), texts(S.w.shown)], [true, all, all]);
+    full = false;
+    db.docs.hook('updating').unsubscribe(refuse as never);
+    S.type('potom');
+    await S.store.saveCurrent();
+    await S.store.deliverQueued(await queued(c.file));
+    eq('#693 … then sent: nothing lost, nothing twice', [texts(JSON.parse(f.content)), (await queued(c.file)).length], [[...all, 'potom'], 0]);
+  }
   for (const who of ['the same window', 'the same window, opening it as the delivery begins', 'another window']) {
-    // The delivery has something the outbox hasn't (no base: Drive's version kept as a copy, its record joins the
-    // upload) and the project was shown meanwhile – the window that shows it sends it, the record isn't lost
+    // The delivery adds something (no base: Drive's version kept as a copy, its record joins the upload) and the
+    // project was shown meanwhile – that window learns of it, the record isn't lost (#693)
     const c = await crashed('memory');
     await cutUpload(c.file);
     await db.docs.delete(`base:drive:uT:${c.file}`);
@@ -2698,7 +2740,7 @@ eq('no network request was made', network, 0);
       await wait(20);
     }
     const fin = JSON.parse(drive.get(c.file)!.content) as Project;
-    eq(`#683 (${who} sends) what the outbox hasn’t is left to the window that shows the project`, [between, last && String(last), early, /jiné okno/.test(done ?? ''), n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, true, 0, ['původní', 'připsáno', 'psáno'], 1]);
+    eq(`#683 (${who} sends) a copy’s record added by the sending reaches the window that shows the project`, [between, last && String(last), early, done, n0, texts(fin), (fin.mergeConflicts ?? []).length], [true, null, true, null, 1, ['původní', 'připsáno', 'psáno'], 1]);
   }
   {
     // Not being uploaded yet (what will be sent isn't sure): waited for, shown as soon as the upload begins

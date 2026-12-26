@@ -5,10 +5,10 @@
 import { settle } from './dom-setup';
 import { readdirSync } from 'node:fs';
 import { readProjectFile } from './css-util';
-const { announce, unannounce, LiveLine, OnceSaid, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
-const { blockNativeMenu, hasTextMenu, onSelection } = await import('../src/nativemenu');
+const { announce, describeDialog, unannounce, LiveLine, OnceSaid, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
+const { blockNativeMenu, hasTextMenu, keepSelectionOnShiftMenu, onSelection } = await import('../src/nativemenu');
 const { Board } = await import('../src/board');
-const { showContextMenu } = await import('../src/contextmenu');
+const { closeContextMenu, showContextMenu } = await import('../src/contextmenu');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -293,6 +293,49 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('the app: the announcer started, the native menu off in the desktop app only', [/^startAnnouncer\(\);$/m.test(m), /^if \(isTauri\(\)\) blockNativeMenu\(\);$/m.test(m)], [true, true]);
 }
 
+// ---- every dialog has a name and says it is one (#694)
+{
+  const files = ['src', 'src/cloud', 'src/spell', 'src/local'].flatMap((dir) => readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => `${dir}/${f}`));
+  const unnamed: string[] = [];
+  let made = 0;
+  for (const f of files) {
+    const parts = readProjectFile(f).split(/(?=\b(?:h|el|createElement)\('dialog')/);
+    for (let i = 1; i < parts.length; i++) {
+      made++;
+      // The name it is made under, then its label before the next one is made.
+      const v = parts[i - 1].match(/([\w.]+) = \(?(?:this\.dlg = )?(?:document\.)?$/)?.[1];
+      if (!v || !new RegExp(`(?<![\\w.])${v.replace('.', '\\.')}\\.setAttribute\\('aria-label(?:ledby)?'`).test(parts[i])) unnamed.push(`${f} #${i}`);
+    }
+  }
+  eq('#694 every dialog made in the code is named', [unnamed, made > 20], [[], true]);
+  // The heading it is named by is there (an id written out, given to something in the same file).
+  const lost = files.flatMap((f) => {
+    const s = readProjectFile(f);
+    return [...s.matchAll(/setAttribute\('aria-labelledby', '([\w-]+)'\)/g)].map((m) => m[1]).filter((id) => !s.includes(`.id = '${id}'`) && !s.includes(`id="${id}"`)).map((id) => `${f} ${id}`);
+  });
+  eq('#694 … by a heading that exists', lost, []);
+  const page = document.createElement('div');
+  page.innerHTML = readProjectFile('index.html').replace(/[\s\S]*<body[^>]*>/, '').replace(/<script[\s\S]*?<\/script>/g, '');
+  const bare = [...page.querySelectorAll('dialog')].filter((d) => !page.querySelector(`[id="${d.getAttribute('aria-labelledby')}"]`)?.textContent?.trim()).map((d) => d.id);
+  eq('#694 … and in index.html (Titulní strana names itself in titlepageview.ts)', [bare, page.querySelectorAll('dialog').length > 3, /dlg\.setAttribute\('aria-labelledby', 'tpv-heading'\)/.test(readProjectFile('src/titlepageview.ts'))], [['dlg-title'], true, true]);
+  eq('#694 the statistics by their heading', page.querySelector(`[id="${page.querySelector('#dlg-stats')?.getAttribute('aria-labelledby')}"]`)?.textContent, 'Statistiky scénáře');
+  const d = document.createElement('dialog');
+  d.innerHTML = '<h2>A</h2><p>jedna</p><p id="two">dvě</p><button>OK</button>';
+  document.body.append(d);
+  d.showModal();
+  await settle();
+  eq('#694 a dialog says its role by the attribute as it opens', d.getAttribute('role'), 'dialog');
+  describeDialog(d, d.querySelectorAll('p'));
+  eq('#694 a message is described by its texts', d.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent), ['jedna', 'dvě']);
+  describeDialog(d, []);
+  eq('#694 … no longer once it is none', d.hasAttribute('aria-describedby'), false);
+  d.close();
+  d.remove();
+  // The focus goes to a button past the text: these say it as their description.
+  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, .*\[h2, body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /]];
+  eq('#694 dialogs that are a message are described by it', texts.filter(([f, r]) => !r.test(readProjectFile(`src/${f}.ts`))).map(([f]) => f), []);
+}
+
 // ---- the WebView's own menu
 {
   const box = document.createElement('div');
@@ -309,18 +352,79 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('off (the web): the browser\'s menu everywhere', [open('p'), open('s')], [true, true]);
   blockNativeMenu();
   eq('on: never outside text, also with Shift', [open('p'), open('b'), open('c'), open('p', true)], [false, false, false, false]);
-  eq('on: in text it stays (Shift + right click: spelling, D-129)', [open('t'), open('s'), open('s', true)], [true, true, true]);
+  eq('on: in text it stays (the script with Shift + right click, D-129)', [open('t'), open('s'), open('s', true)], [true, true, true]);
   const sel = (text: string, collapsed = false) => ({ isCollapsed: collapsed, rangeCount: 1, toString: () => text, getRangeAt: () => ({ getClientRects: () => [{ left: 10, right: 50, top: 10, bottom: 30 }] }) }) as unknown as Selection;
-  eq('selected text (also only to read): the menu with „Kopírovat“ on it, not beside it', [onSelection(20, 20, sel('text')), onSelection(60, 20, sel('text')), onSelection(20, 40, sel('text')), onSelection(20, 20, sel('', true)), onSelection(20, 20, null)], [true, false, false, false, false]);
+  eq('on selected text (also only to read), not beside it', [onSelection(20, 20, sel('text')), onSelection(60, 20, sel('text')), onSelection(20, 40, sel('text')), onSelection(20, 20, sel('', true)), onSelection(20, 20, null)], [true, false, false, false, false]);
   const getSelection = window.getSelection;
-  window.getSelection = () => sel('text');
-  const on = (clientX: number) => {
+  const range = document.createRange();
+  range.selectNodeContents(at('p'));
+  const put: string[] = [];
+  const live = { ...sel('text'), getRangeAt: () => ({ getClientRects: sel('').getRangeAt(0).getClientRects, cloneRange: () => range }), removeAllRanges: () => put.push('clear'), addRange: (r: Range) => put.push(r === range ? 'the range' : 'other') } as unknown as Selection;
+  window.getSelection = () => live;
+  const menus = () => [...document.querySelectorAll('.ctx-menu')].map((m) => [...m.querySelectorAll('.ctx-item')].map((x) => x.textContent));
+  const on = (clientX: number, target = at('p')) => {
     const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY: 20 });
-    at('p').dispatchEvent(e);
+    target.dispatchEvent(e);
     return !e.defaultPrevented;
   };
-  eq('on: it stays on selected text, not beside it', [on(20), on(60)], [true, false]);
+  eq('#694 selected text to read: the app\'s menu with only „Kopírovat“, never the WebView\'s', [on(20), menus()], [false, [['Kopírovat']]]);
+  (at('t') as HTMLElement).focus();
+  closeContextMenu();
+  on(20);
+  const exec = document.execCommand;
+  document.execCommand = (c: string) => (put.push(c), true);
+  document.querySelector<HTMLElement>('.ctx-item')!.click();
+  document.execCommand = exec;
+  eq('#694 … it copies the text selected, put back first', [put, menus(), document.activeElement === at('t')], [['clear', 'the range', 'copy'], [], true]);
+  eq('#694 … beside it no menu; in a field the WebView\'s own', [on(60), on(20, at('t')), menus()], [false, true, []]);
+  const taken = (e: Event) => e.preventDefault();
+  at('p').addEventListener('contextmenu', taken);
+  on(20);
+  eq('#694 … none over a menu the app has opened for it', menus(), []);
+  at('p').removeEventListener('contextmenu', taken);
+  {
+    // The text of a modal dialog clicked: the focus is on nothing in it.
+    const d = document.createElement('dialog');
+    d.innerHTML = '<p>text</p>';
+    document.body.append(d);
+    d.showModal();
+    (document.activeElement as HTMLElement | null)?.blur();
+    on(20, d.querySelector('p')!);
+    eq('#694 … in a modal dialog the menu is in it, also with the focus nowhere', d.querySelectorAll('.ctx-menu').length, 1);
+    closeContextMenu();
+    d.close();
+    d.remove();
+  }
   window.getSelection = getSelection;
+  {
+    const script = at('e') as HTMLElement;
+    let focus = 0;
+    keepSelectionOnShiftMenu(script, () => void focus++);
+    const down = (button: number, shiftKey: boolean) => {
+      const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button, shiftKey });
+      at('s').dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    eq('#694 Shift + the right button in the script selects nothing; the other presses are the browser\'s', [down(2, true), down(2, false), down(0, true), focus], [true, false, false, 1]);
+    script.tabIndex = 0;
+    const s = window.getSelection()!;
+    const r = document.createRange();
+    r.selectNodeContents(at('s'));
+    s.removeAllRanges();
+    s.addRange(r);
+    down(2, true);
+    eq('#694 … text selected in it stays selected as it gets the focus', [s.toString(), document.activeElement === script, focus], ['scéna', true, 1]);
+    s.removeAllRanges();
+    down(2, true); // has the focus already: nothing to give
+    eq('#694 … nothing moves when it has it', focus, 1);
+    script.blur();
+    s.addRange(r);
+    script.setAttribute('contenteditable', 'false');
+    eq('#694 … only to read: left alone', [down(2, true), document.activeElement === script, focus, s.toString()], [true, false, 1, 'scéna']);
+    script.setAttribute('contenteditable', 'true');
+    s.removeAllRanges();
+    eq('#694 … wired to the script', /^keepSelectionOnShiftMenu\(\$\('#script'\)/m.test(readProjectFile('src/main.ts')), true);
+  }
   const own: boolean[] = [];
   at('p').addEventListener('contextmenu', (e) => own.push(e.defaultPrevented));
   open('p');

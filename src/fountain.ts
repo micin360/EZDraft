@@ -31,7 +31,13 @@ const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 const stripEmphasis = (s: string) => s.replace(/(\*{1,3}|_)(.+?)\1/g, '$2');
 const stripSceneNumber = (s: string) => s.replace(/\s*#[^#]*#\s*$/, '');
 
-function isCharacterCue(t: string): boolean {
+/** Whether a line is a field of a title page („Title: …“). */
+export const isTitleField = (l: string): boolean => {
+  const m = /^\s*([A-Za-z][A-Za-z ]*?)\s*:/.exec(l.slice(0, 60));
+  return !!m && KNOWN_KEYS.has(m[1].toLowerCase());
+};
+
+export function isCharacterCue(t: string): boolean {
   // A cue is short; a long line is never matched by the patterns below (a hostile file, G4).
   if (t.length > 200) return false;
   const name = t

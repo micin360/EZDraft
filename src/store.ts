@@ -299,8 +299,10 @@ const DRIVE_IO: DriveIO = {
  * changed meanwhile (another device wrote) = merged again in the same run (at most DRIVE_ROUNDS).
  * A write during the upload itself is told by the marks both leave on the file (D-230): what was
  * overwritten is taken from Drive's revisions, merged in and uploaded – only then is the save delivered.
- * `elsewhere`: the project is edited by a window this delivery isn't shown in (it may have the version from before it –
- * D-242); null = it is shown in the window that edits it.
+ *
+ * Nothing is uploaded that the outbox doesn't have (D-244): a crash, another write or a window that shows the project
+ * from the device (D-242) would go on from the version before it – and save over it. What the device can't keep
+ * isn't sent (DeviceFull): Drive stays as the other device left it.
  */
 export async function deliverDriveSnapshot(
   fileId: string,
@@ -308,15 +310,12 @@ export async function deliverDriveSnapshot(
   io: DriveIO,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
   acc?: DriveAcc,
-  elsewhere?: () => Promise<boolean | null>,
 ): Promise<void> {
   const a = acc ?? (await accountFor(fileId));
   const queued: number[] = [];
-  /** What of this delivery the outbox has. */
-  const outbox = new Set([content]);
   let snapshot = content;
   for (let round = 0; round < DRIVE_ROUNDS; round++) {
-    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged, outbox, elsewhere);
+    const r = await deliverDriveRound(fileId, snapshot, io, a, onMerged);
     queued.push(...r.queued);
     if (r.done) {
       // The merged snapshots queued for a retry are delivered now, and with them the older ones they contain (at once: an
@@ -408,6 +407,27 @@ export class DriveFull extends Refused {
       DRIVE_FULL_RETRY_MS,
       'Google Disk je plný – změny čekají v zařízení',
       'drive-full',
+    );
+  }
+}
+
+/** A delivery whose merge the device couldn't keep is tried again after this long (or when the window is used again). */
+const DEVICE_FULL_RETRY_MS = 5 * 60_000;
+
+/**
+ * The device's storage is full (or refuses): what is to be sent, or that it was sent, can't be kept there (D-244).
+ * Nothing goes over another device's version on Drive; this device's changes stay in the outbox.
+ */
+export class DeviceFull extends Refused {
+  /** `sent`: it is on Drive already, only the device couldn't note it. */
+  constructor(readonly sent = false) {
+    super(
+      sent
+        ? 'Poslední odeslaná verze projektu je na Google Disku, ale zařízení si to nemohlo poznamenat: jeho úložiště je plné nebo nedostupné. Novější změny čekají v zařízení. Uvolněte v něm místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.'
+        : 'Odeslání projektu na Google Disk čeká: úložiště v tomto zařízení je plné nebo nedostupné. Vaše změny zůstávají v zařízení a verze na Google Disku se nepřepsala. Uvolněte v zařízení místo, odeslání se potom dokončí samo. Projekt jde také uložit jako soubor přes Soubor → Uložit jako.',
+      DEVICE_FULL_RETRY_MS,
+      sent ? 'úložiště v zařízení je plné nebo nedostupné – odeslání nejde dokončit' : 'úložiště v zařízení je plné nebo nedostupné – změny čekají v zařízení',
+      'device-full',
     );
   }
 }
@@ -539,7 +559,7 @@ const largeSeen = new Set<string>();
  * the others once per file and kind (`uid:fileId:code`) – until a delivery goes through again.
  */
 const refusalTold = new Set<string>();
-const toldKey = (uid: string, fileId: string, r: Refused) => (r.code === 'drive-full' ? `${uid}:full` : `${uid}:${fileId}:${r.code}`);
+const toldKey = (uid: string, fileId: string, r: Refused) => (r.code === 'drive-full' ? `${uid}:full` : `${uid}:${fileId}:${r.code}${r instanceof DeviceFull && r.sent ? ':sent' : ''}`);
 
 /** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
 function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
@@ -656,6 +676,46 @@ async function putBase(fileId: string, a: DriveAcc, base: BaseRow, push: (Line &
     return true;
   } catch {
     return false;
+  }
+}
+
+const roomKey = (uid: string, fileId: string) => `room:drive:${uid}:${fileId}`;
+
+/**
+ * After an upload: what it delivered leaves the outbox and becomes the base – in one step (D-244). Without the base the
+ * device's newest version would be the one before the merge: a window would take this device's own text for deleted. The
+ * outbox goes first, it makes the room. Refused all the same = still queued (DeviceFull); the next run finds it on Drive.
+ */
+async function storeSent(fileId: string, a: DriveAcc, base: BaseRow, push: (Line & { content: string })[], upload: string, ...rows: { key: string; content: string }[]): Promise<void> {
+  try {
+    await withHistory(push, (more) =>
+      db.transaction('rw', db.docs, db.sync_queue, async () => {
+        const items = await driveQueued(fileId, a);
+        const last = items.map((i) => i.payload).lastIndexOf(upload);
+        await db.sync_queue.bulkDelete(items.slice(0, last + 1).map((i) => i.seq!));
+        const copy = await readDriveRow('cache', fileId, a);
+        if (copy?.content && last >= 0 && last === items.length - 1 && copy.content !== upload && !marked(copy)) {
+          // (The content the base replaces is never newer, whatever a clock set back says.)
+          const was = push.some((v) => v.content === copy.content);
+          // Newer than what was sent: a save that never reached the outbox (its mark lost, an earlier version's) – queued now.
+          if (copy.updatedAt > items[last].timestamp && !was) await db.sync_queue.add(driveItem(fileId, copy.content, a.uid));
+          // Older (it couldn't be written then): never opened offline – written again after this, or the base opens.
+          // (With an earlier version's copy there an empty row stays: that one would be read instead.)
+          else if (was || copy.updatedAt < items[last].timestamp) {
+            const key = driveCacheKey(a.uid, fileId);
+            if (a.legacy) await db.docs.put({ key, content: '', updatedAt: Date.now() });
+            else await db.docs.delete(key);
+          }
+        }
+        await db.docs.bulkDelete([driveSentKey(a.uid, fileId), roomKey(a.uid, fileId)]);
+        const now = Date.now();
+        await db.docs.put({ key: driveBaseKey(a.uid, fileId), ...base, updatedAt: now });
+        for (const r of rows) await db.docs.put({ ...r, updatedAt: now });
+        await pushHistory(a.uid, fileId, more);
+      }),
+    );
+  } catch {
+    throw new DeviceFull(true);
   }
 }
 
@@ -801,7 +861,8 @@ const OVERWRITTEN_COPY_WHY = 'Jiné zařízení uložilo projekt na Google Disk 
 async function tellLost(fileId: string, m: Slot, a: DriveAcc, title: string) {
   const note = overwrittenConflict(fileId, m.h, title, authorTag());
   pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
-  await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+  // Only in memory it could be lost: said as told once the device has it (D-244).
+  if (!(await putDoc({ key: copyNotesKey(fileId), content: JSON.stringify(await copyNotes(fileId)) }))) throw new DeviceFull();
   await noteCopiesSeen([note]);
   lostTold.add(`${a.uid}:${fileId}:${m.h}`);
   await updateDoc(lostKey(a.uid, fileId), (old) => {
@@ -819,8 +880,6 @@ async function deliverDriveRound(
   io: DriveIO,
   a: DriveAcc,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport, recorded?: string) => void,
-  outbox = new Set([content]),
-  elsewhere?: () => Promise<boolean | null>,
 ): Promise<DriveRound> {
   const base = await readDriveRow('base', fileId, a).catch(() => undefined);
   // A snapshot or a base of a newer app (#128: queued by its window, or this device went back to an older
@@ -866,32 +925,21 @@ async function deliverDriveRound(
     }
     at = { content: remote, version: pos.version, ...(line ? { info: lineInfo(line, pos.rev, have) } : {}) };
   };
-  /** A merge the device storage refused: only Drive will have it. */
-  let unrecorded = false;
-  /** Records a merge (K0): the base, the device copy and the outbox together. */
+  /** Records what is going to be uploaded (K0): the base, the device copy and the outbox together. Refused by the storage = not sent (D-244). */
   const record = async (more: (Line & { content: string })[] = []) => {
     const q = await recordDriveMerge(fileId, recorded, at, upload, a, [...more, ...push()]);
     // A newer snapshot was saved while merging: it is merged on the next run instead (this one
     // would drop it – the outbox sends its newest item, D-037 K0).
     if (q === 'stale') throw new NotReady('Mezitím se uložila novější verze.', 'merge');
-    if (q !== null) {
-      queued.push(q);
-      outbox.add(upload);
-    } else unrecorded = true;
+    if (q === null) throw new DeviceFull();
+    queued.push(q);
     recorded = upload;
   };
   /** Nothing to merge Drive's version against: kept as a conflict copy before this snapshot replaces it. */
   const keepBoth = async (remote: string, line: Lineage | null) => {
     takeBase(remote, line);
-    const kept = await keepRemoteAsCopy(fileId, content, pos.version, io, a, remote, { info: at.info, push: push() });
-    notes = unionConflicts(await copyNotes(fileId), kept.note ? [kept.note] : undefined) ?? [];
-    if (kept.joined) {
-      // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
-      // is retried with the joined list even when the project is not open; the open one shows it.
-      upload = withNotes(kept.joined, notes);
-      await record();
-      onMerged?.(parse(content), parse(upload), undefined, upload);
-    }
+    await keepRemoteAsCopy(fileId, content, pos.version, io, a, remote, { info: at.info, push: push() });
+    notes = await copyNotes(fileId);
   };
   const unchanged = good && ((!!base!.version && pos.version === base!.version) || (!!pos.rev && pos.rev === baseV?.rev));
   // A base from before the marks that is still what Drive has: contains what the file's marks say.
@@ -910,7 +958,7 @@ async function deliverDriveRound(
         takeBase(remote, line);
         await putBase(fileId, a, at, push());
       } else await keepBoth(remote, line);
-    } else if (sent === remote && remote !== base!.content) {
+    } else if ((sent === remote || content === remote) && remote !== base!.content) {
       takeBase(remote, line);
       await putBase(fileId, a, at, push());
     } else {
@@ -943,12 +991,15 @@ async function deliverDriveRound(
         await storeDeviceOnly(res.report, { loc: `drive:${fileId}`, title: copyTitle(fileId, snapshot), uid: a.uid });
         // More conflicts than records (D-063): the other side's whole version kept as a copy first.
         if (res.report.overflow) {
+          await needRoom(fileId, a, remote, content);
           const note = await keepOverflowCopy(fileId, remote, pos.version, io);
           if (note) notes = unionConflicts(notes, [note]) ?? notes;
         }
-        closeOverwritten(res.project, fileId, made);
-        upload = withNotes(JSON.stringify(res.project), notes);
         takeBase(remote, line);
+        // The waiting records too: one of a save found meanwhile is closed with the others.
+        if (notes.length) addConflicts(res.project, notes);
+        closeOverwritten(res.project, fileId, made);
+        upload = JSON.stringify(res.project);
         await record();
         onMerged?.(snapshot, parse(upload), res.report, upload);
       } else if (line) have = joinSeen(line.seen, have);
@@ -989,8 +1040,9 @@ async function deliverDriveRound(
       await storeDeviceOnly(res.report, { loc: `drive:${fileId}`, title: copyTitle(fileId, snapshot), uid: a.uid });
       if (res.report.overflow) await keepOverflowCopy(fileId, got, `rev-${m.h}`, io);
       notes = await copyNotes(fileId);
+      if (notes.length) addConflicts(res.project, notes);
       closeOverwritten(res.project, fileId, made);
-      upload = withNotes(JSON.stringify(res.project), notes);
+      upload = JSON.stringify(res.project);
       const v = { h: m.h, seen: { [m.w]: { n: m.n, h: m.h } }, anc: m.anc, content: got };
       await record([v]);
       known.unshift(asKnown(v));
@@ -1000,15 +1052,18 @@ async function deliverDriveRound(
       await keepOverflowCopy(fileId, got, `rev-${m.h}`, io, OVERWRITTEN_COPY_WHY);
       notes = await copyNotes(fileId);
       // Done with, also when this delivery ends before the upload (another one can't be read just now).
-      if (!unrecorded) await putBase(fileId, a, at, push());
+      // (With the copy's record: never done with while the record is only in memory, D-244.)
+      await putBase(fileId, a, at, push(), ...(notes.length ? [{ key: copyNotesKey(fileId), content: JSON.stringify(notes) }] : []));
     }
   }
   // … joined into every upload until one has them – a failed upload or a newer snapshot never loses
-  // the record.
+  // the record. Recorded like a merge, then the open project shows it.
   const withN = withNotes(upload, notes);
   if (withN !== upload) {
-    onMerged?.(parse(upload), parse(withN), undefined, withN);
+    const from = upload;
     upload = withN;
+    await record();
+    onMerged?.(parse(from), parse(withN), undefined, withN);
   }
   // Drive has this content already but for its revision stamp (the save right after a shown merge, #34):
   // not uploaded twice. Nothing is written – the device copy becomes the base again (repairDriveCopy),
@@ -1017,7 +1072,7 @@ async function deliverDriveRound(
     await recordWrote(`drive:${fileId}`, base!.content!);
     // Conflict copy records already in it (and so on Drive): done with (G4 Z6).
     if (notes.length) {
-      await deleteDocs(`cnote:drive:${fileId}`);
+      await deleteDocs(copyNotesKey(fileId));
       pendingNotes.delete(fileId);
     }
     return { done: true, upload: base!.content!, queued: [] };
@@ -1025,11 +1080,11 @@ async function deliverDriveRound(
   // Drive has exactly this content (an upload whose answer never came, #654) and its marks name everything this
   // work contains: done, not sent again.
   const onDrive = marked && !!at.info && !at.info.raw && pos.marks!.head?.h === at.info.h && at.version === pos.version ? at.info : null;
-  if (onDrive && !unrecorded && !queued.length && upload === content && at.content === upload && Object.entries(have).every(([x, y]) => covers(onDrive.seen, x, y.n, y.h))) {
-    if (await putBase(fileId, a, at, push(), { key: verifyPrefix(a.uid) + fileId, content: onDrive.h })) await deleteDocs(driveSentKey(a.uid, fileId));
+  if (onDrive && !queued.length && upload === content && at.content === upload && Object.entries(have).every(([x, y]) => covers(onDrive.seen, x, y.n, y.h))) {
     await recordWrote(`drive:${fileId}`, upload);
+    await storeSent(fileId, a, at, push(), upload, { key: verifyPrefix(a.uid) + fileId, content: onDrive.h });
     if (notes.length) {
-      await deleteDocs(`cnote:drive:${fileId}`);
+      await deleteDocs(copyNotesKey(fileId));
       pendingNotes.delete(fileId);
     }
     return { done: true, upload, queued };
@@ -1055,24 +1110,12 @@ async function deliverDriveRound(
   // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
   // (Also a cancelled one may be written later: an earlier one noted here stays among the known versions.)
   const noted = { key: driveSentKey(a.uid, fileId), content: upload, ...(mine ? { info: lineInfo(mine) } : {}), updatedAt: Date.now() };
-  // Not for a merge the outbox doesn't have: the next run would take the snapshot from before it for made from this.
-  if (unrecorded) await deleteDocs(driveSentKey(a.uid, fileId));
-  else
-    await withHistory(mine && sentV && sentV.h !== mine.h ? [sentV] : [], (more) =>
-      db.transaction('rw', db.docs, async () => {
-        await db.docs.put(noted);
-        await pushHistory(a.uid, fileId, more);
-      }),
-    ).catch(() => (outbox.has(upload) ? undefined : deleteDocs(driveSentKey(a.uid, fileId)))); // (an older note would vouch for the outbox)
-  // What is sent isn't what the outbox has (a conflict copy's record, a merge the storage refused) and another window
-  // edits the project: it would never learn of it and save over it – that window sends it (D-242). Asked after the note
-  // above, which it reads under its edit lock (`unsentHere`): one of the two always sees the other.
-  if (elsewhere && !outbox.has(upload)) {
-    const there = await elsewhere();
-    if (there) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
-    // Such a window saved and is gone again: its save goes first (it would go over this upload).
-    if (there === false && (await savedMeanwhile(fileId, a, outbox))) throw new NotReady('Mezitím se uložila novější verze.', 'merge');
-  }
+  await withHistory(mine && sentV && sentV.h !== mine.h ? [sentV] : [], (more) =>
+    db.transaction('rw', db.docs, async () => {
+      await db.docs.put(noted);
+      await pushHistory(a.uid, fileId, more);
+    }),
+  ).catch(() => undefined);
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
@@ -1089,13 +1132,18 @@ async function deliverDriveRound(
   const ours = !after?.head || after.head.h === mine!.h;
   const row: BaseRow = { content: upload, version: ours ? (f.version ?? (await io.version(fileId))) : '', ...(mine ? { info: lineInfo(mine, ours ? f.headRevisionId : undefined) } : {}) };
   const before = mine ? await versionOf(at.content ? at : undefined) : null;
-  // The note goes only with the base written (else the next run still knows Drive has this upload).
-  if (await putBase(fileId, a, row, before ? [before] : [], ...(mine ? [{ key: verifyPrefix(a.uid) + fileId, content: mine.h }] : []))) await deleteDocs(driveSentKey(a.uid, fileId));
+  const prior = before ? [before] : [];
+  const verify = mine ? [{ key: verifyPrefix(a.uid) + fileId, content: mine.h }] : [];
   await recordWrote(`drive:${fileId}`, upload);
   // This upload went over another device's save (told by Drive's answer, D-230): not delivered until it is brought back.
-  if (after && (!ours || (await openOverwritten(a.uid, fileId, after, mine!.seen, mine!.anc)).length)) return { done: false, next: recorded, queued };
+  if (after && (!ours || (await openOverwritten(a.uid, fileId, after, mine!.seen, mine!.anc)).length)) {
+    // The note goes only with the base written (else the next round still knows Drive has this upload).
+    if (await putBase(fileId, a, row, prior, ...verify)) await deleteDocs(driveSentKey(a.uid, fileId));
+    return { done: false, next: recorded, queued };
+  }
+  await storeSent(fileId, a, row, prior, upload, ...verify);
   if (notes.length) {
-    await deleteDocs(`cnote:drive:${fileId}`);
+    await deleteDocs(copyNotesKey(fileId));
     pendingNotes.delete(fileId);
   }
   return { done: true, upload, queued };
@@ -1293,6 +1341,17 @@ async function makeCopy(io: DriveIO, fileId: string, name: string, content: stri
   }
 }
 
+/**
+ * Before a conflict copy is made on Drive: the device must have room for what is recorded after it (D-244) – else every
+ * try would make another copy of whatever Drive has by then. Tried with a row of that size.
+ */
+async function needRoom(fileId: string, a: DriveAcc, ...contents: string[]) {
+  const row = { key: roomKey(a.uid, fileId), content: contents.join('') };
+  const ok = (await putDoc(row)) || ((await freeHistory()) && (await putDoc(row)));
+  await deleteDocs(row.key);
+  if (!ok) throw new DeviceFull();
+}
+
 /** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
 async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO, why?: string): Promise<MergeConflict | undefined> {
   const made = `${fileId}@${remoteVersion}`;
@@ -1306,7 +1365,7 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   // Into the conflict list (K1c) like any conflict copy; told to the user.
   const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString(), ...(authorTag() ? { by: authorTag() } : {}) };
   pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
-  await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+  await putDoc({ key: copyNotesKey(fileId), content: JSON.stringify(await copyNotes(fileId)) });
   // Made here: never announced to this device as another device's copy (#29).
   await noteCopiesSeen([note]);
   void notify(
@@ -1320,11 +1379,12 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
 /** Records of conflict copies not yet uploaded, also in memory (if the device storage failed). */
 const pendingNotes = new Map<string, MergeConflict[]>();
 
-/** Records of conflict copies made from a Drive file, waiting to reach its list. */
+const copyNotesKey = (fileId: string) => `cnote:drive:${fileId}`;
+/** Records of conflict copies made from a Drive file (and those of a version replaced by one), waiting to reach its list. */
 async function copyNotes(fileId: string): Promise<MergeConflict[]> {
   let stored: MergeConflict[] = [];
   try {
-    const doc = await getDoc(`cnote:drive:${fileId}`);
+    const doc = await getDoc(copyNotesKey(fileId));
     if (doc?.content) stored = normalizeConflicts(JSON.parse(doc.content)) ?? [];
   } catch {
     /* unreadable: the ones in memory still count */
@@ -1344,9 +1404,10 @@ function withNotes(content: string, notes: MergeConflict[]): string {
 /**
  * No base to merge with (storage failed before): which device changed what can't be told. The
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
- * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
+ * nothing is lost (D-037, decision 2026-11-29). Its conflict list and the copy's record wait for this
+ * snapshot's upload, or a newer one's (`copyNotes`). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc, given?: string, line: { info?: DriveLine; push?: (Line & { content: string })[] } = {}): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc, given?: string, line: { info?: DriveLine; push?: (Line & { content: string })[] } = {}): Promise<void> {
   const remote = given ?? (await io.read(fileId));
   let rp: Project | null = null;
   try {
@@ -1356,8 +1417,10 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   }
   const made = `${fileId}@${remoteVersion}`;
   let madeNote: MergeConflict | undefined;
+  let title = '';
   if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
-    let title = conflictCopyName(copyTitle(fileId, rp));
+    await needRoom(fileId, a, remote, content);
+    title = conflictCopyName(copyTitle(fileId, rp));
     const got = await makeCopy(io, fileId, title, rp ? withoutShare(remote) : remote, remoteVersion ? made : undefined);
     // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
     title = copyName(got, title);
@@ -1365,7 +1428,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
     if (remoteVersion) conflictCopies.add(made);
     // The copy goes into the project's conflict list (other devices see it): noted on the device
     // first, joined into the upload (deliverDriveSnapshot).
-    const note: MergeConflict = {
+    madeNote = {
       id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)),
       state: 'open',
       kind: 'copy',
@@ -1373,25 +1436,21 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
       at: new Date().toISOString(),
       ...(authorTag() ? { by: authorTag() } : {}),
     };
-    pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
-    await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
     // Made here: never announced to this device as another device's copy (#29).
-    await noteCopiesSeen([note]);
-    madeNote = note;
+    await noteCopiesSeen([madeNote]);
     void notify(`Verzi projektu na Google Disku nešlo porovnat s verzí v tomto zařízení. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
   }
-  // The Drive version is known now (kept or the same): a retry after a failed upload makes no
-  // second copy; a later change on Drive is merged against it.
-  if (remoteVersion) await putBase(fileId, a, { content: remote, version: remoteVersion, info: line.info }, line.push);
   // Drive's conflict list is joined into this one, also when its version was kept as a copy: a
-  // state never goes back and other devices' records stay – only when it adds something.
-  const mine = parse(content);
-  if (rp?.mergeConflicts) {
-    const before = JSON.stringify(mine.mergeConflicts ?? []);
-    addConflicts(mine, rp.mergeConflicts);
-    if (JSON.stringify(mine.mergeConflicts ?? []) !== before) return { remote, joined: JSON.stringify(mine), note: madeNote };
-  }
-  return { remote, note: madeNote };
+  // state never goes back and other devices' records stay.
+  const notes = unionConflicts(unionConflicts(await copyNotes(fileId), rp?.mergeConflicts), madeNote && [madeNote]) ?? [];
+  if (notes.length) pendingNotes.set(fileId, notes);
+  const row = { key: copyNotesKey(fileId), content: JSON.stringify(notes) };
+  // The Drive version is known now (kept or the same): a retry after a failed upload makes no
+  // second copy; a later change on Drive is merged against it. Together with the records (D-244): with the
+  // base alone, a newer save would go over Drive's list as if it had them. (Neither stored: tried once more with
+  // what is sent – `record` in deliverDriveRound.)
+  if (remoteVersion) await putBase(fileId, a, { content: remote, version: remoteVersion, info: line.info }, line.push, ...(notes.length ? [row] : []));
+  else if (notes.length) await putDoc(row);
 }
 
 /**
@@ -1416,6 +1475,8 @@ async function newestOnDevice(fileId: string, a: DriveAcc, write = true): Promis
       // Nothing queued, but the copy is newer than the last delivered / merged version: its
       // snapshot never reached the outbox.
       if (copy?.content && base?.content && copy.content !== base.content && copy.updatedAt > base.updatedAt) return { content: copy.content, unsent: true, queue: true };
+      // No copy (it didn't fit, storeSent): what was sent or read last.
+      if (!copy?.content && base?.content && readable(base.content)) return { content: base.content, unsent: false, queue: false };
       return { content: copy?.content, unsent: false, queue: false };
     });
   } catch {
@@ -1741,18 +1802,6 @@ async function driveQueued(fileId: string, a: DriveAcc): Promise<QueueItem[]> {
   return (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => queuedFor(i, a)).sort((x, y) => x.seq! - y.seq!);
 }
 
-/** The device has a save that isn't one of `outbox` (what a delivery took from there and recorded); one not queued yet is queued. */
-async function savedMeanwhile(fileId: string, a: DriveAcc, outbox: Set<string>): Promise<boolean> {
-  return db.transaction('rw', db.docs, db.sync_queue, async () => {
-    const { newest, copy } = await driveState(fileId, a);
-    if (unqueued(newest, copy)) {
-      await queueCopy(fileId, copy.content, a);
-      return true;
-    }
-    return !!newest && !outbox.has(newest.payload as string);
-  });
-}
-
 /** The account's newest queued Drive snapshot of a file and its device copy (read inside a transaction). */
 async function driveState(fileId: string, a: DriveAcc) {
   const newest = (await driveQueued(fileId, a)).pop();
@@ -1816,7 +1865,7 @@ async function repairDriveCopy(fileId: string, content: string, upload: string, 
         await queueCopy(fileId, copy.content, a);
         return;
       }
-      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
+      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy?.content) return;
       if (saveInFlight(newest, copy)) {
         await requeueLostSave(fileId, copy, a);
         return;
@@ -3738,7 +3787,7 @@ export class ProjectStore {
       const queued = await driveQueued(fileId, a);
       const newest = queued[queued.length - 1];
       if (!newest) return; // delivered meanwhile (with an earlier group)
-      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a, false);
+      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a);
       await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
       return;
     }
@@ -3749,16 +3798,15 @@ export class ProjectStore {
       if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.', 'opening');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       // … and only when it was opened under the account delivering now (G4 Z5).
-      const had = L.holds(key); // (now: it may be taken by an opening here during what is waited for below)
-      const mine = had && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
-      if (!had && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
+      const mine = L.holds(key) && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
+      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       // One line of saves per file for the signed-in account: its own snapshots and those without an
       // account together – only the newest is uploaded, the older ones go with it (G4 C1).
       const mineQueued = await driveQueued(fileId, a);
       const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
-      await this.deliverDrive(fileId, newest.payload as string, mine, a, had);
+      await this.deliverDrive(fileId, newest.payload as string, mine, a);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
       await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
@@ -3766,9 +3814,9 @@ export class ProjectStore {
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.', 'soon');
   }
 
-  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge; `had`: it edited the project as the delivery began). */
-  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
-    await this.deliverDriveMerged(fileId, content, shown, a, had).then(
+  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
+  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+    await this.deliverDriveMerged(fileId, content, shown, a).then(
       () => {
         refusalTold.delete(`${a.uid}:full`);
         for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
@@ -3782,7 +3830,7 @@ export class ProjectStore {
         // Another account signed in meanwhile (its token answered – 404, 403): nothing said about this
         // account's file – it waits for its account (D-080), never a lasting refusal (#185 follow-up).
         if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
-        const r = driveRefusal(e);
+        const r = e instanceof DeviceFull ? e : e instanceof DeviceStorageError ? new DeviceFull() : driveRefusal(e);
         // Too large (#218): its changes are offered in the Hub; another reason that holds (another refusal, a
         // damaged file, a newer app's version) = no longer (it says its own). A passing failure says nothing.
         if (r?.code === 'drive-large') largeSeen.add(`${a.uid}:${fileId}`);
@@ -3810,8 +3858,7 @@ export class ProjectStore {
     );
   }
 
-  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc, had: boolean) {
-    const key = `drive:${fileId}`;
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report, recorded) => {
       // … made from a snapshot this window knows (#117): another window's (no locks) would be merged against
       // as if this window had removed what only that one wrote – merged here when it saves (takeMissed).
@@ -3851,11 +3898,7 @@ export class ProjectStore {
         else saveShown();
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
-    }, a, async () => {
-      const L = this.locks;
-      if (!L || (had && L.holds(key))) return null;
-      return L.holds(key) || L.heldElsewhere(key); // (this window only just opening it: not shown there either)
-    });
+    }, a);
   }
 
   // ------------------------------------------------------------------ a save overwritten by another device (#641, D-230)
@@ -3942,7 +3985,8 @@ export class ProjectStore {
     const a = await driveAcc(fileId, uid, false);
     if ((await driveQueued(fileId, a)).length) return 'skipped';
     const pos = await drivePos(this.driveIO, fileId);
-    const base = await versionOf(await readDriveRow('base', fileId, a));
+    const baseRow = await readDriveRow('base', fileId, a);
+    const base = await versionOf(baseRow);
     const done = () => deleteDocs(verifyPrefix(uid) + fileId);
     if (!pos.marks?.head || !base) {
       await done();
@@ -4194,7 +4238,8 @@ export class ProjectStore {
     if (!uid) return false;
     try {
       const a = await driveAcc(fileId, uid, false);
-      return !!(await readDriveRow('cache', fileId, a))?.content || (await driveQueued(fileId, a)).length > 0;
+      // The base alone too: the copy may not have fitted (D-244).
+      return !!(await readDriveRow('cache', fileId, a))?.content || !!(await readDriveRow('base', fileId, a))?.content || (await driveQueued(fileId, a)).length > 0;
     } catch {
       return true;
     }
@@ -4647,7 +4692,7 @@ export class ProjectStore {
     if (!a || a.legacy) return null;
     const { content, unsent, known, head } = await newestOnDevice(fileId, a, false);
     if (!known || !unsent || !content || head !== content || !tryParse(content) || tooNewJson(content)) return null;
-    // Only what is noted as being uploaded: an upload with something the outbox doesn't have can't be told otherwise.
+    // Only once its upload has begun: what the delivery merges before that is then in it already (not merged and told here again).
     if ((await getDoc(driveSentKey(uid, fileId)).catch(() => undefined))?.content !== content) return null;
     return { fileId, content, folderId, name: nameHint || projectNameFromFile(this.name), savedAt: null, write: true, uid, head };
   }
@@ -4765,7 +4810,8 @@ export class ProjectStore {
         // them merges what changed on Drive meanwhile instead of overwriting it (Z4).
         content = now.content!;
         if (write) {
-          await putDoc({ key: driveCacheKey(uid, fileId), content });
+          // The same content already there keeps its mark: a save that didn't fit into the outbox yet (D-096).
+          if ((await getDoc(driveCacheKey(uid, fileId)))?.content !== content) await putDoc({ key: driveCacheKey(uid, fileId), content });
           this.queue.flushSoon('drive');
         }
       } else if (before.unsent && now.content) {

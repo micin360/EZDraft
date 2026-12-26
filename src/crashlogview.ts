@@ -3,7 +3,7 @@
  * anything with it – Zkopírovat, Odeslat e-mailem (the mail program opens with it filled in; nothing is
  * sent by the app), Smazat záznam. At the start a bar tells of errors since last time.
  */
-import { announce } from './announce';
+import { announce, describeDialog } from './announce';
 import { isTauri } from './fileio';
 import { openMail } from './mailopen';
 import { loadLog, mailParts, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type ReportEnv } from './crashlog';
@@ -97,6 +97,7 @@ export function openCrashLog(storage: LogStorage = localStorage): HTMLDialogElem
     close.focus();
   });
   form.append(h2, intro, pre, status, actions);
+  describeDialog(d, [intro]);
   d.append(form);
   d.addEventListener('click', (e) => e.target === d && d.close());
   d.addEventListener('close', () => d.remove());

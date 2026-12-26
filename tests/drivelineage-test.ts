@@ -15,7 +15,7 @@ const L = await import('../src/local/drivelineage');
 const H = await import('../src/local/drivehistory');
 const { DriveError, DriveMoved, updateDriveProject } = await import('../src/cloud/drive');
 const { connectivity } = await import('../src/local/connectivity');
-const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
+const { copyConflictId, viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
 void viewConflict;
 
 let fails = 0;
@@ -1634,6 +1634,423 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   globalThis.fetch = fetch0;
   if (tokens) localStorage.setItem('aidraft.google.tokens', tokens);
   else localStorage.removeItem('aidraft.google.tokens');
+}
+
+// ------------------------------------------------------------------ #693: the device's storage is (nearly) full
+{
+  /** What the device refuses to write while `on` (a row of the outbox or of the documents). */
+  const full = { on: false, item: (_row: { key: string; uid?: string; payload?: unknown }) => false as boolean, doc: (_key: string) => false as boolean, clear: false };
+  const adding = (_k: unknown, row: { key: string; uid?: string }) => {
+    if (full.on && full.item(row)) throw new Error('QuotaExceededError');
+  };
+  const removing = () => {
+    if (full.clear) throw new Error('QuotaExceededError');
+  };
+  const creatingDoc = (k: unknown) => {
+    if (full.on && full.doc(String(k))) throw new Error('QuotaExceededError');
+  };
+  // (Emptying a row takes no room.)
+  const updatingDoc = (m: unknown, k: unknown) => void ((m as { content?: unknown }).content !== '' && creatingDoc(k));
+  db.sync_queue.hook('creating', adding as never);
+  db.sync_queue.hook('deleting', removing as never);
+  db.docs.hook('creating', creatingDoc as never);
+  db.docs.hook('updating', updatingDoc as never);
+  const old = copyConflictId('drive', 'f0', '1');
+  const reset = () => Object.assign(full, { on: false, item: () => false, doc: () => false, clear: false });
+  const as = (d: Device) => setCurrentAccount(d.uid);
+  const newestOf = async (d: Device) => (await db.sync_queue.where('key').equals(d.id).and((i) => i.uid === d.uid).sortBy('seq')).pop()?.payload as string | undefined;
+  /** A delivery that ends right after it: nothing of what the outbox does then happens (the app crashed). */
+  const deliverThenCrash = async (d: Device, io: DriveIO) => {
+    const at = await newestOf(d);
+    if (at === undefined) return null;
+    return deliverDriveSnapshot(d.id, at, io, undefined, { uid: d.uid, legacy: false }).then(() => null, (e: unknown) => e);
+  };
+  const lists = (c: string) => (normalizeProject(JSON.parse(c)).mergeConflicts ?? []).map((x) => x.id);
+  const devicesOn = async () => {
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const [a, b] = [new Device('u0', drive, id, 'b2'), new Device('u1', drive, id, 'b3')];
+    await a.open();
+    await b.open();
+    return { id, drive, a, b };
+  };
+
+  {
+    // The merge doesn't fit into the outbox, the app crashes right after the delivery
+    const { drive, a, b } = await devicesOn();
+    as(b);
+    await b.type('DRUHY');
+    await b.settle(drive.io());
+    as(a);
+    await a.type('PRVNI');
+    const before = drive.content;
+    full.item = (row) => row.uid === 'u0';
+    full.on = true;
+    const err = await deliverThenCrash(a, drive.io());
+    eq('#693 the merge can’t be kept in the device: nothing sent, Drive keeps the newer version, a refusal that says why', [drive.content === before, (err as { code?: string } | null)?.code ?? null, textOf(await newestOf(a)).includes('PRVNI')], [true, 'device-full', true]);
+    reset();
+    await a.settle(drive.io());
+    eq('#693 … after a crash and with room again: both texts, each once', [missing(['PRVNI', 'DRUHY'], drive.content), twice(['PRVNI', 'DRUHY'], drive.content)], [[], []]);
+  }
+  {
+    // … and another device writes at the very moment of the upload
+    const { drive, a, b } = await devicesOn();
+    as(b);
+    await b.type('DRUHY');
+    await b.settle(drive.io());
+    as(a);
+    await a.type('PRVNI');
+    full.item = (row) => row.uid === 'u0';
+    full.on = true;
+    const io = drive.io();
+    const up = io.upload;
+    let first = true;
+    io.upload = async (...x) => {
+      if (first) {
+        first = false;
+        as(b);
+        await b.type('TRETI');
+        await b.settle(drive.io());
+        as(a);
+      }
+      return up(...x);
+    };
+    await deliverThenCrash(a, io);
+    reset();
+    await a.settle(io);
+    as(b);
+    await b.type('CTVRTY');
+    await b.settle(drive.io());
+    eq('#693 … another device writes during the upload: nothing lost', [missing(['PRVNI', 'DRUHY', 'TRETI', 'CTVRTY'], drive.content), twice(['PRVNI', 'DRUHY', 'TRETI', 'CTVRTY'], drive.content)], [[], []]);
+  }
+  /** Drive's version has records in its conflict list; the device has no base of the project. */
+  const noBase = async () => {
+    const x = await devicesOn();
+    const r = normalizeProject(JSON.parse(x.drive.content));
+    r.blocks.find((q) => q.id === 'b3')!.text += ' DRUHY';
+    r.mergeConflicts = [{ id: old, state: 'open', kind: 'copy', copy: { file: 'Starší kopie', src: 'drive' }, at: '2026-12-20T10:00:00.000Z' }];
+    x.drive.write(JSON.stringify(r));
+    as(x.a);
+    await db.docs.delete(`base:drive:u0:${x.id}`);
+    return x;
+  };
+  {
+    // A newer version saved while the conflict copy is being made
+    const { id, drive, a } = await noBase();
+    await a.type('PRVNI');
+    const io = drive.io();
+    const copy = io.copy!;
+    let made = 0;
+    io.copy = async (...x) => {
+      if (!made++) await a.type('NOVEJSI');
+      return copy(...x);
+    };
+    const err = await deliverThenCrash(a, io);
+    // … kept on the device with the base, not only in memory
+    const kept = (JSON.parse((await getDoc(`cnote:drive:${id}`))?.content ?? '[]') as unknown[]).length;
+    await a.settle(io);
+    const ids = lists(drive.content);
+    eq('#693 no base, saved while the copy is made: Drive’s records stay in the list, one more for the copy', [(err as { why?: string } | null)?.why, kept, missing(['PRVNI', 'NOVEJSI'], drive.content), ids.includes(old), ids.length, io.copies.length], ['merge', 2, [], true, 2, 1]);
+  }
+  {
+    // The list with the copy's record is sent, then a crash before the outbox is cleared
+    const { drive, a } = await noBase();
+    await a.type('PRVNI');
+    const io = drive.io();
+    full.clear = true;
+    await deliverThenCrash(a, io);
+    reset();
+    const sent = lists(drive.content).length;
+    a.cur = (await newestOf(a)) ?? a.cur; // started again: what the device has
+    await a.settle(io);
+    await a.type('POTOM');
+    await a.settle(io);
+    eq('#693 no base, a crash right after the upload: the records stay in the list', [sent, lists(drive.content).length, missing(['PRVNI', 'POTOM'], drive.content), io.copies.length], [2, 2, [], 1]);
+  }
+  {
+    // The records can't be kept in the device: nothing sent over Drive's version yet, none of them lost later
+    const { drive, a } = await noBase();
+    await a.type('PRVNI');
+    const io = drive.io();
+    const before = drive.content;
+    full.doc = (k) => k.startsWith('cnote:') || k.startsWith('base:');
+    full.on = true;
+    const err = await deliverThenCrash(a, io);
+    eq('#693 no base, no room for the records: nothing sent, said why', [drive.content === before, (err as { code?: string } | null)?.code ?? null], [true, 'device-full']);
+    reset();
+    await a.settle(io);
+    eq('#693 … with room again: all records in the list, one copy', [lists(drive.content).length, missing(['PRVNI'], drive.content), io.copies.length], [2, [], 1]);
+  }
+  {
+    // No room at all: no copy is made on Drive, however many versions come there meanwhile
+    const { drive, a } = await noBase();
+    await a.type('PRVNI');
+    const io = drive.io();
+    full.doc = () => true;
+    full.on = true;
+    const codes: unknown[] = [];
+    for (const w of ['X1', 'X2']) {
+      drive.write(edit(drive.content, 'b4', w));
+      codes.push(((await deliverThenCrash(a, io)) as { code?: string } | null)?.code);
+    }
+    eq('#693 no base, no room at all: no conflict copy made at every try', [codes, io.copies.length], [['device-full', 'device-full'], 0]);
+    reset();
+    await a.settle(io);
+    eq('#693 … with room: one copy, all sent', [io.copies.length, missing(['X1', 'X2'], io.copies[0]), missing(['PRVNI'], drive.content)], [1, [], []]);
+  }
+  for (const noted of [true, false]) {
+    // The base can't be written after the upload (nor, before it, the note of what is being sent): still in the
+    // outbox, found on Drive by the next run
+    const what = noted ? '' : ' (not even noted)';
+    const { drive, a, b } = await devicesOn();
+    as(b);
+    await b.type('DRUHY');
+    await b.settle(drive.io());
+    as(a);
+    await a.type('PRVNI');
+    const io = drive.io();
+    const up = io.upload;
+    if (!noted) Object.assign(full, { on: true, doc: (k: string) => k.startsWith('sent:') });
+    let ups = 0;
+    io.upload = async (...x) => {
+      ups++;
+      const r = await up(...x);
+      Object.assign(full, { on: true, doc: (k: string) => k.startsWith('base:') || (!noted && k.startsWith('sent:')) });
+      return r;
+    };
+    const err = await deliverThenCrash(a, io);
+    const left = await newestOf(a);
+    eq(`#693 no room for the base after the upload${what}: the merge stays in the outbox, said that it is on Drive`, [(err as { code?: string } | null)?.code, /verze projektu je na Google Disku/.test(String(err)), missing(['PRVNI', 'DRUHY'], left), ups], ['device-full', true, [], 1]);
+    const again = await deliverThenCrash(a, io);
+    eq(`#693 … the next try${what}: neither sent twice nor taken for delivered`, [(again as { code?: string } | null)?.code, (await newestOf(a)) === left, ups], ['device-full', true, 1]);
+    reset();
+    a.cur = left!;
+    const ok = await a.settle(io);
+    eq(`#693 … with room${what}: done without another upload`, [ok, ups, await newestOf(a)], [true, 1, undefined]);
+    io.upload = up;
+    await a.type('POTOM');
+    await a.settle(io);
+    eq(`#693 … and nothing is lost or doubled${what}`, [missing(['PRVNI', 'DRUHY', 'POTOM'], drive.content), twice(['PRVNI', 'DRUHY', 'POTOM'], drive.content)], [[], []]);
+  }
+  {
+    // … typed on before there is room, neither noted: this device's own upload is never merged in as another's
+    const { drive, a, b } = await devicesOn();
+    as(b);
+    await b.type('DRUHY');
+    await b.settle(drive.io());
+    as(a);
+    await a.type('PRVNI');
+    const io = drive.io();
+    const up = io.upload;
+    Object.assign(full, { on: true, doc: (k: string) => k.startsWith('sent:') });
+    io.upload = async (...x) => {
+      const r = await up(...x);
+      full.doc = (k) => k.startsWith('base:') || k.startsWith('sent:');
+      return r;
+    };
+    await deliverThenCrash(a, io);
+    a.cur = (await newestOf(a))!;
+    await a.type('DALSI');
+    reset();
+    io.upload = up;
+    await a.settle(io);
+    eq('#693 no room for the note nor the base, typed on: each text once', [missing(['PRVNI', 'DRUHY', 'DALSI'], drive.content), twice(['PRVNI', 'DRUHY', 'DALSI'], drive.content), lists(drive.content).length], [[], [], 0]);
+  }
+  for (const withBase of [true, false]) {
+    // Rows of an app before accounts: its newer copy never reached the outbox, Drive has the queued save already (that
+    // app ended before clearing the outbox) – the copy is queued, never hidden by this account's first base
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const start = drive.content;
+    const queued = edit(start, 'b2', 'POSLANO');
+    const newer = edit(queued, 'b2', 'NEZARAZENO');
+    drive.write(queued);
+    setCurrentAccount('u24');
+    const acc = { uid: 'u24', legacy: true };
+    await putDoc({ key: `legacy:drive:${id}`, content: 'u24' });
+    if (withBase) await putDoc({ key: `base:drive:${id}`, content: start, version: '1' });
+    await db.sync_queue.add({ kind: 'drive-save', key: id, payload: queued, timestamp: Date.now(), attempts: 0 });
+    await wait(5);
+    await putDoc({ key: `cache:drive:${id}`, content: newer });
+    const io = drive.io();
+    await deliverDriveSnapshot(id, queued, io, undefined, acc);
+    const left = (await db.sync_queue.where('key').equals(id).sortBy('seq')).map((i) => i.payload === newer);
+    await deliverDriveSnapshot(id, newer, io, undefined, acc);
+    eq(`#693 an earlier version’s unsent copy${withBase ? '' : ' (no base)'} is queued, then sent`, [left, missing(['POSLANO', 'NEZARAZENO'], drive.content), await db.sync_queue.where('key').equals(id).count()], [[true], [], 0]);
+  }
+  {
+    // The clock was set back: the copy of what the base has says it is newer – never sent over the later save
+    const { id, drive, a } = await devicesOn();
+    as(a);
+    const now = drive.content;
+    await a.type('PRVNI');
+    await db.docs.put({ key: `cache:drive:u0:${id}`, content: now, updatedAt: Date.now() + 3_600_000 });
+    await deliverThenCrash(a, drive.io());
+    eq('#693 the clock set back: the version sent before isn’t queued again', [await newestOf(a), missing(['PRVNI'], drive.content), textOf((await getDoc(`cache:drive:u0:${id}`))?.content).includes('PRVNI')], [undefined, [], true]);
+  }
+  {
+    // A newer copy without its mark (a save that never reached the outbox, an earlier version's): queued by the delivery
+    const { id, drive, a } = await devicesOn();
+    as(a);
+    await a.type('PRVNI');
+    await wait(5);
+    const newer = edit(a.cur, 'b2', 'NEZARAZENO');
+    await putDoc({ key: `cache:drive:u0:${id}`, content: newer });
+    const io = drive.io();
+    await deliverThenCrash(a, io);
+    eq('#693 a newer copy that never reached the outbox is queued when the earlier save leaves it', [missing(['PRVNI'], drive.content), (await newestOf(a)) === newer], [[], true]);
+    a.cur = newer;
+    await a.settle(io);
+    eq('#693 … and sent', missing(['PRVNI', 'NEZARAZENO'], drive.content), []);
+  }
+  {
+    // An overwritten save not found, its record can't be kept; found later: merged, its record isn't left open
+    const { drive, a, b } = await devicesOn();
+    as(a);
+    await a.type('PRVNI');
+    as(b);
+    await b.type('DRUHY');
+    const lost = a.cur;
+    drive.hidden.add(lost);
+    const io = drive.io();
+    const up = io.upload;
+    let first = true;
+    io.upload = async (...x) => {
+      if (first) {
+        first = false;
+        as(a);
+        await a.settle(drive.io());
+        as(b);
+      }
+      return up(...x);
+    };
+    Object.assign(full, { on: true, doc: (k: string) => k.startsWith('cnote:') });
+    last = undefined;
+    const ok = await b.settle(io);
+    eq('#693 an overwritten save not found and no room for its record: waits, said why', [ok, (last as { code?: string } | undefined)?.code], [false, 'device-full']);
+    reset();
+    drive.hidden.clear();
+    await b.settle(io);
+    const recs = (normalizeProject(JSON.parse(drive.content)).mergeConflicts ?? []).filter(isOverwritten);
+    eq('#693 … found then: both texts, no record left open', [missing(['PRVNI', 'DRUHY'], drive.content), recs.filter((r) => r.state === 'open').length], [[], 0]);
+  }
+  {
+    // A save that didn't fit into the outbox; the project opened again, the earlier save sent – offline it is still shown
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const s1 = await storeFor('u22', drive);
+    await s1.open(id);
+    s1.io.upload = async () => {
+      throw new Error('offline');
+    };
+    await s1.save('b2', 'JEDNA');
+    full.item = (row) => String(row.payload).includes('DVE');
+    full.on = true;
+    await wait(5);
+    await s1.save('b3', 'DVE');
+    s1.retire();
+    const s2 = await storeFor('u22', drive);
+    await s2.open(id);
+    const shown2 = missing(['JEDNA', 'DVE'], JSON.stringify(s2.shown));
+    await s2.flush(id);
+    const sent = missing(['JEDNA', 'DVE'], drive.content);
+    s2.retire();
+    reset();
+    const s3 = await storeFor('u22', drive);
+    const open = s3.io.open;
+    s3.io.open = async () => {
+      throw new Error('offline');
+    };
+    await s3.open(id);
+    s3.io.open = open;
+    const shown3 = missing(['JEDNA', 'DVE'], JSON.stringify(s3.shown));
+    await s3.flush(id);
+    eq('#693 a save that didn’t fit into the outbox is never hidden by an earlier one sent after it', [shown2, sent, shown3, missing(['JEDNA', 'DVE'], drive.content)], [[], ['DVE'], [], []]);
+    s3.retire();
+  }
+  {
+    // The other device's big image can't be kept on the device: the same refusal, said
+    const id = file(++fileN);
+    const p0 = base0();
+    p0.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: p0.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+    const drive = new Drive(JSON.stringify(p0));
+    const s = await storeFor('u23', drive);
+    await s.open(id);
+    s.shown.beatBoard.beats[0].image = 'data:image/png;base64,' + 'M'.repeat(300_000);
+    await s.save('b2', 'MOJE');
+    const theirs = normalizeProject(JSON.parse(edit(drive.content, 'b3', 'CIZI')));
+    theirs.beatBoard.beats[0].image = 'data:image/png;base64,' + 'D'.repeat(300_000);
+    drive.write(JSON.stringify(theirs));
+    const before = drive.content;
+    full.doc = (k) => k.startsWith('cimg:');
+    full.on = true;
+    told.length = 0;
+    await s.flush(id);
+    eq('#693 no room for the other device’s image: nothing sent, said why', [drive.content === before, s.queue.refusedAs('drive-save', id) ?? null, told.filter((t) => t.includes('plné')).length], [true, 'device-full', 1]);
+    reset();
+    s.queue.retryRefused(0);
+    await s.flush(id);
+    eq('#693 … with room: sent', missing(['MOJE', 'CIZI'], drive.content), []);
+    s.retire();
+  }
+  {
+    // The device copy could be written neither at the save nor after the upload: offline the base (newer) is shown
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    // (An earlier version's copy of it is there too: older still, never shown instead.)
+    await putDoc({ key: `legacy:drive:${id}`, content: 'u20' });
+    await putDoc({ key: `cache:drive:${id}`, content: drive.content });
+    const s1 = await storeFor('u20', drive);
+    await s1.open(id);
+    await wait(5);
+    full.doc = (k) => k.startsWith('cache:');
+    full.on = true;
+    await s1.save('b2', 'JEDNA');
+    await s1.flush(id);
+    reset();
+    const sent = missing(['JEDNA'], drive.content);
+    s1.retire();
+    const s2 = await storeFor('u20', drive);
+    const open = s2.io.open;
+    s2.io.open = async () => {
+      throw new Error('offline');
+    };
+    await s2.open(id);
+    s2.io.open = open;
+    const shown = missing(['JEDNA'], JSON.stringify(s2.shown));
+    await s2.save('b3', 'DVE');
+    await s2.flush(id);
+    eq('#693 a device copy older than what was sent is never shown nor sent over it', [sent, shown, missing(['JEDNA', 'DVE'], drive.content)], [[], [], []]);
+    s2.retire();
+  }
+  {
+    // The open project: the user is told, once; sent as soon as there is room
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const start = drive.content;
+    const s = await storeFor('u21', drive);
+    await s.open(id);
+    await s.save('b2', 'MOJE');
+    await writeOver(drive, start, 'b3', 'CIZI');
+    const before = drive.content;
+    full.item = (row) => row.uid === 'u21';
+    full.on = true;
+    told.length = 0;
+    await s.flush(id);
+    s.queue.retryRefused(0);
+    await s.flush(id);
+    const says = told.filter((t) => t.includes('zařízení'));
+    eq('#693 the open project: told once why it waits, the other device’s text stays on Drive', [says.length, /plné/.test(says[0] ?? ''), s.queue.refusedAs('drive-save', id) ?? null, drive.content === before, missing(['MOJE'], JSON.stringify(s.shown))], [1, true, 'device-full', true, []]);
+    reset();
+    s.queue.retryRefused(0);
+    await s.flush(id);
+    eq('#693 … then sent with both texts', [missing(['MOJE', 'CIZI'], drive.content), twice(['MOJE', 'CIZI'], drive.content), missing(['MOJE', 'CIZI'], JSON.stringify(s.shown))], [[], [], []]);
+    s.retire();
+  }
+  db.sync_queue.hook('creating').unsubscribe(adding as never);
+  db.sync_queue.hook('deleting').unsubscribe(removing as never);
+  db.docs.hook('creating').unsubscribe(creatingDoc as never);
+  db.docs.hook('updating').unsubscribe(updatingDoc as never);
 }
 
 void currentAccount;

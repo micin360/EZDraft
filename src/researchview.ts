@@ -15,6 +15,7 @@
  * (built-in and the project's own); the project's README opens by itself when it is new or changed here.
  * In a note's text Ctrl/⌘+Z / Y are the workspace's history (a link inserted is a step too).
  */
+import { describeDialog } from './announce';
 import type { LostEdit } from './goneedit';
 import { CITE_STYLES, LOCATOR_MAX, NOTE_KINDS, REF_TYPES, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, isNoteKind, type NoteKind, type Citation, type CiteStyle, type Project, type RefName, type Reference, type ResearchLink, type ResearchNote } from './types';
 import type { SceneInfo } from './scenes';
@@ -515,6 +516,7 @@ export class ResearchView {
     acts.append(close, open);
     form.append(h('p', 'muted small', 'README projektu – co by měl vědět každý, kdo na projektu pracuje.'), h2, body, acts);
     d.append(form);
+    describeDialog(d, h2.textContent === 'README projektu' ? [body] : [h2, body]); // it opens by itself to be read; the focus is on a button
     document.body.append(d);
     d.addEventListener('close', () => {
       const v = d.returnValue;

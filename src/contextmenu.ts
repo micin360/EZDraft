@@ -33,6 +33,8 @@ export interface MenuOptions {
   /** Replaces the focus return after Esc / a chosen item / Tab (e.g. the caret and selection in the
    * script, D-099). Runs before the chosen item's action. */
   restore?: (reason: 'escape' | 'item') => void;
+  /** What was clicked: the menu goes into its modal dialog also when nothing in the dialog has the focus (#694). */
+  target?: Element | null;
 }
 
 /** Why the menu closed. */
@@ -89,7 +91,7 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   // focus – that button did not open this menu).
   const at = before?.getBoundingClientRect();
   const fromIt = !!at && x >= at.left - 8 && x <= at.right + 8 && y >= at.top - 8 && y <= at.bottom + 16;
-  openLevel(0, x, y, items, undefined, opts.opener ?? null, opts.label ?? menuLabel(opts.opener ?? (fromIt ? before : null)));
+  openLevel(0, x, y, items, undefined, opts.opener ?? null, opts.label ?? menuLabel(opts.opener ?? (fromIt ? before : null)), opts.target);
   // A menu button: announced as one, expanded while the menu is open (collapsed again on close).
   opts.opener?.setAttribute('aria-haspopup', 'menu');
   opts.opener?.setAttribute('aria-expanded', 'true');
@@ -135,7 +137,7 @@ export function typeAhead(labels: readonly string[], from: number, key: string):
   return -1;
 }
 
-function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, name = 'Nabídka') {
+function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, name = 'Nabídka', target: Element | null = null) {
   // The menu of a button: kept off the button – above it when there is no room below (#136).
   const button = level === 0 ? opener?.getBoundingClientRect() : undefined;
   removeLevels(level);
@@ -210,7 +212,7 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   // Opened from a modal dialog: inside it (the top layer), else the page under the dialog is inert and covers it.
   // (Its opener, else the focused element: a right click or Shift+F10 in the dialog; a submenu next to its root.)
   const from = opener ?? (document.activeElement as HTMLElement | null);
-  const dialog = typeof from?.closest === 'function' ? from.closest('dialog[open]') : null;
+  const dialog = target?.closest('dialog[open]') ?? (typeof from?.closest === 'function' ? from.closest('dialog[open]') : null);
   ((level > 0 ? stack[0]?.parentNode : null) ?? dialog ?? document.body).append(menu);
   // Never taller than the window: a long menu scrolls inside itself, so every item can be reached
   // with the mouse – the „Soubor“ menu in a small window (#483). Set before measuring.

@@ -2,6 +2,7 @@
  * The „Co je nového“ dialog (D-184, issue #362): the notes of the versions since the last one seen (after
  * an update) or of this version (the command); „Ukazovat po aktualizaci“ turns the dialog at the start off.
  */
+import { describeDialog } from './announce';
 import { APP_VERSION, RELEASES, type Release } from './releasenotes';
 import { getSetting, setSetting } from './settings';
 import { czechDate, startNotes } from './whatsnew';
@@ -46,6 +47,7 @@ export function openWhatsNew(releases: readonly Release[] = RELEASES.slice(0, 1)
   close.textContent = 'Zavřít';
   actions.append(keep, close);
   form.append(h2, body, actions);
+  describeDialog(d, [body]); // the news themselves: the focus is on „Zavřít“
   d.append(form);
   d.addEventListener('click', (e) => e.target === d && d.close());
   d.addEventListener('close', () => d.remove());

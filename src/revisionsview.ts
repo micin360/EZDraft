@@ -58,6 +58,7 @@ export class RevisionsView {
 
   constructor(private host: RevisionsViewHost) {
     this.dlg = h('dialog', 'rev-dialog');
+    this.dlg.setAttribute('aria-label', 'Revize (barevné stránky)');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
     this.dlg.addEventListener('focusout', () =>
       setTimeout(() => this.drawPending(), 0),
