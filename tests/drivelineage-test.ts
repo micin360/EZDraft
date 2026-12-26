@@ -1181,6 +1181,7 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   connectivity.release(by);
   await wait(100);
   eq('the report taken back: asked, in vain', asked, 1);
+  connectivity.report(false, by); // (another queue of this suite may have had an answer already)
   connectivity.report(true);
   for (let i = 0; i < 100 && (await getDoc(`verify:drive:u675:${id}`)); i++) await wait(10);
   eq('… asked again when a server answered', [asked, await getDoc(`verify:drive:u675:${id}`)], [2, undefined]);
