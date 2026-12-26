@@ -1453,9 +1453,9 @@ export class SyncEngine {
             if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
             const wrapped = bracketed(shadow, b.text);
             const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
+            const there = yt.toString();
+            const ids = charRuns(yt).map((x): [number, number, number] => [...x]);
             if (thrown) {
-              const there = yt.toString();
-              const ids = charRuns(yt).map((x): [number, number, number] => [...x]);
               paras!.gone(m, b.id, thrown);
               if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
             }
@@ -1473,9 +1473,7 @@ export class SyncEngine {
               const L = textDiff(there, b.text);
               if (L.newEnd === L.p && yt.toString() === b.text) paras!.rest(m, yt, ids, L.p, there.length - L.oldEnd);
             } else {
-              const there = yt.toString();
               const unseen = this.concurrent && there !== shadow ? this.unseenChars(b.id, yt, shadow) : [];
-              const ids = charRuns(yt).map((x): [number, number, number] => [...x]);
               if (wrapped) applyLocalEdit(yt, shadow, wrapped, spans);
               p = applyLocalEdit(yt, wrapped ?? shadow, b.text, spans);
               // (The text it had before it was cleared or written over put back.)
