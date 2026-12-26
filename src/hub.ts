@@ -15,7 +15,7 @@ import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
-import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
+import { armDownload, ask, notify, sizeLabel, type ArmedDownload, type Prepared } from './fileio';
 import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
 import { NO_CLOUD, NO_CLOUD_LAST } from './cloud/nocloud';
@@ -802,6 +802,8 @@ export class ProjectsHub {
     // „Pokračovat“ is there before the slow lists (#656): what the user does in it goes on.
     const was = this.body.querySelector<HTMLElement>('.hub-again');
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    const link = this.focusedDownload();
+    this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') && was.dataset.at === String(this.againBackup()?.at) ? was : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
@@ -809,12 +811,15 @@ export class ProjectsHub {
       again?.setSelectionRange(...caret);
     }
     this.renderLists();
+    const { asked } = this;
+    this.asked = null;
     const now = this.body.querySelector<HTMLElement>('.hub-again');
+    if (link?.isConnected) link.focus(); // (in the new „Pokračovat“ too: it took it over)
     if (!was || !now || was.getAttribute('aria-labelledby') !== now.getAttribute('aria-labelledby')) return;
-    if (this.cardInUse(was)) {
+    if (asked) {
       now.replaceWith(was);
       at?.focus();
-    } else if (at) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary, .hub-nocloud'))?.focus();
+    } else if (at && !link?.isConnected) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary, .hub-nocloud'))?.focus();
   }
 
   /** Something goes on in the card that a new one would end: a question open, a file being prepared or ready to be saved. */
@@ -921,6 +926,7 @@ export class ProjectsHub {
     if (!lists) return;
     this.answerBtns.clear();
     this.sayMsgs();
+    const link = this.focusedDownload();
     const c = this.host.cloud;
     const store = this.host.store;
     const out: HTMLElement[] = [];
@@ -1131,6 +1137,8 @@ export class ProjectsHub {
     }
 
     lists.replaceChildren(...out);
+    this.downloads = this.downloads.filter((d) => d.dl.held() || d.say.isConnected || this.asked?.contains(d.say));
+    if (link?.isConnected) link.focus();
   }
 
   private backupSection(): HTMLElement {
@@ -1153,6 +1161,7 @@ export class ProjectsHub {
     const card = h('article', again ? 'hub-card hub-backup hub-again' : 'hub-card hub-backup');
     const tid = `bk-${b.id}`;
     card.setAttribute('aria-labelledby', tid);
+    card.dataset.at = String(b.at); // its content
     const body = h('div', 'hub-backup-body');
     const t = h('strong', 'hub-title', title);
     t.id = tid;
@@ -1233,10 +1242,10 @@ export class ProjectsHub {
     restore.addEventListener('click', () =>
       b.recent ? this.confirmRestore(b, actions, restore) : b.id === LEGACY_ID ? void this.recheckRestore(b) : this.doRestore(b),
     );
-    this.arm(card, download, () => this.host.downloadBackup(b.id));
+    const save = this.arm(card, `${tid} ${b.at || Math.random()}`, download, () => this.host.downloadBackup(b.id));
     discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     // Only its place is known (#652): nothing to download.
-    actions.append(restore, ...(b.place ? [] : [download]), discard);
+    actions.append(restore, ...(b.place ? [] : [save]), discard);
     card.append(actions);
     return card;
   }
@@ -1400,14 +1409,14 @@ export class ProjectsHub {
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit neodeslané změny: ${u.title}`);
     for (const x of [open, download, discard]) x.disabled = this.backupBusy;
     open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openUnsent(u))));
-    this.arm(card, download, () => this.host.downloadUnsent(u));
+    const save = this.arm(card, `${id} ${u.at}`, download, () => this.host.downloadUnsent(u));
     if (u.shared) body.append(h('span', 'muted small', 'Živě sdílený – změny jsou i ve sdílené kopii.'));
     discard.addEventListener('click', () =>
       this.confirmIn(actions, discard, id, `Zahodit neodeslané změny projektu „${u.title}“? Uloží se mezi zahozené změny níže (dokud je nesmažete); do souboru na Disku se nic nezapíše.${u.shared ? ' Zahodí se jen odesílání do souboru na Disku – sdílená kopie a kolegové o změny nepřijdou.' : ''}`, `Opravdu zahodit neodeslané změny: ${u.title}`, () =>
         void this.recoveryAction(id, async () => this.note(id, await this.host.discardUnsent(u))),
       ),
     );
-    actions.append(open, download, discard);
+    actions.append(open, save, discard);
     card.append(actions);
     return card;
   }
@@ -1445,7 +1454,7 @@ export class ProjectsHub {
     const del = btn('btn hub-discard', 'Smazat', `Smazat zahozené změny: ${d.title}`);
     for (const x of [open, download, del]) x.disabled = this.backupBusy;
     open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openDropped(d))));
-    this.arm(card, download, () => this.host.downloadDropped(d));
+    const save = this.arm(card, id, download, () => this.host.downloadDropped(d));
     del.addEventListener('click', () =>
       this.confirmIn(actions, del, id, 'Smazat zahozené změny? Nepůjde je vrátit. Můžete je nejdřív otevřít a uložit.', `Opravdu smazat zahozené změny: ${d.title}`, () =>
         void this.recoveryAction(id, async () => {
@@ -1454,7 +1463,7 @@ export class ProjectsHub {
         'Smazat',
       ),
     );
-    actions.append(open, download, del);
+    actions.append(open, save, del);
     card.append(actions);
     return card;
   }
@@ -1468,15 +1477,34 @@ export class ProjectsHub {
     ]);
   }
 
+  /** The cards' downloads (`arm`): the content of each and the line that tells of it. */
+  private downloads: { key: string; dl: ArmedDownload; say: HTMLElement }[] = [];
+  /** „Pokračovat“ with a question open, put back after the page is drawn: its download stays in it. */
+  private asked: HTMLElement | null = null;
+
   /**
-   * „Stáhnout“ in two steps (Safari allows a download only in the click itself): the file is prepared,
-   * then saved by a real link in its place; said in the card, which is not redrawn meanwhile.
+   * „Stáhnout“ in two steps (Safari allows a download only in the click itself): the file is prepared, then saved by a
+   * real link in its place; said in the card. The card drawn again takes both over (#672) – `key` tells its content, so a
+   * changed one never gets the file of the earlier one. Returns what belongs among the card's buttons.
    */
-  private arm(card: HTMLElement, b: HTMLButtonElement, prepare: () => Promise<Prepared | string>) {
+  private arm(card: HTMLElement, key: string, b: HTMLButtonElement, prepare: () => Promise<Prepared | string>): HTMLElement {
+    for (const d of this.downloads) {
+      const held = d.key === key ? d.dl.held() : null;
+      if (!held || this.asked?.contains(d.say)) continue;
+      card.append(d.say);
+      return held;
+    }
     const say = h('p', 'small hub-dl-msg');
     say.setAttribute('role', 'status');
     card.append(say);
-    armDownload(b, prepare, (m) => (say.textContent = m));
+    this.downloads.push({ key, dl: armDownload(b, prepare, (m) => (say.textContent = m), () => (say.textContent = '')), say });
+    return b;
+  }
+
+  /** The link „Uložit soubor“ with the focus: moved into a card drawn again it loses it. */
+  private focusedDownload(): HTMLElement | null {
+    const f = document.activeElement;
+    return f instanceof HTMLElement && this.downloads.some((d) => d.dl.held() === f) ? f : null;
   }
 
   private deviceSection(): HTMLElement {
@@ -1527,7 +1555,7 @@ export class ProjectsHub {
       first.setAttribute('aria-expanded', 'false');
       first.addEventListener('click', () => void this.togglePreview(card, body, first, d, what));
     } else first.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openDeviceCopy(d.key))));
-    this.arm(card, download, async () => {
+    const save = this.arm(card, `${id} ${d.updatedAt}`, download, async () => {
       const content = await this.host.readDeviceCopy(d.key);
       if (content === null) return 'Uložená verze už tu není.';
       if (!image) return { name: `${name}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
@@ -1548,7 +1576,7 @@ export class ProjectsHub {
           }),
       ),
     );
-    actions.append(first, download, discard);
+    actions.append(first, save, discard);
     card.append(actions);
     return card;
   }
@@ -1857,6 +1885,7 @@ export class ProjectsHub {
         return;
       }
       const top = this.body.querySelector<HTMLElement>('.hub-again');
+      const link = this.focusedDownload();
       const inCards = !!active && !!(sec?.contains(active) || top?.contains(active));
       const card = inCards ? active!.closest<HTMLElement>('.hub-backup') : null;
       const keepId = card?.getAttribute('aria-labelledby')?.replace(/^bk-/, '') ?? null;
@@ -1869,7 +1898,8 @@ export class ProjectsHub {
       else if (sec) sec.remove();
       else if (listed.length) lists?.prepend(this.backupSection());
       if (inCards && document.activeElement !== active) {
-        if (keepId) this.focusBackup(keepId, keepAct, ids);
+        if (link?.isConnected) link.focus();
+        else if (keepId) this.focusBackup(keepId, keepAct, ids);
         else (this.body.querySelector<HTMLElement>('.hub-recovery .btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
       }
     } finally {

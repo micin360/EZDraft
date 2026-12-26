@@ -5,13 +5,13 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { NotReady, Refused, SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
-import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
+import { CollabSession, LiveSessions, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
 import { currentAccount, db, deleteDocs, getDoc, putDoc, setCurrentAccount, shareKey } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
-import type { Transport } from '../src/cloud/transport';
+import { NoAccessError, type Transport, type TransportHandlers } from '../src/cloud/transport';
 import { FakeLockHub } from './fakes/locks';
 
 let fails = 0;
@@ -990,6 +990,33 @@ let accountNow = false;
     eq('#600 … opened again, the queue delivered: the edits of both windows', [d.title, d.notes], ['Druhé okno', 'Toto okno']);
     await z.stop();
   }
+  // #672: the access lost while listening again: no longer a window that sends (told to the others by its lock).
+  {
+    const told: boolean[] = [];
+    const set = LiveSessions.prototype.set;
+    LiveSessions.prototype.set = function (pid, l) {
+      if (pid === 'p672l') told.push(l.canWrite);
+      return set.call(this, pid, l);
+    };
+    let refuse = false;
+    let h!: TransportHandlers;
+    const t = Object.assign(transport(new FakeFS()), {
+      async start(x: TransportHandlers) {
+        if (refuse) throw new NoAccessError('Bez přístupu.');
+        h = x;
+      },
+    });
+    connectivity.report(true);
+    const s = new CollabSession(t, 'editor', me, ev, 'p672l');
+    await s.start(newProject());
+    const before = [...told];
+    refuse = true;
+    h.reconnect!();
+    await until(() => !!s.noAccess);
+    eq('#672 the access lost while listening again: the window sends no more', [before, told], [[true], [true, false]]);
+    await s.stop();
+    LiveSessions.prototype.set = set;
+  }
   // The rows cannot be read: who wrote what is not known – every replaced version counts.
   const where = db.docs.where;
   (db.docs as { where: unknown }).where = () => {
@@ -1036,7 +1063,7 @@ let accountNow = false;
   {
     const table = db.docs as unknown as { get: unknown };
     const real = db.docs.get.bind(db.docs) as (k: string) => Promise<unknown>;
-    const Q = V.q as unknown as { nameWaiting(): Promise<void>; emit(): void; waitingBy: Map<string, number> };
+    const Q = V.q as unknown as { nameWaiting(): Promise<void>; emit(): void; waitingBy: Map<string, unknown> };
     let slow: (v: unknown) => void = () => undefined;
     table.get = () => new Promise((r) => (slow = r));
     const first = Q.nameWaiting();
@@ -1057,6 +1084,60 @@ let accountNow = false;
   await V.q.flush();
   await until(() => st?.waitingFor[0]?.title === null);
   eq('#645 no name known here: none', now(), [1, [['yjs', 'p645', null]]]);
+  // #672: what they wait for, and how many of them.
+  const why = () => st!.waitingFor.map((w) => [w.key, w.why, w.n]);
+  await add('p645', new Uint8Array([0, 0]));
+  await db.sync_queue.toCollection().modify({ uid: 'u1' });
+  await V.q.flush();
+  await until(() => st?.waitingFor[0]?.n === 2);
+  eq('#672 read-only here: they wait for the right to edit', [st!.waiting, why()], [2, [['p645', 'project', 2]]]);
+  // … the project open with it in another window: that one sends them (e.g. after its daily limit), never „open it“.
+  {
+    const other = new LiveSessions('O672', hub.client('O672'));
+    const mine = new LiveSessions('M672', hub.client('M672'));
+    const item = [{ seq: 1, kind: 'yjs', key: 'p645', uid: 'u1', payload: new Uint8Array([0, 0]), timestamp: 1, attempts: 0 }] as never;
+    const told = () => yjsDelivery(mine, 'M672', hub.client('M672'))(item, async () => undefined).then(() => 'sent', (e: { why?: string }) => e.why);
+    const s = (canWrite: boolean) => ({ t: transport(new FakeFS()), doc: new Y.Doc(), canWrite, uid: 'u1' });
+    const got = [await told()];
+    other.set('p645', s(true));
+    await wait(5);
+    got.push(await told());
+    mine.set('p645', s(false));
+    got.push(await told());
+    other.set('p645', s(false)); // its right taken away
+    await wait(5);
+    got.push(await told());
+    other.set('p645', s(true));
+    other.set('p645', s(true)); // connected again
+    await wait(5);
+    got.push(await told());
+    setCurrentAccount('u2');
+    got.push(await told());
+    setCurrentAccount('u1');
+    other.delete('p645');
+    await wait(5);
+    got.push(await told());
+    mine.set('p645', s(true));
+    await wait(5);
+    got.push(await told());
+    mine.set('p645', { ...s(true), t: { queued: false } as never }); // this window's own lock is no other window
+    await wait(5);
+    got.push(await told());
+    mine.delete('p645');
+    await wait(5);
+    got.push(await told());
+    eq('#672 the project in another window', got, ['project', 'window', 'window', 'project', 'window', 'project', 'project', 'sent', 'project', 'project']);
+  }
+  let reason: 'merge' | 'window' = 'merge';
+  V.q.register('drive-save', () => Promise.reject(new NotReady('x', reason)));
+  await db.sync_queue.add({ kind: 'drive-save', key: 'd672', payload: 'x', timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  await V.q.flush();
+  await until(() => st?.waitingFor.length === 2);
+  eq('#672 another target: its own reason', [st!.waiting, why()], [3, [['p645', 'project', 2], ['d672', 'merge', 1]]]);
+  reason = 'window';
+  await V.q.flush();
+  await until(() => !!st?.waitingFor.some((w) => w.why === 'window'));
+  eq('#672 … told as it is after the next attempt', why(), [['p645', 'project', 2], ['d672', 'window', 1]]);
   off();
   await db.sync_queue.clear();
   setCurrentAccount(was);

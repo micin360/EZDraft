@@ -188,6 +188,11 @@ export function downloadAnchor(name: string, content: string | Blob, label: stri
   return a;
 }
 
+/** `held` = the element in the button's place while the file is prepared or ready to be saved (to be kept when its place is drawn again, #672); null = nothing going on. */
+export interface ArmedDownload {
+  held(): HTMLElement | null;
+}
+
 export type Prepared = { name: string; content: string | Blob; filter?: { name: string; extensions: string[] } };
 
 /** "1,2 MB" for a label. */
@@ -201,12 +206,15 @@ export function sizeLabel(bytes: number): string {
  * "Stáhnout" whose content has to be read first (IndexedDB). In a browser: the click prepares the file
  * and puts a real link "Uložit soubor (size)" in the button's place, with focus – the user's tap on it
  * downloads. In the desktop app: the save dialog right after preparing. `prepare` returns the file or an
- * error message (said, nothing downloaded).
+ * error message (said, nothing downloaded). `unseen`: the link stopped working while not on the page (nothing is said then).
  */
-export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void): void {
+export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void, unseen?: () => void): ArmedDownload {
+  let busy = false;
+  let link: HTMLAnchorElement | null = null;
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
-    btn.disabled = true;
+    btn.disabled = busy = true;
+    const from = document.activeElement; // (Safari doesn't focus a clicked button)
     try {
       const r = await prepare();
       if (typeof r === 'string') {
@@ -221,14 +229,20 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
       const a = downloadAnchor(r.name, blob, `Uložit soubor (${sizeLabel(blob.size)})`, `Uložit soubor ${safeFileName(r.name)} (${sizeLabel(blob.size)})`);
       // Looks like the button it replaces (one main action per card).
       a.className = btn.className || 'btn';
+      // (Something else used meanwhile keeps the focus.)
+      const f = document.activeElement;
+      const free = !f || f === document.body || f === btn || f === from;
       btn.replaceWith(a);
-      a.focus();
+      link = a;
+      if (free) a.focus();
       say('Soubor je připravený. Klikněte na Uložit soubor.');
       // The link stops working when its file is released: the button comes back, said once.
       window.setTimeout(() => {
-        if (!a.isConnected) return;
+        link = null;
         const had = document.activeElement === a;
+        const shown = a.isConnected;
         a.replaceWith(btn);
+        if (!shown) return unseen?.();
         if (had) btn.focus();
         say('Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.');
       }, ANCHOR_MS);
@@ -237,10 +251,11 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
     } finally {
       // A disabled button loses the focus (a dialog was shown meanwhile): given back when it is still here.
       const lost = !document.activeElement || document.activeElement === document.body;
-      btn.disabled = false;
+      btn.disabled = busy = false;
       if (btn.isConnected && lost) btn.focus();
     }
   });
+  return { held: () => link ?? (busy ? btn : null) };
 }
 
 /** Saves an arbitrary text file (e.g. the team report). Returns false when cancelled. */

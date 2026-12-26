@@ -806,7 +806,7 @@ async function deliverDriveRound(
   let notes = await copyNotes(fileId);
   const pos = await drivePos(io, fileId);
   // Nothing (conflict copies included) is written to Drive with another account's access (G4 Z2).
-  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
   // What this device last started uploading (D-082): Drive having it = an upload that timed out but
   // was carried out. It is the base then – merging against an older one (or keeping it as a conflict
   // copy) would bring this device's own edits back as "the other version" (duplicated text).
@@ -842,7 +842,7 @@ async function deliverDriveRound(
     const q = await recordDriveMerge(fileId, recorded, at, upload, a, [...more, ...push()]);
     // A newer snapshot was saved while merging: it is merged on the next run instead (this one
     // would drop it – the outbox sends its newest item, D-037 K0).
-    if (q === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
+    if (q === 'stale') throw new NotReady('Mezitím se uložila novější verze.', 'merge');
     if (q !== null) queued.push(q);
     else unrecorded = true;
     recorded = upload;
@@ -899,7 +899,7 @@ async function deliverDriveRound(
       const later = by && by.anc.length >= MAX_ANC && !by.anc.some((h) => over.some((x) => h.startsWith(x.h)));
       if (by && from === null && baseV?.raw && (!over.length || later)) from = base!.content!;
       // Never a copy made under another account that signed in meanwhile (its token answers 404, G4 Z2).
-      if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+      if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
       if (from === null) await keepBoth(remote, line);
       // A branch's base moved meanwhile (#507) counts as a difference: merged in, never uploaded over it.
       else if (remote !== from && (!sameShared(parse(remote), parse(content)) || laterBranchLink(parse(content), parse(remote)))) {
@@ -932,7 +932,7 @@ async function deliverDriveRound(
       continue;
     }
     const got = read.content;
-    if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+    if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
     if (got === null) {
       const tries = (lostTries.get(tryKey) ?? 0) + 1;
       lostTries.set(tryKey, tries);
@@ -946,7 +946,7 @@ async function deliverDriveRound(
     // Only against a version this work really contains (one merely kept on the device could say its text was deleted).
     const inWork = known.filter((k) => made.includes(k.h) || (!k.raw && Object.entries(k.seen).every(([w, x]) => covers(have, w, x.n, x.h))));
     const { content: from } = await readOrGiveUp(`${a.uid}:${fileId}:from`, a.uid, () => commonVersion(fileId, m.anc, inWork, io, pos.marks!));
-    if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+    if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
     have = joinSeen(have, comesWith(pos.marks!, m));
     made.splice(1, 0, m.h);
     if (at.info) at.info = { ...at.info, plus: have };
@@ -1033,7 +1033,7 @@ async function deliverDriveRound(
     ).catch(() => undefined);
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
-  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
   let f: Awaited<ReturnType<DriveIO['upload']>>;
   try {
     f = mine ? await io.upload(fileId, upload, mine.props, drivePlace(pos)) : await io.upload(fileId, upload);
@@ -3670,14 +3670,14 @@ export class ProjectStore {
     if (!uid) throw new NotReady('Pro odeslání na Google Disk se přihlaste.');
     // Only an earlier version's snapshot can make it take something over (never another account's group).
     const a = await driveAcc(fileId, uid, !last.uid).catch(() => {
-      throw new NotReady('Úložiště v zařízení teď nejde přečíst.');
+      throw new NotReady('Úložiště v zařízení teď nejde přečíst.', 'device');
     });
     // Another account's snapshots wait for it; earlier versions' ones for the account that took them over.
-    if (!queuedFor(last, a)) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
+    if (!queuedFor(last, a)) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.', 'account');
     const L = this.locks;
     if (!L) {
       // Being opened in this window: delivered once bound and shown (as with locks, #36, G4 #229).
-      if (this.openingKeys.has(`drive:${fileId}`)) throw new NotReady('Projekt se právě otevírá.');
+      if (this.openingKeys.has(`drive:${fileId}`)) throw new NotReady('Projekt se právě otevírá.', 'opening');
       // One line of saves per file (G4 C1): the newest the account may deliver; the older ones with it.
       const queued = await driveQueued(fileId, a);
       const newest = queued[queued.length - 1];
@@ -3690,11 +3690,11 @@ export class ProjectStore {
     // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
     const ran = await L.tryIo(key, async () => {
       // Being opened in this window: delivered once bound and shown (a merge must reach what is shown, #36).
-      if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.');
+      if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.', 'opening');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       // … and only when it was opened under the account delivering now (G4 Z5).
       const mine = L.holds(key) && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
-      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
+      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.', 'window');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       // One line of saves per file for the signed-in account: its own snapshots and those without an
       // account together – only the newest is uploaded, the older ones go with it (G4 C1).
@@ -3706,7 +3706,7 @@ export class ProjectStore {
       // a newer item than the ones handed over too.
       await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
     });
-    if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.');
+    if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.', 'soon');
   }
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
@@ -3724,7 +3724,7 @@ export class ProjectStore {
         // never retried every few seconds.
         // Another account signed in meanwhile (its token answered – 404, 403): nothing said about this
         // account's file – it waits for its account (D-080), never a lasting refusal (#185 follow-up).
-        if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+        if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.', 'account');
         const r = driveRefusal(e);
         // Too large (#218): its changes are offered in the Hub; another reason that holds (another refusal, a
         // damaged file, a newer app's version) = no longer (it says its own). A passing failure says nothing.
