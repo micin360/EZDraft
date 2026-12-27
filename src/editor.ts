@@ -288,7 +288,11 @@ export class ScriptEditor {
       // The marks of page breaks waited for the input method: the next refresh draws them.
       this.changed();
     });
-    root.addEventListener('blur', () => (this.composing = false));
+    root.addEventListener('blur', () => {
+      this.composing = false;
+      this.heldKey = null;
+    });
+    root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
   }
 
@@ -748,7 +752,7 @@ export class ScriptEditor {
   }
 
   private toCentre(el: HTMLElement) {
-    this.redrawn = false; // (the pages drawn next must not stop it halfway)
+    this.redrawn = this.pasted = false; // (the pages drawn next must not stop it halfway)
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
@@ -816,6 +820,35 @@ export class ScriptEditor {
     s.side?.redo();
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
   }
+
+  /**
+   * Zpět / Znovu by a key (#741). A held key comes faster than a step of a long script is drawn: its repeats wait for the
+   * step before to be on the screen, and those pressed until then are dropped – else they would pile up and go on after
+   * the key is let go. Single presses are never dropped.
+   */
+  stepByKey(step: 'undo' | 'redo', key: { repeat: boolean; timeStamp: number }) {
+    if (key.repeat && (this.stepDrawing || key.timeStamp <= this.stepDrawn)) return;
+    this[step]();
+    this.untilDrawn();
+  }
+
+  /** The page changed (a step, the app's refresh after it): a held Ctrl+Z / Ctrl+Y waits until it is on the screen. */
+  untilDrawn() {
+    const mine = (this.stepDrawing = {});
+    // The frame with it, then a task after that.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        if (this.stepDrawing !== mine) return;
+        this.stepDrawing = null;
+        this.stepDrawn = performance.now();
+      }),
+    );
+  }
+  /** The last change that is not on the screen yet; when the last one was. */
+  private stepDrawing: object | null = null;
+  private stepDrawn = -1;
+  /** The last key down, while it is held: the browser's own „historyUndo“ says neither that it repeats nor when it was pressed. */
+  private heldKey: { repeat: boolean; timeStamp: number } | null = null;
 
   /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
   replaying = false;
@@ -1740,8 +1773,8 @@ export class ScriptEditor {
   /** Marks page starts so CSS can draw page gaps and page numbers. */
   applyPagination(p: Pagination, rules?: PageRules) {
     this.pageRules = rules;
-    const hold = this.redrawn ? this.holdCaret() : null;
-    this.redrawn = false;
+    const hold = this.redrawn ? this.holdCaret() : this.pasted ? this.keepInView() : null;
+    this.redrawn = this.pasted = false;
     const els = this.els();
     this.paged = { p, els };
     // The columns first: the marks of page breaks inside them use their widths.
@@ -1761,6 +1794,9 @@ export class ScriptEditor {
 
   /** Redrawn by a step of Zpět / Znovu or by a panel since the pages were last drawn: new breaks above the caret must not push it away (#729). */
   private redrawn = false;
+
+  /** Pasted since the pages were last drawn: the pages that come with it must not push the caret out of view (#741). */
+  private pasted = false;
 
   /** The pages last drawn and the elements they were drawn for. */
   private paged: { p: Pagination; els: readonly HTMLElement[] } | null = null;
@@ -2207,6 +2243,13 @@ export class ScriptEditor {
     };
   }
 
+  /** The caret in view now: a function that scrolls to it when it is not any more; null = not in view (scrolled away from it). */
+  private keepInView(): (() => void) | null {
+    const view = this.root.closest('.scroll');
+    const el = view?.clientHeight ? this.getCaret()?.el : undefined;
+    return view && el && !this.outOfView(el, view) ? () => this.showCaret(el) : null;
+  }
+
   /**
    * The line of the caret in `el`. An empty paragraph has no box of text to ask: it is its last line – above it
    * may be the rest of a page (the paragraph starts the next one) or a picture.
@@ -2636,6 +2679,8 @@ export class ScriptEditor {
   // ------------------------------------------------------------------ events
 
   private onKeyDown(e: KeyboardEvent) {
+    // (Shift held for the menu of the right button is no key of a step.)
+    this.heldKey = /^(?:Shift|Control|Alt|Meta)$/.test(e.key) ? null : e;
     if (e.isComposing) return;
     if (this.popup.open && this.popup.key(e)) {
       e.preventDefault();
@@ -2657,8 +2702,7 @@ export class ScriptEditor {
     const letter = shortcutLetter(e);
     if (mod && letter === 'z') {
       e.preventDefault();
-      if (e.shiftKey) this.redo();
-      else this.undo();
+      this.stepByKey(e.shiftKey ? 'redo' : 'undo', e);
       return;
     }
     // „Jen piš dál“ (#343): Ctrl+A selects the writable part only (the browser's would start in the dimmed element).
@@ -2669,7 +2713,7 @@ export class ScriptEditor {
     }
     if (mod && letter === 'y') {
       e.preventDefault();
-      this.redo();
+      this.stepByKey('redo', e);
       return;
     }
     // Formatting (#353, D-175): Ctrl/⌘+B / I / U, +Shift+X strikethrough, +Shift+A highlight – letters by the layout (D-134).
@@ -2709,14 +2753,9 @@ export class ScriptEditor {
       e.preventDefault();
       return;
     }
-    if (t === 'historyUndo') {
+    if (t === 'historyUndo' || t === 'historyRedo') {
       e.preventDefault();
-      this.undo();
-      return;
-    }
-    if (t === 'historyRedo') {
-      e.preventDefault();
-      this.redo();
+      this.stepByKey(t === 'historyUndo' ? 'undo' : 'redo', this.heldKey ?? { repeat: false, timeStamp: e.timeStamp });
       return;
     }
     // „Jen piš dál“ (#343): nothing above the writable part changes (a spelling fix too – its target range).
@@ -2881,7 +2920,7 @@ export class ScriptEditor {
 
   private onPaste(e: ClipboardEvent) {
     e.preventDefault();
-    if (!this.mayEdit('insert')) return;
+    if (!e.clipboardData?.getData('text/plain') || !this.mayEdit('insert')) return;
     const lb = this.lockIndex();
     const from = lb >= 0 ? this.els()[lb] : null;
     this.pasteText(e);
@@ -2895,6 +2934,11 @@ export class ScriptEditor {
         this.markLock();
       }
     }
+    // The end of a longer text may be out of view – now, or once the pages it added are drawn (#741). (Not in the stash:
+    // its list has no pages, and scrolls to a new paragraph by itself.)
+    const el = this.root.closest('.scroll')?.clientHeight ? this.getCaret()?.el : undefined;
+    if (el) this.showCaret(el);
+    this.pasted = !!el;
   }
 
   private pasteText(e: ClipboardEvent) {
