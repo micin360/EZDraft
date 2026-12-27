@@ -352,7 +352,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   let index: Map<number, [from: number, to: number, key: string][]> | null = null;
   /** By paragraph's map: its splits and texts taken back (`splitsOf`). */
   const splits = new Map<string, Split[]>();
-  /** The paragraphs with more of them than one (or written over more than once), not looked at yet. */
+  /** The paragraphs with more of them than one (or a heading written over more than once), not looked at yet. */
   const crossed = new Set<string>();
   /** The ones some of whose characters are still to come. */
   const partial = new Set<string>();
@@ -397,7 +397,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     byMap.set(mapOf(key), (byMap.get(mapOf(key)) ?? new Set()).add(key));
     byId.set(e.i, (byId.get(e.i) ?? new Set()).add(key));
     if (e.s) withSwitch.add(mapOf(key));
-    if (e.a && (e.n || e.a === 2) && byMap.get(mapOf(key))!.size > 1) {
+    if (e.a && (e.n || (e.a === 2 && mapAt(mapOf(key))?.get('type') === 'scene')) && byMap.get(mapOf(key))!.size > 1) {
       crossed.add(mapOf(key));
       marked = true;
     }
@@ -2860,9 +2860,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
         if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
-        // (A new text no record tells, #750: another device may be writing the same alternate without it.)
-        else if (col === 'alt' && written.some((p) => isOwn(p.c)) && s.run.every((p) => !p.s || unread(e, p.c, p.k))) emptied(s.id, s.type, item, [text]);
-        // (Nor words written into the old one, whoever wrote them, #778.)
+        // (A new text no record tells, #750: another device may be writing the same alternate without it. Whoever wrote it, #778.)
+        else if (col === 'alt' && s.run.every((p) => !p.s || unread(e, p.c, p.k))) emptied(s.id, s.type, item, [text]);
+        // (Nor words written into the old one.)
         else if (col === 'alt') words = wordsOf(s.run, written);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
