@@ -242,6 +242,7 @@ const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?
 
 // ---------------------------------------------------------------- random orders
 const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
+const TWO = ['Eva spí.', 'Jan volá.'];
 let told = 0;
 /** One order of steps, run by both at once: the first step after which they are not the same. */
 const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false, over = false): string | null => {
@@ -423,7 +424,6 @@ const shown = ({ p }: Dev) => [
   ...(p.alts ?? []).map((a) => a.text),
   ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => ((v) => [v.mine, v.other, v.was ?? ''])(viewConflict(p, c))),
 ];
-const TWO = ['Eva spí.', 'Jan volá.'];
 for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1, 2]]) for (const how of ['alternate', 'stash'] as const) {
   const go = (d: Dev) => (how === 'stash' ? d.stash('p') : d.alt('p', 'x1'));
   const missing = (devs: readonly Dev[]) => devs.flatMap((d) => TWO.filter((t) => !shown(d).some((x) => x.includes(t))));
