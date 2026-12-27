@@ -108,8 +108,11 @@ export class SpellCheck {
   private timer = 0;
   private enabled = true;
   private suggestFor = '';
-  /** F7 before the misspellings were known: where to go once they are. */
-  private pendingGo: { dir: 1 | -1; from: Place } | null = null;
+  /**
+   * F7, or a replacement, before the misspellings were known: where to go once they are. An answer to that alone
+   * (#724): once every word has its verdict, the script is written in or the panel is closed, it is over.
+   */
+  private pendingGo: { dir: 1 | -1; from: Place; moves: number; lang: ScriptLang } | null = null;
   // The panel's parts.
   private status!: HTMLElement;
   private context!: HTMLElement;
@@ -142,6 +145,11 @@ export class SpellCheck {
       this.scrollTimer = window.setTimeout(() => this.active() && this.underline(), 120);
     };
     host.viewport().addEventListener('scroll', later, { passive: true });
+    // Writing goes on: the panel no longer goes anywhere by itself. (F7 in the script asks it to go.)
+    for (const type of ['keydown', 'beforeinput', 'paste', 'drop'])
+      host.script.addEventListener(type, (e) => {
+        if (!/^F\d/.test((e as KeyboardEvent).key ?? '')) this.pendingGo = null;
+      }, true);
     // Shown again (another workspace before), a narrower window: the visible part changed.
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(later).observe(host.viewport());
   }
@@ -236,7 +244,10 @@ export class SpellCheck {
     this.misses = this.found.misses(this.blocks, this.known, c, this.ignored.get(lang));
     this.underline();
     // F7 came before the words were checked: now to the first misspelling from there.
-    const want = this.pendingGo;
+    let want = this.pendingGo;
+    // (Zpět, Znovu or another language since, from anywhere in the app: over as well.)
+    if (want && (want.moves !== this.host.editor.historyMoves || want.lang !== lang)) this.pendingGo = want = null;
+    if (want && !this.misses.length && c.state === 'ready' && !this.found.words(this.blocks, this.known, c).some((w) => c.verdict(w) === undefined)) this.pendingGo = null;
     if (want && this.isOpen && !this.current && this.misses.length) {
       this.pendingGo = null;
       const i = stepMiss(this.misses, want.from, want.dir);
@@ -508,7 +519,7 @@ export class SpellCheck {
     this.current = i < 0 ? null : this.misses[i];
     // Nothing yet while the dictionary loads or words are being checked: gone to when the answer comes.
     const c = this.clients.get(this.host.lang());
-    this.pendingGo = !this.current && (!c || c.state !== 'ready' || c.busy) ? { dir, from } : null;
+    this.pendingGo = !this.current && (!c || c.state !== 'ready' || c.busy) ? { dir, from, moves: this.host.editor.historyMoves, lang: this.host.lang() } : null;
     this.markCurrent();
     if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     this.render();
@@ -636,7 +647,10 @@ export class SpellCheck {
     } catch {
       /* storage blocked: for this session */
     }
-    if (!on) this.current = null;
+    if (!on) {
+      this.current = null;
+      this.pendingGo = null;
+    }
     this.refresh(true);
     this.render();
   }
