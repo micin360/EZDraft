@@ -108,7 +108,8 @@ export class ChatView {
     el.addEventListener('keydown', (e) => this.onKey(e));
     // Written elsewhere meanwhile, then back to the chat or its button: closing it returns there (#763).
     document.addEventListener('pointerdown', () => {
-      if (this.isOpen && !el.contains(document.activeElement) && writtenIn(document.activeElement)) this.returnTo = captureFocus(document, false);
+      const a = document.activeElement;
+      if (this.isOpen && writtenIn(a) && !el.contains(a) && !a.closest('dialog')) this.returnTo = captureFocus(document, false);
     }, true);
     document.body.append(el);
   }

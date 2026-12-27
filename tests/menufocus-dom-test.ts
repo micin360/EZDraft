@@ -333,6 +333,13 @@ chat.el.querySelector('textarea')!.focus();
 put(document.body, 0);
 chat.close();
 eq('written elsewhere while the chat was open, then back in the chat: there', at(), PLACE);
+chat.open();
+openDialog();
+press(document.querySelector('#name')!.parentElement!);
+closeDialog(null);
+chat.el.querySelector('textarea')!.focus();
+chat.close();
+eq('a dialog used while the chat was open is no place to go back to', at(), PLACE);
 
 // … and Konflikty sloučení, an item of „Soubor“.
 const side = add('aside', 'conflicts');

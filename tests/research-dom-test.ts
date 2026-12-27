@@ -476,7 +476,7 @@ eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');
   const same = (document.activeElement as HTMLElement).dataset.field;
   view.tab = 'refs';
   draw();
-  eq('#763 the tab changed under a title written in: not into the title of a source (drawn again in place: it stays)', [source, wrote, same, (document.activeElement as HTMLElement | null)?.dataset?.field ?? null], [true, 'title', 'title', null]);
+  eq('#763 the tab changed under a title written in: the focus on the tab, not in the title of a source (drawn again in place: it stays)', [source, wrote, same, (document.activeElement as HTMLElement).dataset.tab], [true, 'title', 'title', 'refs']);
 }
 
 await settle(5);

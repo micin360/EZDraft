@@ -1186,7 +1186,8 @@ export class ResearchView {
     const fEd = editorOf(f);
     const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : fEd ? [fEd.selectionStart, fEd.selectionEnd] : null;
     // (Notes and sources have fields of the same name: a caret in one never goes into the other's, #763.)
-    const field = this.drawnTab === this.tab ? f?.dataset.field : undefined;
+    const moved = this.drawnTab !== this.tab;
+    const field = moved ? undefined : f?.dataset.field;
     this.drawnTab = this.tab;
     const back = f ? { id: f.dataset.id, field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
     if (this.selNote2 && (!noteById(p, this.selNote2) || this.selNote2 === this.selNote || this.tab !== 'notes')) this.selNote2 = this.tab === 'notes' ? null : this.selNote2;
@@ -1373,7 +1374,8 @@ export class ResearchView {
       const el =
         (back.field ? scope.querySelector<HTMLElement>(`[data-field="${esc(back.field)}"]`) : null) ??
         (back.id ? this.root.querySelector<HTMLElement>(`.rs-item[data-id="${esc(back.id)}"]`) : null) ??
-        (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
+        (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null) ??
+        (moved ? this.root.querySelector<HTMLElement>(`.rs-tabs [data-tab="${this.tab}"]`) : null);
       // A tool of the bar now in „Další ▾“: the focus to „Další ▾“; „Další ▾“ no longer needed: to the tool
       // it held last, back in the bar (#520) – never lost on the page.
       const gone = !!el && (el.hidden || el.hasAttribute('data-overflow'));
