@@ -957,7 +957,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     for (const f of swap) change(a.e, f);
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('only a footnote × swapped for an alternate'), [JSON.stringify([p.alts, p.textMarks]).split('dvora').length - 1, recs(p), all2(a, b)], [1, [], true]);
+    eq(n('only a footnote × saved as an alternate and written over'), [JSON.stringify(p.alts).includes('dvora'), JSON.stringify(p.textMarks).split('dvora').length - 1, recs(p), all2(a, b)], [false, 1, [], true]);
   }
   {
     const { a, b } = pair(ca, cb);
@@ -1250,7 +1250,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
   // A device that was offline all the time brings nothing back that was put in and taken away knowingly.
   {
-    const three = (edit: (p: Project) => void, away: (p: Project) => void, undo: (p: Project) => void, check: (p: Project) => unknown, exp: unknown, name: string, start?: (p: Project) => void) => {
+    const three = (edit: (p: Project) => void, away: (p: Project) => void, undo: (p: Project) => void, check: (p: Project) => unknown, exp: unknown, name: string, start?: (p: Project) => void, told = 0) => {
       const { a, b } = pair(ca, cb);
       const c = dev(3);
       if (start) change(a.e, start);
@@ -1264,7 +1264,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       converge(a.e, b.e);
       later(61_000, () => converge(a.e, b.e, c.e));
       const p = c.e.read(base());
-      eq(n(`${name} – not brought back`), [check(p), recs(p), all(a.e) === all(c.e)], [exp, [], true]);
+      eq(n(`${name} – not brought back`), [check(p), recs(p).length, all(a.e) === all(c.e)], [exp, told, true]);
     };
     const a1 = (p: Project) => blk(p, 'a1').text;
     const sy = (p: Project) => blk(p, 's1').synopsis ?? '';
@@ -1274,6 +1274,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     three((p) => delete blk(p, 's1').synopsis, sceneDown, syn('Včera'), sy, 'Včera', 'a synopsis cleared and written again', syn('Včera'));
     three((p) => (blk(p, 'a1').text = 'Petr zaspal.'), down, (p) => (blk(p, 'a1').text = 'Petr zaspal a spí.'), a1, 'Petr zaspal a spí.', 'an empty paragraph written into and on', (p) => (blk(p, 'a1').text = ''));
     three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']], 'an alternate with the edit', (p) => (p.alts = [{ id: 'al1', b: 'a2', type: 'action', text: 'Usne.', at: 1, o: 0 }]));
+    three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (saveAsAlt(p, blk(p, 'a2')), void (blk(p, 'a2').text = 'Usne.')), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde k oknu.']], 'saved as an alternate and written over', undefined, 1);
   }
   // Several devices, each hearing of the others in its own order.
   const four = () => {

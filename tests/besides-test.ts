@@ -600,8 +600,64 @@ for (const ids of [[1, 2], [2, 1]]) {
   const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes('EXT. LES - NOC'));
   eq(`${ids.join('')}: a heading written over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(2).fill(['OMITTED', true]));
 }
+// A part of a word written × an alternate taken in (#778): it is in the one put away, nothing is told.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) for (const one of [false, true]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c] = devs;
+  a.text('Petr přijde ven.');
+  b.alt('p', 'x1');
+  if (one) {
+    take(a, c);
+    take(b, c);
+  }
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: a part of a word × an alternate taken in${one ? ', one by one' : ''}`, devs.map((d) => [d.p.alts?.find((x) => x.id === 'x1')?.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['Petr přijde ven.', 0]));
+}
+// Two merge each its own word into the same alternate, neither knowing of the other (#778): both are to be found.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]]) for (const words of [['pomalu', 'potichu'], ['ne', 'už']]) for (const back of [false, true]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c] = devs;
+  a.text(`Petr ${words[0]} jde ven.`);
+  b.text(`Petr jde ven ${words[1]}.`);
+  c.alt('p', 'x1');
+  take(c, a);
+  take(c, b);
+  if (back) (take(b, a), take(a, b));
+  else (take(a, b), take(b, a));
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}/${words[0]}: two put a word into the same alternate at once${back ? ', the other way' : ''}`, devs.map((d) => words.map((w) => shown(d).some((x) => x.split(/[ .]/).includes(w)))), Array(3).fill([true, true]));
+}
+// Split and joined back, then put away for an alternate × a word written (#778): the word is where it was written.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b] = devs;
+  a.text('Petr jde ven rychle.');
+  b.split(9, 'p', 'q');
+  b.join('q');
+  b.alt('p', 'x1');
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: a word × split, joined and put away for an alternate`, devs.map((d) => [d.p.alts?.find((x) => x.id === 'x1')?.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['Petr jde ven rychle.', 0]));
+}
+// Left out, two take that back and leave it out again at once (#778): „OMITTED“ never goes whole (also of clients the order of
+// whose numbers is not that of their texts).
+for (const ids of [[1, 2, 3], [9, 10, 100], [10, 9, 100], [500_000_000, 1_200_000_000, 7]]) for (const again of [false, true]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  devs[0].omit('o1');
+  round(devs);
+  for (const d of devs.slice(0, 2)) {
+    d.text('INT. BYT - DEN', 's');
+    d.text('OMITTED', 's');
+  }
+  if (again) devs[2].restart();
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: a scene left out, two take it back and leave it out again${again ? ', opened again' : ''}`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['OMITTED', 0]));
+}
 // Two (three) leave the same scene out at once (#778): „OMITTED“ stands there once, whatever comes first; nothing is told.
-for (const n of [2, 3]) for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1, 2]) for (const reads of [false, true]) {
+for (const n of [2, 3]) for (const ids of [[1, 2, 3], [3, 2, 1], [10, 9, 100]]) for (const first of [0, 1, 2]) for (const reads of [false, true]) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   devs.slice(0, n).forEach((d, i) => d.omit(`o${i}`));
   if (first < 2) {
@@ -613,7 +669,12 @@ for (const n of [2, 3]) for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for
   }
   round(devs);
   settle(devs);
-  eq(`${n} leave a scene out at once (${ids.join('')}, ${first}, ${reads ? 'one by one' : 'at once'})`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['OMITTED', 0]));
+  const kept = (d: Dev) => JSON.stringify(d.p.stash).includes('Petr jde ven.');
+  eq(`${n} leave a scene out at once (${ids.join('')}, ${first}, ${reads ? 'one by one' : 'at once'})`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, d.p.mergeConflicts?.length ?? 0, kept(d)]), Array(3).fill(['OMITTED', 0, true]));
+  devs[1].restart();
+  round(devs);
+  settle(devs);
+  eq('… opened again', devs.map((d) => d.p.blocks.find((b) => b.id === 's')!.text), Array(3).fill('OMITTED'));
 }
 // The same with two new headings, heard of one after the other.
 for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1]) {
@@ -729,17 +790,19 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
     }
   }
   // (Every other calm one: the user is done with what was told besides so far – it never comes again.)
-  const done = new Set<unknown>();
+  const done = new Set<string>();
   if (calm && (seed >> 2) % 2) {
     round(devs);
-    for (const r of besides(devs[0])) if (resolveConflict(devs[0].p, r.id, 'kept').ok) done.add(r.other);
+    const told = besides(devs[0]).filter((r) => resolveConflict(devs[0].p, r.id, 'kept').ok).map((r) => String(r.other));
+    // (Also a text that was in the list only within another one.)
+    for (const t of [...told, ...wrote.filter((w) => told.some((x) => x.includes(w)) && !shown(devs[0]).some((x) => x.includes(w)))]) done.add(t);
     devs[0].push();
     round(devs);
-    if (devs.some((d) => besides(d).some((r) => done.has(r.other)))) return `seed ${seed}: ${log.join(' ; ')} ⇒ decided and told again`;
+    if (devs.some((d) => besides(d).some((r) => done.has(String(r.other))))) return `seed ${seed}: ${log.join(' ; ')} ⇒ decided and told again`;
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => ![...done].some((x) => String(x).includes(t)) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
@@ -749,7 +812,7 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
   const over = Array.from({ length: count }, (_, i) => lose((from + i) * 86_028_121, i % 3 + 2, (i >> 2) % 2 === 1, true)).filter((x) => x !== null);
   // (Orders that once lost one: put away as an alternate by its writer, the paragraph moved by one who had both.)
-  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true)].concat([lose(60_714_948_592_597, 4, false, true), lose(198_127_580_237_776, 3, false, true), lose(35_042_952_892_503, 4, false, true), lose(35_042_952_892_503, 4, true, true)]).filter((x) => x !== null);
+  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true), lose(60_714_948_592_597, 4, false, true), lose(198_127_580_237_776, 3, false, true), lose(35_042_952_892_503, 4, false, true), lose(35_042_952_892_503, 4, true, true)].filter((x) => x !== null);
   eq('… orders that once lost one', [once.length, once], [0, []]);
   eq('… also when whole paragraphs are written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
