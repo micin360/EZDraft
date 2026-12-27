@@ -316,7 +316,7 @@ for (const f of FIELDS) {
       }
     }
     clock.run();
-    const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
+    const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ').replace(/[xq]/g, '');
     // (A collaborator's text may come into the middle of a word being written: its two parts are there then.)
     const ends = (i: number, w: string) => all.includes(` ${w.slice(0, i)}`) && new RegExp(`${w.slice(i)}(?![\\p{L}])`, 'u').test(all);
     const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w) && ![...w].some((_, i) => i > 0 && ends(i, w)));

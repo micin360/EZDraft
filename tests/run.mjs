@@ -6,6 +6,7 @@
  * process.exit and some share in-memory IndexedDB state, so they must not run in one process.
  * The suites print one line per check: "OK  <name>" or "FAIL <name>". The runner counts them,
  * prints a summary and exits with code 1 when anything failed or a suite could not run.
+ * A line "NOTE …" is printed as it is and counts as nothing.
  * The temporary folder is removed at the end (also after an error).
  *
  *   npm test              type check of the tests (alongside the suites) + run all suites
@@ -239,6 +240,7 @@ function report(r) {
   const crashed = (r.status !== 0 || !finished) && fail === 0;
   const mark = fail || crashed || r.timedOut || r.lingered ? '✗' : '✓';
   console.log(`${mark} ${name.padEnd(10)} ${String(ok).padStart(3)} OK${fail ? `, ${fail} FAIL` : ''}`);
+  for (const l of lines) if (/^NOTE\s/.test(l)) console.log(`    ${l}`);
 
   if (fail) {
     // The failed checks with their "got / exp" detail lines.

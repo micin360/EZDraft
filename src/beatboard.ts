@@ -25,7 +25,7 @@ import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sh
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
-import { LeftBehind, onceLeft } from './leftbehind';
+import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -622,7 +622,8 @@ export class BeatBoard {
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
-    this.refreshInspector();
+    // Never under a button of it being pressed.
+    afterClick(() => this.visible && this.refreshInspector());
   }
 
   setSplit(on: boolean) {
@@ -3111,15 +3112,15 @@ export class BeatBoard {
       if (field) redrawAround(live, fresh, field) || (field.dataset.together && live.replaceChildren(...fresh.childNodes));
       else {
         // A button: drawn again too, the focus goes to the same one.
-        const like = (r: Element) => [...r.querySelectorAll<HTMLElement>('button, a, [tabindex]')];
+        const like = (r: Element) => [...r.querySelectorAll<HTMLElement>('button, a, input, [tabindex]')];
         const key = (x: HTMLElement) => `${x.dataset.tagKey ?? ''}|${x.dataset.tagKey ? '' : `${x.className}|${x.getAttribute('aria-label') ?? x.textContent}`}`;
         const old = like(live).filter((x) => key(x) === key(a as HTMLElement));
         const to = like(fresh).filter((x) => key(x) === key(a as HTMLElement))[old.indexOf(a as HTMLElement)];
-        if (to) {
-          live.replaceChildren(...fresh.childNodes);
-          to.focus({ preventScroll: true });
-        }
+        live.replaceChildren(...fresh.childNodes);
+        if (to && !(to as HTMLButtonElement).disabled) to.focus({ preventScroll: true });
       }
+      // (What had the focus is gone: the panel keeps it – #696.)
+      if (!a.isConnected && (!document.activeElement || document.activeElement === document.body)) focusView(this.inspector, 'Vlastnosti');
     } finally {
       this.insBody = live;
     }

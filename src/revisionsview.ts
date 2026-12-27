@@ -7,8 +7,9 @@ import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
-import { leavingField } from './leftbehind';
+import { afterClick, leavingField } from './leftbehind';
 import { clashed, fieldPlace, followProject, syncActive } from './livefield';
+import { holdScroll, redrawKeeping } from './redraw';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -52,13 +53,17 @@ export class RevisionsView {
   private pending = false;
   /** A button is being pressed: the redraw waits for its click. */
   private pressed = false;
+  /** The change being told is made here: the dialog draws itself after it. */
+  private own = false;
+  /** The colour list as drawn. */
+  private drawnPalette = '';
 
   constructor(private host: RevisionsViewHost) {
     this.dlg = h('dialog', 'rev-dialog');
     this.dlg.setAttribute('aria-label', 'Revize (barevné stránky)');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
     this.dlg.addEventListener('focusout', () =>
-      setTimeout(() => this.drawPending(), 0),
+      setTimeout(() => afterClick(() => this.drawPending()), 0),
     );
     this.dlg.addEventListener('pointerdown', () => (this.pressed = true), true);
     for (const up of ['pointerup', 'pointercancel'])
@@ -80,22 +85,41 @@ export class RevisionsView {
 
   /** What waited for a field or a click is drawn. */
   private drawPending() {
-    if (this.pending && !this.pressed && this.dlg.open && !this.writing()) this.render();
+    if (this.pending && !this.pressed && this.dlg.open) this.drawAround();
   }
 
-  /** A name being written (its text is saved when the field is left), a colour being picked. */
-  private writing(): boolean {
+  /**
+   * Drawn around what has the focus (#696). A field of the colour list waits while the list is another one: the
+   * colours have no ids, the field stands for the one it was drawn for (`placeOf`).
+   */
+  private drawAround() {
+    this.pending = true;
     const a = typingTarget();
-    return a instanceof HTMLInputElement && (a.type === 'text' || a.type === 'color') && this.dlg.contains(a);
+    const inside = a instanceof HTMLInputElement && this.dlg.contains(a);
+    const other = !!a?.closest('.rev-pal-list') && this.dlg.contains(a) && JSON.stringify(paletteOf(this.rs)) !== this.drawnPalette;
+    if (inside && other) return syncActive(this.dlg);
+    const was = JSON.parse(this.drawnPalette || '[]') as RevColor[];
+    this.render(true);
+    if (other) {
+      // A button of a colour: the one of the very same colour, wherever it is – never of another at its place.
+      const [, kind, i] = /^(p[udx])(\d+)$/.exec((a as HTMLElement).dataset.key ?? '') ?? [];
+      const c = was[Number(i)];
+      const at = paletteOf(this.rs).flatMap((x, k) => (c && x.name === c.name && x.paper === c.paper ? [k] : []));
+      const key = (k: string) => this.dlg.querySelector<HTMLButtonElement>(`[data-key="${k}"]`);
+      const to = kind && at.length === 1 ? key(`${kind}${at[0]}`) : null;
+      (to && !to.disabled ? to : key('palette'))?.focus({ preventScroll: true });
+    }
+    // (A colour being picked is left alone: it shows the project's once it is left.)
+    if (inside && a.type === 'color' && a.isConnected) this.pending = true;
   }
 
   /** Redrawn when open (after Zpět / Znovu or a collaborator's change); a name being written is never taken away. */
   refresh() {
     if (!this.dlg.open) return;
-    if (this.writing() || leavingField(this.dlg)) {
-      this.pending = true;
-      syncActive(this.dlg);
-    } else this.render();
+    this.pending = true;
+    if (this.own) return;
+    if (leavingField(this.dlg)) syncActive(this.dlg);
+    else afterClick(() => this.drawPending()); // (never under a key held on a button)
   }
 
   open() {
@@ -104,7 +128,12 @@ export class RevisionsView {
   }
 
   private change(f: () => void) {
-    if (this.host.step(f)) this.host.changed();
+    this.own = true;
+    try {
+      if (this.host.step(f)) this.host.changed();
+    } finally {
+      this.own = false;
+    }
     this.draw();
   }
 
@@ -155,12 +184,15 @@ export class RevisionsView {
   private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0, drawn = 0) {
     const at = c ? this.placeOf(c, i, drawn) : i;
     if (at < 0) return this.draw();
+    const asDrawn = JSON.stringify(paletteOf(this.rs)) === this.drawnPalette;
     this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
+    // (Changed only here, its field being left: the controls stand for the same colours still.)
+    if (asDrawn && this.pending) this.drawnPalette = JSON.stringify(paletteOf(this.rs));
     // Not drawn again yet (#636): the control stands for the colour as it is now.
     if (c && this.pending) Object.assign(c, paletteOf(this.rs)[at]);
   }
 
-  private render() {
+  private render(around = false) {
     this.pending = false;
     const p = this.host.project();
     const rs = p.revisions;
@@ -254,7 +286,7 @@ export class RevisionsView {
     const lock = btn(cur ? `Zamknout „${revisionLook(rs, cur).name}“ a začít „${next.name}“` : `Začít revizi „${next.name}“`);
     lock.disabled = ro;
     lock.dataset.key = 'lock';
-    lock.addEventListener('click', () => this.change(() => (cur ? rev.lockAndNext() : rev.setActive(true))));
+    lock.addEventListener('click', () => this.change(() => (rev.currentRevision() ? rev.lockAndNext() : rev.setActive(true))));
     const clear = btn('Vymazat revize', 'btn danger');
     clear.disabled = ro || !rs.list.length;
     clear.dataset.key = 'clear';
@@ -272,6 +304,7 @@ export class RevisionsView {
     palBox.append(sum);
     palBox.append(h('p', 'muted small', 'Barvy dalších revizí v tomto pořadí; první je původní verze. Už začaté revize si barvu nechají.'));
     const plist = h('ol', 'rev-pal-list');
+    plist.dataset.fresh = ''; // (its buttons are for the colour they were drawn with)
     pal.forEach((x, i) => {
       const c = { ...x };
       const li = h('li', 'rev-pal-item');
@@ -348,7 +381,7 @@ export class RevisionsView {
     lp.disabled = ro;
     lp.dataset.key = 'pages';
     lp.addEventListener('click', async () => {
-      if (locked) await this.host.unlockPages();
+      if (this.host.project().pageLock) await this.host.unlockPages();
       else this.host.lockPages();
       this.host.changed();
       this.render();
@@ -362,7 +395,18 @@ export class RevisionsView {
     close.dataset.key = 'close';
     end.append(h('span', 'spacer'), close);
     form.append(end);
+    if (around) {
+      const fresh = h('div');
+      fresh.append(form);
+      const back = holdScroll(this.dlg, '', '.rev-item');
+      if (redrawKeeping(this.dlg, fresh, () => this.dlg.querySelector<HTMLElement>('[data-key="close"]')?.focus())) {
+        back();
+        this.drawnPalette = JSON.stringify(pal);
+      } else this.pending = true;
+      return;
+    }
     this.dlg.replaceChildren(form);
+    this.drawnPalette = JSON.stringify(pal);
     if (focusKey) this.dlg.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus();
   }
 }

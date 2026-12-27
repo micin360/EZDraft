@@ -57,7 +57,7 @@ import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
-import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
+import { FdxError, fdxHeaderNote, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
 import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
@@ -3753,12 +3753,15 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   }
 }
 
+/** The pages of a Final Draft export: for its header and footer (#697). */
+const fdxPages = (p: Project) => ({ meta: p.meta, pages: lastPageNumber(pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), p.pageSize)) });
+
 function serialize(kind: FileKind): string {
   const p = currentProject();
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format, fdxPages(out));
   return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
@@ -4651,6 +4654,7 @@ function exportText(p: Project, lang = ($('#form-print').querySelector<HTMLSelec
 const exportDialog = createExportDialog({
   projectSize: () => state.project.pageSize,
   stashNote: () => stashExportNote(state.project),
+  fdxNote: () => fdxHeaderNote(state.project.meta),
   pageCount: (size) => {
     refresh();
     const p = withoutMarkers(exportText(currentProject())); // as the export lays it out
@@ -4718,7 +4722,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format)
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format, fdxPages(out))
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(

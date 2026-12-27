@@ -446,12 +446,16 @@ export class WorkView {
       due.dataset.key = `due-${t.id}`;
       due.setAttribute('aria-label', `Termín${t.due ? ` (${dueLabel(t.due)}${overdue(t, today) ? ', po termínu' : ''})` : ''}`);
       due.title = overdue(t, today) ? 'Po termínu' : 'Termín (nepovinný)';
+      // (The field stays while the rest is drawn again: what it saved last, not what it was drawn with.)
+      let seen = t.due;
       due.addEventListener('change', () => {
         const theirs = workOf(this.host.project()).tasks.find((x) => x.id === t.id)?.due;
         if (!this.edit((x) => editTask(x, t.id, { due: due.value }))) return;
+        const was = seen;
+        seen = due.value || undefined;
         // Written over a day a collaborator set meanwhile (#688).
         const place = { col: 'wtask', item: t.id, field: 'due' };
-        if (theirs !== t.due) {
+        if (theirs !== was) {
           this.dueOver = { id: t.id, kept: due.value, other: theirs ?? '' };
           return tellOver(this.host.project(), place, due.value, theirs ?? '');
         }

@@ -39,6 +39,8 @@ export interface ExportDialogDeps {
   prepare?(form: HTMLFormElement): void;
   /** What the export leaves out of the stash (#355); '' = nothing to say. */
   stashNote?(): string;
+  /** What Final Draft cannot do with this project's pages (#697); '' = nothing to say. */
+  fdxNote?(): string;
   /** Runs the export with the checked options. */
   run(opts: ExportOptions, range: PageRange | null, form: HTMLFormElement): void;
 }
@@ -78,6 +80,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
   const paperNote = form.querySelector<HTMLElement>('.export-paper-note')!;
   const pagesError = form.querySelector<HTMLElement>('.export-pages-error')!;
   const stashNote = form.querySelector<HTMLElement>('.export-stash-note');
+  const fdxNote = form.querySelector<HTMLElement>('.export-fdx-note');
   const notesNote = form.querySelector<HTMLElement>('.export-notes-note');
 
   const format = (): ExportFormat => cleanExportOptions({ format: radios('format').value }).format;
@@ -142,6 +145,10 @@ export function createExportDialog(deps: ExportDialogDeps) {
     if (stashNote) {
       stashNote.textContent = deps.stashNote?.() ?? '';
       stashNote.hidden = !stashNote.textContent;
+    }
+    if (fdxNote) {
+      fdxNote.textContent = f === 'fdx' ? (deps.fdxNote?.() ?? '') : '';
+      fdxNote.hidden = !fdxNote.textContent;
     }
     submit.textContent = f === 'pdf' ? 'Tisk / PDF' : 'Exportovat';
     submit.title = `${submit.textContent} (Enter)`;

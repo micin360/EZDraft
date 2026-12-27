@@ -331,8 +331,16 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('#694 … no longer once it is none', d.hasAttribute('aria-describedby'), false);
   d.close();
   d.remove();
+  const { showImportPreview } = await import('../src/importpreview');
+  const done = showImportPreview('film.fdx', { format: 'fdx', layout: false, meta: { title: 'Dům', author: 'Eva Malá' }, blocks: [{ id: 'a', type: 'action', text: 'Prší.' }], notes: ['Něco chybí.'], sceneLock: null, modes: false, revisions: null, scriptNotes: [] });
+  await settle();
+  const pv = document.querySelector<HTMLDialogElement>('dialog.import-preview')!;
+  const told = pv.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)!.textContent);
+  eq('#697 the import preview says its role too, and what was found and is warned of, not the script', [pv.getAttribute('role'), told[0].includes('film.fdx'), told.slice(1)], ['dialog', true, ['Titulní strana: Dům – Eva Malá', '1 akce', 'Něco chybí.']]);
+  pv.close();
+  await done;
   // The focus goes to a button past the text: these say it as their description.
-  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, .*\[h2, body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /]];
+  const texts: [string, RegExp][] = [['branchview', /describeDialog\(d, \[sum, other\]\)/], ['crashlogview', /describeDialog\(d, \[intro\]\)/], ['whatsnewview', /describeDialog\(d, \[body\]\)/], ['researchview', /describeDialog\(d, .*\[h2, body\]\)/], ['translationview', /if \(!focus\) describeDialog\(d, /], ['cloud/controller', /describeDialog\(this\.dlg, /], ['importpreview', /describeDialog\(d, \[file, title, summary, notes\]\)/]];
   eq('#694 dialogs that are a message are described by it', texts.filter(([f, r]) => !r.test(readProjectFile(`src/${f}.ts`))).map(([f]) => f), []);
 }
 

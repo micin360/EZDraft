@@ -13,8 +13,9 @@ import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
-import { fieldPlace, followProject, syncActive } from './livefield';
-import { afterClick, focusView, LeftBehind } from './leftbehind';
+import { fieldPlace, followProject } from './livefield';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
@@ -74,12 +75,8 @@ export class BudgetView {
       draw: () => this.render(),
       home: () => focusView(root, 'Rozpočet'),
     });
-    root.addEventListener('focusout', () =>
-      setTimeout(() => {
-        const draw = () => this.pending && !this.root.contains(typingTarget()) && this.render();
-        if (this.pending) afterClick(draw);
-      }, 0),
-    );
+    // What waited for a field of a deleted row.
+    root.addEventListener('focusout', () => setTimeout(() => this.pending && this.refresh(), 0));
   }
 
   private get budget() {
@@ -91,19 +88,15 @@ export class BudgetView {
     if (v) this.render();
   }
 
-  /** Data changed elsewhere (schedule, Bible, sync). Typing in the table is never interrupted. */
+  /** Data changed elsewhere (schedule, Bible, sync): shown at once, what has the focus stays as it is (#696, D-246). */
   refresh() {
     if (!this.visible) return;
-    // (Also with the command palette open over a field, #535.)
-    if (this.root.contains(typingTarget())) {
-      this.pending = true;
-      if (this.left.mark()) return;
-      syncActive(this.root);
-      this.syncPerDay();
-      this.update();
-      return;
-    }
-    this.render();
+    this.pending = true;
+    // A field just left (its `change` saves it): once the focus is where it goes (#636).
+    if (onceLeft(this.root, () => this.refresh())) return;
+    if (this.left.mark()) return;
+    // Never under the button being pressed.
+    afterClick(() => this.pending && this.visible && this.render(true));
   }
 
   /** „× natáčecí dny“ as the items have it now (#572): the box, and the quantity it counts – locked, or free again. */
@@ -139,11 +132,12 @@ export class BudgetView {
 
   // ------------------------------------------------------------------ render
 
-  private render() {
+  /** `around` = a change from elsewhere: what has the focus stays, all around it is drawn again (when it can't be, later). */
+  private render(around = false) {
     this.pending = false;
     const ro = this.host.readOnly();
     const { lines, sum } = this.compute();
-    const scroll = this.root.querySelector('.budget-scroll')?.scrollTop ?? 0;
+    const scroll = holdScroll(this.root, '.budget-scroll', '[data-row], [data-cat]');
 
     // Top bar
     const top = h('div', 'budget-top');
@@ -201,13 +195,21 @@ export class BudgetView {
     const grid = h('div', 'budget-grid');
     grid.append(kpis, chart);
     scrollEl.append(grid, tables, note);
-    if (this.bar) {
-      this.bar.replaceChildren(...Array.from(top.childNodes));
-      this.root.replaceChildren(scrollEl);
-    } else this.root.replaceChildren(top, scrollEl);
+    const fresh = h('div');
+    fresh.append(...(this.bar ? [scrollEl] : [top, scrollEl]));
+    const home = () => focusView(this.root, 'Rozpočet');
+    if (around) {
+      if (this.bar) redrawBar(this.bar, top, home);
+      this.pending = !redrawKeeping(this.root, fresh, home);
+      this.tip = this.root.querySelector<HTMLElement>('.budget-tip')!;
+      if (this.pending) this.syncPerDay();
+    } else {
+      this.bar?.replaceChildren(...Array.from(top.childNodes));
+      this.root.replaceChildren(...fresh.childNodes);
+    }
     this.root.classList.toggle('read-only', ro);
-    scrollEl.scrollTop = scroll;
-    this.paintNumbers(lines, sum);
+    this.paintNumbers(lines, sum); // (before the place: the chart has its height)
+    scroll();
   }
 
   /** Recomputes and patches totals, KPIs and the chart without touching the inputs. */
@@ -357,11 +359,13 @@ export class BudgetView {
     tr.dataset.entity = a.entityId;
     const item = h('td', 'c-item');
     const open = btn('budget-link', l.description, 'Otevřít v Bibli');
+    open.dataset.key = 'open';
     open.addEventListener('click', () => this.host.openInBible(a.entityId));
     item.append(h('span', 'budget-badge', 'Bible'), open);
     item.append(h('div', 'muted small', a.days.length ? `${a.kind === 'character' ? 'Natáčí' : 'Natáčí se'} ve dnech ${a.days.join(', ')}` : 'Zatím v žádném natáčecím dni'));
     const qty = h('td', 'c-qty');
     const days = btn('budget-link', `${a.days.length} ${a.days.length === 1 ? 'den' : a.days.length >= 2 && a.days.length <= 4 ? 'dny' : 'dnů'}`);
+    days.dataset.key = 'days';
     days.title = 'Počet natáčecích dnů – z natáčecího plánu; ukáže je v Natáčení';
     // The days themselves in the Natáčení (#193), not just the window – as the plan is now (the row
     // may have been drawn before a change of the plan).
@@ -395,7 +399,7 @@ export class BudgetView {
       x.addEventListener('click', async () => {
         const answer = await askDelete({
           now: () => this.host.project().bible.entities.find((y) => y.id === a.entityId)?.dayRate,
-          text: () => `Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
+          text: () => `Odebrat denní sazbu „${iso(this.host.project().bible.entities.find((y) => y.id === a.entityId)?.name || l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
           readOnly: () => this.host.readOnly(),
         });
         if (!goesOn(answer, notify)) return;
@@ -434,6 +438,7 @@ export class BudgetView {
     const unitTd = h('td', 'c-unit');
     const unit = h('select', 'bible-input');
     for (const [k, v] of Object.entries(BUDGET_UNITS)) unit.append(new Option(v, k, false, k === it.unit));
+    unit.value = it.unit;
     unit.disabled = ro;
     unit.setAttribute('aria-label', 'Jednotka');
     unit.addEventListener('change', () => {

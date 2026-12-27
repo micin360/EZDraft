@@ -282,6 +282,18 @@ for (const first of [true, false]) {
   eq(`Bible: „1000“ for „1 000“, ${first ? 'left' : 'being in it'} – the collaborator's rate shows, nothing to save`, [x.input('dayRate').value.replace(/\s/g, ' '), x.view.isDirty()], ['2 000', false]);
   x.root.remove();
 }
+{
+  // Put back to the first rate for a moment, theirs come just then: they were never seen, so they are not lost (#696).
+  const x = await bible();
+  x.type('dayRate', '1 0005');
+  x.type('dayRate', '1 000');
+  x.a((e) => (e.dayRate = 2000));
+  const seen = x.input('dayRate').value;
+  x.type('dayRate', '10 000');
+  x.view.save();
+  eq('Bible: the rate as it was for a moment while theirs came – mine saved, theirs among the conflicts', [seen, x.e().dayRate, open(x.t.b)], ['1 000', 10000, [['dayRate', '10000', '2000']]]);
+  x.root.remove();
+}
 for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
   // After a clash the collaborator wrote the very same: what is written then is the user's alone.
   const x = await bible();

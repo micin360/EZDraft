@@ -5,8 +5,9 @@
 import { settle } from './dom-setup';
 import { cpuMs } from './cputime';
 import type { ImportResult } from '../src/scriptimport';
+import type { ElementType } from '../src/types';
 const { chooseAction, promptText } = await import('../src/promptdialog');
-const { showImportPreview } = await import('../src/importpreview');
+const { showImportPreview, summaryText } = await import('../src/importpreview');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -97,6 +98,15 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
     eq('#690 a hostile list of authors quickly', [pv()!.querySelector('.ip-title')!.textContent!.length < 2000, cpuMs() - t < 2000], [true, true]);
     pv()!.close();
     await pa;
+  }
+  {
+    const say = (l: [ElementType, string][]) => summaryText({ ...result, blocks: l.map(([type, text], i) => ({ id: `c${i}`, type, text })) });
+    const talk = (who: string): [ElementType, string][] => [['character', who], ['parenthetical', '(tiše)'], ['dialogue', 'Ahoj.']];
+    eq('#697 the preview counts the characters, not their lines, and names the notes in brackets', say([['scene', 'INT. A'], ...talk('PETR'), ...talk('PETR (V.O.)'), ...talk('JANA'), ...talk("Petr (CONT'D)"), ['character', 'ŽOFIE'], ['character', 'ŽOFIE'.normalize('NFD')]]), '1 scéna · 3 postavy · 4 poznámky v závorce · 4 repliky');
+    eq('#697 … a line of a name still empty is none', say([['character', ''], ['action', 'Jde.']]), '1 akce');
+    const t = cpuMs();
+    say([['character', '('.repeat(300_000)]]);
+    eq('#697 … a hostile name quickly', cpuMs() - t < 2000, true);
   }
   const p5 = showImportPreview('a.fountain', { ...result, scriptNotes: [{ blockId: 'b1', text: 'x' }] });
   eq('import preview: Fountain notes as before', noteLab().textContent, 'Importovat poznámky [[ ]]: 1 jako ScriptNotes na okraji');

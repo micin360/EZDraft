@@ -326,7 +326,7 @@ const before = texts();
   open.click();
   eq('#653 „Zavřít“ keeps the focus on „Upravit“', at(), [second, 'toggle']);
 
-  // What is being written is never drawn again: a title, the filter, an open item – what came waits for its end.
+  // What is being written stays: a title, the filter, an open item – what came is drawn around it (#696).
   const outside = document.createElement('button');
   document.body.append(outside);
   add('Pět');
@@ -344,7 +344,7 @@ const before = texts();
     add(`Od kolegy ${what}`);
     view.refresh();
     await settle();
-    eq(`#653 ${what}: being written in, never drawn again`, [el.isConnected, el.parentElement === place, document.activeElement === el, panel.querySelectorAll('.stash-item').length], [true, true, true, n]);
+    eq(`#653 ${what}: being written in, all is drawn around it`, [el.isConnected, el.parentElement === place, document.activeElement === el, panel.querySelectorAll('.stash-item').length], [true, true, true, n + 1]);
     if (what === 'title') eq('… the text written stays', (el as HTMLInputElement).value, 'Rozepsaný ná');
     outside.focus();
     await settle();
@@ -393,17 +393,18 @@ const before = texts();
     const btn = act(second, 'back');
     btn.focus();
     btn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    const n = shown().length;
     add('Při mezerníku');
     view.refresh();
-    const still = btn.isConnected;
+    const still = shown().length === n;
     // The mouse pressed meanwhile: the key's release alone draws nothing.
     btn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     btn.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }));
     await settle();
-    eq('… nor under the mouse still pressed', btn.isConnected, true);
+    eq('… nor under the mouse still pressed', [btn.isConnected, shown().length], [true, n]);
     btn.dispatchEvent(new Event('pointerup', { bubbles: true }));
     await settle();
-    eq('#653 the space bar held: drawn after its release', [still, btn.isConnected], [true, false]);
+    eq('#653 the space bar held: drawn after its release', [still, shown().length, document.activeElement === btn], [true, n + 1, true]);
   }
   // Never under a press: the button would be another one and its click lost.
   const b = act(second, 'del');

@@ -303,12 +303,13 @@ const signOf = (el: Element): string => {
 /**
  * Everything in `root` drawn again as `fresh` has it, except `field`, which stays in the page untouched – its text,
  * caret and an open list or an unfinished composition with it (#572: a text being written never keeps what is
- * around it out of date). false = the new drawing has no such field: nothing done.
+ * around it out of date). false = the new drawing has no such field: nothing done. `known` = the field of the new
+ * drawing that stands for it, when the view knows it (src/redraw.ts).
  */
-export function redrawAround(root: Element, fresh: Element, field: Element): boolean {
+export function redrawAround(root: Element, fresh: Element, field: Element, known?: Element): boolean {
   const sign = signOf(field);
   const same = (r: Element) => [...r.querySelectorAll(field.tagName)].filter((x) => signOf(x) === sign);
-  const [was, now] = [same(root), same(fresh)];
+  const [was, now] = known ? [[field], [known]] : [same(root), same(fresh)];
   const twin = was.length === now.length ? now[was.indexOf(field)] : undefined;
   if (!twin) return false;
   const path = (el: Element, top: Element) => {
