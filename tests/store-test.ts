@@ -4327,7 +4327,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     }
     // The end before anything was renamed: opened where it is, the note goes
     const at = { kind: 'local' as const, dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' };
-    await db.docs.put({ key: `move:${localLockKey(at.dir, at.file)}`, content: JSON.stringify({ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }), updatedAt: 1 });
+    await db.docs.put({ key: `move:${localLockKey(at.dir, at.file)}`, content: JSON.stringify([{ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }]), updatedAt: 1 });
     eq('#765: … before the rename: nothing moved, no note left; no note at all', [await store.movedOff(at), await note('Potom'), await store.movedOff({ ...at, file: 'x.json' })], [null, false, null]);
     h.backups = b0;
     delete h.moved;
@@ -4345,7 +4345,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(pathOf('Poctvrte'), JSON.stringify({ ...projectNamed('Poctvrte', 'Cizí.'), rev: { version: 9, updatedAt: 9, id: 'cizicizici.9', anc: {} } }));
     eq('#765: renamed more than once, saved since; another project of that name: not it', [twice?.name, saved?.name, same, later, await store.movedOff(at)], ['Potretí', 'Potretí', 'Poctvrte', 'Poctvrte', null]);
     // The path as Windows writes it is the same place
-    await db.docs.put({ key: `move:${localLockKey('C:/Filmy/A', 'A.aidraft.json')}`, content: JSON.stringify({ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'Pad0 novy' }), updatedAt: 1 });
+    await db.docs.put({ key: `move:${localLockKey('C:/Filmy/A', 'A.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'Pad0 novy' }]), updatedAt: 1 });
     eq('#765: … a path written the long way of Windows', (await store.movedOff({ kind: 'local', dir: '\\\\?\\C:\\Filmy\\A', file: 'A.aidraft.json' }))?.name, 'Pad0 novy');
     // Another project made (or opened) at the old place, then moved away by the user: the renamed one isn't it
     const J = win('KJ');
@@ -4360,6 +4360,34 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     files.delete(pathOf('Film'));
     dirs.delete(`${ROOT}/Film`);
     eq('#765: another project made at the old place: a backup made before finds the renamed one, one made after never', [old, (await store.movedOff(film, 5))?.name, await store.movedOff(film, Date.now() + 1), (await store.movedOff(film, 5))?.own], [['Film stary', null], 'Film stary', null, false]);
+    // … that other project renamed from there too (failing first): each backup finds its own
+    const Q = win('KQ');
+    Q.shown = projectNamed('Film', 'Druhý.');
+    await Q.store.createLocal('Film', ROOT);
+    await wait(3);
+    const mid = Date.now();
+    await wait(3);
+    const no = await Q.store.rename('Obsazeno').then(() => 'ok', () => 'failed');
+    const kept1 = (await store.movedOff(film, 5))?.name;
+    await Q.store.rename('Film novy');
+    eq('#765: two projects renamed from one place: each backup finds its own', [no, kept1, (await store.movedOff(film, 5))?.name, (await store.movedOff(film, mid))?.name], ['failed', 'Film stary', 'Film stary', 'Film novy']);
+    // Another project at a place in the middle of the way
+    const V = win('KV');
+    writeFile(pathOf('Cesta'), JSON.stringify(projectNamed('Cesta', 'První.')));
+    await openIn(V, pathOf('Cesta'));
+    type(V, 'Dál.');
+    await V.store.save();
+    await V.store.rename('Cesta2');
+    await V.store.rename('Cesta3');
+    const R = win('KR');
+    R.shown = projectNamed('Cesta2', 'Cizí.');
+    await R.store.createLocal('Cesta2', ROOT);
+    const way = { kind: 'local' as const, dir: `${ROOT}/Cesta`, file: 'Cesta.aidraft.json' };
+    eq('#765: … another one in the middle of the way: it goes on to the right one', (await store.movedOff(way, 5))?.name, 'Cesta3');
+    // Opened again where it was before the end: the note is void, a copy at the new place is not taken for it
+    await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Cesta3`, 'Cesta3.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'x', rev: V.shown.rev }]), updatedAt: 1 });
+    await openIn(win('KU'), pathOf('Cesta3'));
+    eq('#765: opened where it was: the note about a rename that never happened goes', await note('Cesta3'), false);
     // Its last save failed: the file is older than the window, still the same project
     type(J, 'Uložené.');
     await J.store.save();
