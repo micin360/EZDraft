@@ -66,6 +66,12 @@ class Dev {
     this.p.blocks = [...this.p.blocks.filter((b) => b !== p), p];
     this.push();
   }
+  stash() {
+    const b = this.p.blocks.find((x) => x.id === 'p')!;
+    this.p.stash = { items: [{ id: 'sp', title: '', at: 1, o: 1 }], paras: [{ id: 'p', s: 'sp', type: b.type, text: b.text, o: 0 }] } as unknown as Project['stash'];
+    this.p.blocks = this.p.blocks.filter((x) => x !== b);
+    this.push();
+  }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
   }
@@ -223,6 +229,31 @@ for (const both of [true, false]) for (const edited of [false, true]) each3(`mov
   if (!edited) return wrong(devs, TEXTS.slice(0, 2));
   const all = [devs[0].now, ...devs[0].open.map((x) => String(x.other))].join(' ');
   return same(devs) && a.now.trim() && (both || a.now === eva) && /Eva/.test(all) && /dobře/.test(all) && /Jan volá\./.test(all) ? '' : JSON.stringify(show(devs));
+});
+// Put into the stash by one who has both of the texts, or only one: each is there or in the list, no record of a text with itself.
+for (const both of [true, false]) each3(`put into the stash by one who has ${both ? 'both texts' : 'one of them'}`, (devs) => {
+  const [a, b, c] = devs;
+  a.text(TEXTS[0]);
+  b.text(TEXTS[1]);
+  take(a, c);
+  if (both) take(b, c);
+  c.stash();
+  const [toA, toB] = [diff(c, a), diff(c, b)];
+  const [ab, ba] = [diff(a, b), diff(b, a)];
+  put(ba, a), put(toA, a), put(ab, b), put(toB, b);
+  settle(devs);
+  const at = devs.map((d) => d.p.stash?.paras.find((x) => x.id === 'p')?.text ?? '');
+  const all = [at[0], ...a.open.map((x) => String(x.other))];
+  return same(devs) && at.every((x) => x === at[0]) && TEXTS.slice(0, 2).every((t) => all.some((x) => x.includes(t))) && a.open.every((x) => x.kept !== x.other) ? '' : JSON.stringify([at, show(devs)]);
+});
+// One of them put the old text back before hearing of the other one: that one's text holds, nothing is told.
+each3('written over and taken back × written over', (devs) => {
+  const [a, b] = devs;
+  a.text(TEXTS[0]);
+  a.text(WAS);
+  b.text(TEXTS[1]);
+  settle(devs);
+  return same(devs) && a.now === TEXTS[1] ? '' : JSON.stringify(show(devs));
 });
 // Typed into another one's new text, which gives way (or holds): told as a whole, no loose words.
 each3('typed into the text of another one who writes over', (devs) => {
