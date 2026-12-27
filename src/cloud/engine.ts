@@ -75,10 +75,10 @@ export interface ConcurrentHooks {
    */
   waits(place: string): boolean;
   /**
-   * Merges the versions of the paragraph `id` that came since the last read, before it is moved (#769): the copy is made of
+   * Merges the versions of the paragraph `m` (`id`) not merged yet, before it is moved (#769): the copy is made of
    * what the document has, and what waits here would go with the old one. (Inside the engine's transaction.)
    */
-  settleAt(id: string): void;
+  settleAt(m: Y.Map<unknown>, id: string): void;
   /** The same for a text of an element (`field`, plain): changes at different places of it are both kept (#695). */
   mergeText(m: Y.Map<unknown>, id: string, field: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
   /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
@@ -1825,7 +1825,7 @@ export class SyncEngine {
         const old = arr.get(idx);
         // (Never in the way of writing: a value nobody expected ends only the merging.)
         try {
-          this.concurrent?.settleAt(b.id);
+          this.concurrent?.settleAt(old, b.id);
         } catch (e) {
           console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
         }

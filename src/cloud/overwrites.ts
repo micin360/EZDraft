@@ -1772,9 +1772,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   };
 
-  /** `ConcurrentHooks.settleAt`: only what waits at that paragraph, everything else goes on waiting for the read. */
-  const settleAt = (id: string) => {
-    const here = [...pending].filter(([, r]) => r.where.col === 'blocks' && r.where.item === id && r.others.size > 0);
+  /**
+   * `ConcurrentHooks.settleAt`: only what waits at that paragraph, everything else goes on waiting for the read. Also what
+   * others wrote at once and only they would merge: who of them comes back is not known, and the old paragraph goes.
+   */
+  const settleAt = (m: Y.Map<unknown>, id: string) => {
+    const here = [...pending].filter(([, r]) => (r.type as unknown) === m && r.others.size > 0);
+    for (const { key, others } of paras.apartAt(m, id)) {
+      const where: Where = { col: 'blocks', item: id, json: false, field: key };
+      const k = placeKey(where);
+      const had = here.find(([x]) => x === k)?.[1];
+      if (!had) here.push([k, { type: m as unknown as Y.AbstractType<unknown>, key, where, others }]);
+      else for (const [x, v] of others) if (![...had.others.keys()].some((y) => closure([y]).set.has(x))) had.others.set(x, v);
+    }
     if (!here.length) return;
     const rest = { pending: [...pending], revived: [...revived], parts: [...parts], arrived: [...arrived], marked };
     for (const x of [pending, revived, parts, arrived]) x.clear();

@@ -1521,8 +1521,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return known.length === 1 ? { value: valueAt(v, known[0]), free: known[0] === e.v[key] } : { value: null, free: false };
   };
   /** The conflict record that tells the version `v` of a value (whatever became of it since), as `watchOverwrites` writes them. */
-  const toldAt = (s: Shot, key: Key, v: News): Record<string, unknown> | null => {
-    const x = s.v[key]!;
+  const toldAt = (x: Had, v: Pick<News, 'id' | 'now'>): Record<string, unknown> | null => {
     const same = new Set([...(heldBy(x, v.id) ?? [v.id])].filter((id) => id === v.id || valueAt(x, id) === v.now));
     const mv = doc.getMap<string>(MERGED_MAP);
     for (const [k, raw] of mv.entries()) {
@@ -1534,6 +1533,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     return null;
   };
+  /** The versions of the paragraph's values nobody has merged with the ones shown nor told yet, whoever wrote them (#769). */
+  const apartAt = (m: Y.Map<unknown>, id: string): { key: string; others: Map<string, string> }[] =>
+    [...MERGED].flatMap((key) => {
+      const it = m._map.get(key);
+      if (!it || it.deleted || !it.left) return [];
+      const v: Had = { now: str(lastOf(it)), ch: [], ...madeOf(m, key, id, it, () => true) };
+      const others = new Map((v.h ?? []).flatMap((x): [string, string][] => ((now) => (now && !toldAt(v, { id: x, now }) ? [[x, now]] : []))(valueAt(v, x))));
+      return others.size ? [{ key, others }] : [];
+    });
 
   /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries (but one) say: the ends. */
   const trails = (m: string, but: Entry, c: number, k: number): [number, number][] => {
@@ -2894,7 +2902,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
             put(v.now);
             continue;
           }
-          const told = v.now ? toldAt(s, k, v) : null;
+          const told = v.now ? toldAt(s.v[k]!, v) : null;
           // (Told where the paragraph was before: the one shown there is shown here too.)
           if (told && !v.hidden && [told.kept, told.other].includes(now) && [told.kept, told.other].includes(v.now)) {
             put(v.now);
@@ -2943,7 +2951,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const moved = (y: Y.Map<unknown>) => (k: Key) => !y._map.get(k)?.left;
     /** The synopsis written into a paragraph that is no more (joined, deleted). */
     const synopsis = (): [string, string][] => {
-      const list = e && !thrown ? newValues(s, e, 'synopsis').filter((v) => v.now.trim() && !(v.hidden && toldAt(s, 'synopsis', v))) : [];
+      const list = e && !thrown ? newValues(s, e, 'synopsis').filter((v) => v.now.trim() && !(v.hidden && toldAt(s.v.synopsis!, v))) : [];
       return list.flatMap((v) => tell(s.id, s.type, s.scene, 'synopsis', v.now, s.m));
     };
     /** … and its plot line and dual mark (#624); one only taken away needs no word. */
@@ -3225,5 +3233,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * another device may still tell, a place still to come. Infinity = nothing waits.
    */
   const nextLook = () => Math.min(due, askAt, leftAt);
-  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, olderCopy, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, olderCopy, apartAt, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }
