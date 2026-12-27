@@ -2169,6 +2169,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
 
+  /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
+  const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
+    for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, rec);
+  };
+
   /** New texts of footnotes deleted meanwhile by someone who did not know them (#631), since when known here. */
   const unseenTexts = new Map<string, number>();
   const deleted = goneNotes(doc);
@@ -2717,8 +2722,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (col === 'alt' && mine.put.size && written.some((p) => isMine(p.c)) && !said.has(s.id)) said.set(s.id, 'text');
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
-        // (Nothing is left there: what was put away, and what was written, by people who did not know of one another.)
-        if (col === 'alt' && !c.text.trim()) for (const t of [was, text]) if (t.trim()) for (const [id, rec] of tell(s.id, s.type, s.scene, 'text', t, s.m)) unlisted.set(id, rec);
+        if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
@@ -2904,5 +2908,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return false;
     }
   };
-  return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, tellCuts: tellMore, emptied, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }
