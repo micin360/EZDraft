@@ -558,6 +558,8 @@ async function main() {
     win.innerHeight = 200;
     b.rect = { left: 40, top: 38 };
     eq('#796 room for a few items (130) under it: stays there', at(40, 62, 150), [40, 62, 130]);
+    b.rect = { left: 40, top: 50 };
+    eq('#796 opened upwards, whole in the little room below (118): there, not next to it', at(40, 46, 40), [40, 74, 40]);
     b.rect = { left: 40, top: 58 };
     eq('#796 less (110): next to the button', at(40, 82, 150), [144, 42, 150]);
     b.rect = { left: 40, top: 90 };
