@@ -381,6 +381,10 @@ for (const [name, said, open, end] of kinds) {
     load.indexOf('state.project = p;') < load.indexOf('projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });'),
     load.includes('if (!had) remoteGone.clear();') && load.includes('if (had) followGone(had);'),
   ], [1, true, true, true]);
+  eq('main.ts: a colleague’s project closed without a question (signed out elsewhere) says what was lost with it', [
+    main.includes("lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
+    main.includes("Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}."),
+  ], [true, true]);
   eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 

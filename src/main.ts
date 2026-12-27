@@ -2849,13 +2849,13 @@ const cloud = new CloudController({
   keepUnsaved: (p, title, replace, same) => keepUnsaved(p, title, replace, same),
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
   finishEditing: () => {
-    lostTexts = unsentTexts().filter((t) => !agreedLoss.includes(t));
+    lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
     finishEditing();
   },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
-      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostTexts.length ? ` ${lossText(lostTexts, 'Rozepsaný text se nezachoval')}` : ''}`,
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostTexts.length ? ` Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}.` : ''}`,
     ),
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
