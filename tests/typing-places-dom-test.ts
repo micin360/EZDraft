@@ -35,9 +35,9 @@ interface Field {
 }
 const rec = (x: unknown) => x as Record<string, unknown>;
 const FIELDS: Field[] = [
-  { name: 'Rešerše', place: { col: 'rnote', item: 'n1', field: 'text' }, of: (p) => rec(p.research!.notes[0]) },
-  { name: 'Záběry', place: { col: 'shots', item: 'z1', field: 'description' }, of: (p) => rec(p.shots![0]) },
-  { name: 'synopse scény', place: { col: 'blocks', item: 's1', field: 'synopsis' }, of: (p) => rec(p.blocks[0]) },
+  { name: 'Rešerše', place: { col: 'rnote', item: 'n1', field: 'text' }, of: (p) => rec(p.research?.notes[0] ?? {}) },
+  { name: 'Záběry', place: { col: 'shots', item: 'z1', field: 'description' }, of: (p) => rec(p.shots?.[0] ?? {}) },
+  { name: 'synopse scény', place: { col: 'blocks', item: 's1', field: 'synopsis' }, of: (p) => rec(p.blocks[0] ?? {}) },
   { name: 'název projektu', place: { col: 'f', item: 'meta', field: 'title' }, of: (p) => rec(p.meta) },
 ];
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
@@ -146,12 +146,12 @@ class Device {
   read() {
     const next = this.e.read(this.p);
     this.together.before();
-    const was = this.p.research ? this.text : undefined;
+    const was = this.text;
     for (const k of ['blocks', 'meta', 'research', 'shots'] as const) (this.p as unknown as Record<string, unknown>)[k] = next[k];
     applySharedBoard(this.p.beatBoard, next.beatBoard);
     applySharedConflicts(this.p, next);
     this.together.look();
-    if (was !== undefined) this.caret = movedCaret(was, this.text, this.caret);
+    this.caret = movedCaret(was, this.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.text).length);
   }
   get open() {
