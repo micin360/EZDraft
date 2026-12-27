@@ -479,6 +479,33 @@ for (const how of ['this window asked', 'another window told it'] as const) {
   eq(`„Uložit jako…“ with AIDraft in the trash (${how}): the new project is out of it`, [drive.inTrash(at), at.content === content('jinam') || at.content!.includes('jinam')], [false, true]);
 }
 {
+  // The same answer again (its folder was there before): „AIDraft“ may have followed meanwhile
+  const { root, dir, id } = fresh();
+  dir.trashed = true;
+  await D.driveFileState(id);
+  await D.rootFolderId();
+  root.trashed = true;
+  await D.driveFileState(id);
+  const made = await D.createDriveProject('Jinam 2', content('jinam'));
+  eq('AIDraft put there after the project’s folder: the new project is out of it', drive.inTrash(drive.files.get(made.file.id)!), false);
+  // An earlier attempt to find „AIDraft“ that fails late doesn't forget what a newer one found
+  const x = fresh();
+  T.noteTrash('u1', x.id, { trashed: true }, T.trashTurn());
+  let refuse!: () => void;
+  const slow = new Promise<Response>((r) => (refuse = () => r(new Response('{}', { status: 400 }))));
+  let first = true;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && first ? ((first = false), slow) : undefined);
+  const old = D.rootFolderId().then(() => 'found', () => 'failed');
+  await wait(5);
+  T.noteTrash('u1', x.id, { trashed: false }, T.trashTurn());
+  const found = await D.rootFolderId();
+  refuse();
+  const ended = await old;
+  const n0 = drive.log.length;
+  eq('an earlier attempt that fails late', [ended, await D.rootFolderId(), drive.log.length - n0], ['failed', found, 0]);
+  drive.intercept = null;
+}
+{
   // What listens can fail: the upload went through all the same
   const { file, id } = fresh();
   file.trashed = true;

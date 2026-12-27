@@ -4373,7 +4373,7 @@ export class ProjectStore {
     // Stamped like every save (D-098: this app's level) – the shown project only once bound to the new file:
     // a newer app's project (#128) stays read-only where it is when this fails.
     p.rev = nextRev(p);
-    const taken = this.shownBare();
+    const taken = JSON.stringify({ ...p, rev: undefined }); // what is written: the shown one may be further by now
     // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
     await this.writeLocal(u.dir, file, p, true);
     // The sharing goes with the project: the new file is edited by this window only (D-203).
