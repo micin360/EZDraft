@@ -696,19 +696,10 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const rich = A.doc.body.appendChild(A.doc.createElement('div'));
   rich.setAttribute('contenteditable', 'true');
   rich.tabIndex = 0;
-  rich.textContent = 'text';
-  const sel = A.doc.getSelection()!;
-  rich.addEventListener('blur', () => {
-    A.type('na místě');
-    sel.removeAllRanges();
-  });
+  rich.addEventListener('blur', () => A.type('na místě'));
   rich.focus();
-  const r = A.doc.createRange();
-  r.setStart(rich.firstChild!, 2);
-  sel.removeAllRanges();
-  sel.addRange(r);
   A.leave();
-  eq('a text edited in place: written, the focus and the caret stay', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich, sel.rangeCount && sel.anchorOffset], [['na místě'], true, 2]);
+  eq('a text edited in place: written, the focus stays', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich], [['na místě'], true]);
   rich.remove();
   // One step failing never takes the backup with it
   for (const step of ['settle', 'forms']) {
@@ -748,6 +739,24 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   A.win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
   eq('the page brought back as it was: told', [plain, A.w.back], [0, 1]);
   hub.crash('F');
+}
+
+{
+  // The caret of a text edited in place (the page's own document: only that one has a selection here)
+  const win = new EventTarget() as unknown as Window;
+  let settled = 0;
+  installLastWords(win, document, { script: document.createElement('div'), settle: () => void settled++, finishForms() {}, atRisk: () => false, backup: () => true, save() {}, unsaved: () => false });
+  const rich = document.body.appendChild(document.createElement('div'));
+  rich.setAttribute('contenteditable', 'true');
+  rich.tabIndex = 0;
+  rich.textContent = 'text';
+  const sel = document.getSelection()!;
+  rich.addEventListener('blur', () => sel.removeAllRanges());
+  rich.focus();
+  sel.setBaseAndExtent(rich.firstChild!, 3, rich.firstChild!, 2);
+  win.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  eq('a text edited in place: the caret and what is selected stay', [settled, document.activeElement === rich, sel.anchorOffset, sel.focusOffset], [1, true, 3, 2]);
+  rich.remove();
 }
 
 // ==================================================================== writing without a pause
