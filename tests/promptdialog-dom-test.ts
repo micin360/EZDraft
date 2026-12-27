@@ -93,6 +93,16 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
     await pa;
   }
   {
+    const line = async (meta: ImportResult['meta']) => {
+      const pa = showImportPreview('a.pdf', { ...result, meta });
+      const t = pv()!.querySelector('.ip-title')!.textContent;
+      pv()!.close();
+      await pa;
+      return t;
+    };
+    eq('#707 the subtitle in the preview', [await line({ title: 'Dům', subtitle: 'Příběh\nz hor', author: 'Eva Malá' }), await line({ title: 'Dům', subtitle: 'Drama' })], ['Titulní strana: Dům (podtitul: Příběh z hor) – Eva Malá', 'Titulní strana: Dům (podtitul: Drama)']);
+  }
+  {
     const t = cpuMs();
     const pa = showImportPreview('a.pdf', { ...result, meta: { title: 'Dům', author: 'x\n'.repeat(200_000) } });
     eq('#690 a hostile list of authors quickly', [pv()!.querySelector('.ip-title')!.textContent!.length < 2000, cpuMs() - t < 2000], [true, true]);
