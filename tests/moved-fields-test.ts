@@ -288,10 +288,11 @@ const random = (seed: number, real: boolean, choices = false) => {
     } else if (what > 8) {
       const list = d.p.mergeConflicts?.filter((c) => c.state === 'open').flatMap((c) => [String(c.kept), String(c.other)]) ?? [];
       const [how, gone] = [rnd(2) ? 'other' : 'kept', !!rnd(2)] as const;
-      let chosen: string | null = null;
-      d.edit((p) => void (chosen = decide(p, how, gone)));
-      if (chosen === null) continue;
-      for (const w of words) if (!chosen.includes(w) && list.some((x) => x.includes(w))) free.add(w);
+      const chosen: (string | null)[] = [];
+      d.edit((p) => void chosen.push(decide(p, how, gone)));
+      const now = chosen[0];
+      if (now === null) continue;
+      for (const w of words) if (!now.includes(w) && list.some((x) => x.includes(w))) free.add(w);
       story.push(`${n}:${how}${gone ? ' deleted' : ''}`);
     } else if (what < 6) {
       const from = (n + 1 + rnd(2)) % 3;

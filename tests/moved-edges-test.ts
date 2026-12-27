@@ -274,7 +274,8 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
         b.get(Y.mergeUpdates([all(a), c.edit(move(3))]));
         const name = `${k} decided (${how}, ${state}), moved by a third one`;
         ends(n(name), a, b, c);
-        eq(n(`… ${name}: the choice stays`), field(b, k), chosen);
+        // (Its record deleted: the choice may stand in a new one, as before #769.)
+        eq(n(`… ${name}: the choice stays`), state === 'gone' ? missing(b, k, [chosen]) : field(b, k), state === 'gone' ? [] : chosen);
       }
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
