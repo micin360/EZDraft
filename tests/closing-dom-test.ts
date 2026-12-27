@@ -1,0 +1,301 @@
+// The desktop window's closing (#758, D-256): whatever is written and not sent, added or confirmed is asked about once,
+// before anything is left or closed; „Zrušit“ leaves the user where they were. The real rule and closing (src/closing.ts)
+// over the real views: a ScriptNote, a comment, a chat message, a task, an item of the breakdown, a citation, a question
+// for a text. The page loaded again asks by the same rule.
+import { settle } from './dom-setup';
+import { readFileSync } from 'node:fs';
+const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
+if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  return o;
+};
+const { guardReload, lossQuestion, lossText, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
+const { installLastWords } = await import('../src/lastwords');
+const { ChatApp } = await import('../src/chatapp');
+const { WorkApp } = await import('../src/workapp');
+const { ScriptNotes } = await import('../src/scriptnotes');
+const { SceneBreakdown } = await import('../src/breakdown');
+const { clearDrafts, renderThread, unsentDraft } = await import('../src/thread');
+const { promptText } = await import('../src/promptdialog');
+const { pickSource } = await import('../src/citeview');
+const { setAuthor } = await import('../src/identity');
+const { getScenes } = await import('../src/scenes');
+const { newProject } = await import('../src/types');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- the app around the closing
+setAuthor('Anna');
+document.body.innerHTML = '<button id="btn-chat"></button><span id="chat-count" hidden></span><button id="btn-notify"></button><span id="notify-count" hidden></span><div id="paper"></div><div id="notes"></div><div id="bd"></div><div id="thread"></div><textarea id="other"></textarea>';
+const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
+const project = newProject([
+  { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
+  { id: 'a1', type: 'action', text: 'Petr čeká.' },
+]);
+const nothing = () => undefined;
+const chat = new ChatApp({ project: () => project, readOnly: () => null, user: () => null, guest: () => false, peers: () => [], changed() {}, recordSide() {}, notice() {}, prompt: async () => null, ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }), openNote() {}, openCard() {}, openTasks() {}, startSprint() {}, numbers: () => ({ pages: 1, scenes: 1, words: 10 }) });
+const work = new WorkApp({ project: () => project, scenes: () => [], readOnly: () => null, uid: () => null, peers: () => [], recordSide() {}, undo() {}, redo() {}, changed() {}, notice() {}, prompt: async () => null, locKey: () => 'drive:F1', openScene() {}, openCard() {} });
+const editor = new Proxy({ getBlocks: () => project.blocks } as Record<string, unknown>, { get: (o, k) => (k in o ? o[k as string] : nothing) });
+const notes = new ScriptNotes({ editor: editor as never, paperWrap: $('#paper'), panel: $('#notes'), project: () => project, change() {}, showPanel() {}, count() {} });
+const bd = new SceneBreakdown($('#bd'), { project: () => project, scenes: () => getScenes(project.blocks), currentScene: () => 0, step: () => false, openInBible() {}, showPanel() {}, readOnly: () => false, say() {}, modeActive: () => false, toggleMode() {}, tag() {}, exportSheet() {}, prompt: async () => null } as never);
+const forms = watchForms(document);
+const unsent = () => unsentNames({ comment: unsentDraft(), message: chat.chat.unsent, item: bd.unsent, task: work.view.unsent, forms: forms() });
+
+const log: string[] = [];
+let answers: boolean[] = [];
+let bible = true;
+let saved = true;
+let nowhere = false;
+let signingOut = false;
+/** What happens while a question is open. */
+let during: () => unknown = nothing;
+const closing = new WindowClosing({
+  signingOut: () => signingOut,
+  unsent,
+  ask: async (m, labels) => {
+    log.push(m, ...(labels ? [Object.values(labels).join('/')] : []));
+    await during();
+    return answers.shift() ?? false;
+  },
+  leaveBible: async () => (log.push('bible'), bible),
+  // (as main.ts does)
+  finish: () => {
+    log.push('finish');
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  },
+  save: async () => (log.push('save'), saved),
+  unsaved: () => nowhere,
+  closing: async () => void log.push('closing'),
+  refused: () => void log.push('refused'),
+});
+/** The cross: [closed, what happened]. */
+const cross = async (...a: boolean[]): Promise<[boolean, string[]]> => {
+  log.length = 0;
+  answers = a;
+  let kept = false;
+  await closing.request({ preventDefault: () => (kept = true) });
+  return [!kept, [...log]];
+};
+const CLOSED = ['bible', 'finish', 'save', 'closing'];
+const LABELS = 'Zavřít a zahodit/Zrušit';
+
+const write = (f: HTMLInputElement | HTMLTextAreaElement, v: string) => {
+  f.focus();
+  f.value = v;
+  f.setSelectionRange?.(2, 2);
+  f.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const shut = async (d: HTMLDialogElement) => {
+  if (d.open) d.close();
+  await settle();
+};
+type Field = HTMLInputElement | HTMLTextAreaElement;
+const openNote = (note: unknown = null) => {
+  (notes as unknown as { openNoteDialog(n: unknown, a: unknown): void }).openNoteDialog(note, { blockId: 'a1', start: 0, end: 4, quote: 'Petr' });
+  return $<HTMLTextAreaElement>('dialog.sn-dialog[open] textarea');
+};
+const openPrompt = () => {
+  void promptText('Přejmenovat postavu', 'Jméno', 'Petr', 'Přejmenovat');
+  return $<HTMLInputElement>('dialog.prompt-dialog[open] input');
+};
+const kinds: [string, string, () => Field | Promise<Field>, (f: Field) => unknown][] = [
+  ['a ScriptNote', 'okno „Nová ScriptNote“', () => openNote(), (f) => shut(f.closest('dialog')!)],
+  [
+    'a comment',
+    'neodeslaný komentář',
+    () => {
+      renderThread($('#thread'), { comments: [], onChange() {}, draftKey: 'note:n1' });
+      return $<HTMLTextAreaElement>('#thread .thread-input');
+    },
+    (f) => (write(f, ''), clearDrafts()),
+  ],
+  [
+    'a chat message',
+    'neodeslaná zpráva v chatu',
+    () => {
+      chat.chat.open();
+      return $<HTMLTextAreaElement>('.chat-input');
+    },
+    (f) => write(f, ''),
+  ],
+  [
+    'a task',
+    'nepřidaný úkol',
+    () => {
+      work.view.open('tasks');
+      return [...work.view.dlg.querySelectorAll<HTMLInputElement>('input')].find((x) => x.dataset.key === 'new-task' || x.closest('[data-key="new-task"]'))!;
+    },
+    () => shut(work.view.dlg),
+  ],
+  [
+    'an item of the breakdown',
+    'nepřidaná položka v rozpisu scény',
+    () => {
+      bd.open(true);
+      return [...$('#bd').querySelectorAll<HTMLInputElement>('input')].find((x) => /Přidat položku/.test(x.placeholder))!;
+    },
+    (f) => write(f, ''),
+  ],
+  [
+    'a citation',
+    'okno „Vložit citaci“',
+    () => {
+      pickSource(project, {}, nothing);
+      return $<HTMLInputElement>('dialog.cite-dialog .rs-field input');
+    },
+    (f) => shut(f.closest('dialog')!),
+  ],
+  ['a question for a text', 'okno „Přejmenovat postavu“', openPrompt, (f) => shut(f.closest('dialog')!)],
+];
+
+eq('nothing written: closed without a question', await cross(), [true, CLOSED]);
+for (const [name, said, open, end] of kinds) {
+  const f = await open();
+  eq(`${name}, empty or as it was: no question`, [!!f, await cross()], [true, [true, CLOSED]]);
+  write(f, 'Rozepsané');
+  f.setSelectionRange?.(3, 3);
+  eq(`${name}: asked before anything is left, „Zrušit“ keeps the window`, await cross(false), [false, [lossQuestion([said]), LABELS, 'refused']]);
+  eq('… the text, the focus and the caret stay', [f.isConnected, f.value, document.activeElement === f, f.selectionStart], [true, 'Rozepsané', true, 3]);
+  eq('… agreed: closed, asked once', await cross(true), [true, [lossQuestion([said]), LABELS, ...CLOSED]]);
+  write(f, '   ');
+  eq('… only spaces: no question', await cross(), [true, CLOSED]);
+  await end(f);
+  eq('… given up: no question', unsent(), []);
+}
+
+// ---- unchanged, two at once
+{
+  const f = openPrompt();
+  write(f, 'Petra');
+  write(f, 'Petr');
+  eq('a text written back as it was: no question', unsent(), []);
+  await shut(f.closest('dialog')!);
+  (document.activeElement as HTMLElement | null)?.blur();
+  const note = openNote({ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: '', text: 'Stará', author: 'Anna', created: '', draft: '', resolved: false, replies: [] });
+  eq('a note open for a change, not changed', unsent(), []);
+  write(note, 'Stará a nová');
+  eq('… changed', unsent(), ['okno „Upravit ScriptNote“']);
+  await shut(note.closest('dialog')!);
+  note.blur();
+  const again = openNote();
+  eq('… the same dialog opened again starts anew', unsent(), []);
+  write(again, 'Stará');
+  eq('… also with the words of the note before', unsent(), ['okno „Nová ScriptNote“']);
+  write(again, 'Poznámka');
+  chat.chat.open();
+  write($<HTMLTextAreaElement>('.chat-input'), 'Zpráva');
+  const both = lossQuestion(['okno „Nová ScriptNote“', 'neodeslaná zpráva v chatu']);
+  eq('two texts: one question about both', [await cross(false), await cross(true)], [[false, [both, LABELS, 'refused']], [true, [both, LABELS, ...CLOSED]]]);
+  eq('… it says what and that it is lost', both, 'Zavřením okna se ztratí rozepsaný text:\n• okno „Nová ScriptNote“\n• neodeslaná zpráva v chatu\n\nOpravdu chcete okno zavřít?');
+
+  eq('… signing out with a colleague’s project says it likewise', lossText(['neodeslaný komentář'], 'Rozepsaný text se ztratí'), 'Rozepsaný text se ztratí:\n• neodeslaný komentář');
+  // Left and entered again: what is written is not taken for what was there
+  again.blur();
+  again.focus();
+  eq('the field left and entered again: still asked about', unsent().length, 2);
+
+  // The tags are saved as they are written
+  await shut(again.closest('dialog')!);
+  (notes as unknown as { openTagManager(): void }).openTagManager();
+  const tag = $<HTMLInputElement>('dialog.sn-dialog[open] .sn-tag-row input[type=text]');
+  write(tag, 'Jiný štítek');
+  eq('the name of a tag is in the project already: not asked about', unsent(), ['neodeslaná zpráva v chatu']);
+  await shut(tag.closest('dialog')!);
+  openNote();
+  write(again, 'Poznámka');
+
+  // The Bible asks by itself; it or a later question refused: what is written is still there
+  bible = false;
+  eq('the Bible’s own question after it, refused: nothing is finished', await cross(true), [false, [both, LABELS, 'bible', 'refused']]);
+  bible = true;
+  nowhere = true;
+  again.focus();
+  eq('a project saved nowhere, refused', await cross(true, false), [false, [both, LABELS, 'bible', 'finish', 'save', 'Projekt není uložený. Opravdu chcete okno zavřít?', 'refused']]);
+  eq('… the user is back in the dialog with the text', [document.activeElement === again, again.value, unsent().length], [true, 'Poznámka', 2]);
+  nowhere = false;
+  saved = false;
+  eq('a save that failed, refused', await cross(true, false), [false, [both, LABELS, 'bible', 'finish', 'save', 'Poslední změny se nepodařilo uložit. Přesto zavřít?', 'refused']]);
+  saved = true;
+
+  // The cross again while asked: one question
+  let second: unknown = null;
+  during = async () => {
+    during = nothing;
+    let kept = false;
+    await closing.request({ preventDefault: () => (kept = true) });
+    second = kept;
+  };
+  eq('the cross again while asked: one question, the first decides', [await cross(true), second], [[true, [both, LABELS, ...CLOSED]], true]);
+  signingOut = true;
+  eq('signing out: not closed, nothing asked', await cross(), [false, ['refused']]);
+  signingOut = false;
+
+  // The page loaded again
+  const win = new EventTarget() as unknown as Window;
+  const state = { going: false };
+  guardReload(win, state, () => unsent().length > 0);
+  const reload = () => {
+    const e = new Event('beforeunload', { cancelable: true });
+    win.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const asks = [reload()];
+  state.going = true;
+  asks.push(reload());
+  state.going = false;
+  // The web: the same rule
+  const web = new EventTarget() as unknown as Window;
+  installLastWords(web, document, { script: $('#paper'), settle() {}, finishForms() {}, atRisk: () => false, backup: () => true, save() {}, unsaved: () => unsent().length > 0 });
+  const tab = () => {
+    const e = new Event('beforeunload', { cancelable: true });
+    web.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  asks.push(tab());
+  await shut(again.closest('dialog')!);
+  asks.push(reload());
+  write($<HTMLTextAreaElement>('.chat-input'), '');
+  asks.push(reload(), tab());
+  eq('loaded again: asked while something is written, not after the closing was agreed; the web alike', asks, [true, false, true, true, false, false]);
+  eq('closed: the page going away asks nothing more', [(await cross())[0], closing.going, (nowhere = true, (await cross(false))[0]), closing.going], [true, true, false, false]);
+  nowhere = false;
+}
+
+// ---- the order of the events a browser may send
+{
+  const d = document.body.appendChild(document.createElement('dialog'));
+  d.className = 'prompt-dialog';
+  d.setAttribute('aria-label', 'Okno');
+  d.setAttribute('open', '');
+  const f = d.appendChild(document.createElement('input'));
+  const send = (type: string, value = f.value) => {
+    f.value = value;
+    (type === 'close' ? d : f).dispatchEvent(new Event(type, { bubbles: type !== 'close' }));
+    return forms();
+  };
+  // The dialog's last closing told only after the field was entered: what is written now is never its beginning
+  eq('written, then entered again without a known beginning: asked about', [send('input', 'text'), send('focusin')], [['Okno'], ['Okno']]);
+  send('close');
+  eq('opened again: compared with what is in it now', [send('focusin', 'Petr'), send('input', 'Petra'), send('close'), send('focusin', ''), send('input', 'Petr')], [[], ['Okno'], [], [], ['Okno']]);
+  d.remove();
+}
+
+// main.ts can't run here: it gives the closing and the web the one rule, and leaves fields only in `finish`
+{
+  const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  const at = main.slice(main.indexOf('new WindowClosing({'));
+  eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0\)/.test(at)], [true, true, true, true, true]);
+  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
