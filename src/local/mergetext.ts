@@ -1069,6 +1069,34 @@ export function mergeShort(base: string, local: string, remote: string): { text:
 }
 
 /**
+ * Two texts written at different places that only look like one (#695): a word being typed next to the same one („piano
+ * a a u okna“) may stand before it or after it. Only where both sides just put something in, one of them such a word,
+ * and one way alone leaves the word between them, or both on lines of their own: the text with both; else null.
+ */
+function beside(base: string, mine: string, theirs: string): string | null {
+  const [l, r] = [mine, theirs].map((to) => {
+    const d = textDiff(base, to);
+    return { ...d, t: to.slice(d.p, d.newEnd) };
+  });
+  if (l.oldEnd > l.p || r.oldEnd > r.p) return null;
+  // (Inside a citation or a link: that is one piece, changed by both.)
+  const inside = (at: number) => wholePieces(base).some(([a, b]) => at > a && at < b);
+  if (inside(l.p) || inside(r.p)) return null;
+  // On two lines: „N" on the empty line between two paragraphs, a word at the end of the first one.
+  const [x0, y0] = l.p < r.p ? [l, r] : [r, l];
+  if (base.slice(x0.p, y0.p).includes('\n')) return base.slice(0, x0.p) + x0.t + base.slice(x0.p, y0.p) + y0.t + base.slice(y0.p);
+  const texts = new Set<string>();
+  for (const [x, y] of [[l, r], [r, l]]) {
+    if (!/^\s*\S+\s*$/.test(x.t)) continue;
+    // (Moved back over the same word.)
+    const s = x.p - x.t.length;
+    if (s < 0 || base.slice(s, x.p) !== x.t || !/\s/.test(x.t) || y.p < x.p) continue;
+    texts.add(base.slice(0, s) + x.t + base.slice(s, y.p) + y.t + base.slice(y.p));
+  }
+  return texts.size === 1 ? [...texts][0] : null;
+}
+
+/**
  * What is being written in a field (`mine`, not saved yet) with the change of the same text that came meanwhile
  * (#679, D-240); `base` = the text both started from. Changes in different places: both. The same place changed
  * differently: the text has mine, `other` = the text with theirs there (the caller records it – never lost silently).
@@ -1077,7 +1105,9 @@ export function mergeTyped(base: string, mine: string, theirs: string, marks = f
   if (theirs === base || theirs === mine) return { text: mine };
   if (mine === base) return { text: theirs };
   const r = marks ? withWholeMarks(() => mergeShort(base, mine, theirs)) : mergeShort(base, mine, theirs);
-  return r.conflict ? { text: r.text, other: r.conflict.other } : { text: r.text };
+  if (!r.conflict) return { text: r.text };
+  const both = marks ? withWholeMarks(() => beside(base, mine, theirs)) : beside(base, mine, theirs);
+  return both === null ? { text: r.text, other: r.conflict.other } : { text: both };
 }
 
 /**
@@ -1098,6 +1128,15 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
     words++;
   }
   return words === 0 ? 'whole' : words === 1 ? 'word' : null;
+}
+
+/** How many letters are not the same in two texts, their words matched (#695). */
+export function lettersApart(a: string, b: string): number {
+  const t = tokens(a);
+  return hunks(t, tokens(b), 0, false).reduce((n, h) => {
+    const d = textDiff(t.slice(h.s, h.e).join(''), h.t.join(''));
+    return n + d.oldEnd - d.p + d.newEnd - d.p;
+  }, 0);
 }
 
 /**
