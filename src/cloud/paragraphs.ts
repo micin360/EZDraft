@@ -2901,13 +2901,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   });
   /** (Whatever goes wrong here is in nobody's way.) */
   const tellMore = (): boolean => {
-    try {
-      const wrote = tellLeft();
-      return tellCuts() || wrote;
-    } catch (e) {
-      console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
-      return false;
-    }
+    let wrote = false;
+    for (const tell of [tellLeft, tellCuts])
+      try {
+        if (tell()) wrote = true;
+      } catch (e) {
+        console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
+      }
+    return wrote;
   };
   return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }
