@@ -2142,21 +2142,31 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * This device's versions that waited with `id`, gone too, for the text written over them when the window was closed: the
-   * nearest ones before it that it does not hold (none a record tells about, none deleted by a user).
+   * nearest ones before it that it does not hold (none told in a record – but one that says the field was cleared).
    */
-  const before = (it: Y.Item, id: string): string[] => {
+  const waited = (it: Y.Item, id: string, r: Replaced): string[] => {
     const { set, whole } = closure([id]);
     const out: string[] = [];
-    if (!whole) return out;
-    const told = new Set<string>();
-    for (const [k, v] of mv().entries()) if (k.startsWith('r:') || k.startsWith('t:')) for (const x of String(v).split(' ')) told.add(x);
     let n = 0;
-    for (let x = it.left; x?.deleted && n < CHAIN_MAX; x = x.left, n++) {
+    for (let x = whole ? it.left : null; x?.deleted && n < CHAIN_MAX; x = x.left, n++) {
       const v = idKey(verId(x));
-      if (set.has(v)) {
-        if (out.length) break;
-      } else if (anc.isMine(v) && anc.get(v) !== undefined && !told.has(v)) out.push(v);
+      if (!set.has(v)) {
+        if (anc.isMine(v) && anc.get(v) !== undefined) out.push(v);
+      } else if (out.length) break;
     }
+    if (!out.length) return out;
+    const recs = doc.getMap<string>('conflicts');
+    const ids = new Set<string>();
+    for (const [k, raw] of mv().entries()) {
+      if (!k.startsWith('r:') && !k.startsWith('t:')) continue;
+      const about = String(raw).split(' ');
+      const at = out.findIndex((v) => about.includes(v));
+      if (at < 0) continue;
+      const rec = k.slice(2);
+      if (k[0] === 'r' && about.includes(id) && recs.has(rec) && !doc.getMap('cres').has(rec)) ids.add(rec);
+      else out.splice(at, 1);
+    }
+    if (ids.size) untold.set(placeKey(r.where), { r, was: id, ids });
     return out;
   };
 
@@ -2266,13 +2276,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const here = !it.deleted || Y.isDeleted(tr.deleteSet, it.id);
           if (here && !tr.local && isTold(where) && !had.has(k) && !unseen.has(id)) had.set(k, id);
           if (here || lost()) prev = it;
-          if (prev && !here) left = before(it, id);
+          if (!here && isTold(where) && !isCleared(where, id)) left = waited(it, id, { type, key, where, others: new Map() });
           break;
         }
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
-        if (prev && !waiting && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
+        if (prev && !waiting && !left.length && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
           // An item with a record: it may be the rest of a series the record has a part of.
           if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others: new Map() });
           // (Kept: a later concurrent edit of a third device may start from it.)
