@@ -209,6 +209,7 @@ async function joinedOnce(pid: string, big: boolean, session: FakeStorage): Prom
   await putDoc({ key: `share:u1:${pid}`, info: { info: { id: pid, title: 'Film kolegy', owner: 'u2', ownerName: 'Jan', link: 'edit', updatedAt: 0 }, role: 'editor' } });
   const A = open(`${pid}A`, session);
   A.signIn();
+  await A.restore(); // (the window's own backup from now on)
   await A.cloud.openCloud(pid);
   await until(() => A.joined() === pid);
   await A.writer.write();
