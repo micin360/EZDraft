@@ -2261,11 +2261,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** The version of an alternate there is now (also of one deleted). */
   const altVer = (alt: string): string => {
     const it = doc.getMap('alt')._map.get(alt);
-    return it ? keyOf(it.id) : '';
+    return it ? verOf(it) : '';
   };
   /** Whether who wrote (or deleted) the alternate as it is now had seen its version `ver`. */
   const altSaw = (alt: string, ver: string): boolean => {
-    for (let it = doc.getMap('alt')._map.get(alt) ?? null; it; it = it.origin && itemAt(it.origin.client, it.origin.clock)) if (keyOf(it.id) === ver) return true;
+    const [c, k] = ver.split(':').map(Number);
+    const last = doc.getMap('alt')._map.get(alt);
+    // (Versions written one after another are one item, once written over: which of them was seen says the clock.)
+    for (let at: Y.ID | null = last ? Y.createID(last.id.client, last.id.clock + last.length - 1) : null; at; ) {
+      const it: Y.Item | null = itemAt(at.client, at.clock);
+      if (it && c === at.client && k >= it.id.clock && k <= at.clock) return true;
+      at = it?.origin ?? null;
+    }
     return false;
   };
   /** The pieces `written` into a text, each with the whole words it is in (what is no word is not looked for). */
@@ -2423,8 +2430,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (mapAt(m)?.get('type') !== 'scene' || !(yt instanceof Y.Text)) continue;
       const text = yt.toString();
       const left = text.length > OMITTED.length ? each(idsOf(yt)).map((id, i) => ({ id, s: text[i] })).filter((x) => !twice.has(x.id.join(':'))) : [];
-      if (left.length <= OMITTED.length || left.map((x) => x.s).join('').replaceAll(OMITTED, '')) continue;
-      const words = Array.from({ length: left.length / OMITTED.length }, (_, i) => left.slice(i * OMITTED.length, (i + 1) * OMITTED.length).map((x) => x.id)).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]);
+      // (Also beside what somebody else wrote into the heading: that goes to the stash, or it stays.)
+      const words = [...left.map((x) => x.s).join('').matchAll(new RegExp(OMITTED, 'g'))].map((x) => left.slice(x.index, x.index + OMITTED.length).map((y) => y.id)).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]);
       for (const w of words.slice(1)) w.forEach((at, i) => twice.set(at.join(':'), { at, stays: words[0][i] }));
     }
     crossed.clear();
