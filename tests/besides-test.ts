@@ -242,9 +242,10 @@ const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?
 
 // ---------------------------------------------------------------- random orders
 const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
+const TWO = ['Eva spí.', 'Jan volá.'];
 let told = 0;
 /** One order of steps, run by both at once: the first step after which they are not the same. */
-const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): string | null => {
+const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false, over = false): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
@@ -310,7 +311,12 @@ const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): s
     const len = text.length;
     const last = blocks.length - 1;
     const [x, y] = [int(len + 1), int(len + 1)].sort((p, q) => p - q);
-    if (op < 0.32) {
+    if (over && R() < 0.3) {
+      // (Whole paragraphs written over all the time, each time by another text, #750.)
+      const t = [...TWO, 'Kdo tam je?', 'Ticho', 'Zvoní telefon.', 'Bouřka!'][int(6)];
+      const cleared = R() < 0.3;
+      bad = both(`${n} ${id} ${cleared ? 'cleared, then ' : ''}= "${t}"`, (d) => (cleared && d[n].text('', id), d[n].text(t, id)));
+    } else if (op < 0.32) {
       const v = (n + 1 + int(people - 1)) % people;
       const reads = R() < 0.85;
       bad = both(`${n} ⇒ ${v}${reads ? '' : ' (unread)'}`, (d) => (reads ? take : give)(d[n], d[v]));
@@ -353,6 +359,8 @@ const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): s
   eq('random orders: nothing but records more', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
   eq('some of them have a record besides', told > count / 50, true);
   console.log(`NOTE ${told} of ${count} orders with a record besides`);
+  const over = Array.from({ length: 400 }, (_, i) => run((from + i) * 5_003, i % 4 === 3 ? 3 : 4, (i >> 2) % 4, i % 2 === 1, true)).filter((x) => x !== null);
+  eq('… also with whole paragraphs written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
 }
 // Nobody writes any more (#703): all that waits is done with when its time is over, not by the next one who writes; and
 // then there is rest – no device's record makes another one write again.
@@ -416,7 +424,6 @@ const shown = ({ p }: Dev) => [
   ...(p.alts ?? []).map((a) => a.text),
   ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => ((v) => [v.mine, v.other, v.was ?? ''])(viewConflict(p, c))),
 ];
-const TWO = ['Eva spí.', 'Jan volá.'];
 for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1, 2]]) for (const how of ['alternate', 'stash'] as const) {
   const go = (d: Dev) => (how === 'stash' ? d.stash('p') : d.alt('p', 'x1'));
   const missing = (devs: readonly Dev[]) => devs.flatMap((d) => TWO.filter((t) => !shown(d).some((x) => x.includes(t))));
@@ -472,7 +479,8 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   c.stash('z');
   take(c, b);
   take(b, a);
-  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
+  // (b, who has not heard that the alternate was thrown away, puts its own text there: that one comes back, D-199.)
+  eq('… thrown away long after by one, written into by the other: it comes back, nothing told', [alts(), besides(a).length], [['Jan volá.Eva spí.'], 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
@@ -513,7 +521,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   const name = ids.join('');
   // Decided by the user within the minute: never told once more.
   for (const [how, decide] of [['resolved', (p: Project, id: string) => resolveConflict(p, id, 'kept').ok], ['deleted', (p: Project, id: string) => resolveConflict(p, id, 'kept').ok && deleteConflicts(p, [id]).length > 0]] as const) {
-    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', TWO, (c) => c.alt('p', 'x1'));
+    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', ['Petr jde pomalu ven.', TWO[1]], (c) => c.alt('p', 'x1'));
     const list = besides(devs[1]);
     decided += list.length;
     const ok = list.every((r) => decide(devs[1].p, r.id));
@@ -524,9 +532,10 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     round(devs);
     eq(`${name}: a record ${how} by the user is not told again`, [ok, devs.map((d) => besides(d).length)], [true, [0, 0, 0]]);
   }
+  // (An edit and a text written over: two new texts both stay, nothing is told of them, #750.)
   // Short ones: „Ano“ is not in „Anonym.“, nor is it told by a record of another paragraph.
   {
-    const devs = over(ids, { p: 'Petr jde ven.', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
+    const devs = over(ids, { p: 'no', q: 'no', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
       a.text('Ano', 'q');
       b.text('Kdo tam je?', 'q');
     });
@@ -537,13 +546,13 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   // A long one is told in parts: none of them is offered as the whole version.
   {
     const long = Array.from({ length: 3_000 }, (_, i) => `slovo${i}`).join(' ');
-    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', [long, TWO[1]], (c) => c.alt('p', 'x1'));
+    const devs = over(ids, { p: 'slovo0', z: 'Konec.' }, 'p', [long, TWO[1]], (c) => c.alt('p', 'x1'));
     const has = (d: Dev) => ['slovo7 ', ' slovo2999'].every((w) => shown(d).some((t) => t.includes(w)));
     eq(`${name}: a long text in parts, only to be copied`, [devs.map(has), devs.flatMap((d) => besides(d).filter((r) => String(r.other).length > 10_000 && viewConflict(d.p, r).canUseOther).length)], [[true, true, true], [0, 0, 0]]);
     parts += besides(devs[0]).length;
     // (The last part a few letters only, which are in the first one as well.)
     const tail = `${long.slice(0, 16_384)}ovo`;
-    const more = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', [tail, TWO[1]], (c) => c.alt('p', 'x1'));
+    const more = over(ids, { p: 'slovo0', z: 'Konec.' }, 'p', [tail, TWO[1]], (c) => c.alt('p', 'x1'));
     const whole = (d: Dev) => shown(d).some((t) => t.includes(tail)) || besides(d).map((r) => String(r.other)).sort((x, y) => y.length - x.length).join('') === tail;
     eq(`${name}: … none of the parts is missing`, more.map(whole), [true, true, true]);
   }
@@ -561,6 +570,28 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   }
 }
 eq('each of those was told besides somewhere', [decided, short, parts, headings].map((n) => n > 0), [true, true, true, true]);
+// A heading written over while its scene is left out (#750): „OMITTED“ stands there alone, the new heading is to be found.
+for (const ids of [[1, 2], [2, 1]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  devs[0].text('EXT. LES - NOC', 's');
+  devs[1].omit('o1');
+  round(devs);
+  const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes('EXT. LES - NOC'));
+  eq(`${ids.join('')}: a heading written over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(2).fill(['OMITTED', true]));
+}
+// The same with two new headings, heard of one after the other.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const heads = ['EXT. LES - NOC', 'Kuchyň'];
+  devs[0].text(heads[0], 's');
+  devs[1].text(heads[1], 's');
+  devs[2].omit('o1');
+  take(devs[first], devs[2]);
+  take(devs[1 - first], devs[2]);
+  round(devs);
+  const found = (d: Dev, h: string) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes(h));
+  eq(`${ids.join('')}/${first}: two write the heading over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, ...heads.map((h) => found(d, h))]), Array(3).fill(['OMITTED', true, true]));
+}
 // A record withdrawn as the text is back in the paragraph, then somebody writes on there: nothing is missing.
 for (const [ia, ib] of [[1, 2], [2, 1]]) for (const who of ['the one who wrote it', 'the other one']) {
   const [a, b] = start({ p: 'Petr jde ven.', z: 'Konec.' }, [ia, ib], false);
@@ -621,17 +652,21 @@ for (const [ia, ib, ic] of [[1, 2, 3], [3, 2, 1]]) {
   eq('… written over there by one who saw it: nothing told', [b.p.stash?.paras[0]?.text, besides(b).length], ['Petr spí.', 0]);
 }
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
-const lose = (seed: number, people: number, calm = false): string | null => {
+const lose = (seed: number, people: number, calm = false, over = false): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
   const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   const wrote: string[] = [];
-  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Ne.', 'Kdo?'];
+  // (No two of `over` begin or end alike: a short text of another one's letters is an edit, merged by letters.)
+  const words = [...(seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', over ? 'Ne!' : 'Ne.', 'Kdo?']), ...(over ? ['Zvoní telefon', 'Bouřka', 'Hluk'] : [])];
+  /** Written over by somebody who had it on the screen (`over`, #750). */
+  const seen = new Set<string>();
   const log = [`(${ids.join()})`];
   const write = (n: number) => {
     const t = words[wrote.length];
+    for (const x of wrote) if (devs[n].p.blocks.find((b) => b.id === 'p')?.text.includes(x)) seen.add(x);
     wrote.push(t);
     log.push(`${n} writes ${t}`);
     devs[n].text(t);
@@ -640,7 +675,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   write(first);
   if (R() < 0.8) write((first + 1 + int(people - 1)) % people);
   let moved = 0;
-  for (let i = 3 + int(6); i > 0; i--) {
+  for (let i = 3 + int(over ? 10 : 6); i > 0; i--) {
     clock += 1000;
     const [n, op, how] = [int(people), R(), R()];
     const b = devs[n].p.blocks.find((x) => x.id === 'p');
@@ -648,7 +683,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
       const v = (n + 1 + int(people - 1)) % people;
       log.push(`${n} ⇒ ${v}`);
       take(devs[n], devs[v]);
-    } else if (op < 0.7 && b?.text === 'Petr jde ven.' && wrote.length < 3) write(n);
+    } else if (op < (over ? 0.85 : 0.7) && (over ? b : b?.text === 'Petr jde ven.') && wrote.length < words.length) write(n);
     else if (b && moved < 2) {
       moved++;
       log.push(`${n} ${how < 0.65 ? 'alternate' : how < 0.85 ? 'stash' : 'moves'}`);
@@ -668,7 +703,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
@@ -676,6 +711,11 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   const [from, count] = [1, 1200];
   const bad = Array.from({ length: count }, (_, i) => lose((from + i) * 104_729, i % 2 ? 3 : 4, (i >> 1) % 2 === 1)).filter((x) => x !== null);
   eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
+  const over = Array.from({ length: count }, (_, i) => lose((from + i) * 86_028_121, i % 3 + 2, (i >> 2) % 2 === 1, true)).filter((x) => x !== null);
+  // (Orders that once lost one: put away as an alternate by its writer, the paragraph moved by one who had both.)
+  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true)].filter((x) => x !== null);
+  eq('… orders that once lost one', [once.length, once], [0, []]);
+  eq('… also when whole paragraphs are written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
