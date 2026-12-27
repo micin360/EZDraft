@@ -1,18 +1,18 @@
 /* ------------------------------------------------------------------ merge conflicts (D-064, K3) */
 /* Marker in the script: paper stays white in dark mode – fixed light colours. */
-::highlight(conflict-other) {
+:is(.has-hl, .has-hl *)::highlight(conflict-other) {
   background-color: var(--paper-conflict-bg);
   color: var(--paper-conflict-ink);
   text-decoration: underline wavy var(--paper-conflict-line);
 }
-::highlight(conflict-active) {
+:is(.has-hl, .has-hl *)::highlight(conflict-active) {
   background-color: var(--paper-conflict-active-bg);
   color: var(--paper-conflict-active-ink);
   text-decoration: underline wavy var(--paper-conflict-line) 2px;
 }
 @media print {
-  ::highlight(conflict-other),
-  ::highlight(conflict-active) {
+  :is(.has-hl, .has-hl *)::highlight(conflict-other),
+  :is(.has-hl, .has-hl *)::highlight(conflict-active) {
     background: none;
     text-decoration: none;
   }

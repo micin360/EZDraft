@@ -320,6 +320,9 @@ export class Board {
       this.scenes = scenes;
       this.plot = plot;
       this.waiting = null; // a change that came during a drag was taken back
+      // Another paper size: another width of the cards, with it maybe another number of them in a row.
+      const cols = this.cols;
+      if (!isSorting(this.grid) && this.updateLayout() !== cols) this.render(scenes, plot);
       return;
     }
     const a = document.activeElement;

@@ -24,6 +24,7 @@ import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
+import { canHighlight, dropHighlight, HL_IN, setHighlight } from './highlights';
 
 export interface ScriptNotesHost {
   editor: ScriptEditor;
@@ -40,12 +41,6 @@ export interface ScriptNotesHost {
   lost?: LostEdit;
 }
 
-type HighlightCtor = new (...ranges: Range[]) => { add(r: Range): void; priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
 function rgba(hex: string, a: number): string {
@@ -223,14 +218,13 @@ export class ScriptNotes {
   private updateStyles(tags: NoteTag[]) {
     showText(
       this.styleEl,
-      tags.map((t) => `::highlight(sn-${safe(t.id)}) { background-color: ${rgba(t.color, 0.3)}; }`).join('\n') +
-        `\n::highlight(sn-active) { background-color: rgba(255, 196, 0, 0.6); }`,
+      tags.map((t) => `${HL_IN}::highlight(sn-${safe(t.id)}) { background-color: ${rgba(t.color, 0.3)}; }`).join('\n') +
+        `\n${HL_IN}::highlight(sn-active) { background-color: rgba(255, 196, 0, 0.6); }`,
     );
   }
 
   private paint(p: Project) {
-    const reg = registry();
-    if (!reg || !HL) return;
+    if (!canHighlight()) return;
     const per = new Map<string, Range[]>();
     const active: Range[] = [];
     for (const n of p.notes) {
@@ -242,14 +236,10 @@ export class ScriptNotes {
       per.get(name)!.push(r);
       if (n.id === this.active) active.push(r.cloneRange());
     }
-    for (const name of this.hlNames) if (!per.has(name)) reg.delete(name);
-    reg.delete('sn-active');
-    for (const [name, ranges] of per) reg.set(name, new HL(...ranges));
-    if (active.length) {
-      const a = new HL(...active);
-      a.priority = 1;
-      reg.set('sn-active', a);
-    }
+    for (const name of this.hlNames) if (!per.has(name)) dropHighlight(name);
+    dropHighlight('sn-active');
+    for (const [name, ranges] of per) setHighlight(name, ranges);
+    if (active.length) setHighlight('sn-active', active, 1);
     this.hlNames = new Set(per.keys());
   }
 

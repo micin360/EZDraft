@@ -32,6 +32,7 @@ import {
   type Miss,
   type Place,
 } from './words';
+import { canHighlight, dropHighlight, setHighlight } from '../highlights';
 
 /** Shortcuts (tooltips, the File menu, the panel). */
 export const SPELL_KEYS = { next: 'F7', prev: 'Shift+F7', replace: 'Enter', ignore: 'Alt+I', learn: 'Alt+U' } as const;
@@ -70,13 +71,6 @@ export interface SpellHost {
   /** Ctrl/⌘+Z / Y in the panel's field: the script's Zpět / Znovu (true = it was one of them). */
   historyKey(e: KeyboardEvent): boolean;
 }
-
-type HighlightCtor = new (...ranges: Range[]) => { priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -184,7 +178,7 @@ export class SpellCheck {
 
   /** Underlining works here: a dictionary for the language, the Highlight API, switched on, not failed. */
   private active(lang = this.host.lang()): boolean {
-    return this.enabled && !!registry() && !!DICTS[lang] && this.clients.get(lang)?.state !== 'failed';
+    return this.enabled && canHighlight() && !!DICTS[lang] && this.clients.get(lang)?.state !== 'failed';
   }
 
   private client(lang: ScriptLang): SpellClient | null {
@@ -232,8 +226,8 @@ export class SpellCheck {
   }
 
   private clear() {
-    registry()?.delete('spell');
-    registry()?.delete('spell-current');
+    dropHighlight('spell');
+    dropHighlight('spell-current');
     this.misses = [];
   }
 
@@ -268,7 +262,7 @@ export class SpellCheck {
   /** The misspellings of the script as last read, and their underline (never the word being typed). */
   private paint(lang: ScriptLang) {
     const c = this.clients.get(lang);
-    if (!registry() || !c || !this.known) return;
+    if (!canHighlight() || !c || !this.known) return;
     this.misses = this.found.misses(this.blocks, this.known, c, this.ignored.get(lang));
     this.underline();
     // F7 came before the words were checked: now to the first misspelling from there.
@@ -298,12 +292,11 @@ export class SpellCheck {
    * the newly shown part a moment later.
    */
   private underline() {
-    const reg = registry();
-    if (!reg || !HL) return;
+    if (!canHighlight()) return;
     const els = this.host.script.children;
     const view = this.host.viewport().getBoundingClientRect();
     // Not on screen (another workspace): painted when it is shown (the size observer below).
-    if (!view.height) return void reg.set('spell', new HL());
+    if (!view.height) return setHighlight('spell', []);
     const margin = Math.max(400, view.height);
     // The elements are in reading order top to bottom: the first one reaching the band, by halving.
     let lo = 0;
@@ -330,7 +323,7 @@ export class SpellCheck {
       const r = this.host.editor.rangeFor(m.blockId, m.start, m.end);
       if (r && !r.collapsed) ranges.push(r);
     }
-    reg.set('spell', new HL(...ranges));
+    setHighlight('spell', ranges);
   }
 
   // ------------------------------------------------------------------ panel
@@ -499,7 +492,7 @@ export class SpellCheck {
     if (!v) {
       this.current = null;
       this.pendingGo = null;
-      registry()?.delete('spell-current');
+      dropHighlight('spell-current');
       return;
     }
     // The checker starts with the panel at the latest (a script with no word to check never asks).
@@ -636,14 +629,13 @@ export class SpellCheck {
   }
 
   private markCurrent() {
-    const reg = registry();
-    if (!reg || !HL) return;
+    if (!canHighlight()) return;
     const c = this.current;
     // Still there with the same word (an edit elsewhere may have moved it: found again by its word).
     if (c) this.current = nearestMiss(this.misses, c);
     const r = this.current ? this.host.editor.rangeFor(this.current.blockId, this.current.start, this.current.end) : null;
-    if (r) reg.set('spell-current', new HL(r));
-    else reg.delete('spell-current');
+    if (r) setHighlight('spell-current', [r]);
+    else dropHighlight('spell-current');
   }
 
   private render() {
@@ -657,7 +649,7 @@ export class SpellCheck {
     let msg: string;
     if (!this.enabled) msg = 'Kontrola pravopisu je vypnutá (zapnete ji níže).';
     else if (!DICTS[lang]) msg = `Pro jazyk ${scriptLangLabel(lang)} není přibalený slovník – ${fallbackNote(lang)}.`;
-    else if (!registry()) msg = `Tento prohlížeč neumí vlastní podtržení – ${fallbackNote(lang)}.`;
+    else if (!canHighlight()) msg = `Tento prohlížeč neumí vlastní podtržení – ${fallbackNote(lang)}.`;
     else if (!c || c.state === 'idle' || c.state === 'loading') msg = `Načítám slovník (${scriptLangLabel(lang)})…`;
     else if (c.state === 'failed') msg = `Kontrolu se nepodařilo spustit – ${fallbackNote(lang)}. ${c.error}`;
     else if (!this.misses.length) msg = 'Ve scénáři není žádná chyba v pravopisu.';

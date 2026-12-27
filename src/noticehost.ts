@@ -6,6 +6,8 @@
  * styles (`--notice-h`, `under-notice`): a tall dialog ends above it (#645).
  */
 
+import { writeStyle } from './domwrite';
+
 export interface NoticeHostOpts {
   /** A modal dialog opened (`true`, the first one) or the last one closed (`false`). */
   modal?(open: boolean): void;
@@ -114,10 +116,14 @@ export class NoticeHost {
   /** The bar's height for the styles, and the dialog it is shown over marked (#645). */
   private fit() {
     const h = this.bar.offsetHeight; // 0 = hidden
-    document.documentElement.style.setProperty('--notice-h', `${h}px`);
     const under = h ? this.modals.top : null;
+    // On that dialog, not on the page: a variable of the page makes the browser work out the style of all of it (#773).
+    if (under) writeStyle(under, '--notice-h', `${h}px`);
     if (under === this.under) return;
-    this.under?.classList.remove('under-notice');
+    if (this.under) {
+      this.under.classList.remove('under-notice');
+      writeStyle(this.under, '--notice-h', null);
+    }
     under?.classList.add('under-notice');
     this.under = under;
   }

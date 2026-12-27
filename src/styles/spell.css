@@ -1,23 +1,23 @@
 /* ------------------------------------------------------------------ spelling (#303) */
 /* Misspelled words: a wavy underline drawn over the text (CSS Custom Highlight – the editor's DOM untouched). */
-::highlight(spell) {
+:is(.has-hl, .has-hl *)::highlight(spell) {
   text-decoration: underline wavy;
   text-decoration-color: var(--paper-spell-line);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 /* The word the panel is at. */
-::highlight(spell-current) {
+:is(.has-hl, .has-hl *)::highlight(spell-current) {
   background-color: var(--paper-spell-current-bg);
   text-decoration: underline wavy;
   text-decoration-color: var(--paper-spell-line);
 }
 @media (forced-colors: active) {
-  ::highlight(spell),
-  ::highlight(spell-current) {
+  :is(.has-hl, .has-hl *)::highlight(spell),
+  :is(.has-hl, .has-hl *)::highlight(spell-current) {
     text-decoration-color: Highlight;
   }
-  ::highlight(spell-current) {
+  :is(.has-hl, .has-hl *)::highlight(spell-current) {
     background-color: Highlight;
     color: HighlightText;
   }
