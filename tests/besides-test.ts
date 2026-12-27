@@ -467,7 +467,11 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   a.p.alts = [];
   a.push();
   a.text('Konec dne.');
-  a.read();
+  // (Something else is merged at the same time.)
+  b.text('Konec filmu.', 'z');
+  c.stash('z');
+  take(c, b);
+  take(b, a);
   eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
@@ -642,9 +646,18 @@ const lose = (seed: number, people: number, calm = false): string | null => {
       else devs[n].move('p', devs[n].p.blocks.length - 1);
     }
   }
+  // (Every other calm one: the user is done with what was told besides so far – it never comes again.)
+  const done = new Set<unknown>();
+  if (calm && (seed >> 2) % 2) {
+    round(devs);
+    for (const r of besides(devs[0])) if (resolveConflict(devs[0].p, r.id, 'kept').ok) done.add(r.other);
+    devs[0].push();
+    round(devs);
+    if (devs.some((d) => besides(d).some((r) => done.has(r.other)))) return `seed ${seed}: ${log.join(' ; ')} ⇒ decided and told again`;
+  }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
