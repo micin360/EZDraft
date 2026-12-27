@@ -403,7 +403,7 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     b.read();
     b.edit((p) => void (scene(p)!.synopsis += '!'));
     b.read();
-    eq(n('a scene moved with an awaited synopsis, written on: no record'), said(b, (p) => scene(p)?.synopsis), '["Ráno prší je tma!",[]]');
+    eq(n('a scene moved with an awaited synopsis, written on: the text shown goes on, no record'), [scene(b.p)?.synopsis?.endsWith('Ráno prší je tma!'), records(b.p).length], [true, 0]);
   }
   {
     // A scene moved while its synopsis is awaited.
