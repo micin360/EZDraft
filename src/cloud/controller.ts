@@ -66,7 +66,7 @@ import {
   type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, tailPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity, isNetworkError } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -299,6 +299,8 @@ const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapn�
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
+
+const LATER = 'Část vašich posledních úprav navazuje na změny, které v tomto zařízení ještě nejsou. Nic se neztratilo, ukážou se po připojení.';
 
 /** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window, `held` = how far that goes (from a backup, #742). */
 type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; held: string | null };
@@ -1170,7 +1172,11 @@ export class CloudController {
   private heldState(): string | null {
     const s = this.session;
     if (!s || !this.loaded || !this.canSend || this.info?.local || this.remoteReadError !== null || !this.belongs()) return null;
-    this.sendData();
+    // (All that is shown: also what a merge with the file brought in, which nothing has sent yet.)
+    clearTimeout(this.dataTimer);
+    this.dataTimer = 0;
+    this.pushScript(s);
+    s.pushData(this.host.project());
     return s.held();
   }
 
@@ -1674,7 +1680,13 @@ export class CloudController {
           }
         }
         this.setStatus(asked && connectivity.up('firebase') ? 'online' : 'offline');
-        void s.connectInBackground().then(() => this.renderStatus());
+        // Edits that follow up on what only the server has aren't shown before it answers (#742): said, not to be written twice.
+        const later = `later:${pid}`;
+        if (s.incomplete && !connectivity.up('firebase')) this.host.say?.(LATER, later);
+        void s.connectInBackground().then(() => {
+          if (!s.incomplete) this.host.unsay?.(later);
+          this.renderStatus();
+        });
       } else {
         if (!connectivity.browser) {
           noAnswer = true;
@@ -1781,7 +1793,7 @@ export class CloudController {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
       await this.leave();
-      if (dropCopy) await deleteDocs(copyKey(user.uid, pid));
+      if (dropCopy) await deleteDocs(copyKey(user.uid, pid), ...(await keysWithPrefix(tailPrefix(user.uid, pid)).catch(() => [])));
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
       // Another role than the cached one (the server was not reachable for the share info): reopened with it.
@@ -1966,18 +1978,19 @@ export class CloudController {
    */
   private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints, asked = false): OwnerDecision | 'wait' {
     const d = decideOpened(file, shared, keep, prints, prints.loaded);
-    if (d === 'same') return d;
+    if (d === 'same' || d === 'show') return d;
     const r = s.relation(this.heldBy(file, prints), asked);
-    if (r === 'older' && (!prints.held || prints.loaded === workPrint(file))) return 'show';
-    if (r === 'newer') return 'replay';
+    const typedOn = !!prints.held && prints.loaded !== workPrint(file); // `held` is of what was loaded
+    if (r === 'older' && !typedOn) return 'show';
+    if (r === 'newer' || (r === 'level' && typedOn)) return 'replay';
     if (r === 'server') return 'wait';
     // Edits follow up on what only the server has: nothing is copied or written over before it answers.
-    return s.incomplete && !asked && d !== 'show' ? 'wait' : d;
+    return s.incomplete && !asked ? 'wait' : d;
   }
 
-  /** The file only has more of this device's last words than the shared project (asked just now). */
+  /** The file only has more of this device's words than the shared project (asked just now). */
   private fillsIn(s: CollabSession, file: Project, prints: OwnPrints): boolean {
-    return s.relation(this.heldBy(file, prints), true) === 'newer';
+    return ['newer', 'level'].includes(s.relation(this.heldBy(file, prints), true) ?? '');
   }
 
   /** How far into the shared document the file goes: from the backup it was read from, or as this device wrote it there. */
@@ -1986,11 +1999,17 @@ export class CloudController {
     return prints.held ?? (wrote?.held && wrote.loc === prints.loc && wrote.print === workPrint(file) ? wrote.held : null);
   }
 
-  /** The file can't be decided about before the server answers. */
+  /** The file can't be decided about before the server answers. How far it goes is kept: it may be typed on meanwhile. */
   private undecided(s: CollabSession, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints): boolean {
+    if (!s.asks([prints.held, prints.wrote?.held])) return false;
     this.host.refresh?.();
     const file = this.host.project();
-    return this.decideOwn(s, file, s.peek(file), keep, prints) === 'wait';
+    if (this.decideOwn(s, file, s.peek(file), keep, prints) !== 'wait') return false;
+    if (prints.loaded === workPrint(file)) {
+      prints.held = this.heldBy(file, prints);
+      if (this.loadedPrint) this.loadedPrint.held = prints.held;
+    }
+    return true;
   }
 
   private async reconcileOwner(
@@ -2073,10 +2092,11 @@ export class CloudController {
           return;
         }
         if (print !== workPrint(s.peek(this.host.project()))) return;
+        const held = s.held(); // (of this very content: writing the copy takes a while)
         if (!(await s.persistNow()) || !ok()) return;
         // The location verified to hold this content: an older file there later (a restored backup)
         // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).
-        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc, info: { held: s.held() } })) || !ok()) return;
+        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc, ...(held ? { info: { held } } : {}) })) || !ok()) return;
         await putDoc({ key: `synced:${pid}`, content: print, version: loc });
       })
       .catch(() => undefined);

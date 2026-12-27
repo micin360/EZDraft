@@ -805,8 +805,10 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   };
   hub.crash('G2');
   eq('#742 a colleague’s, all of it in the device’s queue after all: joined again, no copy, nothing said', await restored('G2b', held), [['jejich', 'moje slova'], 'pG', 0, false, true, null]);
-  const more = new Map(readHeld(held, 'pG')!).set(77, 3);
+  const at = readHeld(held, 'pG')!;
+  const more = { ...at, sv: new Map(at.sv).set(77, 3) };
   eq('#742 … something is not: a copy', (await restored('G2c', toHeld('pG', more))).slice(0, 5), [['jejich', 'moje slova'], 'pG', 1, true, true]);
+  eq('#742 … something was deleted in it: a copy too', (await restored('G2d', toHeld('pG', { ...at, del: at.del + 1 })))[2], 1);
   const again2 = async (id: string) => {
     if (id !== 'G3') hub.crash('G3');
     for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
@@ -1593,9 +1595,9 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const d = new Y.Doc();
     d.getText('t').insert(0, 'moje');
     await putDoc({ key: 'y:uT:pK', state: Y.encodeStateAsUpdate(d) });
-    put({ held: toHeld('pK', new Map([[d.clientID, 4]])) });
+    put({ held: toHeld('pK', { sv: new Map([[d.clientID, 4]]), del: 0 }) });
     const there = await S.opener.sharedWaiting('pK');
-    put({ held: toHeld('pK', new Map([[d.clientID, 5]])) });
+    put({ held: toHeld('pK', { sv: new Map([[d.clientID, 5]]), del: 0 }) });
     eq('#742 … all of it is in the shared copy here: nothing; not all: told', [there, (await S.opener.sharedWaiting('pK'))?.backup?.id], [null, 'kolega11']);
     await db.docs.delete('y:uT:pK');
     put();

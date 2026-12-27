@@ -3014,7 +3014,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
 
   // #742: closed right after writing – the copy in the device is behind, the queue has the edits
   {
-    const { toHeld, noteHeld, heldNow } = await import('../src/cloud/heldstate');
+    const { toHeld, noteHeld, heldNow, reachOf } = await import('../src/cloud/heldstate');
     /** Edits `texts` of the second paragraph one after another, each queued; `theirs`: a collaborator's text just before them. */
     const written = async (pid: string, texts: string[], theirs = '', from = B0()) => {
       const w = seeded(from);
@@ -3038,7 +3038,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
         p.blocks[1].text = t;
         w.pushBlocks(p.blocks);
         states.push(clone(w.peek(B0())));
-        held.push(toHeld(pid, Y.decodeStateVector(Y.encodeStateVector(w.doc))));
+        held.push(toHeld(pid, reachOf(w.doc)));
       }
       return { seed, updates, states, held };
     };
@@ -3220,6 +3220,93 @@ async function colleagueChange(edit: (cp: Project) => void) {
       ctrl.noteLoaded(local);
       conflictCopies.length = 0;
       eq('#742 … opened again with that file: what was typed on is shown, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, 'Uloženo. A dál.', 0]);
+      await ctrl.leave();
+    }
+    {
+      const pid = 'pQ17';
+      const w = await written(pid, T);
+      connectivity.report(true);
+      await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] });
+      const typed = (text: string) => {
+        editorBlocks = clone(editorBlocks);
+        editorBlocks[1].text = text;
+        local.blocks = editorBlocks;
+      };
+      const priv742 = ctrl as unknown as { heldState(): string | null; session: { held(): string | null; peek(p: Project): Project } };
+      // Shown without a word to the shared copy (a merge with the file): it goes there before it is said to be there.
+      typed('Sloučeno se souborem.');
+      priv742.heldState();
+      eq('#742 what a merge brought in is in the shared copy before the file is said to be', priv742.session.peek(local).blocks[1].text, 'Sloučeno se souborem.');
+      // The file is told to hold what it does – not what is written while that is being stored.
+      const before = priv742.session.held();
+      ctrl.noteFile(fileLoc!, JSON.stringify(local));
+      await Promise.resolve();
+      await Promise.resolve();
+      typed('Sloučeno se souborem. Dál.');
+      ctrl.localEdit();
+      const after = priv742.session.held();
+      await ctrl.synced();
+      eq('#742 … the file goes as far as when it was taken', [((await getDoc(`wrote:${fileLoc}`))?.info as { held?: string })?.held === before, before === after], [true, false]);
+      // Closing: written into the queue in that very step.
+      const { syncQueue: sq } = await import('../src/local/syncqueue');
+      const now = sq.enqueueNow;
+      let closing = 0;
+      sq.enqueueNow = function (this: typeof sq, ...a: Parameters<typeof now>) {
+        closing += a[2].length;
+        return now.apply(this, a);
+      } as typeof now;
+      typed('Zavírám.');
+      ctrl.changed();
+      ctrl.sendNow();
+      sq.enqueueNow = now;
+      eq('#742 closing: what is typed goes into the queue at once', closing > 0, true);
+      await ctrl.leave();
+    }
+    {
+      // The words were sent, the copy is behind, the server not answering: what is typed on meanwhile stays, once.
+      const pid = 'pQ18';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq('#742 the words were sent, the server not answering: the file stays open', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [false, T[2], T[2], 0]);
+      editorBlocks = clone(editorBlocks);
+      editorBlocks[1].text = `${T[2]} A dál.`;
+      local.blocks = editorBlocks;
+      ftGate.delete(pid);
+      connectivity.report(true);
+      eq('#742 … typed on meanwhile: whole once it answers, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, `${T[2]} A dál.`, 0]);
+      await ctrl.leave();
+    }
+    {
+      // The last words were lost, a colleague deleted some of the ones before: never put back.
+      const pid = 'pQ19';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates.slice(0, 2)) Y.applyUpdate(at.doc, u);
+      const text = at.doc.getArray<Y.Map<unknown>>('blocks').get(1).get('text') as Y.Text;
+      text.delete(0, 5);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[1]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      connectivity.report(true);
+      eq('#742 a colleague deleted in it meanwhile: not put back, the own version kept as a copy', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [true, T[1].slice(5), T[1].slice(5), 1]);
+      await ctrl.leave();
+    }
+    {
+      // Deleted last, and that didn't get into the queue: it stays deleted.
+      const pid = 'pQ20';
+      const w = await written(pid, [T[2], 'Jana čeká.']);
+      connectivity.report(false);
+      eq('#742 the last deletion never got into the queue: stays deleted, no copy', await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] }, 'owner', 1), [true, 'Jana čeká.', 'Jana čeká.', 0]);
       await ctrl.leave();
     }
     {

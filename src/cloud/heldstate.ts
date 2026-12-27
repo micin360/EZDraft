@@ -5,10 +5,16 @@
  * are filled in). Kept beside the content, never in the project; a file from elsewhere has none.
  */
 import * as Y from 'yjs';
-import { copyKey, db, getDoc, itemOwner } from '../local/db';
+import { copyKey, db, getDoc, itemOwner, tailPrefix } from '../local/db';
 
-/** `<project id>|<state vector, base64>` */
+/** `<project id>|<state vector, base64>|<how much is deleted>` */
 export type Held = string;
+
+/** Edits by client, and how much of them is deleted (a state vector alone says nothing about deletions). */
+export interface Reach {
+  sv: ReadonlyMap<number, number>;
+  del: number;
+}
 
 /** What the open project's content holds now (set by the cloud controller); null = not known. */
 export const heldNow: { of: (() => Held | null) | null } = { of: null };
@@ -20,18 +26,31 @@ export function noteHeld(p: object, held: unknown) {
 }
 export const heldOf = (p: object): Held | null => loaded.get(p) ?? null;
 
-export function toHeld(pid: string, sv: Map<number, number>): Held {
-  return `${pid}|${btoa(String.fromCharCode(...Y.encodeStateVector(sv)))}`;
+export function toHeld(pid: string, { sv, del }: Reach): Held {
+  return `${pid}|${btoa(String.fromCharCode(...Y.encodeStateVector(new Map(sv))))}|${del}`;
 }
 
-/** The state vector of `held` when it is of this shared project; null = another one's, unreadable. */
-export function readHeld(held: Held | null | undefined, pid: string): Map<number, number> | null {
-  if (!held?.startsWith(`${pid}|`)) return null;
+/** What `held` says when it is of this shared project; null = another one's, unreadable. */
+export function readHeld(held: Held | null | undefined, pid: string): Reach | null {
+  const m = held?.startsWith(`${pid}|`) ? /^([^|]*)\|(\d+)$/.exec(held.slice(pid.length + 1)) : null;
+  if (!m) return null;
   try {
-    return Y.decodeStateVector(Uint8Array.from(atob(held.slice(pid.length + 1)), (c) => c.charCodeAt(0)));
+    return { sv: Y.decodeStateVector(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0))), del: Number(m[2]) };
   } catch {
     return null;
   }
+}
+
+/** How much one set of deletions deletes. */
+export function deletedIn(ds: ReturnType<typeof Y.snapshot>['ds']): number {
+  let n = 0;
+  ds.clients.forEach((items) => items.forEach((d) => (n += d.len)));
+  return n;
+}
+
+export function reachOf(doc: Y.Doc): Reach {
+  const { sv, ds } = Y.snapshot(doc);
+  return { sv, del: deletedIn(ds) };
 }
 
 /** The clients whose edits `a` has and `b` doesn't. */
@@ -41,21 +60,26 @@ export const beyond = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, nu
 export async function deviceHas(uid: string, pid: string, held: Held | null | undefined): Promise<boolean> {
   const want = readHeld(held, pid);
   if (!want) return false;
+  const doc = new Y.Doc();
   try {
     const items = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs' && itemOwner(i) === uid).sort((a, b) => a.seq! - b.seq!);
+    const tails = await db.docs.where('key').startsWith(tailPrefix(uid, pid)).toArray();
     const row = await getDoc(copyKey(uid, pid));
-    if (!row?.state) return false;
-    const has = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(row.state));
-    for (const it of items) {
-      try {
-        const { from, to } = Y.parseUpdateMeta(it.payload as Uint8Array);
-        for (const [c, n] of to) if ((from.get(c) ?? 0) <= (has.get(c) ?? 0)) has.set(c, Math.max(n, has.get(c) ?? 0));
-      } catch {
-        /* unreadable: not counted */
+    if (!row?.state && !tails.length) return false;
+    doc.transact(() => {
+      for (const u of [row?.state, ...tails.map((r) => r.state), ...items.map((i) => i.payload)]) {
+        try {
+          if (u instanceof Uint8Array) Y.applyUpdate(doc, u);
+        } catch {
+          /* unreadable: not counted */
+        }
       }
-    }
-    return !beyond(want, has).length;
+    });
+    const has = reachOf(doc);
+    return !beyond(want.sv, has.sv).length && want.del <= has.del;
   } catch {
     return false;
+  } finally {
+    doc.destroy();
   }
 }
