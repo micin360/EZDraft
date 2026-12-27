@@ -182,7 +182,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     await go(3000);
     await writer.write();
   };
-  return { w, win, store, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
+  return { w, win, store, attempts, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
 }
 type Win = ReturnType<typeof open>;
 const rawOf = (x: Win) => JSON.parse(ls.getItem(slotKey(x.backups.id!)) ?? 'null') as BackupData | null;
