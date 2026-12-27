@@ -1310,6 +1310,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
+          (globalThis as any).GG?.('serie', doc.clientID, JSON.stringify([id, t.id, curId, x, now, opposite, merge]));
           found.push({ c: { kind: 'value', place: p, kept: theirs ? opposite : now, other: theirs ? now : opposite }, of: theirs ? [ver, t.id] : [t.id, ver], old: id });
           break;
         }
@@ -1358,11 +1359,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           continue;
         }
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
+        (globalThis as any).GG?.('found', doc.clientID, JSON.stringify([id, c.kept, c.other, of, versions, old, !!b, goneMap.has(id), recs.has(id)]));
         if (goneMap.has(id)) {
           if (old) out.gone.delete(old);
           continue;
         }
         const n = among({ c, of: versions }, id, told, out.gone);
+        (globalThis as any).GG?.('among', doc.clientID, JSON.stringify(n));
         for (const x of n.gone) {
           if (!told.delete(x) || recs.has(x)) out.gone.add(x);
           out.records.delete(x);
@@ -1722,6 +1725,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         d.map.delete(d.key);
         if (ver && list !== undefined) anc.keep([{ id: `p${ver}`, k: 'parts', v: list }]);
       }
+      (globalThis as any).GG?.('withdraw', doc.clientID, JSON.stringify([...s.gone, '+', ...s.records.keys()]));
       withdraw(s.gone);
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
