@@ -1317,9 +1317,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    */
   const withoutNew = (s: Shot, e: Entry): Shot => {
     const text = s.run.map((p) => p.s).join('');
-    if (s.over !== undefined || e.a !== 2 || e.u || e.n || !text.trim() || valueHash(text) === e.h) return s;
+    const omitted = text.trim().toUpperCase() === OMITTED;
+    if (s.over !== undefined || e.a !== 2 || e.u || (e.n && !omitted) || !text.trim() || valueHash(text) === e.h) return s;
     const [mc, mk] = s.m.split(':').map(Number);
-    if (s.type === 'scene' && text.trim().toUpperCase() !== OMITTED && textOf(mc, mk).toUpperCase().includes(OMITTED)) return s;
+    if (s.type === 'scene' && !omitted && textOf(mc, mk).toUpperCase().includes(OMITTED)) return s;
     const backs = entriesOf(s.m).filter(isBack);
     const isOld = (p: Piece) => !unread(e, p.c, p.k) || backs.some((x) => ((at) => at >= 0 && !unread(e, ...idAt(x.r, at)!))(placeIn(x.n!, p.c, p.k)));
     const run = s.run.filter((p) => p.s);

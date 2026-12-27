@@ -204,7 +204,7 @@ for (const other of [false, true]) for (const first of [false, true]) each3(`tak
   const w = other ? c : a;
   if (other) take(a, c);
   b.text(TEXTS[1]);
-  if (first) take(b, a);
+  if (first) take(b, other ? a : c);
   w.text(w.now.replace('jde', 'jde pomalu'));
   settle(devs);
   return same(devs) && a.now === TEXTS[1] && a.open.length === 1 && a.open[0].other === 'Petr jde pomalu ven.' ? '' : show(devs);
@@ -330,7 +330,10 @@ const random = (seed: number): string => {
   const known = new Set<string>();
   const log: string[] = [devs.map((d) => d.client).join()];
   const queue: { u: Uint8Array; to: Dev }[] = [];
-  /** Come while a text was being written over, not shown yet: told in a record (D-198). */
+  /**
+   * May be in a record only: come while a text was being written over, not shown yet (D-198); written into a paragraph
+   * somebody had cleared before – the others know of the clearing, not of the text.
+   */
   const unread = new Set<string>();
   const seen = (d: Dev) => wrote.filter((x) => has(d.now, x)).forEach((x) => known.add(x));
   let words = 0;
@@ -348,6 +351,7 @@ const random = (seed: number): string => {
       if (cleared) d.text('');
       if (again) d.restart();
       seen(d);
+      if (!d.now && (again || !cleared)) unread.add(t);
       wrote.push(t);
       d.text(t);
     } else if (op < 0.41) {
