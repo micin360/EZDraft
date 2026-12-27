@@ -109,6 +109,9 @@ export class WindowClosing {
   private async may(): Promise<boolean> {
     const h = this.h;
     if (h.signingOut()) return false;
+    // Before anything is left, finished or closed: refused, the user goes on where they were writing.
+    const names = h.unsent();
+    if (names.length && !(await h.ask(lossQuestion(names), { ok: 'Zavřít a zahodit', cancel: 'Zrušit' }))) return false;
     if (!(await h.leaveBible())) return false;
     h.finish();
     if (!(await h.save()) && !(await h.ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) return false;
