@@ -315,12 +315,15 @@ for (const [how, go] of [['stash', (x: Dev) => x.stash('p')], ['alternates', (x:
       a.text('');
       take(a, c);
       a.undo();
-      take(a, b);
+      const back = Y.encodeStateAsUpdate(a.e.doc); // (sent before the word was typed)
       a.text(texts[1]);
       take(a, d);
       go(b);
       take(b, c);
+      Y.applyUpdate(c.e.doc, back, REMOTE_ORIGIN);
+      c.read();
       settle([b, c]);
+      if (!besides(c).length) lost.push(`${ids.join('')}: no record besides`);
       settle([b, c, d]);
       if (!everywhere(d).some((t) => t.includes('nejde'))) lost.push(ids.join(''));
     }
