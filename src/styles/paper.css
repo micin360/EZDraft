@@ -8,12 +8,6 @@
   padding: 24px 16px 120px;
   position: relative;
 }
-/* The paper with the marks beside its text (papermarks.ts, #724): their layers move with it by themselves. */
-#paper-box {
-  position: relative;
-  width: var(--page-w);
-  margin: 0 auto;
-}
 .screenplay {
   font-family: 'Courier Prime', 'Courier New', Courier, monospace;
   font-size: 12pt;

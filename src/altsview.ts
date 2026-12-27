@@ -122,6 +122,8 @@ export class AltsView {
   ) {
     this.marks = h('div', 'alt-marks');
     host.paperWrap.append(this.marks);
+    // The page moves when a side panel opens or the window resizes: the marks follow it.
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.renderMarks()).observe(host.paperWrap);
     panel.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();

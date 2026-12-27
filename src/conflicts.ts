@@ -560,35 +560,14 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   return true;
 }
 
-/** Records the shared document withdrew when this project's edit was sent (a later one took their place, #695). */
-export function dropReplaced(p: Project, ids: readonly string[]): void {
-  if (!ids.length || !p.mergeConflicts) return;
-  const gone = new Set(ids);
-  p.mergeConflicts = p.mergeConflicts.map((c) => (gone.has(c.id) && c.state === 'open' ? { id: c.id, state: 'gone' } : c));
-}
-
 /** The value at a place of the project as a record has it (undefined = the place is gone). */
 export const placeValue = (p: Project, place: ConflictPlace): string | undefined => current(p, { place } as MergeConflict)?.repr;
 
 /** Said when a text or a value was written over the one a collaborator had set at the same place meanwhile (#679). */
 export const CLASH_MSG = 'Totéž místo mezitím změnil kolega. V poli zůstala vaše verze, jeho najdete v seznamu Konflikty sloučení.';
-/** … the collaborator's is there, or it is not known whose (both wrote on in it). */
-export const CLASH_THEIRS_MSG = 'Totéž místo mezitím změnil kolega. V poli je teď jeho verze, vaši najdete v seznamu Konflikty sloučení.';
-export const CLASH_OTHER_MSG = 'Totéž místo jste s kolegou měnili zároveň. Verzi, která není v poli, najdete v seznamu Konflikty sloučení.';
 
 /** Characters around the difference kept in a record of a text too long for it. */
 const AROUND = 200;
-
-/** Two versions too long for one record: only the part where they differ; null = that is too long as well. */
-export function aroundDifference(kept: string, other: string): [string, string] | null {
-  const d = textDiff(kept, other);
-  const part = (t: string, end: number) => {
-    const at = (i: number) => (inPair(t, i) ? i - 1 : i);
-    return t.slice(at(Math.max(0, d.p - AROUND)), at(Math.min(t.length, end + AROUND)));
-  };
-  const [k, o] = [part(kept, d.oldEnd), part(other, d.newEnd)];
-  return k.length <= CONFLICT_LIMITS.value && o.length <= CONFLICT_LIMITS.value ? [k, o] : null;
-}
 
 /**
  * Two versions of one place met in a field being written in (#679, D-240): `kept` is in the project now, `other` was
@@ -642,7 +621,7 @@ function footnoteOf(p: Project, id: string) {
 /** Numbers left out of the project when there is none (a rate, a target, a length by the script). */
 const OPTIONAL_NUMBERS: ReadonlySet<string> = new Set(['bible.dayRate', 'strips.pageCountEighths', 'f.target']);
 /** … and the other values that may be missing: their place is there all the same (#688). */
-const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'rnote.quote', 'rnote.page', 'bible.bd', 'wtask.due']);
+const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'bible.bd', 'wtask.due']);
 
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
@@ -1028,8 +1007,6 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
   // A value: which version is here now; changed since (neither) -> never overwritten from here
   const swapped = c.other !== undefined && cur.repr === c.other && cur.repr !== c.kept;
   const [mine, other] = swapped ? [other0, mine0] : [mine0, other0];
-  if (c.kept && cur.repr.length > CONFLICT_LIMITS.value && c.kept.length < cur.repr.length && cur.repr.includes(c.kept))
-    return { mine: mine0, other: other0, status: 'value', canUseOther: false, why: 'Text je delší, než se vejde do seznamu. Záznam ukazuje jen část, kde se verze liší – druhou verzi vložte do textu ručně.' };
   if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
     return { mine: cur.repr, other, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
   }

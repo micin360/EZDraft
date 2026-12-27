@@ -2781,14 +2781,6 @@ export class ProjectStore {
     this.host.changed();
   }
 
-  /**
-   * The tab is being hidden or closed (#720): an own change waiting for its quiet moment is saved at once. Others'
-   * changes and retries keep their longer wait – nothing is sent more often.
-   */
-  saveNow() {
-    if (this.timer && this.quietMs <= AUTOSAVE_DELAY) void this.save();
-  }
-
   /** Writes the project to its location now (Drive: to the local database + outbox). */
   async save(): Promise<boolean> {
     clearTimeout(this.timer);

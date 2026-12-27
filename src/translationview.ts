@@ -793,32 +793,28 @@ export class TranslationView {
     if (el.scrollTop + el.clientHeight < el.scrollHeight - 400) return;
     const list = this.root.querySelector<HTMLElement>('.tr-list');
     if (!list) return;
-    const p = this.host.project();
-    // Appended, never drawn again: a field being typed in keeps its focus and text. What is left is what the filter has
-    // after the last drawn paragraph, by the script's order – never by counts: the drawn rows may have left the filter
-    // since (translated – the last one too), and a collaborator may have changed the script (#718). While a redraw waits
-    // (`pending`), paragraphs added above or moved wait for it.
-    let last = -1;
-    for (let x = list.lastElementChild as HTMLElement | null; x && last < 0; x = x.previousElementSibling as HTMLElement | null) {
-      const id = x.dataset.id;
-      last = p.blocks.findIndex((b) => b.id === id);
+    const rows = trRows(this.host.project(), this.language, this.filter);
+    if (this.shown >= rows.length) return;
+    // Appended, never drawn again: a field being typed in keeps its focus and text. The rows after the last drawn
+    // one (the list may have changed since – translated rows left „K překladu“, a collaborator added paragraphs).
+    const drawn = new Set(Array.from(list.querySelectorAll<HTMLElement>('.tr-row'), (x) => x.dataset.id));
+    const last = list.lastElementChild instanceof HTMLElement ? list.lastElementChild.dataset.id : undefined;
+    const from = Math.max(0, rows.findIndex((r) => r.block.id === last) + 1);
+    const scenes = new Map(this.host.scenes().map((s) => [s.id, s]));
+    const ro = this.host.readOnly();
+    const src = this.host.sourceLang();
+    let n = 0;
+    for (const r of rows.slice(from)) {
+      if (n >= CHUNK) break;
+      if (drawn.has(r.block.id)) continue;
+      list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, this.language));
+      n++;
     }
-    let left = trRows(p, this.language, this.filter).filter((r) => r.index > last);
-    if (left.length) {
-      const drawn = new Set(Array.from(list.children, (x) => (x as HTMLElement).dataset.id));
-      left = left.filter((r) => !drawn.has(r.block.id)); // (moved meanwhile: never twice)
-      const scenes = new Map(this.host.scenes().map((s) => [s.id, s]));
-      const ro = this.host.readOnly();
-      const src = this.host.sourceLang();
-      const next = left.slice(0, CHUNK);
-      for (const r of next) list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, this.language));
-      this.shown = drawn.size + next.length;
-      left = left.slice(CHUNK);
-    }
+    this.shown = drawn.size + n;
     const note = this.root.querySelector<HTMLElement>('.tr-more-rows');
     if (note) {
-      note.textContent = `Další odstavce se ukážou při posunu dolů (${left.length}).`;
-      note.hidden = !left.length;
+      note.textContent = `Další odstavce se ukážou při posunu dolů (${rows.length - this.shown}).`;
+      note.hidden = rows.length <= this.shown;
     }
   }
 }

@@ -79,7 +79,6 @@ import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
-import { wrote } from './writingplace';
 import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
 import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
@@ -1575,9 +1574,7 @@ export class ResearchView {
           if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
           // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
           if (step) this.history.seal();
-          const was = noteById(this.host.project(), id)?.text;
           this.edit((q) => updateNote(q, id, { text: d.text, fm: d.spans.length ? d.spans : undefined }), `text:${id}`);
-          wrote({ col: 'rnote', item: id, field: 'text' }, noteById(this.host.project(), id)?.text, was);
           if (step) this.history.seal();
           this.paintTextLinks(links2, id);
           this.caret = { id, pos: text.selectionStart };

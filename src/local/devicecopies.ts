@@ -325,15 +325,3 @@ export async function deleteDeviceCopy(key: string, at: number, viewer: string |
     return 'failed';
   }
 }
-
-/** Whether the account has a copy of this shared project with this very content (#720). */
-export async function hasProjectCopy(uid: string, pid: string, content: string): Promise<boolean> {
-  try {
-    for (const c of await listDeviceCopies(uid)) {
-      if (c.kind === 'project' && c.pid === pid && c.size === content.length && (await db.docs.get(c.key))?.content === content) return true;
-    }
-  } catch {
-    /* another one then */
-  }
-  return false;
-}

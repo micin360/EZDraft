@@ -38,8 +38,8 @@ const drafts = new Map<string, { text: string; name: string; who: string }>();
 /** Another project: its notes and cards may have the same ids (a copy) – nothing written in the previous one. */
 export const clearDrafts = () => drafts.clear();
 
-/** Whether a comment is written and not sent: it is no part of the project. `there`: what it is written to still is. */
-export const unsentDraft = (there: (key: string) => boolean = () => true): boolean => [...drafts].some(([key, d]) => !!d.text.trim() && there(key));
+/** Whether a comment is written and not sent: it is no part of the project. */
+export const unsentDraft = (): boolean => [...drafts.values()].some((d) => !!d.text.trim());
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);

@@ -22,8 +22,8 @@
  */
 import { inPair } from './textdiff';
 import { pageGeometry, PageSize, Project, TitleMeta } from './types';
-import { revisionColorOf, revisionHeader } from './revpalette';
-import { inLabelRange, pageLabel, pagesOf } from './pagelock';
+import { revisionColorOf, revisionHeader, revisionLook } from './revpalette';
+import { inLabelRange, lastPageNumber, pageLabel, pagesOf } from './pagelock';
 import { type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
@@ -40,7 +40,7 @@ import { sourcesPage } from './researchreport';
 import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
-import { headerFooter, headerFooterEls, hfValuesOf, introPageEls, metaField, titlePageEl } from './titlepage';
+import { headerFooter, headerFooterEls, introPageEls, metaField, titlePageEl } from './titlepage';
 import { imageBox, rememberedImage, type BlockImage } from './scriptimages';
 
 export interface PrintOptions {
@@ -278,7 +278,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     // Locked pages (#345): their labels („12A“) as in the editor.
     const pag = pagesOf(project, project.blocks, geo, rules, size);
     // Header and footer templates (#344): the placeholders' values; no template = the page number as before.
-    const hfValues = hfValuesOf(project, pag);
+    // With locked pages {{pg}} is the page's label and {{pages}} the last page number; {{rev}} the revision's name
+    // in the project's colour order (#345, D-169).
+    const curRev = rs.list.find((x) => x.id === current);
+    const hfValues = (pg: number) => ({ pg, label: pageLabel(pag, pg), pages: lastPageNumber(pag), title: project.meta.title, rev: curRev ? revisionLook(rs, curRev).name : '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]>; notes?: HTMLElement }[] = [];
     /** Footnotes (#359, D-177): numbered through the script; each at the bottom of the page its mark is on. */
     let footnoteNo = 0;

@@ -105,14 +105,6 @@ export class WorkView {
   private shown = '';
   /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
   private newText = '';
-  /** Whether a new task is written and not added. */
-  get unsent(): boolean {
-    return this.dlg.open && !!this.newText.trim();
-  }
-  /** The dialog is being drawn again. */
-  private drawing = false;
-  /** The day written over a collaborator's while its field is being typed into (#688, #695), as its record has it. */
-  private dueOver: { id: string; kept: string; other: string } | null = null;
 
   /** A task / status deleted by a collaborator under the caret (#620). */
   private left: LeftBehind;
@@ -343,9 +335,7 @@ export class WorkView {
         return;
       }
     }
-    this.drawing = true; // (a field taken out of the page is told it is left)
     this.body.replaceChildren(head, tabs, panel);
-    this.drawing = false;
     if (!focusKey) return;
     this.focus(focusKey);
     const again = document.activeElement;
@@ -454,32 +444,15 @@ export class WorkView {
       due.dataset.key = `due-${t.id}`;
       due.setAttribute('aria-label', `Termín${t.due ? ` (${dueLabel(t.due)}${overdue(t, today) ? ', po termínu' : ''})` : ''}`);
       due.title = overdue(t, today) ? 'Po termínu' : 'Termín (nepovinný)';
-      // (The field stays while the rest is drawn again: what it saved last, not what it was drawn with.)
-      let seen = t.due;
       due.addEventListener('change', () => {
         const theirs = workOf(this.host.project()).tasks.find((x) => x.id === t.id)?.due;
         if (!this.edit((x) => editTask(x, t.id, { due: due.value }))) return;
-        const was = seen;
-        seen = due.value || undefined;
         // Written over a day a collaborator set meanwhile (#688).
         const place = { col: 'wtask', item: t.id, field: 'due' };
-        if (theirs !== was) {
-          this.dueOver = { id: t.id, kept: due.value, other: theirs ?? '' };
-          return tellOver(this.host.project(), place, due.value, theirs ?? '');
-        }
-        // Typed on (a day comes digit by digit): its record has the day that stays, so the other can be used. (The
-        // other one on the way – 2. on the way to 21.: the record waits, only the day that stays decides.)
-        const over = this.dueOver?.id === t.id ? this.dueOver : null;
-        if (!over || due.value === over.other) return;
-        clashed({ place, kept: due.value, other: over.other, instead: { kept: over.kept, other: over.other } });
-        over.kept = due.value;
-      });
-      due.addEventListener('blur', () => {
-        if (this.drawing) return;
-        const over = this.dueOver?.id === t.id ? this.dueOver : null;
-        this.dueOver = null;
-        // The same day after all: nothing to choose from.
-        if (over && due.value === over.other) clashed({ place: { col: 'wtask', item: t.id, field: 'due' }, kept: due.value, other: over.other, instead: { kept: over.kept, other: over.other } });
+        if (theirs !== t.due) return tellOver(this.host.project(), place, due.value, theirs ?? '');
+        // Typed on (a day comes digit by digit): its record has the day that stays, so the other can be used.
+        const rec = this.host.project().mergeConflicts?.find((c) => c.state === 'open' && c.kind === 'value' && c.place?.col === 'wtask' && c.place.item === t.id && c.place.field === 'due' && c.kept === (t.due ?? ''));
+        if (rec?.other !== undefined) clashed({ place, kept: due.value, other: rec.other, instead: { kept: t.due ?? '', other: rec.other } });
       });
       const refName = t.ref ? this.host.refName(t.ref) : '';
       const ref = menuButton(btn('btn small-btn wk-pick', t.ref ? `→ ${refName || 'smazané'} ▾` : 'Odkaz ▾', 'Na co úkol odkazuje (scéna nebo kartička)'));
