@@ -4169,16 +4169,18 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('#767 the link’s question refused: asked once, said, not joined', [(ftStarts.get('pG767q') ?? 0) - asked, alerts.filter((a) => a.includes('nepřipojený ke sdílení')).length, ctrl.shownGuestPid], [1, 1, null]);
   ftGate.delete('pG767q');
   // One only being opened when another opening came to nothing: the one shown is joined, not that one
-  await show('pG767r');
-  await cacheShare('pG767x9', 'editor');
-  const p9 = pauseLoadPersisted();
-  const slow = ctrl.openCloud('pG767x9');
-  await wait(30);
-  await ctrl.leaveForSwitch();
-  p9.open();
-  await slow;
-  await ctrl.reconnect(true);
-  eq('#767 an opening given up for one that failed: the project shown is joined', joined(), 'pG767r');
+  for (const ms of [0, 30]) {
+    await show('pG767r');
+    await cacheShare('pG767x9', 'editor');
+    const p9 = pauseLoadPersisted();
+    const slow = ctrl.openCloud('pG767x9');
+    if (ms) await wait(ms); // (0: the session before it is still being left)
+    await ctrl.leaveForSwitch();
+    p9.open();
+    await slow;
+    await ctrl.reconnect(true);
+    eq(`#767 an opening given up${ms ? '' : ' at once'} for one that failed: the project shown is joined`, joined(), 'pG767r');
+  }
   // Being shared as the user's own: not joined meanwhile
   await ctrl.leaveForSwitch();
   const sh = ctrl as unknown as { sharingStarts: number; loads: number };

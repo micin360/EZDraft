@@ -1757,6 +1757,7 @@ export class CloudController {
       return false;
     };
     const left = this.endSession(); // takes back what an older opening waits for
+    const seq = this.openSeq;
     // (What was written in it meanwhile goes into a copy first all the same – `keepShown`.)
     if (agreed && !own && this.shows(pid)) {
       this.apart = null;
@@ -1767,8 +1768,9 @@ export class CloudController {
       done();
       throw e;
     });
-    // A later click is being opened – never take its turn; or another account signed in meanwhile.
-    if (this.requests !== req || this.accountTurn !== accountTurn) return stale();
+    // A later click is being opened – never take its turn; given up while the session before it was still being left (the
+    // user opens a file, leaves the sharing – #767); or another account signed in meanwhile.
+    if (this.requests !== req || this.openSeq !== seq || this.accountTurn !== accountTurn) return stale();
     const op = ++this.openSeq;
     // Still the opening the user wants: no newer opening / leave, no other project loaded (D-033).
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
