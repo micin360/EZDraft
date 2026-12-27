@@ -1999,6 +1999,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await wipe();
     const { W, P, session } = await bare('ZW', 'zw');
     // (Closed before its spare row was there.)
+    const spare = rawOf(W)!.from;
     const place = ls.getItem(slotKey(W.backups.id!))!.replace(/"from":"[^"]+",/, '');
     ls.setItem(slotKey(W.backups.id!), place);
     (W.backups as unknown as { last: string }).last = place;
@@ -2008,11 +2009,18 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await P.finish();
     const again = W.leave();
     const asked = P.asked.length;
+    // More of it: the row before stays until the new one is there, then goes
+    W.type('a dál');
+    W.hide();
+    const both = (await rows()).filter((k) => k !== spare).length;
+    await P.finish();
+    const one = await until(async () => (await rows()).filter((k) => k !== spare).length === 1);
+    eq('#759 … and again: only the last row is kept', [both, one], [1, true]);
     const named = !!rawOf(W)!.big;
     await kill(W, P, 'ZW');
     ls.limit = null;
     const { N, r } = await next('ZW2', session);
-    eq('#759 no room for the name, the row got there before the page went: whole', [ask, again, asked, named, texts(N.w.shown).at(-1), r.stay ?? false], [true, false, 0, false, 'SLOVO', false]);
+    eq('#759 no room for the name, the row got there before the page went: whole', [ask, again, asked, named, texts(N.w.shown).at(-1), r.stay ?? false], [true, false, 0, false, 'a dál', false]);
     // The message of one project never removes another's kept in the tab
     ls.limit = used();
     N.backups.untold('a', 'chybí a'.repeat(9));

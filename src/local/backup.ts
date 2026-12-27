@@ -487,7 +487,7 @@ export class WindowBackups {
   /** One being stored, of this project. */
   private sparing: { whose: string; epoch: number; done: Promise<void> } | null = null;
   /** With no room even for its name (`cut`): a row that got there after all, and the backup it belongs to. */
-  private unnamed: { raw: string; whose: string; snap: unknown } | null = null;
+  private unnamed: { key: string; row: string; raw: string; whose: string; snap: unknown } | null = null;
   /** The row a read content came from, as it was there. */
   private readonly source = new WeakMap<BackupData, { row: string; project: unknown }>();
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
@@ -552,7 +552,15 @@ export class WindowBackups {
     const named = rowsOf(v);
     for (const row of old) if (!named.includes(row)) this.dropRow(row);
     if (this.sure && !named.includes(this.sure.row)) this.sure = null;
+    this.dropUnnamed(k);
     return true;
+  }
+
+  /** What the backup holds now is surely stored: the row kept without a name isn't needed. */
+  private dropUnnamed(k: string) {
+    if (this.unnamed?.key !== k) return;
+    this.dropRow(this.unnamed.row);
+    this.unnamed = null;
   }
 
   /** Removes a backup with its row. */
@@ -1574,9 +1582,7 @@ export class WindowBackups {
     const title = titleOf(project, place.name);
     const before = this.get(key);
     const got = this.unnamed;
-    this.unnamed = null;
-    if (got && got.raw === before && got.whose === whose(data) && !changeOf(got.snap, project)) {
-      this.unnamed = got;
+    if (got && got.key === key && got.raw === before && got.whose === whose(data) && !changeOf(got.snap, project)) {
       written();
       return { r: 'ok' };
     }
@@ -1588,7 +1594,8 @@ export class WindowBackups {
       const cur = this.get(key);
       if (cur !== now || !this.put(key, plain)) {
         if (cur === now && snap !== undefined && parseBackup(now)?.cut !== undefined) {
-          this.unnamed = { raw: now, whose: whose(data), snap }; // (`cutOff` finds it)
+          this.dropUnnamed(key);
+          this.unnamed = { key, row: put!.key, raw: now, whose: whose(data), snap }; // (`cutOff` finds it)
           return true;
         }
         if (!rowsOf(cur).includes(put!.key)) this.dropRow(put!.key);
@@ -1600,6 +1607,7 @@ export class WindowBackups {
         this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
       }
       for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
+      this.dropUnnamed(key);
       return true;
     };
     // The last row surely stored and what changed since (#759): nothing depends on the new row getting there.
