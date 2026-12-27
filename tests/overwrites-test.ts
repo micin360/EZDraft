@@ -909,9 +909,75 @@ for (const [ca, cb] of [
     b.e.pushBlocks(p.blocks);
     const f = b.e.read(base());
     ends(n('a synopsis returned before a read'), converge(a.e, b.e));
-    // Written over the other device's: the value of this one, a record. Written before it (its version is shown):
-    // returned to what both knew – the other device's change alone is left.
-    eq(n('a synopsis returned before a read'), [f.blocks[0].synopsis, open(f).flatMap((c) => [c.kept, c.other])], cb < ca ? ['Ráno', ['Ráno', 'Ráno A']] : ['Ráno A', []]);
+    // (Returned to what both knew: the other device's change alone is left, whichever is shown – #695.)
+    eq(n('a synopsis returned before a read'), [f.blocks[0].synopsis, open(f).flatMap((c) => [c.kept, c.other])], ['Ráno A', []]);
+  }
+  // An edit made right after a conflict, before the other device's merge of the same two comes: it holds (#695).
+  for (const [was, x, y, now] of [['Jana jde', 'Jana jde pomalu', 'Jana jde rychle', 'Jana jde'], ['auto jede', 'auto bílý jede', 'auto zlý jede', 'auto jede'], ['100', '150', '200', '']] as const) {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.title = was));
+    converge(a.e, b.e);
+    change(a.e, (p) => (day1(p)!.title = x));
+    change(b.e, (p) => (day1(p)!.title = y));
+    const u = Y.encodeStateAsUpdate(b.e.doc);
+    send(a.e, b.e);
+    Y.applyUpdate(a.e.doc, u, REMOTE_ORIGIN);
+    b.e.read(base());
+    const shown = day1(a.e.read(base()))!.title;
+    const end = now || (shown === x ? y : x);
+    change(a.e, (p) => (day1(p)!.title = end));
+    ends(n(`„${shown}“ changed to „${end}“ right after a conflict`), converge(a.e, b.e));
+    eq(n(`„${shown}“ changed to „${end}“ right after a conflict: stays`), [a, b].map((d) => day1(d.e.read(base()))!.title), [end, end]);
+  }
+  {
+    // A synopsis cleared and written anew is no part of the other one's text.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (p.blocks[0].synopsis = 'Jana jde domů a pláče'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (p.blocks[0].synopsis = ''));
+    change(a.e, (p) => (p.blocks[0].synopsis = 'Jana pláče'));
+    change(b.e, (p) => (p.blocks[0].synopsis = 'Jana jde domů a pláče hořce'));
+    ends(n('a synopsis written anew'), converge(a.e, b.e));
+    const f = a.e.read(base());
+    eq(n('a synopsis written anew: both texts are there'), [...new Set([f.blocks[0].synopsis, ...open(f).flatMap((c) => [c.kept, c.other])])].sort(), ['Jana jde domů a pláče hořce', 'Jana pláče']);
+  }
+  {
+    // A text of a very long history: a word written and taken out does not come back.
+    const { a, b } = pairDev(ca, cb);
+    const raw = JSON.parse(a.e.doc.getMap<string>('sdays').get('d1')!) as Record<string, unknown>;
+    a.e.doc.transact(() => {
+      for (let i = 0; i < 20_050; i++) a.e.doc.getMap('sdays').set('d1', JSON.stringify({ ...raw, title: `Den ${i}` }));
+      a.e.doc.getMap('sdays').set('d1', JSON.stringify({ ...raw, title: 'Kavárna má dva vchody.' }));
+    });
+    send(a.e, b.e);
+    [a, b].forEach((d) => d.e.read(base()));
+    change(a.e, (p) => (day1(p)!.title = 'Kavárna kočka má dva vchody.'));
+    const a1 = Y.encodeStateAsUpdate(a.e.doc);
+    change(b.e, (p) => (day1(p)!.title = 'Kavárna má dva staré vchody.'));
+    send(b.e, a.e);
+    change(a.e, (p) => (day1(p)!.title = day1(p)!.title.replace('kočka ', '')));
+    change(b.e, (p) => (day1(p)!.title = 'Kavárna má dva staré vchody a okno.'));
+    Y.applyUpdate(b.e.doc, a1, REMOTE_ORIGIN);
+    b.e.read(base());
+    ends(n('a very long history'), converge(a.e, b.e));
+    eq(n('a very long history: the word taken out stays out'), [a, b].map((d) => day1(d.e.read(base()))!.title), Array(2).fill('Kavárna má dva staré vchody a okno.'));
+  }
+  {
+    // Another device (an older app) says a version of this one has an edit it has nothing of: not believed.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.title = 'Denx'));
+    send(a.e, b.e);
+    change(b.e, (p) => (day1(p)!.notes = 'Vzít')); // over it
+    change(a.e, (p) => (day1(p)!.title = 'Den'));
+    const id = (e: SyncEngine) => ((it) => `${it.lastId.client}:${it.lastId.clock}`)(e.doc.getMap('sdays')._map.get('d1')!);
+    const t = new Y.Doc();
+    t.clientID = 9_999;
+    for (const d of [a, b]) Y.applyUpdate(t, Y.encodeStateAsUpdate(d.e.doc));
+    t.getMap('mv').set(`${id(b.e)}>${id(a.e)}`, '1');
+    Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(t), REMOTE_ORIGIN);
+    b.e.read(base());
+    ends(n('a mark of somebody else'), converge(a.e, b.e));
+    eq(n('a mark of somebody else: the letter taken back stays so'), [a, b].map((d) => [day1(d.e.read(base()))!.title, day1(d.e.read(base()))!.notes]), Array(2).fill(['Den', 'Vzít']));
   }
 }
 
