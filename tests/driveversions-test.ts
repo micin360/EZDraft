@@ -177,6 +177,7 @@ async function main() {
     drive.files.get('P1')!.trashed = true;
     const tr = await keep('trash');
     eq('#731 the own project in the trash: its version goes on to its folder of versions', await deliverVersion(tr, on), 'sent');
+    for (const f of drive.marked({ aidraftVer: 'v' })) drive.files.delete(f.id);
     drive.files.get('P1')!.trashed = false;
     // Another account signed in: waits for its own
     const other = await keep('other', { owner: 'u2' });
