@@ -4,6 +4,7 @@ import * as now from '../src/local/mergetext';
 import * as was from './mergetext-before';
 import { mergeSpans, tidy, type Span } from '../src/textmarks';
 import { mergeSpans as mergeSpansWas } from './mergespans-before';
+import { inPair, textDiff } from '../src/textdiff';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -189,10 +190,33 @@ run('long texts', from, 40 * more, () => 150 + int(500));
   check('formatting: most of them had some', empty < 10_000 * more, String(empty));
 }
 
+// ---- where two texts differ (compared by pieces of 256 characters): as a character at a time
+{
+  const slow = (a: string, b: string) => {
+    const max = Math.min(a.length, b.length);
+    let p = 0;
+    while (p < max && a[p] === b[p]) p++;
+    if (inPair(a, p) || inPair(b, p)) p--;
+    let s = 0;
+    while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    if (inPair(a, a.length - s) || inPair(b, b.length - s)) s--;
+    return { p, oldEnd: a.length - s, newEnd: b.length - s };
+  };
+  const before = fails;
+  for (let s = from; s < from + 6000; s++) {
+    seed = s * 17;
+    const a = times(int(pick([4, 40, 900])), () => pick(['a', 'a', 'a', 'b', '😀', '😁'])).join('');
+    const at = int(a.length + 1);
+    const b = a.slice(0, at) + pick(['', 'a', 'b', '😀', a]) + a.slice(at + int(3));
+    if (show(textDiff(a, b)) !== show(slow(a, b)) && ++fails - before < 4) console.log(`FAIL textDiff ${show([a, b])}: got ${show(textDiff(a, b))} exp ${show(slow(a, b))}`);
+  }
+  check('where two texts differ: as a character at a time', fails === before);
+}
+
 // ---- how much of a long text is gone through (the work, not the time)
 {
   const NOTE = 'Kavárna stojí na rohu. Petr sedí u okna a čeká.';
-  const rest = (n: number) => times(n, (i) => ` Slovo za slovem o kavárně číslo ${i % 50}.`).join('');
+  const rest = (n: number) => times(n, (i) => ` Slovo za slovem o kavárně číslo ${i % 50} dnes.`).join('');
   const work = (n: number, marks = false): [number, number] => {
     const base = `${rest(n).trim()} ${NOTE}${rest(n)}`;
     const mine = base.replace('čeká.', 'čeká na Janu.');

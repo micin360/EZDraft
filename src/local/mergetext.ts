@@ -8,7 +8,7 @@
 import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
 import { citeTokenRe } from '../citemark';
 import { textLinks } from '../notelinks';
-import { textDiff } from '../textdiff';
+import { sameEnd, sameStart, textDiff } from '../textdiff';
 
 // ------------------------------------------------------------------ text
 
@@ -219,11 +219,8 @@ const sentenceKeys = (t: string) => remember('keys', [t], null, () => new Set(se
  */
 function onPart<T>(base: string, local: string, remote: string, f: (base: string, local: string, remote: string, part?: Part) => T): { out: T; head: string; tail: string } {
   const n = Math.min(base.length, local.length, remote.length);
-  let p = 0;
-  while (p < n && base.charCodeAt(p) === local.charCodeAt(p) && base.charCodeAt(p) === remote.charCodeAt(p)) p++;
-  const from = cutBefore(base, p);
-  let q = 0;
-  while (q < n - from && base.charCodeAt(base.length - 1 - q) === local.charCodeAt(local.length - 1 - q) && base.charCodeAt(base.length - 1 - q) === remote.charCodeAt(remote.length - 1 - q)) q++;
+  const from = cutBefore(base, sameStart(base, remote, sameStart(base, local, n)));
+  const q = sameEnd(base, remote, sameEnd(base, local, n - from));
   const marks = wholeMarks && (base.includes('[[') || base.includes('[@'));
   // (A longer part when something depended on what follows, in the end all of it.)
   for (let step = 0, least = 0; ; step++) {
