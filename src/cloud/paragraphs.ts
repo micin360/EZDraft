@@ -699,7 +699,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const h = valueHash(text);
     return [...(byId.get(id) ?? [])].some((key) => {
       const e = known.get(key)!.e!;
-      return !e.a && !e.n && e.h === h && total(e.r) === text.length;
+      return !e.a && e.h === h && total(e.r) === text.length;
     });
   };
   /**
