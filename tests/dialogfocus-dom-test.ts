@@ -265,6 +265,8 @@ n2.box.remove();
   await esc();
   const sel = document.getSelection()!;
   eq('… selected backwards: so again', [ed.selectionStart, ed.selectionEnd, sel.anchorOffset > sel.focusOffset], [3, 8, true]);
+  ed.set({ text: ed.value, spans: [] });
+  eq('… set again (Zpět): backwards still', sel.anchorOffset > sel.focusOffset, true);
   go(4, 4);
   void promptText('Název', 'Název', '', 'Uložit');
   ed.receive({ text: 'Ano. První řádek\nDruhý řádek', spans: [] });
@@ -447,6 +449,26 @@ eq('a change that draws the field anew: written on in it', [document.activeEleme
 b.focus();
 aroundField(() => ta.focus());
 eq('… moved by the change itself: it stays there', document.activeElement === ta, true);
+// Its view stays, all in it is replaced (the search of the scenes in Natáčení).
+const view = document.createElement('div');
+view.id = 'some-view';
+const search = () => {
+  const i = document.createElement('input');
+  i.type = 'search';
+  i.className = 'find';
+  i.value = 'most';
+  view.replaceChildren(i);
+  return i;
+};
+document.body.append(view);
+search().focus();
+(document.activeElement as HTMLInputElement).setSelectionRange(2, 2);
+aroundField(() => void search());
+eq('… the field known only by its view', [document.activeElement === view.firstChild, (view.firstChild as HTMLInputElement).selectionStart], [true, 2]);
+window.confirm = () => (search(), false);
+await ask('Opravdu?');
+eq('… and under a question', [document.activeElement === view.firstChild, (view.firstChild as HTMLInputElement).selectionStart], [true, 2]);
+view.remove();
 
 // Every dialog opens by openModal (the palette gives the focus back by itself).
 const raw = readdirSync(new URL('../src', pathToFileURL(`${process.cwd()}/tests/x`)), { recursive: true })

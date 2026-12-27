@@ -177,7 +177,7 @@ export class FocusView {
     this.float!.hidden = false;
     this.float!.classList.remove('quiet');
     this.syncButtons();
-    this.sizes?.observe(this.float!);
+    for (const el of [this.float!, document.getElementById('toolbar')]) if (el) this.sizes?.observe(el);
     this.place();
     this.alerted.clear();
     this.checkAlerts();
@@ -264,6 +264,7 @@ export class FocusView {
       return b && !b.hidden ? b.getBoundingClientRect().height || 0 : 0;
     };
     this.setVar('--focus-lb-h', BANNERS.reduce((n, id) => n + height(id), 0));
+    if (this.peeks.size) this.setVar('--focus-tb-h', this.peeks.has('top') ? height('toolbar') : 0);
     const { float } = this;
     if (!float) return;
     const all: { el: HTMLElement; edge: Edge | null }[] = PANELS.flatMap(([id, edge]) => {
@@ -374,7 +375,6 @@ export class FocusView {
     const st = this.peeks.has('bottom') ? h('statusbar') : 0;
     this.setVar('--focus-st-h', st);
     this.setVar('--focus-bt-h', this.peeks.has('bottom') ? st + h('sidebar') : 0);
-    this.setVar('--focus-tb-h', this.peeks.has('top') ? h('toolbar') : 0);
     this.place();
     if (this.barsBtn) this.barsBtn.setAttribute('aria-pressed', String(this.peeks.size > 1));
   }

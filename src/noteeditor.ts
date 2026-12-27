@@ -12,7 +12,6 @@ import { runNodes } from './formatdom';
 import { MARK_LIMITS, mergeSpans, shift, shiftMany, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { keepsCaret } from './focusreturn';
 import { movedCaret } from './livefield';
-import { movedCaret } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
@@ -215,9 +214,11 @@ export class NoteEditor {
   set(doc: NoteDoc) {
     const focused = this.el.contains(document.activeElement);
     const { s, e } = this.selection();
+    const { backward } = this;
     this.doc = { text: doc.text, spans: noteSpans(doc.spans, doc.text.length) };
     this.draw();
-    if (focused) this.select(Math.min(s, doc.text.length), Math.min(e, doc.text.length));
+    const [from, to] = [Math.min(s, doc.text.length), Math.min(e, doc.text.length)];
+    if (focused) this.select(backward ? to : from, backward ? from : to);
   }
 
   /**

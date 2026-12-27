@@ -183,6 +183,8 @@ export function returnFocus(f: FocusReturn | null, doc: Document = document): vo
 /** How an element is known in another drawing of its view, and which of those alike it was. */
 interface Place {
   sign: string;
+  /** Its nearest item, view or panel (the field may be out of it by the return). */
+  near: string;
   nth: number;
   of: number;
   /** Where the selection of an editing host was: the way to its nodes through the children, with the text then. */
@@ -214,10 +216,10 @@ const signOf = (el: Element): string => {
   for (let x = el.parentElement?.closest(KEYED); x; x = x.parentElement?.closest(KEYED)) over.push(keyOf(x));
   return JSON.stringify([el.tagName, el.id, el.classList[0] ?? '', names, own, words, over]);
 };
-const alike = (el: HTMLElement, sign: string, doc: Document): HTMLElement[] => {
+const alike = (el: HTMLElement, sign: string, near: string, doc: Document): HTMLElement[] => {
   if (el.id) return [doc.getElementById(el.id)].filter((x) => !!x);
   const all = el.isContentEditable ? doc.querySelectorAll('[contenteditable]') : doc.getElementsByTagName(el.tagName);
-  const near = nearKey(el); // (compared first: thousands of rows have such a field)
+  // (`near` first: thousands of rows have such a field)
   return [...all].filter((x) => x.classList[0] === el.classList[0] && nearKey(x) === near && signOf(x) === sign) as HTMLElement[];
 };
 
@@ -263,20 +265,21 @@ export function noteFocus(button = false): FocusNote | null {
   if (!now) return null;
   const { el } = now;
   const sign = signOf(el);
-  const all = alike(el, sign, doc);
+  const near = nearKey(el);
+  const all = alike(el, sign, near, doc);
   const caret = carets.get(el);
   const r = caret ? null : now.range;
   return {
     ...now,
     now: el,
-    place: { sign, nth: all.indexOf(el), of: all.length, ways: r && { from: wayTo(el, r.startContainer), to: wayTo(el, r.endContainer), start: r.startOffset, end: r.endOffset, text: el.textContent ?? '' }, own: caret?.at?.() ?? null },
+    place: { sign, near, nth: all.indexOf(el), of: all.length, ways: r && { from: wayTo(el, r.startContainer), to: wayTo(el, r.endContainer), start: r.startOffset, end: r.endOffset, text: el.textContent ?? '' }, own: caret?.at?.() ?? null },
   };
 }
 
 /** The same field (button) in the new drawing; null = there is none, or another text is in it. (`own`: numbers.) */
 function drawnAgain(f: FocusNote, doc: Document): FocusReturn | null {
-  const { sign, nth, of, ways, own } = f.place;
-  const all = alike(f.el, sign, doc);
+  const { sign, near, nth, of, ways, own } = f.place;
+  const all = alike(f.el, sign, near, doc);
   const el = all.length === of ? all[nth] : undefined;
   if (!el || (f.text && (el as HTMLInputElement).value !== f.text.value)) return null;
   if (own && carets.get(el)?.at?.().value !== own.value) return null;

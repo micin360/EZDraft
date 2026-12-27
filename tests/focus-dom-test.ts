@@ -399,9 +399,13 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
     await settle();
     // The top bar revealed: over the panels otherwise.
     const bar = document.getElementById('toolbar')!;
-    box(bar, () => ({ left: 0, top: 0, width: W, height: 86 }));
+    let tall = 86;
+    box(bar, () => ({ left: 0, top: 0, width: W, height: tall }));
     move(400, 0);
     eq('V9 the top bar revealed: the panel below it, the buttons beside the panel', [right.getBoundingClientRect().top, v('--focus-rp-w'), over(right)], [86, 320, false]);
+    tall = 130;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … its rows wrapped (the window turned): both below it still', [float.getBoundingClientRect().top, right.getBoundingClientRect().top], [138, 130]);
     move(400, 300, root);
     await settle(700);
     eq('V9 … hidden again: the panel where it was', [app.classList.contains('peek-top'), drop(right)], [false, 0]);
