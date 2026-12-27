@@ -331,18 +331,18 @@ export function redrawAround(root: Element, fresh: Element, field: Element, know
   theirs.forEach((x, i) => mine[i] && fresh.contains(x) && x.replaceWith(mine[i]));
   let parent = root;
   // Kept with what is in another item now (a banner moved to another day): the controls around it are of that one – new.
-  let same = parts;
+  let reuse = parts;
   keep.forEach((stay, i) => {
     const model = next[i];
     const beside = [...(model.parentNode?.childNodes ?? [])];
-    if (same) arrange(parent, beside, same, { el: stay, model });
+    if (reuse) arrange(parent, beside, reuse, { el: stay, model });
     else {
       const at = beside.indexOf(model);
       for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
       stay.before(...beside.slice(0, at));
       stay.after(...beside.slice(at + 1));
     }
-    if (itemKey(stay) !== itemKey(model)) same = undefined;
+    if (itemKey(stay) !== itemKey(model)) reuse = undefined;
     if (stay !== field) takeAttributes(stay, model);
     parent = stay;
   });
