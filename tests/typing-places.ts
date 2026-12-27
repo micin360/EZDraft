@@ -172,15 +172,33 @@ class Device {
   }
   /** What came since the last read: all of it goes into the document at once, in any order, and is read once (session.ts). */
   private came: Uint8Array[] = [];
+  static log: string[] | null = null;
+  show(what: string) {
+    if (!Device.log) return;
+    const it = (this.e.doc.getMap('rnote') as unknown as { _map: Map<string, Y.Item> })._map.get('n1')!;
+    const chain: string[] = [];
+    for (let x: Y.Item | null = it; x && chain.length < 5; x = x.left) chain.push(`${x.id.client}:${x.id.clock + x.length - 1}${x.deleted ? 'x' : ''}<${x.origin ? `${x.origin.client}:${x.origin.clock}` : '-'}`);
+    Device.log.push(`${Math.round(this.clock.now)} D${this.e.doc.clientID} ${what} | ${this.text} | ${chain.join(' ')} | ${this.open.length} rec | mv ${JSON.stringify([...this.e.doc.getMap('mv').entries()].slice(-4))}`);
+  }
   receive(u: Uint8Array) {
     if (this.closed) return;
     if (this.came.push(u) > 1) return;
     this.clock.at(16, () => this.does(() => {
       const list = this.came;
       this.came = [];
-      while (list.length) Y.applyUpdate(this.e.doc, list.splice(this.any(list.length), 1)[0], REMOTE_ORIGIN);
+      while (list.length) {
+        const [x] = list.splice(this.any(list.length), 1);
+        if (Device.log) {
+          const d = Y.decodeUpdate(x);
+          this.show(`gets new ${d.structs.filter((q) => (q as Y.Item).parentSub === 'n1' || (q as Y.Item).origin).map((q) => `${q.id.client}:${q.id.clock}+${q.length}`).join(',')} gone ${[...d.ds.clients].map(([c, l]) => `${c}(${l.slice(-4).map((y) => `${y.clock}+${y.len}`).join(',')})`).join(' ')}`);
+        }
+        Y.applyUpdate(this.e.doc, x, REMOTE_ORIGIN);
+      }
+      this.show('got');
       this.push();
+      this.show('pushed');
       this.read();
+      this.show('read');
     }));
   }
   read() {
@@ -368,4 +386,11 @@ export const meeting = (n: number) => {
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
+};
+
+export const trace = (seed: number, people: number, kind: string) => {
+  Device.log = [];
+  console.log(run(seed, people, kind as Kind, false, true).say.slice(0, 200));
+  const i = Device.log.findIndex((x) => / [1-9]\d* rec /.test(x));
+  for (const x of Device.log.slice(Math.max(0, i - 45), i + 2)) console.log('✗ ' + x);
 };

@@ -222,5 +222,5 @@ for (const f of FIELDS) {
     eq(`${f.name} deleted here while the other text is on its way: what was deleted knowingly is not there alone`, [a, b].map((z) => (f.get(z.p) ?? 'Dnes').includes('Dnes')), [true, true]);
   }
 }
-console.log(fails ? `\n${fails} CHYB` : '\nvše OK');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
