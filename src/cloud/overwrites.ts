@@ -1303,6 +1303,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
           const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
           if (now === opposite && merge) continue;
+          // (A merge that shows another text of the two it merged: this one is not written on in it.)
+          if (merge && writtenOn(x, now) === null) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
@@ -1331,7 +1333,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const x of found.splice(0)) {
           if (!samePlace(x.c.place, b.place)) found.push(x);
           else if (!(both(x) || [had, over, text].includes(x.c.other))) found.push({ ...x, c: { ...x.c, kept: text } });
-          else if (x.old) out.gone.delete(x.old); // (withdrawn only for one that has both its versions: `among`)
+          else if (x.old && !both(x) && ![had, over, text].includes(x.c.kept)) out.gone.delete(x.old); // (nothing else has its version)
         }
         if (kept.c) found.push({ c: kept.c, of: [b.v, theirs] });
         if (kept.value !== value) b.back++;
@@ -1355,7 +1357,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           continue;
         }
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
-        if (goneMap.has(id)) continue;
+        if (goneMap.has(id)) {
+          if (old) out.gone.delete(old);
+          continue;
+        }
         const n = among({ c, of: versions }, id, told, out.gone);
         for (const x of n.gone) {
           if (!told.delete(x) || recs.has(x)) out.gone.add(x);
