@@ -57,6 +57,11 @@ const div = () => document.body.appendChild(document.createElement('div'));
   const [c, d] = [el('<p><input type="checkbox"></p>'), el('<p><input type="checkbox"></p>')];
   inp(d).checked = true;
   eq('… and a tick', sameDrawing(c, d), false);
+  // A date of which only the day is written has the value of an empty one.
+  const [g, k] = [el('<p><input type="date"></p>'), el('<p><input type="date"></p>')];
+  same.push(sameDrawing(g, k));
+  Object.defineProperty(inp(g), 'validity', { configurable: true, value: { badInput: true } });
+  eq('… and a date half written', [same.at(-1), sameDrawing(g, k)], [true, false]);
 
   // Any order, some gone, some new, one with the focus that is never moved.
   let seed = 7;
