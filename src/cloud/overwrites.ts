@@ -956,7 +956,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : !old && sameWriting(where, p.field, now, was)) out.skip = true;
       else if (!old && sameWriting(where, p.field, was, now)) out.gone.push(x);
     };
-    for (const [x, raw] of doc.getMap<string>('conflicts').entries()) {
+    for (const [x, raw] of mergeRecords(doc)) {
       if (x === id || gone?.has(x) || typeof raw !== 'string' || !raw.includes(JSON.stringify(p.item)) || doc.getMap('cgone').has(x) || doc.getMap('cres').has(x)) continue;
       const rec = recordOf(raw);
       if (rec?.kind !== 'value' || !samePlace(rec.place, p)) continue;
@@ -1803,7 +1803,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return !!whole && w !== undefined && n !== undefined && movedPart(col, w, n) && doc.getMap(whole.col).has(String((n as Record<string, unknown>)[whole.field]));
     },
     marks: (tr, returned) => {
-      for (const id of [...(tr.changed.get(doc.getMap('conflicts') as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? [])]) if (id !== null && doc.getMap('conflicts').has(id)) nameVersions(id);
+      for (const id of [...(tr.changed.get(doc.getMap('conflicts') as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? [])]) if (id !== null && !isBesides(id) && doc.getMap('conflicts').has(id)) nameVersions(id);
       const isNew = (id: Y.ID) => id.clock >= (tr.beforeState.get(id.client) ?? 0);
       /** The version deleted before this step (not by it: an ordinary edit) that `cur` is written over. */
       const overDeleted = (cur: Y.Item): Y.ID | null => {

@@ -1618,7 +1618,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           if (!whole && !told && !conflicts.has(id) && !doc.getMap('cgone').has(id)) {
             // (A paragraph it only went into – a neighbour, a part split off – is no other version of it: to be copied.)
             const from = { blocks: '', sblk: ' (z odkladiště)', stash: ' (z odkladiště)', alt: ' (z alternativy)' }[n.col];
-            const recs = !to || (to.col === 'blocks' && to.item !== n.id) || n.text.length > CONFLICT_LIMITS.value ? tell(n.id, n.type, n.scene, 'text', n.text, id).map(([, raw]) => stableStringify({ ...obj(raw), kept: `${str(obj(raw)!.kept)}${from}` })) : [conflictRecord({ kind: 'value', place: { col: to.col, item: to.item, field: to.field }, kept: to.text, other: n.text }, new Date().toISOString())[1]];
+            const recs = !to || (to.col === 'blocks' && to.item !== n.id) || Math.max(n.text.length, to.text.length) > CONFLICT_LIMITS.value ? tell(n.id, n.type, n.scene, 'text', n.text, id).map(([, raw]) => stableStringify({ ...obj(raw), kept: `${str(obj(raw)!.kept)}${from}` })) : [conflictRecord({ kind: 'value', place: { col: to.col, item: to.item, field: to.field }, kept: to.text, other: n.text }, new Date().toISOString())[1]];
             engine.addRecords(new Map(recs.map((rec, i) => [i ? besides(conflictId([id, i])) : id, rec])));
             wrote = true;
           }
@@ -2384,7 +2384,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const isCutOut = (texts: string[]) => !texts.some((x) => x.includes(text)) && cutsOf(s.m).some(([, y]) => y.c.some(([c, from, len]) => (s.x ?? []).some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && written.some((p) => isOwn(p.c) && p.k + p.s.length > (y.k[p.c] ?? 0)));
     const tellBesides = (col: string, item: string, kept: string) => {
       const field = col === 'stash' ? 'heading' : 'text';
-      const recs = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, field, text, key) : [conflictRecord({ kind: 'value', place: { col, item, field }, kept, other: text }, new Date().toISOString())];
+      const recs = Math.max(text.length, kept.length) > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, field, text, key) : [conflictRecord({ kind: 'value', place: { col, item, field }, kept, other: text }, new Date().toISOString())];
       const fresh = isTold([s.id, item], text) ? [] : recs.map(([id, rec]): [string, string] => [besides(conflictId([id, s.m])), rec]).filter(([id]) => !conflicts.has(id) && !doc.getMap('cgone').has(id));
       engine.addRecords(new Map(fresh));
       if (fresh.length) wrote = true;
