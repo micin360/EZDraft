@@ -1310,27 +1310,22 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
 
   /**
-   * `s` without the new texts (#750): what was written there once the text `e` threw away was gone, `e` not knowing that. It
-   * is no edit of that text and stays where it is. New is all of it when nothing there is known to `e`, else what somebody
-   * wrote after they had thrown a text away themselves – not the old one typed again or taken back (Zpět). (A text split or
-   * taken back was not thrown away. In the heading of a scene left out only „OMITTED“ stays, the heading is in the stash.)
+   * `s` without a new text (#750): nothing there is of the text `e` threw away, nor known to `e` at all – it was written over
+   * without knowing of `e`, and stays where it is. Letters taken back (Zpět) are the old ones. (A text split or taken back was
+   * not thrown away, and one no entry tells of is not known to be.) In the heading of a scene left out only „OMITTED“ stays, the heading is in the stash.
    */
   const withoutNew = (s: Shot, e: Entry): Shot => {
-    const text = s.run.map((p) => p.s).join('');
-    if (s.over !== undefined || e.a !== 2 || e.u || !text.trim() || valueHash(text) === e.h) return s;
-    const run = s.run.filter((p) => p.s);
-    const without = (is: (p: Piece) => boolean): Shot => (run.some(is) ? { ...s, run: run.filter((p) => !is(p)) } : s);
+    if (s.over !== undefined || e.a !== 2 || e.u || !s.run.some((p) => p.s.trim())) return s;
     const [mc, mk] = s.m.split(':').map(Number);
-    if (s.type === 'scene' && textOf(mc, mk).toUpperCase().includes(OMITTED)) return without((p) => p.s.trim().toUpperCase() === OMITTED);
+    if (s.type === 'scene' && textOf(mc, mk).toUpperCase().includes(OMITTED)) {
+      const run = s.run.filter((p) => p.s.trim().toUpperCase() !== OMITTED);
+      return run.length < s.run.length ? { ...s, run } : s;
+    }
     if (e.n) return s;
     const backs = entriesOf(s.m).filter(isBack);
-    const isOld = (p: Piece) => !unread(e, p.c, p.k) || backs.some((x) => ((at) => at >= 0 && !unread(e, ...idAt(x.r, at)!))(placeIn(x.n!, p.c, p.k)));
-    if (!run.some(isOld)) return without(() => true);
-    const over = (p: Piece) => {
-      const at = Math.max(-1, ...[...(byMap.get(s.m) ?? [])].filter((key) => Number(key.split('|')[1]) === p.c && known.get(key)!.e!.a === 2 && !known.get(key)!.e!.n).map(clockOf).filter((k) => k < p.k));
-      return at >= 0 && unread(e, p.c, at) && !backs.some((x) => x.n!.some(([c, from]) => c === p.c && from > at && from <= p.k));
-    };
-    return without(over);
+    const isOld = (c: number, k: number, n = 0): boolean =>
+      !unread(e, c, k) || (n < 50 && backs.some((x) => ((at) => at >= 0 && isOld(...idAt(x.r, at)!, n + 1))(placeIn(x.n!, c, k))));
+    return s.run.some((p) => isOld(p.c, p.k)) ? s : { ...s, run: [] };
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (shot: Shot, e: Entry): boolean => {
@@ -2083,7 +2078,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!(m instanceof Y.Map)) return;
       const s = shoot(m as Y.Map<unknown>, tr);
       const list = s ? newTo(s) : [];
-      if (s && (!list.length || list.some((e) => has(s, e)))) keep(`s${s.m}`, s);
+      if (s && (!list.length || list.some((e) => has(s, e) || withoutNew(s, e) !== s))) keep(`s${s.m}`, s);
     });
     // Characters go at once, what says why may still be on its way (updates come in any order): as it was before.
     const waiting = doc.store.pendingStructs !== null;

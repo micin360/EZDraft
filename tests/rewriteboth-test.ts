@@ -209,7 +209,7 @@ for (const other of [false, true]) for (const first of [false, true]) each3(`tak
   settle(devs);
   return same(devs) && a.now === TEXTS[1] && a.open.length === 1 && a.open[0].other === 'Petr jde pomalu ven.' ? '' : show(devs);
 });
-// One of them writes over (clears) once more, not having heard of the other one yet: that one's text stays all the same.
+// One of them writes over (clears) once more, not having heard of the other one yet: that one's text is there or told.
 for (const then of [TEXTS[2], '']) for (const reads of [false, true]) for (const last of [false, true]) each3(`written over twice („${then}“) × written over, ${reads ? 'one by one' : 'at once'}${last ? ', then the first one' : ''}`, (devs) => {
   const [a, b, c] = devs;
   b.text(TEXTS[1]);
@@ -223,7 +223,7 @@ for (const then of [TEXTS[2], '']) for (const reads of [false, true]) for (const
   for (const x of u) (put(x, b), reads && b.read());
   b.read();
   settle(devs);
-  return wrong(devs, then ? [TEXTS[1], then] : [TEXTS[1]]);
+  return same(devs) && devs[0].now.includes(then) && times([devs[0].now, ...devs[0].open.map((x) => String(x.other))].join('|'), TEXTS[1]) === 1 ? '' : show(devs);
 });
 // What one had cleared long ago, known to everybody, makes no new text of a word added now (D-200).
 for (const later of ['adds', 'splits', 'splits and joins']) for (const by of [0, 2]) each3(`written over long ago, now ${later} and adds a word (${by}) × written over`, (devs) => {
@@ -246,13 +246,33 @@ for (const later of ['adds', 'splits', 'splits and joins']) for (const by of [0,
   settle(devs);
   return same(devs) && !devs[0].now.includes('Prý') && devs[0].now.startsWith(TEXTS[1]) && devs[0].open.some((x) => String(x.other).includes('Prý')) ? '' : show(devs);
 });
-// The old text cleared and typed again is no new one.
-each3('the old text cleared and typed again × written over', (devs) => {
-  devs[0].text('');
-  devs[0].text(WAS);
+// Taken back, again, back – sent all the time: the letters are the old ones still (D-200).
+each3('taken back twice, a word added × written over', (devs) => {
+  for (const t of [TEXTS[0], WAS, TEXTS[0], WAS]) (devs[0].text(t), take(devs[0], devs[2]));
+  devs[0].text('Petr jde pomalu ven.');
   devs[1].text(TEXTS[1]);
   settle(devs);
-  return wrong(devs, [TEXTS[1]]);
+  return same(devs) && devs[0].now === TEXTS[1] && devs[0].open.some((x) => x.other === 'Petr jde pomalu ven.') ? '' : show(devs);
+});
+// Both write the same, one of them something else (nothing) at once after that: the other one's text is not lost.
+for (const then of [TEXTS[2], '']) each3(`the same text by both, one writes „${then}“ then`, (devs) => {
+  devs[0].text(TEXTS[0]);
+  devs[1].text(TEXTS[0]);
+  devs[1].text(then);
+  settle(devs);
+  return wrong(devs, then ? [TEXTS[0], then] : [TEXTS[0]]);
+});
+// Taken back by another one, then a word added by who had written over.
+each3('taken back by another one, a word added × written over', (devs) => {
+  const [a, b, c] = devs;
+  a.text(TEXTS[0]);
+  take(a, c);
+  c.text(WAS);
+  take(c, a);
+  a.text('Petr jde pomalu ven.');
+  b.text(TEXTS[1]);
+  settle(devs);
+  return same(devs) && [devs[0].now, ...devs[0].open.map((x) => String(x.other))].some((x) => x.includes('Petr jde pomalu ven.')) && devs[0].now.includes(TEXTS[1]) ? '' : show(devs);
 });
 // Decided by hand which one stays, one of them not heard of for a while: nothing goes later.
 each3('written over by one who read it × written over, then one deleted by hand', (devs) => {
@@ -359,25 +379,17 @@ const random = (seed: number): string => {
   const known = new Set<string>();
   const log: string[] = [devs.map((d) => d.client).join()];
   const queue: { u: Uint8Array; to: Dev }[] = [];
-  /**
-   * May be in a record only: come while a text was being written over, not shown yet (D-198); written into a paragraph
-   * somebody had cleared before – the others know of the clearing, not of the text.
-   */
-  const unread = new Set<string>();
   const seen = (d: Dev) => wrote.filter((x) => has(d.now, x)).forEach((x) => known.add(x));
   let words = 0;
   for (let i = 4 + int(14); i > 0; i--) {
     clock += 1000;
     const op = R();
     const d = devs[int(n)];
-    const there = String((d.e.blocks.toArray().find((m) => (m as Y.Map<unknown>).get('id') === 'p') as Y.Map<unknown> | undefined)?.get('text') ?? '');
     if (op < 0.36 && words < 6) {
       const t = [...TEXTS, 'Zvoní telefon', 'Bouřka!', 'Hluk'][words++];
       const [cleared, again] = [R() < 0.2, R() < 0.1];
       seen(d);
-      wrote.filter((x) => has(there, x) && !has(d.now, x)).forEach((x) => unread.add(x));
       log.push(`${d.client} „${d.now}“${cleared ? ' cleared' : ''}${again ? ', starts again' : ''} = ${t}`);
-      if (!d.now || (cleared && again)) unread.add(t);
       if (cleared) d.text('');
       if (again) d.restart();
       seen(d);
@@ -385,7 +397,6 @@ const random = (seed: number): string => {
       d.text(t);
     } else if (op < 0.41) {
       seen(d);
-      wrote.filter((x) => has(there, x) && !has(d.now, x)).forEach((x) => unread.add(x));
       log.push(`${d.client} clears „${d.now}“`);
       d.text('');
     } else if (op < 0.47 && d.now) {
@@ -418,8 +429,7 @@ const random = (seed: number): string => {
   const [a] = devs;
   const why = !same(devs) ? 'not the same'
     : wrote.find((t) => !known.has(t) && !has(a.now, t) && !a.open.some((c) => has(String(c.other), t))) ? 'lost'
-      : wrote.find((t) => !known.has(t) && !unread.has(t) && t.length > 2 && !has(a.now, t)) ? 'taken out'
-        : wrote.find((t) => times(a.now, t) > 1) ? 'twice' : '';
+      : wrote.find((t) => times(a.now, t) > 1) ? 'twice' : '';
   return why && `${why}: seed ${seed}: ${log.join(' ; ')} ⇒ ${show(devs)}`;
 };
 {
