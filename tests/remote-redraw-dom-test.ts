@@ -513,7 +513,7 @@ const near = async (edit: () => void, refresh: () => void) => {
   const long = 'A long translation of it. '.repeat(12);
   /** Scrolled there as one does: all the rows above were seen. */
   const goTo = (n: number, above: number) => {
-    for (top = 0; ; top += VIEW) {
+    for (top = 0; ; top += VIEW / 2) {
       paint();
       if (rows[n - 1].at + VIEW < top || top > 400 * 60) break;
     }
