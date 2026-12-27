@@ -77,7 +77,7 @@ import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberN
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
-import { typingTarget } from './focusreturn';
+import { typingTarget, writtenIn } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { wrote } from './writingplace';
 import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
