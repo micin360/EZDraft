@@ -553,6 +553,8 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
     const top = viewTop() + pad() + i * 100 - view.scrollTop;
     return { top, bottom: top + 100, left: 0, right: 600, width: 600, height: 100 } as DOMRect;
   };
+  root.style.paddingTop = '96px';
+  root.getBoundingClientRect = () => ({ top: viewTop() - view.scrollTop, bottom: viewTop(), left: 0, right: 600, width: 600, height: 1 }) as DOMRect;
   const topOf = (id: string) => elOf(id).getBoundingClientRect().top;
   const start = async (id: string, at: number) => {
     if (fv.isOn) fv.exit();
