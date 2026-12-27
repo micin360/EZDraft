@@ -116,6 +116,7 @@ const WRITTEN_IN = '.thread-form, .chat-form, .bd-add, .wk-add, dialog.prompt-di
 /** What the user agreed to lose by opening another project: only as long as nothing more is written (the opening may wait for a server). */
 export class Agreed {
   private writes = 0;
+  private opening = 0;
   private to: { writes: number } | null = null;
 
   constructor(
@@ -137,16 +138,17 @@ export class Agreed {
 
   /** Another opening begins: nothing is agreed to yet. */
   start() {
+    this.opening++;
     this.to = null;
   }
 
-  /** Runs the opening agreed to; after it the answer is over (a newer opening's stays). */
+  /** Runs the opening agreed to; after it every answer given for it is over (a newer opening's stays). */
   async during(open: () => Promise<unknown>): Promise<void> {
-    const { to } = this;
+    const { opening } = this;
     try {
       await open();
     } finally {
-      if (this.to === to) this.to = null;
+      if (this.opening === opening) this.to = null;
     }
   }
 
