@@ -707,7 +707,10 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     let cueLines = h[c];
     let all = cueLines;
     for (let k = j; k < end; k++) all += h[k];
-    /** The speech whole in `room` lines, its footnotes with what its text leaves (#745); false = nothing to gain by it. */
+    /**
+     * The speech whole in `room` lines, its footnotes with what its text leaves (#745); false = nothing to gain by it.
+     * Only where there is no place to break it: the pages of a script that had one stay as they were.
+     */
     const fitNotes = (room: number): boolean => {
       if (!rules.notes) return false;
       const text: number[] = [];
@@ -728,14 +731,15 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       // Footnotes that would not fit on a page even with their element alone take the room there is.
       if (rules.notes) {
         const most = LPP - Math.max(cueLines, contdLines) - 1;
-        const over: [number, number][] = [];
         for (let k = j; k < end; k++) {
           if (!rules.notes.has(blocks[k].id) || h[k] <= most) continue;
           const text = wrap(blocks[k].text, widthOf(k));
-          if (blocks[k].type !== 'dialogue' || text <= Math.max(most, MIN_SPLIT_LINES * 2 - 1)) over.push([k, Math.max(text, most)]);
+          if (blocks[k].type !== 'dialogue' || text < MIN_SPLIT_LINES * 2) setHeight(k, Math.max(text, most));
         }
+        // Those of the cue itself leave the speech its room – or some of it, when it doesn't fit on a page.
         const heading = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
-        if (over.length && !fitNotes(LPP - heading)) for (const [k, lines] of over) setHeight(k, lines);
+        if (longCue(cueLines) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - 1 - MIN_SPLIT_LINES)));
+        cueLines = h[c];
       }
       if (longCue(cueLines)) {
         j = c;

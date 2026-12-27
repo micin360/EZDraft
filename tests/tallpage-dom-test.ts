@@ -224,8 +224,7 @@ for (const [name, rows] of [
   ] as [string, Row[]][]) {
     const at = name === 'an action' || name === 'a parenthetical' ? 0 : 1;
     const p = make(bl(rows), [...long.map((t) => [at, t] as [number, string]), [rows.length - 1, 'Krátká.']]);
-    if (name === 'a dialogue') eq('the speech with them that fits on a page: whole', pagesOf(p, p.blocks).pageCount, 1);
-    if (name === 'a dialogue before a long one') eq('… one that does not goes on with its cue repeated', pagesOf(p, p.blocks).splits.get(2)?.map((s) => [s.offset > 0, s.contd]), [[false, "ANNA (CONT'D)"], [true, "ANNA (CONT'D)"]]);
+    if (name === 'a dialogue') eq('the speech with them goes on with its cue repeated', pagesOf(p, p.blocks).splits.get(2)?.map((s) => s.contd), ["ANNA (CONT'D)"]);
     const pages = print(p);
     const drawn = pages.flatMap(notesOn);
     const after = [...printRoot.querySelectorAll('.print-fnotes .pn-item')].map((x) => [Number(/čarou (\d+)/.exec(x.textContent!)![1]), x.querySelector('.pn-text')!.textContent!] as const);
@@ -255,26 +254,40 @@ for (const [name, rows] of [
   eq('a pair that fits on a page with footnotes that do not: whole', [pagesOf(pair, pair.blocks).pageCount, pagesOf(pair, pair.blocks).splits.size, fits(print(pair))], [1, 0, true]);
   const cut: string[] = [];
   const SCENE: Row = ['scene', 'INT. BYT - DEN'];
-  for (const [name, rows, at] of [
-    ['a speech', [['character', 'ANNA'], ['dialogue', lines(10)]], 1],
-    ['a speech under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(10)]], 2],
-    ['a pair under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(12)], ['character', 'BOB', 1], ['dialogue', lines(3)]], 2],
-  ] as [string, Row[], number][])
-    for (let n = 5; n <= 100; n += 5) {
+  // (Of a speech up to a page of them with their element: a longer one may break as any other.)
+  for (const [name, rows, at, most] of [
+    ['a speech', [['character', 'ANNA'], ['dialogue', lines(10)]], 1, 45],
+    ['a speech under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(10)]], 2, 45],
+    ['a pair under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(12)], ['character', 'BOB', 1], ['dialogue', lines(3)]], 2, 100],
+  ] as [string, Row[], number, number][])
+    for (let n = 5; n <= most; n += 5) {
       const p = make(bl(rows), [...twoLong.map(([, t]) => [at, t] as [number, string]), [at, words(n)]]);
       if (pagesOf(p, p.blocks).pageCount !== 1 || pagesOf(p, p.blocks).splits.size || !fits(print(p))) cut.push(`${name} ${n}`);
     }
   eq('what fits on a page with footnotes of any length: whole, under a heading too', cut, []);
-  // Between two elements of a speech there is a place to break: footnotes that fit on a page keep it, longer ones don't need it.
+  const onCue = [12, 70].map((n) => {
+    const p = make(bl([SCENE, ['character', 'ANNA'], ['dialogue', lines(n)]]), long.slice(0, 4).map((t) => [1, t]));
+    return [pagesOf(p, p.blocks).pageCount, fits(print(p)), pagesOf(p, p.blocks).splits.has(1)];
+  });
+  eq('footnotes longer than a page on a cue: its speech whole, or broken with some of it under the cue', onCue, [[1, true, false], [3, true, false]]);
+  // Between two elements of a speech there is a place to break: it stays.
   const parts = (notes: number, more = 0) => {
     const p = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['parenthetical', words(1)], ['dialogue', lines(10)]]), [...long.slice(0, notes), ...(more ? [words(more)] : [])].map((t) => [3, t]));
     return [pagesOf(p, p.blocks).pageCount, fits(print(p))];
   };
   const some = Array.from({ length: 12 }, (_, k) => parts(2, 5 + 5 * k));
   eq('a speech of more elements breaks between them for footnotes that fit on a page', [some.some(([n]) => n === 2), some.every(([, ok]) => ok)], [true, true]);
-  eq('a speech of more elements that fits on a page, with footnotes that do not: whole', [parts(3), parts(5)], [[1, true], [1, true]]);
+  eq('… and nothing is printed over the footnotes longer than a page', [parts(3)[1], parts(5)[1]], [true, true]);
+  // The place in the middle of a dialogue stays too, with a footnote that makes it taller than a page.
+  const said = make(bl([['action', lines(20)], ['character', 'ANNA'], ['dialogue', Array.from({ length: 40 }, () => 'Petr jde domů a tam čeká.').join('\n')]]), [[2, words(100)]]);
+  eq('a dialogue taller than a page with its footnote breaks at a sentence on the page it starts on', [pagesOf(said, said.blocks).blockPage[1], pagesOf(said, said.blocks).splits.has(2)], [1, true]);
+  // A short speech end with long footnotes: the pages are the same when locked.
+  const tail = make(bl([['action', lines(45)], ['character', 'ANNA'], ['dialogue', lines(5)], ['dialogue', words(3)], ['action', lines(2)]]), long.slice(0, 4).map((t) => [3, t]));
+  const open = pagesOf(tail, tail.blocks);
+  eq('… and a speech broken before such footnotes: locking changes no page', shape(pagesOf({ ...tail, pageLock: lockPages(tail.blocks, open) }, tail.blocks)), shape(open));
   // With „Dělit“ on, a pair with footnotes that has a place to break is broken there as before.
-  const on = { ...pair, pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true as const } };
+  const right = make(bl([['character', 'ANNA'], ['dialogue', lines(19)], ['character', 'BOB', 1], ['dialogue', lines(3)]]), twoLong.map(([, t]) => [3, t]));
+  const on = { ...right, pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true as const } };
   eq('… with the rule on a pair with footnotes breaks as before', [pagesOf(on, on.blocks).pageCount, fits(print(on))], [2, true]);
   // Cues of one and two lines: the first page of both columns is as tall.
   const uneven = make(bl([['character', 'ANNA'], ['dialogue', lines(70)], ['character', 'DLOUHÉ JMÉNO DRUHÉ POSTAVY', 1], ['dialogue', lines(70)]]), long.map((t) => [1, t]));
