@@ -220,6 +220,8 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
 {
   // A project saved at least once by this version: the backup goes on from exactly what it holds – put into it (#720)
   const cutAfter = async (id: string, file: string, share?: Project['share']) => {
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k); // the backups of the windows before
+    await db.sync_queue.clear();
     const A = open(id);
     await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
     A.type('uložené');
@@ -250,7 +252,6 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const rd = await D.opener.restoreLast();
   eq('Drive: changed elsewhere meanwhile – its version shown, the backup offered', [texts(D.w.shown), !!rd.kept, D.store.pending], [['původní', 'uložené', 'odjinud'], true, false]);
   hub.crash('C4');
-  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
 
   // Edited in another window: read-only here, the backup stays
   await cutAfter('C5', 'c5');
@@ -261,7 +262,6 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   eq('Drive: read-only here – the backup stays, offered', [texts(E.w.shown), !!re.kept, E.store.readOnly], [['původní', 'uložené'], true, true]);
   hub.crash('C6');
   hub.crash('C7');
-  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
 
   // An own shared project: its shared copy brings them, never twice
   await cutAfter('C8', 'c8', { pid: 'pX' } as Project['share']);
