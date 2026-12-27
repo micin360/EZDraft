@@ -695,9 +695,12 @@ function subtitleAt(head: readonly TitleRow[], i: number, credit: number): boole
   return !head.slice(i + 1, credit + 1).some((l) => l.size && l.size <= (b.size ?? 0) * 0.8);
 }
 
+/** A line of a title page that is a credit („Scénář“, „Written by Olga Malá“). */
+export const isCredit = (t: string): boolean => t.length <= 120 && (CREDIT_ONLY.test(t) || !!creditName(t));
+
 /** The rows with an empty one where the subtitle surely begins (an empty line tells it from the title, #627). */
 export function withSubtitle(rows: readonly TitleRow[]): TitleRow[] {
-  const credits = rows.map((r) => r.text.length <= 120 && (CREDIT_ONLY.test(r.text) || !!creditName(r.text)));
+  const credits = rows.map((r) => isCredit(r.text));
   // Never the first line: a title, or a heading „SCÉNÁŘ“ above it.
   const top = rows.findIndex((r) => !!r.text);
   const credit = credits.findIndex((c, i) => c && i > top);

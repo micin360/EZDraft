@@ -768,6 +768,43 @@ const STYLES = enc(
   eq('#707 no credit: the line under the title is the author as before', fields(front([500, 'Můj film'], [476, 'Jana Nováková'], [452, 'Podle románu Hory'])), ['Můj film', undefined, undefined, 'Jana Nováková', 'Podle románu Hory']);
 }
 {
+  // #734: a title page of more than 20 lines. The subtitle in smaller letters (Fade In), contacts below in one or two columns.
+  const mid = (y: number, str: string, h = 12): PdfItem => ({ str, x: 306 - (str.length * CW * h) / 24, y, w: (str.length * CW * h) / 12, h });
+  const above = [mid(700, 'TR32 TITUL'), mid(678.2, 'Podtitul žluťoučký', 9), mid(640, 'Scénář'), mid(616, 'Jana Nováková')];
+  const rest = (n: number, from: number, ...cols: number[]) => Array.from({ length: n }, (_, i) => line(from - 12 * i, ...cols.map((c, k): [number, string] => [c, `Ulice ${k + 1}, dům ${i + 1}`]))).flat();
+  const read = (...items: PdfItem[]) => layoutToScript(pdfLines([page(items), P2]));
+  const top = (r: ReturnType<typeof read>) => [r.meta.title, r.meta.subtitle, r.meta.credit, r.meta.author, shape(r.blocks)[0]];
+  const want = ['TR32 TITUL', 'Podtitul žluťoučký', 'Scénář', 'Jana Nováková', ['scene', 'INT. KAVÁRNA - DEN']];
+  for (const n of [20, 21, 35, 40]) {
+    const one = read(...above, ...rest(n - 4, 560, 15));
+    eq(`#734 a title page of ${n} lines: the smaller subtitle`, [top(one), one.meta.contact?.split('\n').length], [want, n - 4]);
+    // Two columns of contacts under names in capitals, off the margin: no two speeches.
+    const two = read(...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...rest(n - 5, 548, 18, 50));
+    eq(`#734 … ${n} lines, two columns of contacts`, [top(two), shape(two.blocks), /AGENTURA ALFA/.test(two.meta.contact ?? '')], [want, shape(pdf.blocks), true]);
+  }
+  const heads = read(...above.slice(0, 2), ...line(640, [22, 'SCÉNÁŘ'], [52, 'REŽIE']), ...line(628, [20, 'Jan Novák'], [50, 'Petr Svoboda']), ...rest(20, 560, 15));
+  eq('#734 … two credits side by side', [heads.meta.title, heads.meta.subtitle, shape(heads.blocks)], ['TR32 TITUL', 'Podtitul žluťoučký', shape(pdf.blocks)]);
+  // Lines left out (a page number, (MORE)) are not counted, a watermark is: the same page is a title page or not in both places.
+  const full = [...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...rest(35, 548, 18, 50)];
+  eq('#734 40 lines and one left out', top(read(...full, ...line(40, [37, '(MORE)']))), want);
+  const mark = 'Printed with the demonstration version of Fade In';
+  eq('#734 a watermark is the 40th line, the 41st', [top(read(...above, ...rest(35, 560, 15), mid(40, mark))), read(...above, ...rest(36, 560, 15), mid(40, mark)).meta.title], [want, undefined]);
+
+  // A script starting without a title page and a heading: as before, however long its first page is.
+  const talk = [...line(400, [25, 'HANA'], [55, 'PETR']), ...line(388, [18, 'Tady.'], [48, 'Konečně!'])];
+  const said = [['character', 'HANA'], ['dialogue', 'Tady.'], ['character', 'PETR'], ['dialogue', 'Konečně!']];
+  const names = (...items: PdfItem[]) => { const r = read(...items); return [r.meta.title, shape(r.blocks.slice(0, r.blocks.findIndex((b) => b.type === 'scene'))).filter((b) => b[0] !== 'action')]; };
+  const action = (n: number, y: number) => Array.from({ length: n }, (_, i) => line(y - 12 * i, [15, 'Tma.'])).flat();
+  for (const n of [21, 35, 40]) {
+    eq(`#734 a script of ${n} lines without a heading keeps its dual dialogue`, [
+      names(...action(10, 700), ...talk, ...action(n - 12, 364)),
+      names(mid(740, 'Můj film'), mid(728, 'Napsala Jana Nováková'), ...action(10, 700), ...talk, ...action(n - 14, 364)),
+      names(mid(740, 'Voda teče.'), mid(728, 'Ticho.'), ...talk, ...action(n - 4, 364)),
+      names(...line(700, [37, 'OLGA']), ...line(688, [25, 'Kde jsi?']), ...talk, ...action(n - 4, 364)).map((x) => (Array.isArray(x) ? x.slice(2) : x)),
+    ], Array(4).fill([undefined, said]));
+  }
+}
+{
   // #697: scene numbers of a Fountain heading without a pattern that slows down on a long line.
   const head = (t: string) => parseFountain(`${t}\n`).blocks[0].text;
   eq('#697 the number of a heading', ['INT. A #12#', 'INT. A   #1-A#  ', '.DŮM #2#', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1# #2#', 'INT. A ##', 'INT. A#'].map(head), ['INT. A', 'INT. A', 'DŮM', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1#', 'INT. A', 'INT. A#']);
