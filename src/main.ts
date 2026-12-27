@@ -129,7 +129,9 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
+import { createDriveProject, DriveFile, DriveGone, readDriveContent, restoreDriveProject, rootFolderId, trashDriveProject } from './cloud/drive';
+import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
+import { SentToTrash, TrashBar } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
@@ -193,6 +195,8 @@ const SPLIT_KEY = 'aidraft.split';
 /** A narrow window starts with the scene panel closed (not stored) until the user opens it. */
 let scenePanelNarrow = window.innerWidth < 900;
 
+/** The bar of the Drive trash (#731): made with the store, asked for by the title before that. */
+let trashBar: TrashBar | undefined;
 const state = {
   project: newProject(),
   /** Unsaved changes in a project that has no location yet (browser). */
@@ -2059,6 +2063,7 @@ function sprintSayPending() {
   const p = sprintPending;
   sprintPending = null;
   if (p) sprintSay(p.text, p.stay, p.urgent);
+  sentToTrash.show(); // the same wait (#731)
 }
 /** The window no longer holds its sprint (#555): its messages – waiting or shown – are no longer true. */
 function sprintUnsay() {
@@ -2524,6 +2529,31 @@ const store: ProjectStore = new ProjectStore({
     : undefined,
 }, undefined, { locks: projectLocks });
 
+// The open project's file in the Google Drive trash (#731, D-260): a bar of its own, until it is solved.
+const openDriveFile = () => (store.loc.kind === 'drive' && !cloud.isGuest && !store.accountLocked ? store.loc.fileId : null);
+trashBar = new TrashBar({
+  file: openDriveFile,
+  restore: (id) => restoreDriveProject(id),
+  // On the web a file is only downloaded and the project stays where it was: a new one on Drive there.
+  saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),
+  say: (t) => showNotice(t, 0),
+  errText: (e) => errMsg(e),
+  left: () => {
+    if (state.view !== 'editor') document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
+    else if (!editor.restoreCaret()) editor.focusStart();
+  },
+  restored: () => syncQueue.retryRefused(0),
+});
+onTrashChange(() => trashBar?.render());
+onAccountChange(() => trashBar?.render());
+onTrashNews((what) => projectLocks.news(what));
+const sentToTrash = new SentToTrash({
+  covered: () => sprintStarting || document.body.classList.contains('hub-open'),
+  file: openDriveFile,
+  say: (t) => showNotice(t, 0, 0, undefined, undefined, true),
+});
+onSentToTrash((id, name, own) => sentToTrash.add(id, iso(projectNameFromFile(name)), own));
+
 // ------------------------------------------------------------------ project edited in another window (D-071)
 
 /** Read-only because of the live session (viewer / safe mode) – the lock is the store's. */
@@ -2977,6 +3007,7 @@ document.addEventListener('visibilitychange', () => {
 
 // What one window sent, or did with the backups after closed windows, the others say too (#706).
 projectLocks.setNews((what) => {
+  if (takeTrashNews(what)) return;
   if (what === 'backup') return hub.backupsChanged();
   syncQueue.recount(what);
   if (what.startsWith('drive-save:')) hub.backupsChanged();
@@ -3063,7 +3094,11 @@ const hub = new ProjectsHub({
   editedElsewhere: () => projectLocks.editedElsewhere(),
   forgetRecent: (p) => removeRecent(p),
   isDesktop: () => isTauri(),
-  backups: () => backups.list(),
+  backups: () => {
+    // A window closed or crashed while Projekty are shown: its card comes by itself (#731).
+    void backups.watchWindows(() => hub.backupsChanged());
+    return backups.list();
+  },
   restoreBackup: (id) => restoreBackup(id),
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
@@ -3270,6 +3305,7 @@ function updateTitle() {
   if (store.error) {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
+  trashBar?.render(); // another project, or saved elsewhere (#731)
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
@@ -3584,6 +3620,7 @@ const backups = new WindowBackups({
   noCloud: !cloudConfig,
   inFile: driveHas,
   changed: () => projectLocks.news('backup'),
+  began: () => projectLocks.news('backup'),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -4412,6 +4449,11 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     });
     if (saved) {
       setDirty(false);
+      // The window's backup says where the project is from this step on: closed right away, the next start would open
+      // the file it was saved away from (#731: one in the Drive trash).
+      if (store.locKey) writer.showingSample = false; // the sample saved is a project as any other
+      writer.changed();
+      writer.writeNow();
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
       if (fromKey.startsWith('mem:') && store.locKey) {

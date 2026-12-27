@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>; changed?: () => void; big?: BigStore; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>; changed?: () => void; began?: () => void; big?: BigStore; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -54,6 +54,8 @@ function device(entries: Record<string, string> = {}) {
       ...(opts.account ? { account: opts.account } : {}),
       ...(opts.keepAside ? { keepAside: opts.keepAside } : {}),
       ...(opts.inFile ? { inFile: opts.inFile } : {}),
+      ...(opts.began ? { began: opts.began } : {}),
+      goneMs: 10,
       ...(opts.changed ? { changed: opts.changed } : {}), ...(opts.big ? { big: opts.big } : {}),
     });
     return { b, session, name };
@@ -1575,6 +1577,29 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const adopted = told;
   await w.b.discard('drop1');
   eq('#706 taken over / discarded: told', [opened, adopted, told], [0, 1, 2]);
+}
+// #731: a window that shows the Projects page learns by itself that another one ended – its card can come.
+{
+  const d = device();
+  let began = 0;
+  const A = d.win('ahub', undefined, { began: () => void began++ });
+  const B = d.win('bwork', undefined, { began: () => void began++ });
+  await A.b.start();
+  await B.b.start();
+  eq('#731 a window that began tells the others', began, 2);
+  let gone = 0;
+  const hub = () => A.b.watchWindows(() => void gone++);
+  await hub();
+  await hub(); // (read again meanwhile: still told once)
+  await B.b.write(bk('Slovo a pryč'));
+  await wait(40);
+  const running = [gone, (await A.b.list()).length];
+  d.locks.crash('bwork');
+  await wait(40);
+  eq('#731 it runs: nothing; closed or crashed: told once, its backup is offered', [running, gone, (await A.b.list()).map((i) => i.title)], [[0, 0], 1, ['Slovo a pryč']]);
+  const C = d.win('cnext');
+  eq('#731 … its lock is let go: another window may restore it', titleOf((await C.b.start())?.data), 'Slovo a pryč');
+  eq('#731 waiting for a window never makes one of it, nor of this one', [(await A.b.list()).length, d.locks.waiters(lockName.backup('ahub1'))], [0, 0]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

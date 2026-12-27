@@ -26,6 +26,7 @@ const { bigBackups } = await import('../src/local/bigbackup');
 const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
+const { DriveGone } = await import('../src/cloud/drive');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
 connectivity.report(false); // nothing is delivered on its own
 
@@ -42,12 +43,17 @@ async function until(cond: () => unknown, ms = 5000) {
 }
 
 const drive = new Map<string, string>();
+/** In the Drive trash (#731): opening is refused, saves go on. */
+const trash = new Set<string>();
+/** Runs while a new file is being made on Drive. */
+let creating: (() => Promise<void>) | null = null;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.length),
   read: async (id) => drive.get(id)!,
   upload: async () => ({ version: '1' }),
   copy: async () => undefined,
-  open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
+  create: async (name, content) => (await creating?.(), drive.set(`new-${name}`, content), { file: { id: `new-${name}`, version: '1' }, folderId: 'dir', name }),
+  open: async (id) => trash.has(id) ? Promise.reject(new DriveGone()) : ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const proj = (title: string, ...lines: string[]): Project => {
   const p = newProject();
@@ -284,6 +290,94 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   hub.crash('C9');
   for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
   await db.sync_queue.clear();
+}
+{
+  // #731: the project's file is in the Drive trash and the tab is closed right after typing
+  const A = open('K1');
+  await A.onDrive('k1', proj('Koš', 'původní'));
+  trash.add('k1');
+  const before = await device();
+  A.type('poslední slovo');
+  A.leave();
+  before.ls = ls.snapshot();
+  await cut(A, 'K1', before);
+  const B = open('K2');
+  const r = await B.opener.restoreLast();
+  eq('Drive trash: the last words come back, not bound to the file there, said', [r.r, texts(B.w.shown), B.store.loc.kind, /je v koši/.test(r.note ?? '')], [true, ['původní', 'poslední slovo'], 'memory', true]);
+  hub.crash('K2');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+}
+{
+  // … „Uložit jako…“ chosen there and the tab closed at once, with or without another word: the next window opens the
+  // new file, nothing is put into the one in the trash
+  for (const [n, more] of [['k3', false], ['k4', true]] as const) {
+    const A = open(`${n}A`);
+    await A.onDrive(n, proj(`Jinam ${n}`, 'původní'));
+    A.type('před uložením');
+    await A.writer.write(); // the backup says the old file, with changes
+    await A.store.flush();
+    trash.add(n);
+    const old = drive.get(n);
+    await A.store.saveAsDrive();
+    A.writer.changed(); // as cmdSaveAs does
+    A.writer.writeNow();
+    if (more) A.type('po uložení');
+    A.leave();
+    A.gone();
+    await until(() => !A.store.pending);
+    const id = A.store.locKey;
+    A.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${n}A`);
+    const was = (await queued(n)).length;
+    const B = open(`${n}B`);
+    const r = await B.opener.restoreLast();
+    await B.store.flush();
+    eq(`Drive trash: saved elsewhere, closed at once${more ? ' after another word' : ''} – the new file opens, the old one gets nothing`, [r.r, id !== `drive:${n}`, B.store.locKey === id, texts(B.w.shown), drive.get(n) === old, (await queued(n)).length === was], [true, true, true, ['původní', 'před uložením', ...(more ? ['po uložení'] : [])], true, true]);
+    B.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${n}B`);
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    await db.sync_queue.clear();
+  }
+  // What is typed while the new file is being made: not in it yet, so not „saved“ – asked about, backed up, saved next
+  const A = open('K5');
+  await A.onDrive('k5', proj('Při nahrávání', 'původní'));
+  creating = async () => {
+    creating = null;
+    A.type('během nahrávání');
+  };
+  await A.store.saveAsDrive();
+  const pending = A.store.pending;
+  A.writer.changed();
+  A.writer.writeNow();
+  const raw = rawOf(A);
+  await A.store.flush();
+  const id = A.store.locKey!.slice('drive:'.length);
+  const sent = (await queued(id)).map((i) => texts(JSON.parse(i.payload as string)));
+  eq('typed while the new file is being made: still to be saved, the backup says so, then in the new file', [pending, raw?.pending, texts(raw?.project), sent], [true, true, ['původní', 'během nahrávání'], [['původní', 'během nahrávání']]]);
+  A.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('K5');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+  // The sample written into and saved: backed up as any other project
+  const S = open('K6');
+  await S.backups.start({ abandoned: false });
+  S.w.shown = proj('Ukázka', 'ukázka');
+  S.writer.showingSample = true;
+  S.type('moje');
+  S.writer.writeNow();
+  await S.store.saveAsDrive();
+  S.w.dirty = false; // from here as cmdSaveAs does
+  S.writer.showingSample = false;
+  S.writer.changed();
+  const wrote = S.writer.writeNow();
+  eq('the sample saved: its backup says the new file at once', [wrote, (rawOf(S)?.loc as { kind?: string })?.kind, S.store.pending], [true, 'drive', false]);
+  S.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('K6');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+  const m = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('main.ts: the backup says the new place at once after „Uložit jako…“', /if \(saved\) \{\n\s*setDirty\(false\);\n(?:\s*\/\/[^\n]*\n)*\s*if \(store\.locKey\) writer\.showingSample = false;[^\n]*\n\s*writer\.changed\(\);\n\s*writer\.writeNow\(\);/.test(m), true);
 }
 {
   // No room in localStorage nor in the database: asked
