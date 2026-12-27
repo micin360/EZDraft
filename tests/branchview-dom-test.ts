@@ -14,6 +14,7 @@ import type { Block, Project } from '../src/types';
 const { BranchView, outcomeText } = await import('../src/branchview');
 const { makeBranch, rememberPlaces, findBranch, MERGED_BASE } = await import('../src/branches');
 const { getDoc } = await import('../src/local/db');
+const { OTHER_PROJECT } = await import('../src/askdelete');
 const { newProject, normalizeProject } = await import('../src/types');
 
 let fails = 0;
@@ -186,6 +187,16 @@ for (const how of [null, 'throw'] as const) {
   await view.create();
   eq('#575: read-only while asking for the name – no branch made, said why', [JSON.stringify(main.branches), said.at(-1)], [before, 'Projekt je teď jen pro čtení – nic se nezměnilo.']);
   refused = false;
+  // #767: the same project loaded again while asked – the branch is made of it, the name typed is not lost; another one – nothing
+  const { anotherProject } = await import('../src/projectturn');
+  const names = () => main.branches!.map((x) => x.name);
+  onPrompt = () => (anotherProject(), (main = clone(main)), 'Cizí');
+  await view.create();
+  eq('#767: another project while asking for the name – no branch, said', [names().includes('Cizí'), said.at(-1)], [false, OTHER_PROJECT]);
+  onPrompt = () => ((main = clone(main)), 'Po načtení');
+  await view.create();
+  eq('#767: the same project loaded again – the branch is recorded in what is shown now', names().includes('Po načtení'), true);
+  main.branches = JSON.parse(before) as typeof main.branches;
   onPrompt = null;
 }
 

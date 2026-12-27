@@ -24,7 +24,7 @@ setCurrentAccount('uT');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
-const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell, unjoinedNote } = await import('../src/opening');
+const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell, UNJOINED, unjoinedNote } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
 const { lockName } = await import('../src/local/projectlock');
@@ -1698,7 +1698,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     };
     eq('#739 … the same tab again', [await sameTab('QG5', {}), await sameTab('QG6', { next: ['wbak:zzz-neni-abc'] })], [[true, null, null], [true, old, advice]]);
     eq('#739 … nobody signed in to join it: the advice', await start('QG3', null, { unsent: false, owner: null }), [true, both, 'pK', advice, false, null, null]);
-    eq('#739 … a project saved nowhere: the advice', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, advice, false, null, null]);
+    eq('#739 … not joined to any sharing: said, with the advice (#767)', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, `Obnovena záloha po neočekávaném ukončení. ${UNJOINED}`, true, null, null]);
   }
   await clean();
 }
@@ -2565,7 +2565,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const at = src.slice(src.indexOf('installLastWords(window, document, {'));
   const has = (s: string) => at.slice(0, 1600).includes(s);
   eq('#759 main.ts: a browser may end the page at any time; what was missing is over once shown', [src.includes('  sudden: !isTauri() || mobileApp,'), src.includes('if (restoredNote) backups.untold(opener.placeKey, null);')], [true, true]);
-  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts().length > 0'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes('    message: !!chatApp?.chat.unsent,\n    item: breakdown.unsent,\n    task: !!workApp?.view.unsent,\n    forms: writtenForms(),'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
+  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts().length > 0'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.guestUnsent(state.localEdit)'), src.includes('    message: !!chatApp?.chat.unsent,\n    item: breakdown.unsent,\n    task: !!workApp?.view.unsent,\n    forms: writtenForms(),'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
   eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title, same\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
 }

@@ -450,6 +450,17 @@ for (const [name, said, open, end] of kinds) {
     );
     return [ok, [...log]];
   };
+  {
+    // #767: the author's name asked for at the first message, the same project loaded again meanwhile, read-only
+    const c = chat as unknown as { host: { readOnly(): string | null; notice(t: string): void }; ensureMe(): Promise<unknown>; send(t: string, q: null): Promise<boolean> };
+    const [ro, notice, me] = [c.host.readOnly, c.host.notice, c.ensureMe];
+    const said: string[] = [];
+    c.host.notice = (t) => void said.push(t);
+    c.ensureMe = async () => ((project = film()), (c.host.readOnly = () => 'Jen pro čtení.'), { name: 'Já' });
+    const sent = await c.send('Ahoj', null);
+    eq('#767 chat: read-only once the name is known – nothing written, said', [sent, said, JSON.stringify(project).includes('Ahoj')], [false, ['Jen pro čtení.'], false]);
+    [c.host.readOnly, c.host.notice, c.ensureMe] = [ro, notice, me];
+  }
   const loaded = async (same: boolean) => {
     project = film(); // (the same content: a new object, as every load makes)
     projectReplaced(same, { clearDrafts, forms, views: [chat, bd, work.view, null] });
@@ -621,7 +632,7 @@ for (const [name, said, open, end] of kinds) {
     /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
     (main.match(/\bcloud\.openCloud\(/g) ?? []).length,
     main.includes('  openShared: (pid) => openShared(pid),\n  mayReplace: () => agreed.mayReplace(),'),
-    main.includes('await agreed.during(() => cloud.openCloud(pid));'),
+    main.includes('await agreed.during(() => cloud.openCloud(pid, false, false, true));'),
   ], [true, true, true, true, 2, true, true]);
   const load = fn('function loadProject(');
   eq('main.ts: the project is replaced in one place, what is written stays with the same one', [

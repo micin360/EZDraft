@@ -269,7 +269,10 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
 {
   const x = opener({ kind: 'same' });
   const st = withBackup(x, backup(false));
+  let joinedAgain = 0;
+  (x.o as unknown as { h: { rejoin(): void } }).h.rejoin = () => void joinedAgain++;
   const r = await x.o.restoreBackup('w1');
+  eq('#767 a backup not opened: the project still shown is joined to its sharing again', joinedAgain, 1);
   eq('reading refused after all, nothing unsaved: not opened, the backup stays', [r.msg, r.opened, st.abandoned, x.loc()], [ACCESS_KEPT, undefined, 1, { kind: 'memory' }]);
 }
 {
