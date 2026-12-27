@@ -1304,7 +1304,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
           if (now === opposite && merge) continue;
           // (A merge that shows another text of the two it merged: this one is not written on in it.)
-          if (merge && writtenOn(x, now) === null) continue;
+          // (… or an earlier form of the other text, in a version that only knows of this one.)
+          if (writtenOn(x, now) === null && (merge || (now !== opposite && (writtenOn(now, opposite) !== null || writtenOn(opposite, now) !== null)))) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;

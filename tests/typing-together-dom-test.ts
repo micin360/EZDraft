@@ -526,8 +526,9 @@ for (const f of FIELDS) {
     records += a.open.length;
   }
   eq(`${N} random writings at one place: every word of both is there, the same on both devices, no marker`, lost, []);
-  // (Pauses let the text of one of them be replaced, wrong letters go into the other's text: in doubt more records stay.)
-  eq('… and a few records in the worst of them, two or so on average', [most <= 12 || most, records / N <= 2.5 || records / N], [true, true]);
+  // (Pauses let the text of one of them be replaced, wrong letters go into the other's text, a quarter of them is
+  // delivered after 3 to 10 seconds: in doubt more records stay.)
+  eq('… and a few records in the worst of them, three or so on average', [most <= 12 || most, records / N <= 3.5 || records / N], [true, true]);
 }
 
 // ---- Rozpočet: the rate of one item, digit by digit
