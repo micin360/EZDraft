@@ -1514,17 +1514,21 @@ export class ScriptEditor {
   }
   /**
    * How much room the caret's element will miss above it with everything but the one before it hidden – measured while all is
-   * shown, so that the page is laid out only once (`keepPlace` corrects what is left).
+   * shown, so that the page is laid out only once (`keepPlace` corrects what is left). None when it is out of view.
    */
   private roomAbove(): number {
     const view = this.root.closest('.scroll');
     const el = view?.clientHeight ? this.getCaret()?.el : undefined;
     const prev = el?.previousElementSibling;
-    if (!view || !el || !prev) return 0;
+    if (!view || !el || !prev || !this.inView(el, view)) return 0;
     const zoom = cssZoomOf(this.root);
     const px = (of: Element, name: 'paddingTop' | 'marginTop') => (parseFloat(getComputedStyle(of)[name]) || 0) * zoom;
     const above = this.root.getBoundingClientRect().top + view.scrollTop + px(this.root, 'paddingTop') + px(prev, 'marginTop') - prev.getBoundingClientRect().top;
     return -above / zoom;
+  }
+  private inView(el: HTMLElement, view: Element): boolean {
+    const [r, v] = [el.getBoundingClientRect(), insideOf(view)];
+    return r.height > 0 && r.bottom > v.top && r.top < v.bottom;
   }
   private setSpace(px: number) {
     this.space = px;
@@ -1537,11 +1541,7 @@ export class ScriptEditor {
    */
   keepPlace(f: () => void) {
     const view = this.root.closest('.scroll');
-    const seen = (el: HTMLElement | undefined): el is HTMLElement => {
-      if (!el || !view) return false;
-      const [r, v] = [el.getBoundingClientRect(), insideOf(view)];
-      return r.height > 0 && r.bottom > v.top && r.top < v.bottom;
-    };
+    const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
     const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
     const top = el?.getBoundingClientRect().top ?? 0;

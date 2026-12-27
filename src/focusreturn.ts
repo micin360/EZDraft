@@ -364,9 +364,10 @@ export function openModal(d: HTMLDialogElement): void {
     over();
   };
   // Esc: closed here, in the same step. The browser would give the focus back at once and tell of it only later – a key
-  // pressed between had no caret to go to (#794).
+  // pressed between had no caret to go to (#794). Also when it does not let itself be stopped (a second Esc in a row): it
+  // then finds the dialog closed.
   const esc = (e: Event) => {
-    if (e.target !== d || e.defaultPrevented || !e.cancelable || !d.open) return;
+    if (e.target !== d || e.defaultPrevented || !d.open) return;
     e.preventDefault();
     d.close();
   };

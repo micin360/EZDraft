@@ -596,6 +596,12 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   fv.toggleKeepWriting();
   eq('V10 the caret above the view: the text seen stays', topOf('p51'), seen);
   fv.exit();
+  // The caret far below the view: it is shown, with no empty paper as high as the way to it.
+  await start('p87', 100);
+  view.scrollTop = 0;
+  fv.toggleKeepWriting();
+  eq('V10 the caret below the view: no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space')], [true, '']);
+  fv.exit();
   // A place in the hidden text is shown: that one counts.
   await start('p87', 400);
   fv.toggleKeepWriting();

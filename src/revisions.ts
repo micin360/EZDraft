@@ -276,6 +276,11 @@ export class Revisions {
    * stays the text before: the locked pages' anchors are carried by it.)
    */
   private carried = new Map<string, string>();
+  /**
+   * The marks of the elements text was moved in (#793), as the edits here left them: others there now came from elsewhere
+   * (a collaborator's) and Zpět / Znovu do not take them away.
+   */
+  private left = new Map<string, string>();
   /** The editor's moves through the history at the last tracking (#519): a change from Zpět / Znovu is no new step. */
   private seenMoves: number;
   private layer: HTMLElement;
@@ -327,6 +332,7 @@ export class Revisions {
       if (from === b.text) continue; // its marks went with the text (#793)
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
       let next = applyEdit(rs.marks[b.id], from, b.text, b.type === 'note' ? null : rev);
+      const own = this.left.get(b.id) === JSON.stringify(rs.marks[b.id] ?? null);
       const before = this.orig.get(b.id);
       // Only while its marks are as the tracking here left them (not changed meanwhile – a collaborator, a step).
       if (before && before.text === b.text && before.now === JSON.stringify(rs.marks[b.id] ?? null)) {
@@ -343,6 +349,7 @@ export class Revisions {
       }
       const kept = this.orig.get(b.id);
       if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
+      if (own) this.left.set(b.id, JSON.stringify(rs.marks[b.id] ?? null));
     }
     this.carried.clear();
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
@@ -356,6 +363,7 @@ export class Revisions {
   private attributed(attribute: boolean): string | null {
     const project = this.host.project();
     const rs = project.revisions;
+    if (this.origOf?.project !== project) this.left.clear();
     if (this.origOf?.project !== project || this.origOf.rev !== (rs.current ?? null)) {
       this.orig.clear();
       this.origOf = { project, rev: rs.current ?? null };
@@ -376,9 +384,11 @@ export class Revisions {
     if (from === undefined || from === text) return;
     const { marks } = this.host.project().revisions;
     const kept = this.orig.get(id);
-    const own = kept?.now === JSON.stringify(marks[id] ?? null);
+    const was = JSON.stringify(marks[id] ?? null);
     this.put(id, applyEdit(marks[id], from, text, this.isNote(id) ? null : rev));
-    if (kept && own) kept.now = JSON.stringify(marks[id] ?? null);
+    const now = JSON.stringify(marks[id] ?? null);
+    if (kept?.now === was) kept.now = now;
+    if (this.left.get(id) === was) this.left.set(id, now);
     this.carried.set(id, text);
   }
   private isNote(id: string): boolean {
@@ -416,6 +426,7 @@ export class Revisions {
       if (now && (now === kept ? now.now === before.get(id) : true)) now.now = JSON.stringify(to ?? null);
     }
     const after = snap();
+    for (const [id, m] of after) if ((this.left.get(id) ?? before.get(id)) === before.get(id)) this.left.set(id, m);
     return {
       changed,
       undo: (on) => this.replay(move.now, after, move.was, before, on),
@@ -425,7 +436,8 @@ export class Revisions {
 
   /**
    * A step's marks back: from the texts `a` with the marks `from` to the texts `b` with `to`. What a collaborator wrote or
-   * marked in the elements since stays; only the text that comes back brings the marks it had.
+   * marked in the elements since stays; only the text that comes back brings the marks it had. A text as the step left it, with
+   * marks only the edits here changed since (a word deleted and back), gets exactly those of the step.
    */
   private replay(a: ReadonlyMap<string, string>, from: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>, to: ReadonlyMap<string, string>, on?: StepScripts): boolean {
     const rev = this.attributed(true);
@@ -447,16 +459,18 @@ export class Revisions {
       if (then === undefined) continue;
       const cur = rs.marks[id];
       let br = applyEdit(parse(to.get(id)), b.get(id) ?? '', then, null);
-      if (now !== undefined && JSON.stringify(cur ?? null) !== from.get(id)) {
-        const own = applyEdit(cur, now, then, null);
+      const was = JSON.stringify(cur ?? null);
+      const own = this.left.get(id) === was;
+      if (now !== undefined && was !== from.get(id) && !(own && now === a.get(id))) {
+        const mine = applyEdit(cur, now, then, null);
         const { p, newEnd } = textDiff(now, then);
         const back = (br?.m ?? []).map(([s, e, r]) => [Math.max(s, p), Math.min(e, newEnd), r] as [number, number, string]);
-        const l = own?.l === parse(from.get(id))?.l ? br?.l : own?.l;
-        const m = tidy([...(own?.m ?? []), ...back]);
+        const l = mine?.l === parse(from.get(id))?.l ? br?.l : mine?.l;
+        const m = tidy([...(mine?.m ?? []), ...back]);
         br = m.length || l ? { m, ...(l ? { l } : {}) } : undefined;
       }
-      const was = JSON.stringify(cur ?? null);
       if (this.put(id, br)) changed = true;
+      if (own) this.left.set(id, JSON.stringify(br ?? null));
       const kept = this.orig.get(id);
       if (kept?.text === then) this.orig.delete(id);
       else if (kept) kept.now = JSON.stringify(br ?? null);

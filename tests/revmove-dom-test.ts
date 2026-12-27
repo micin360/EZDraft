@@ -201,7 +201,56 @@ input('deleteContentBackward');
 refresh();
 eq('typed and joined before the refresh: the typed words new, the joined one not', shown(), ['Petr a Jana|r3: a |*r3']);
 
+// A word deleted in the paragraph that stays and brought back, then the step itself: exactly as before (at once or not).
+const drop = (id: string, from: number, to: number) => {
+  const text = () => ed.getBlocks().find((b) => b.id === id)!.text;
+  const was = text();
+  select(id, from, id, to);
+  input('deleteContentBackward');
+  if (text() !== was) return;
+  // (The browser's own part.)
+  const r = getSelection()!.getRangeAt(0);
+  r.deleteContents();
+  root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+};
+for (const mode of [false, true])
+  for (const slow of [false, true])
+    for (const [what, blocks, old, go] of [
+      ['Enter', [B('a', T)], OLD, () => (select('a', 21), enter())],
+      ['Enter, nothing marked', [B('a', T)], {}, () => (select('a', 21), enter())],
+      ['a join', TWO, OLD2, () => (select('b', 0), input('deleteContentBackward'))],
+    ] as const) {
+      const name = `${what}, a word deleted, Zpět twice (${mode ? 'the revision mode' : 'the mode off'}${slow ? '' : ', at once'})`;
+      await load([...blocks], old as Marks, mode);
+      const start = marks();
+      go();
+      refresh();
+      const done = marks();
+      const text = ed.getBlocks()[0].text;
+      drop('a', 5, 10);
+      refresh();
+      eq(`${name}: deleted`, ed.getBlocks()[0].text, text.slice(0, 5) + text.slice(10));
+      ed.undo();
+      if (slow) refresh();
+      ed.undo();
+      refresh();
+      eq(name, marks(), start);
+      redo();
+      eq('… Znovu', marks(), done);
+    }
+
 // ---- a collaborator between the step and Zpět / Znovu
+await load([B('a', T)], OLD, true);
+select('a', 21);
+enter();
+refresh();
+p.revisions.marks.a = { m: [[0, 10, 'r2']], l: 'r3' };
+refresh();
+drop('a', 5, 10);
+refresh();
+undo();
+undo();
+eq('a colleague only marked words: theirs stay after Zpět', (p.revisions.marks.a?.m ?? []).some(([s, e, r]) => s === 0 && e >= 4 && r === 'r2'), true);
 await load([B('a', T)], OLD, false);
 select('a', 21);
 enter();
