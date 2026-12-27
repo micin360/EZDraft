@@ -38,6 +38,7 @@ import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { askDelete, goesOn, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { sameProjectStill } from './projectturn';
 import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
@@ -2009,7 +2010,7 @@ export class BeatBoard {
   private async clearChronoAsk() {
     if (this.readOnly || this.asking) return;
     if (this.canvasLock) return this.lockedAttempt();
-    const data = this.data;
+    const still = sameProjectStill();
     this.asking = true;
     try {
       if (!(await ask('Vrátit pořadí děje všech kartiček podle scénáře?\n\nŠtítky v ději se smažou. Vrátit to můžete pomocí Ctrl+Z.', { ok: 'Zrušit pořadí děje', cancel: 'Ponechat' }))) return;
@@ -2017,7 +2018,9 @@ export class BeatBoard {
       this.asking = false;
     }
     // Another project opened while asking: its chronology is not the one the user meant.
-    if (this.data !== data) return this.showNotice(OTHER_PROJECT);
+    if (!still()) return this.showNotice(OTHER_PROJECT);
+    if (this.readOnly) return this.showNotice(NOW_READONLY);
+    if (this.canvasLock) return this.lockedAttempt();
     if (this.chronoEdit(() => clearChrono(this.data))) this.showNotice('Pořadí děje je zase podle scénáře.');
   }
 
@@ -2719,9 +2722,9 @@ export class BeatBoard {
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
     // While the question is open (#575) the project may become read-only or be closed, and a collaborator may
     // change the acts and sequences the template replaces.
-    const data = this.data;
+    const still = sameProjectStill();
     const answer = await askDelete({
-      now: () => (this.data !== data ? null : [data.acts.map((a) => [a.id, a.name, a.length]), data.canvas.seq ?? {}]),
+      now: () => (still() ? [this.data.acts.map((a) => [a.id, a.name, a.length]), this.data.canvas.seq ?? {}] : null),
       text: () => msg,
       readOnly: () => this.readOnly,
     });

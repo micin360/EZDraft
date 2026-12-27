@@ -104,6 +104,8 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
+import { anotherProject, sameProjectStill } from './projectturn';
+import { keepGuestCopy } from './local/guestcopy';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
@@ -154,7 +156,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
 import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
@@ -2354,7 +2356,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
  */
 async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | null> {
   if (isReadOnly()) return 'Projekt je jen pro čtení.';
-  const shown = state.project;
+  const still = sameProjectStill();
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
   if (!c || c.state !== 'open' || !c.place) return 'Konflikt už je vyřešený.';
   const fit = deviceOtherFits(currentProject(), c, dev);
@@ -2377,7 +2379,7 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
     const go = await ask('Současný obrázek se nepodařilo uložit v zařízení (úložiště je plné nebo nedostupné). Když teď použijete druhou verzi, původní obrázek nepůjde vrátit. Pokračovat?', { ok: 'Použít druhou', cancel: 'Zrušit' });
     if (!go) return 'Nic se nezměnilo.';
   }
-  if (state.project !== shown) return 'Mezitím se otevřel jiný projekt – nic se nezměnilo.';
+  if (!still()) return OTHER_PROJECT;
   return resolveFromPanel(id, 'other', dev);
 }
 
@@ -2855,6 +2857,13 @@ const cloud = new CloudController({
     lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
     finishEditing();
   },
+  keepGuestCopy: async (uid, pid) => {
+    const p = normalizeProject(JSON.parse(JSON.stringify(currentProject())));
+    const title = sanitizeName(store.name || p.meta.title || 'Sdílený projekt');
+    if (!(await keepGuestCopy(uid, pid, title, p))) return false;
+    copiedTell = unjoinedCopyNote(title);
+    return true;
+  },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
@@ -3190,7 +3199,7 @@ async function openShared(pid: string): Promise<void> {
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
-  await agreed.during(() => cloud.openCloud(pid));
+  await agreed.during(() => cloud.openCloud(pid, false, false, true));
   if (cloud.isGuest) afterOpen();
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
@@ -3298,7 +3307,9 @@ async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
  */
 function keepUnsaved(p: Project, title: string, replace: boolean, same = false) {
   if (!replace) {
+    const tell = same ? copiedTell : null; // where the version it replaces is (#767)
     opener.loadShared(p, title, same);
+    if (tell) showUrgent(tell, true);
     hub.hide();
     showView(state.view);
   }
@@ -3692,7 +3703,7 @@ const writer: BackupWriter = new BackupWriter({
   isGuest: () => cloud.isGuest,
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
-  unsent: () => cloud.isGuest && !cloud.guestStored,
+  unsent: () => cloud.guestUnsent(state.localEdit),
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: (what) => showUrgent(unkeptMessage(what), true),
   attempts,
@@ -3876,6 +3887,7 @@ function loadProject(p: Project, same = false) {
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
   state.project = p;
+  if (!same) anotherProject();
   forgetWritten();
   sameplace.reset();
   projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });
@@ -4170,11 +4182,11 @@ const versionsDialog = new VersionsDialog({
     }
     // A new project: never bound to the sharing it came from.
     delete p.share;
-    const before = state.project;
+    const same = sameProjectStill();
     if (scriptImport.busy) return IMPORT_BUSY; // #536
     const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
     // Not switched (the user kept the open project): '' – the dialog stays.
-    return why ?? (state.project === before ? '' : null);
+    return why ?? (same() ? '' : null);
   },
   // Named now: to Drive like every named version of the owner's Drive project; one there gets the name (#184, 2A).
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount(), Date.now(), versionsToDrive(v.proj)),
@@ -4295,10 +4307,10 @@ async function readByKey(key: string, auto = false): Promise<string> {
  * beside the main version's folder, a Drive project on Drive. null = the user kept the open project.
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
-  const before = state.project;
+  const same = sameProjectStill();
   const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
   if (why) return { error: why };
-  if (state.project === before) return null;
+  if (same()) return null; // (also loaded again while asked: its file never becomes the branch's, #767)
   const fromKey = versionProj();
   const still = attempts.stillFn();
   try {
@@ -4550,10 +4562,11 @@ async function cmdRename() {
   if (cloud.isGuest) return void cloud.renameShared(); // a Správce: only the shared title (D-183)
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
-  const asked = state.project;
+  const still = sameProjectStill();
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
-  if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
+  if (!still()) return showNotice(OTHER_PROJECT, 0); // (#575; loaded again meanwhile it is the same one, #767)
+  if (store.readOnly) return flashLockBanner();
   await renameProject(name);
 }
 
@@ -4561,7 +4574,7 @@ async function renameProject(name: string) {
   const old = store.name;
   try {
     await store.flush();
-    const renamed = state.project;
+    const still = sameProjectStill();
     const fromKey = versionProj();
     try {
       await store.rename(name);
@@ -4571,20 +4584,20 @@ async function renameProject(name: string) {
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
         return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
       }
-      if (state.project !== renamed) return;
+      if (!still()) return;
       await store.rename(name);
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
-    if (state.project === renamed && toKey) {
+    if (still() && toKey) {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, state.project === renamed ? toKey : null);
+    moveConsent(fromKey, still() ? toKey : null);
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (state.project !== renamed) return;
+    if (!still()) return;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
     void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.

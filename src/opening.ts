@@ -12,7 +12,8 @@ import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
 import { deviceHas, heldNow, noteHeld } from './cloud/heldstate';
 import { currentAccount, legacyOwner } from './local/db';
-import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
+import { addProjectCopy } from './local/devicecopies';
+import { keepGuestCopy } from './local/guestcopy';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { follows } from './caps';
 import { sameContent } from './local/merge';
@@ -368,7 +369,7 @@ export class BackupWriter {
     if (!this.unkept || this.quotaWarned) return;
     const what: Unkept | null =
       h.store.loc.kind !== 'memory' ? (h.store.pending && h.store.error ? 'failed' : null)
-      : !h.guestPid() && (h.dirty() || this.key()) ? 'unsaved'
+      : !(h.guestPid() && h.isGuest()) && (h.dirty() || this.key()) ? 'unsaved' // (waiting to be joined, it is nowhere else)
       : null;
     if (!what) return;
     this.quotaWarned = true;
@@ -579,6 +580,10 @@ export function copiedNote(title: string, kept = true): string {
   if (!kept) return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání a v zařízení není místo na jejich kopii. Otevřel jsem je jako neuložený projekt – uložte ho přes Soubor → Uložit jako.`;
   return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
+
+/** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
+export const unjoinedCopyNote = (title: string): string =>
+  `Do sdíleného projektu „${title || 'Bez názvu'}“ jste psali, když zrovna nebyl připojený ke sdílení. Kolegům se to neodeslalo. Verzi s těmito úpravami najdete na stránce Projekty jako kopii.`;
 
 /** What stays said once the shared version of a colleague's project takes the place of its backup (#720); null = nothing. */
 export function sharedTell(o: Pick<BackupOpen, 'detached' | 'copied' | 'older'>, title: string): string | null {
@@ -1398,9 +1403,7 @@ export class ProjectOpener {
       const here = !!data.unsent && !!owner && !!data.guestPid && !copy && (await deviceHas(owner, data.guestPid, data.held));
       if (!o.still()) return res('stale');
       if (data.unsent && owner && data.guestPid && !copy && !here) {
-        const { share: _s, ...rest } = p;
-        const content = JSON.stringify(rest);
-        copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;
+        copied = await keepGuestCopy(owner, data.guestPid, sanitizeName(name || p.meta.title || 'Sdílený projekt'), p);
         if (!o.still()) return res('stale');
       }
       this.h.load(p);

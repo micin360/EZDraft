@@ -11,6 +11,7 @@ import { registerCommands } from './commands';
 import type { MenuItem } from './contextmenu';
 import { notifyKeys, type ProjectIds } from './projectkey';
 import { uid, type Project } from './types';
+import { sameProjectStill } from './projectturn';
 import type { WorkPerson } from './workdata';
 import { knownPeople, personOf } from './work';
 import type { ChatQuote } from './chatdata';
@@ -236,13 +237,13 @@ export class ChatApp {
       this.host.notice(why);
       return false;
     }
-    const p = this.host.project();
+    const still = sameProjectStill();
     const me = await this.ensureMe();
     // (the name was asked for: another project opened meanwhile gets nothing of this one)
-    if (!me || this.host.project() !== p) return false;
+    if (!me || !still()) return false;
     const m = newMessage(me, text, Date.now(), id, quote, kind);
     if (!m) return false;
-    const step = sendMessage(p, m);
+    const step = sendMessage(this.host.project(), m);
     if (!kind) this.history.record(step);
     this.changedChat();
     return true;
@@ -389,7 +390,7 @@ export class ChatApp {
   }
 
   private readAll(): (() => void) | null {
-    const p = this.host.project();
+    const still = sameProjectStill();
     const k = this.settledKey();
     if (!k) return null;
     const turn = this.store.turn;
@@ -408,7 +409,7 @@ export class ChatApp {
       if (this.store.turn !== turn) return this.update(false);
       // The own project may have got another key meanwhile (it was just shared): the marks went there. Never from
       // or into a colleague's project (left meanwhile: its marks stay under its own key).
-      const own = this.host.project() === p && !guest && !this.host.guest?.();
+      const own = still() && !guest && !this.host.guest?.();
       const to = (own ? this.settledKey() : null) ?? k;
       if (before) this.store.undoTo(to, { ...before, t: Date.now() });
       this.update(false);

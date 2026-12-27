@@ -135,7 +135,7 @@ function open(id: string, session: FakeStorage) {
     isGuest: () => cloud.isGuest,
     guestPid: () => cloud.shownGuestPid,
     copyOwner: () => cloud.copyOwner,
-    unsent: () => cloud.isGuest && !cloud.guestStored,
+    unsent: () => cloud.guestUnsent(w.typed),
     noteFile() {},
     quotaFull() {},
     attempts,
