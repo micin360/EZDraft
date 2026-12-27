@@ -675,6 +675,68 @@ for (const client of [3, 4294967290]) {
   eq('… the collaborator has it once', [await until(async () => (await queued(pid)) === 0), server.shows.blocks[1].text], [true, 'Petr jde. Konec.']);
   await Promise.all([b.stop(), c.stop()]);
 }
+{
+  // Left (not only cut) before it was connected: what it loaded from beside the copy lies there again, for the other window.
+  const pid = 'p788s';
+  await copy(pid);
+  const server = new Server();
+  const a = await opened(pid, server);
+  busy(() => {
+    write(a, more(' Konec.'));
+    a.storeNow();
+    cut(a);
+  });
+  const again = await opened(pid, server);
+  await until(() => !left(pid).length);
+  await again.stop();
+  eq('loaded again and left before it was connected: beside the copy', left(pid).length, 1);
+  // The next window has it from the copy already; closed before it was connected, it leaves it, too.
+  await wait(20);
+  const key = left(pid)[0];
+  const state = localStorage.getItem(key)!;
+  localStorage.removeItem(key);
+  const b = await opened(pid, server);
+  localStorage.setItem(key, state);
+  news(pid);
+  eq('… known from the copy: taken over', [text(b), await until(() => !left(pid).length)], ['Petr jde. Konec.', true]);
+  b.storeNow();
+  cut(b);
+  eq('… and left again, never connected', left(pid).length, 1);
+}
+{
+  // The queue refuses an edit of a connected window: said, tried again, and nothing waits any more.
+  const pid = 'p788r';
+  await copy(pid);
+  const server = new Server();
+  const a = await opened(pid, server);
+  await a.start();
+  const { setTimeout: slow } = window;
+  window.setTimeout = ((f: () => void, ms: number) => slow(f, ms === 30_000 ? 400 : ms)) as never;
+  let tries = 0;
+  syncQueue.enqueueAll = () => (tries++, Promise.resolve(false));
+  write(a, more(' Konec.'));
+  await until(() => tries > 1);
+  const [n, before] = [said.get(a) ?? 0, server.shows.blocks[1].text];
+  eq('refused: waits, tried again', [await waits(a), before, n > 0], [1, 'Petr jde.', true]);
+  a.storeNow();
+  syncQueue.enqueueAll = real;
+  eq('… room again: sent, nothing waits, told', [await until(() => server.shows.blocks[1].text === 'Petr jde. Konec.'), await until(async () => !(await waits(a))), (said.get(a) ?? 0) > n], [true, true, true]);
+  eq('… nothing stays beside the copy', await until(() => !left(pid).length), true);
+  await a.stop();
+  // Refused while connecting: the same.
+  const b = await opened(pid, server);
+  write(b, more(' Dál.'));
+  await until(() => b.stored);
+  await db.sync_queue.clear();
+  const one = syncQueue.enqueue;
+  syncQueue.enqueue = () => Promise.resolve(false);
+  await b.start();
+  syncQueue.enqueue = one;
+  eq('refused while connecting: waits', await waits(b), 1);
+  eq('… tried again', [await until(() => server.shows.blocks[1].text === 'Petr jde. Konec. Dál.'), await until(async () => !(await waits(b)))], [true, true]);
+  window.setTimeout = slow;
+  await b.stop();
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
