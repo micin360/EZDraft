@@ -1386,6 +1386,12 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       if (!ro) eq('#739 the last state in a later row: it comes back', [texts(G.w.shown), G.w.notes.map((x) => /Doplnil jsem je/.test(x.text))], [[...WHOLE, 'úplně poslední'], [true]]);
       else {
         const b = G.w.notes[0]?.backup;
+        G.backups.tell(b!.id, b!.at);
+        const next = open(`QV${n}n`); // its start clears what is over
+        await next.backups.start({ abandoned: false });
+        await wait(20);
+        eq('#739 … told once: a window started later knows', next.backups.isTold(b!.id, b!.at), true);
+        hub.crash(`QV${n}n`);
         const r = await G.opener.restoreBackup(b!.id, { unsaved: true, at: b!.at });
         eq('#739 … read-only: told, and „Otevřít zálohu“ opens it', [kept(G), r.msg, texts(G.w.shown)], [[[true, true]], null, [...WHOLE, 'úplně poslední']]);
       }
@@ -1558,6 +1564,11 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     S.w.shown = proj('Kolegův', 'jejich');
     const n = await S.opener.sharedWaiting('pK');
     eq('#739 a colleague’s project: its changes that may not be sent are told', [n?.backup, /možná nestihly připravit/.test(n?.text ?? ''), await S.opener.sharedWaiting('pJ')], [{ id: 'kolega11', at: 7000 }, true, null]);
+    // A newer one whose row says all is in the queue doesn't hide it
+    const all = await bigBackups().put(`wbak:${Date.now().toString(36)}-kolega22-`, JSON.stringify(proj('Kolegův', 'vše')), { loc: { kind: 'memory' }, name: 'Kolegův', guestPid: 'pK', owner: 'uT', at: 9000, pending: false }, Date.now());
+    ls.setItem(slotKey('kolega22'), JSON.stringify({ project: proj('Kolegův', 'dřív'), loc: { kind: 'memory' }, name: 'Kolegův', dirty: false, guestPid: 'pK', owner: 'uT', backupId: 'k2', at: 8000, pending: false, next: [all] }));
+    eq('#739 … a newer one with nothing unsent doesn’t hide it', (await S.opener.sharedWaiting('pK'))?.backup?.id, 'kolega11');
+    ls.removeItem(slotKey('kolega22'));
     S.w.shown = proj('Kolegův', 'jejich', 'moje');
     const same = await S.opener.sharedWaiting('pK');
     S.w.shown = proj('Kolegův', 'jejich');

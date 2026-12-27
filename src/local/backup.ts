@@ -1594,11 +1594,17 @@ export class WindowBackups {
     // Its changes reached the file after its window was gone (#706): not told as missing in it.
     if (key.startsWith('drive:')) await this.noteSent(key.slice('drive:'.length));
     const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
-    const [e] = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
-    if (e && look) {
-      const data = await this.full(e.info.id, e.data);
-      return { info: describe(e.info.id, data), data, own: false, adopt: () => undefined, abandon: () => undefined };
+    const found = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
+    if (look) {
+      for (const { info, data: d } of found) {
+        const data = await this.full(info.id, d);
+        // (A colleague's: whether anything was left unsent may be told only by the row.)
+        if (key.startsWith('shared:') && !data.unsent && data.missing !== 'unread') continue;
+        return { info: describe(info.id, data), data, own: false, adopt: () => undefined, abandon: () => undefined };
+      }
+      return null;
     }
+    const e = found[0];
     let t: Taken | null = null;
     // (Held for a moment: another window's Projects page learning that its window ended, #731.)
     for (let i = 0; e && !t && i < 10; i++) {
@@ -1743,7 +1749,9 @@ export class WindowBackups {
     const keep: Record<string, number> = {};
     for (const id of ids) {
       const d = ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
-      if (d && describe(id, d).at === m[id]) keep[id] = m[id];
+      const at = d ? describe(id, d).at : 0;
+      // (Told with the later time of a row its content comes from, #720.)
+      if (d && (at === m[id] || (!!d.next?.length && at < m[id]))) keep[id] = m[id];
     }
     if (Object.keys(keep).length === ids.length) return;
     if (Object.keys(keep).length) this.put(TOLD_KEY, JSON.stringify(keep));

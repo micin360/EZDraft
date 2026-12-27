@@ -959,7 +959,7 @@ export class ProjectOpener {
     const { backups, attempts } = this.h;
     const t = (await backups.waiting?.(`shared:${pid}`, () => true, true).catch(() => null)) ?? null;
     if (!t) return null;
-    if (backups.isTold?.(t.info.id, t.info.at) || !t.data.unsent || (!t.data.project && t.data.missing !== 'unread')) return null;
+    if (backups.isTold?.(t.info.id, t.info.at) || (!t.data.project && t.data.missing !== 'unread')) return null;
     try {
       if (t.data.project && sameContent(attempts.shown(), normalizeProject(t.data.project))) return null;
     } catch {
