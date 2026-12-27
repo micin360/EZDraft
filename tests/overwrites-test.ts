@@ -1005,11 +1005,11 @@ for (const [ca, cb] of [
         set(p, 'Ráno prší a hřmí');
         b.e.pushBlocks(p.blocks);
         b.e.pushData(p);
-      } else if (!how.includes('not read')) b.e.read(base());
+      } else if (!how.includes('not read')) change(b.e, () => {}); // (read, then pushed as the app does: nothing changed)
       if (how.includes('restarted')) d = restart(b, cb + 20);
       for (const u of parts) {
         Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
-        if (!how.includes('not read')) d.e.read(base());
+        if (!how.includes('not read')) change(d.e, () => {});
       }
       d.e.read(base());
       ends(n(`${name} written over by one not here yet, ${how}`), converge(a.e, d.e));
@@ -1018,6 +1018,36 @@ for (const [ca, cb] of [
       if (name === 'a card' && how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v]) => v), Array(2).fill(both));
       else if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
       else eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v, r]) => [v !== '', r]), Array(2).fill([true, ['Ráno prší', 'Ráno sněží']]));
+    }
+    for (const read of [false, true]) {
+      // Written on after the first part of the other text came, gone already: what is new in that part stays too.
+      const { a, b, c } = start();
+      change(b.e, (p) => set(p, 'Ráno prší'));
+      const parts: Uint8Array[] = [];
+      for (const t of ['Dnes Ráno', 'Dnes je Ráno']) {
+        const had = Y.encodeStateVector(c.e.doc);
+        change(c.e, (p) => set(p, t));
+        parts.push(Y.encodeStateAsUpdate(c.e.doc, had));
+      }
+      send(b.e, a.e);
+      a.e.read(base());
+      for (const u of parts) Y.applyUpdate(a.e.doc, u, REMOTE_ORIGIN);
+      a.e.read(base());
+      const p = clone(b.e.read(base()));
+      Y.applyUpdate(b.e.doc, gone(a.e), REMOTE_ORIGIN);
+      Y.applyUpdate(b.e.doc, parts[0], REMOTE_ORIGIN);
+      if (read && name !== 'a card') change(b.e, (q) => set(q, 'Večer'));
+      else {
+        set(p, 'Ráno prší a hřmí');
+        b.e.pushBlocks(p.blocks);
+        b.e.pushData(p);
+      }
+      b.e.read(base());
+      Y.applyUpdate(b.e.doc, parts[1], REMOTE_ORIGIN);
+      b.e.read(base());
+      ends(n(`${name} written on after a part of the other${read ? ', read' : ''}`), converge(a.e, b.e));
+      const got = state(a.e, b.e);
+      eq(n(`${name} written on after a part of the other${read ? ', read' : ''}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['prší', 'Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
     }
     if (name === 'a card') continue; // (really deleted, it has its mark `g`)
     {
@@ -1034,7 +1064,7 @@ for (const [ca, cb] of [
       ends(n(`${name} cleared, another edit not knowing it`), converge(a.e, b.e));
       eq(n(`${name} cleared, another edit not knowing it: the cleared one stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', name === 'a synopsis' ? [] : ['', 'Dnes je Ráno']])); // (a metadata field: cleared = an empty value)
     }
-    if (name === 'a synopsis') for (const how of ['at once', 'the word of it later', 'more held'] as const) {
+    if (name === 'a synopsis') for (const how of ['at once', 'the word of it later', 'more held', 'twice'] as const) {
       // The clearing, the edit not knowing it and what was cleared come in one message; the mark later than the deletion.
       const { a, b, c } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
@@ -1045,7 +1075,7 @@ for (const [ca, cb] of [
       change(a.e, (p) => void (how === 'more held' ? set(p, 'Ráno prší moc') : (p.meta.title = 'Jiný název')));
       const first = Y.encodeStateAsUpdate(a.e.doc, had);
       const then = Y.encodeStateVector(a.e.doc);
-      change(a.e, (p) => set(p, ''));
+      for (const t of how === 'twice' ? ['', 'Ve', 'Več', ''] : ['']) change(a.e, (p) => set(p, t));
       const second = Y.encodeStateAsUpdate(a.e.doc, then);
       const w = Y.encodeStateAsUpdate(c.e.doc);
       if (how === 'the word of it later') for (const u of [second, w, first]) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
@@ -1074,22 +1104,24 @@ for (const [ca, cb] of [
       const got = state(a.e, b.e);
       eq(n(`${name} by three${read ? ', read between' : ''}: every word is there`), [got[0][0] === got[1][0], ...['prší', 'Krásné', 'Dnes'].map((x) => JSON.stringify(got[0]).includes(x)), got.flatMap(([, x]) => x).includes('')], [true, true, true, true, false]);
     }
-    {
-      // Cleared and written anew, more times at once, by two people: nothing comes back.
+    for (const older of [false, true]) {
+      // Cleared and written anew, more times at once, by two people: nothing comes back (from an older app without the mark too).
       const { a, b } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
       send(b.e, a.e);
       change(a.e, (p) => set(p, ''));
+      const mv = a.e.doc.getMap('mv');
+      if (older) for (const k of [...mv.keys()]) if (k.startsWith('c:')) mv.delete(k);
       send(a.e, b.e);
       b.e.read(base());
       for (const t of ['Večer', '', 'Noc']) change(a.e, (p) => set(p, t));
       send(a.e, b.e);
       b.e.read(base());
-      ends(n(`${name} cleared and written anew`), converge(a.e, b.e));
-      eq(n(`${name} cleared and written anew: only the last one`), state(a.e, b.e), Array(2).fill(['Noc', []]));
+      ends(n(`${name} cleared and written anew${older ? ', older app' : ''}`), converge(a.e, b.e));
+      eq(n(`${name} cleared and written anew${older ? ', older app' : ''}: only the last one`), state(a.e, b.e), Array(2).fill(['Noc', []]));
       change(b.e, (p) => set(p, ''));
-      ends(n(`${name} cleared again`), converge(a.e, b.e));
-      eq(n(`${name} cleared again: stays so`), state(a.e, b.e), Array(2).fill(['', []]));
+      ends(n(`${name} cleared again${older ? ', older app' : ''}`), converge(a.e, b.e));
+      eq(n(`${name} cleared again${older ? ', older app' : ''}: stays so`), state(a.e, b.e), Array(2).fill(['', []]));
     }
   }
   {
