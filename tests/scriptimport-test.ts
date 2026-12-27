@@ -772,34 +772,34 @@ const STYLES = enc(
   const mid = (y: number, str: string, h = 12): PdfItem => ({ str, x: 306 - (str.length * CW * h) / 24, y, w: (str.length * CW * h) / 12, h });
   const above = [mid(700, 'TR32 TITUL'), mid(678.2, 'Podtitul žluťoučký', 9), mid(640, 'Scénář'), mid(616, 'Jana Nováková')];
   const rest = (n: number, from: number, ...cols: number[]) => Array.from({ length: n }, (_, i) => line(from - 12 * i, ...cols.map((c, k): [number, string] => [c, `Ulice ${k + 1}, dům ${i + 1}`]))).flat();
-  const mails = (y: number) => line(y, [18, 'alfa@example.cz'], [50, 'Tel.: +420 600 000 000']);
+  const mails = (y: number) => line(y, [20, 'alfa@example.cz'], [50, 'Tel.: +420 600 000 000']);
   const read = (...items: PdfItem[]) => layoutToScript(pdfLines([page(items), P2]));
   const top = (r: ReturnType<typeof read>) => [r.meta.title, r.meta.subtitle, r.meta.credit, r.meta.author, shape(r.blocks)[0]];
   const want = ['TR32 TITUL', 'Podtitul žluťoučký', 'Scénář', 'Jana Nováková', ['scene', 'INT. KAVÁRNA - DEN']];
   for (const n of [20, 21, 35, 40]) {
     const one = read(...above, ...rest(n - 4, 560, 15));
     eq(`#734 a title page of ${n} lines: the smaller subtitle`, [top(one), one.meta.contact?.split('\n').length], [want, n - 4]);
-    // Two columns of contacts under names in capitals, off the margin: no two speeches.
-    const two = read(...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(n - 6, 536, 18, 50));
+    // Two columns of contacts under names in capitals, off the margin (further than three characters, else it moves): no two speeches.
+    const two = read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(n - 6, 536, 20, 50));
     eq(`#734 … ${n} lines, two columns of contacts`, [top(two), shape(two.blocks), /AGENTURA ALFA/.test(two.meta.contact ?? '')], [want, shape(pdf.blocks), true]);
   }
   // Lines left out (a page number, (MORE)) are not counted, a watermark is: the same page is a title page or not in both places.
-  const full = [...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(34, 536, 18, 50)];
+  const full = [...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(34, 536, 20, 50)];
   eq('#734 40 lines and one left out', top(read(...full, ...line(40, [37, '(MORE)']))), want);
-  const cols = [...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548)];
+  const cols = [...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548)];
   const pair = (r: ReturnType<typeof read>) => [r.meta.title, shape(r.blocks)];
   const mark = 'Printed with the demonstration version of Fade In 4.0';
   eq('#734 a watermark is the 40th line, the 41st', [top(read(...above, ...rest(35, 560, 15), mid(40, mark))), read(...above, ...rest(36, 560, 15), mid(40, mark)).meta.title], [want, undefined]);
 
   eq('#734 … columns: a label above them, the name on the line of the credit, one column longer, a watermark under them', [
-    read(...above, ...line(572, [15, 'Kontakt:']), ...cols, ...rest(20, 536, 18, 50)),
-    read(...above.slice(0, 2), mid(640, 'Scénář: Jana Nováková'), ...cols, ...rest(20, 536, 18, 50)),
-    read(...above, ...cols, ...rest(15, 536, 18, 50), ...rest(5, 356, 50)),
-    read(...above, ...cols, ...rest(20, 536, 18, 50), mid(40, mark)),
+    read(...above, ...line(572, [15, 'Kontakt:']), ...cols, ...rest(20, 536, 20, 50)),
+    read(...above.slice(0, 2), mid(640, 'Scénář: Jana Nováková'), ...cols, ...rest(20, 536, 20, 50)),
+    read(...above, ...cols, ...rest(15, 536, 20, 50), ...rest(5, 356, 50)),
+    read(...above, ...cols, ...rest(20, 536, 20, 50), mid(40, mark)),
   ].map(pair), Array(4).fill(['TR32 TITUL', shape(pdf.blocks)]));
-  const long = read(...above, ...cols, ...rest(35, 536, 18, 50));
+  const long = read(...above, ...cols, ...rest(35, 536, 20, 50));
   eq('#734 … 41 lines are no title page: as before', [long.meta.title, shape(long.blocks).filter((b) => b[0] === 'character').slice(0, 2)], [undefined, [['character', 'AGENTURA ALFA'], ['character', 'PRODUKCE BETA']]]);
-  const phones = ['(310) 555-1234', '600 000 000', 'www.example.cz', '1939-1945', '24/12/1942'].map((t) => read(...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...line(548, [18, t], [50, 'Praha']), ...rest(20, 536, 18, 50)).meta.title);
+  const phones = ['(310) 555-1234', '600 000 000', 'www.example.cz', '1939-1945', '24/12/1942'].map((t) => read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...line(548, [20, t], [50, 'Praha']), ...rest(20, 536, 20, 50)).meta.title);
   eq('#734 … what a contact is', phones, ['TR32 TITUL', 'TR32 TITUL', 'TR32 TITUL', undefined, undefined]);
 
   // A script starting without a title page and a heading: as before, however long its first page is.
