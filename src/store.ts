@@ -5028,7 +5028,7 @@ export class ProjectStore {
         done();
       }
     } else if (loc.kind === 'drive') {
-      await renameDriveProject(loc.fileId, loc.folderId, name);
+      await renameDriveProject(loc.fileId, name);
       nameDrive(loc.fileId, name);
     }
     // Another project opened meanwhile: renamed on the disk only – this window stays with that project.

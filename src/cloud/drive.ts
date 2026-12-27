@@ -4,7 +4,8 @@
  * Layout on the user's Drive (same as on the local disk):
  *   AIDraft/<Project name>/<Project name>.aidraft.json
  * The project file is marked with appProperties { aidraft: 'project' }, its folder with
- * { aidraft: 'projectFolder' }. Older files directly in "AIDraft" (no own folder) still work.
+ * { aidraft: 'projectFolder' }. Older files directly in "AIDraft" (no own folder) still work. Whether the folder
+ * above a file is the project's own is decided in one place, `ownFolder` (#737).
  *
  * Every request has a deadline (D-082): a stuck call never holds a project's lock or the outbox.
  */
@@ -861,28 +862,86 @@ export async function readDriveProject(id: string): Promise<{ file: DriveFile; c
   return { file, content, folderId: parent && parent !== root ? parent : null };
 }
 
-/** Renames the project folder (if it has one) and the project file. */
-export async function renameDriveProject(fileId: string, folderId: string | null, newName: string) {
-  if (folderId) {
-    await gfetch(`${API}/files/${folderId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newName }) }, nothing);
-  }
-  await notingTrash(fileId, () =>
-    gfetch(
-      `${API}/files/${fileId}?fields=id,${TRASH_FIELDS}`,
-      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newName + PROJECT_EXT }) },
-      // (Renamed already: an answer that can't be read only says nothing about the trash.)
-      (r) => json<TrashFields>(r).catch(() => ({})),
-    ),
+/** A file or folder looked at for what it is and where. */
+type Item = TrashFields & { parents?: string[]; mimeType?: string; appProperties?: Record<string, string> };
+/** Null = not there, or not to be seen by this app (only what it made or was given, `drive.file`). */
+const lookAt = (id: string): Promise<Item | null> =>
+  gfetch(`${API}/files/${encodeURIComponent(id)}?fields=parents,mimeType,appProperties,${TRASH_FIELDS}`, {}, json<Item>).catch((e: unknown) => {
+    if (e instanceof DriveError && e.status === 404) return null;
+    throw e;
+  });
+const patchItem = <T>(id: string, body: { name?: string; trashed?: boolean }, fields: string, read: Read<T>): Promise<T> =>
+  gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${fields}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, read);
+
+/** Drive lets this app see or change it no more (404, 403) – not a passing failure. */
+const outOfReach = (e: unknown): boolean => ['gone', 'denied'].includes(driveLasting(e) ?? '');
+
+/**
+ * The one rule about the folder above a project's file (#737, D-262) – for the trash, renaming and taking out of it:
+ * it goes with the project only when it is the account's own, made by this app for a project (`projectFolder`) and
+ * nothing of another project is in it. „AIDraft“ itself (also a second one), a folder of the user's or another
+ * project's is left alone. Asked of Drive, never while saving. `dir`: looked at already.
+ */
+async function ownFolder(fileId: string, parent: string | undefined, dir?: Item | null): Promise<string | null> {
+  if (!parent) return null;
+  const d = dir === undefined ? await lookAt(parent).catch((e: unknown) => (outOfReach(e) ? null : Promise.reject(e))) : dir;
+  if (!d || d.ownedByMe !== true || d.mimeType !== FOLDER_MIME || d.appProperties?.aidraft !== 'projectFolder') return null;
+  // Also what is in the trash by itself, and a folder this app made (another project moved there with its own).
+  const r = await gfetch(
+    `${API}/files?q=${q(`'${quote(parent)}' in parents`)}&fields=nextPageToken,files(id,name,mimeType,appProperties)&pageSize=1000&spaces=drive`,
+    {},
+    json<{ nextPageToken?: string; files?: { id: string; name?: string; mimeType?: string; appProperties?: Record<string, string> }[] }>,
   );
+  if (r.nextPageToken || !Array.isArray(r.files)) return null;
+  const others = r.files.some((f) => f.id !== fileId && (f.mimeType === FOLDER_MIME || f.appProperties?.aidraft === 'project' || !!f.name?.endsWith(PROJECT_EXT)));
+  return others ? null : parent;
 }
 
-/** Moves the project (its folder, or the file for older projects) to the Drive trash. */
-export async function trashDriveProject(fileId: string, folderId: string | null) {
+/**
+ * Renames the project's file, then its own folder (`ownFolder`). The file is what the project is called by: once it is
+ * renamed, a folder that keeps its old name is no failure.
+ */
+export async function renameDriveProject(fileId: string, newName: string) {
+  const same = sameAccount();
+  // (Renamed already: an answer that can't be read only says nothing about the trash nor the folder.)
+  const f = await notingTrash(fileId, () => patchItem<Item>(fileId, { name: newName + PROJECT_EXT }, `id,parents,${TRASH_FIELDS}`, (r) => json<Item>(r).catch(() => ({}))));
+  try {
+    same();
+    const folder = await ownFolder(fileId, f.parents?.[0]);
+    same();
+    if (folder) await patchItem(folder, { name: newName }, 'id', nothing);
+  } catch (e) {
+    console.warn('The project folder on Google Drive keeps its name', e);
+  }
+}
+
+/** The folder that goes to the trash with the project (`ownFolder`); null = only its file does. */
+export async function driveTrashFolder(fileId: string): Promise<string | null> {
+  const f = await lookAt(fileId);
+  if (!f) throw new DriveGone();
+  return ownFolder(fileId, f.parents?.[0]);
+}
+
+/**
+ * Moves the project to the Drive trash: with its folder when `withFolder` (what the user agreed to) and it still is the
+ * project's own – looked at again, another project may have come there meanwhile – else only its file. True = with the folder.
+ */
+export async function trashDriveProject(fileId: string, withFolder: boolean): Promise<boolean> {
   const uid = currentAccount();
+  const same = sameAccount();
+  let folder = withFolder ? await driveTrashFolder(fileId) : null;
   const at = trashTurn();
-  await gfetch(`${API}/files/${folderId ?? fileId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }, nothing);
+  same();
+  if (folder)
+    await patchItem(folder, { trashed: true }, 'id', nothing).catch((e: unknown) => {
+      if (!outOfReach(e)) throw e;
+      folder = null;
+      same();
+    });
+  if (!folder) await patchItem(fileId, { trashed: true }, 'id', nothing);
   // Open in a window: said there at once (only an owner may do this).
-  noteTrash(uid, fileId, { trashed: true, ownedByMe: true, explicitlyTrashed: !folderId }, at);
+  noteTrash(uid, fileId, { trashed: true, ownedByMe: true, explicitlyTrashed: !folder }, at);
+  return !!folder;
 }
 
 /** How often, and how long apart, a file whose folder was just taken out is looked at again (Drive takes a moment). */
@@ -891,23 +950,16 @@ const RESTORE_WAIT_MS = 1_000;
 
 /**
  * Takes the project's file out of the Drive trash (#731, D-260) – asked for by the user, the account's own file only.
- * In the trash with its folder: the project's own folder is taken out (marked by this app, never one above it or
- * another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
+ * In the trash with its folder: the project's own folder is taken out (`ownFolder`, never one above it or another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
  * 'unsure' = no answer that says so (Drive may have done it).
  */
 export async function restoreDriveProject(id: string): Promise<RestoreResult> {
   if (!isDriveId(id)) return 'gone';
-  type Item = TrashFields & { parents?: string[]; mimeType?: string; appProperties?: Record<string, string> };
   const same = sameAccount();
-  const look = (x: string) =>
-    gfetch(`${API}/files/${encodeURIComponent(x)}?fields=parents,mimeType,appProperties,${TRASH_FIELDS}`, {}, json<Item>).catch((e: unknown) => {
-      if (e instanceof DriveError && e.status === 404) return null;
-      throw e;
-    });
   const takeOut = async (x: string) => {
     same();
     sent.add(x);
-    await gfetch(`${API}/files/${encodeURIComponent(x)}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: false }) }, nothing).catch((e: unknown) => {
+    await patchItem(x, { trashed: false }, 'id', nothing).catch((e: unknown) => {
       if (e instanceof DriveError && e.status >= 400 && e.status < 500) refusal = e;
       throw e;
     });
@@ -927,14 +979,14 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
     for (let i = 0; ; i++) {
       const uid = currentAccount();
       const at = trashTurn();
-      const f = await look(id);
+      const f = await lookAt(id);
       same();
       if (!f) {
         noteTrash(uid, id, null, at);
         return 'gone';
       }
       const parent = f.parents?.[0];
-      const dir = parent ? await look(parent) : null;
+      const dir = parent ? await lookAt(parent) : null;
       same();
       if (typeof f.trashed !== 'boolean' || (dir && typeof dir.trashed !== 'boolean')) return 'unsure';
       // What is seen on the way is noted too: the file out and only its folder left there is said so.
@@ -945,9 +997,8 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
       if (f.trashed && f.explicitlyTrashed !== false && !sent.has(id)) {
         await takeOut(id);
       } else if (parent && dir?.trashed && !sent.has(parent)) {
-        const ours = dir.ownedByMe === true && dir.mimeType === FOLDER_MIME && dir.appProperties?.aidraft === 'projectFolder';
-        // A folder above it, someone else's, or the user's own: not this project's to touch.
-        if (!ours || dir.explicitlyTrashed === false) return 'above';
+        // A folder above it, someone else's, the user's own, or one with another project: not this project's to touch.
+        if (dir.explicitlyTrashed === false || !(await ownFolder(id, parent, dir))) return 'above';
         await takeOut(parent);
       } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
       else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));

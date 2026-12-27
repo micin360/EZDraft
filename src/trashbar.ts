@@ -18,6 +18,12 @@ export function trashText(s: TrashState): string {
 }
 export const trashShort = (s: TrashState): string => (s.kind === 'gone' ? '⚠ Soubor na Google Disku chybí' : '⚠ Na Google Disku v koši');
 
+/** Asked before a project goes there from Projekty: what really goes (#737) – the project's own folder, or its file only. */
+export const trashAsk = (name: string, withFolder: boolean): string =>
+  `${withFolder ? `Přesunout projekt „${name}“ do koše na Google Disku i s jeho složkou?` : `Přesunout soubor projektu „${name}“ do koše na Google Disku?\n\nSložka, ve které leží, zůstane na místě i s ostatními soubory.`}\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce „AIDraft – verze projektů“ zůstávají.`;
+/** The folder agreed to stayed where it was. */
+export const trashFileOnly = (name: string): string => `Do koše se přesunul jen soubor projektu „${name}“. Jeho složka na Google Disku zůstala na místě.`;
+
 /** Why it is still there. */
 export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'gone'>, string> = {
   other: 'Obnovit se nepodařilo: soubor patří jinému účtu, může to jen jeho vlastník.',

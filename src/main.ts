@@ -129,9 +129,9 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, readDriveContent, restoreDriveProject, rootFolderId, trashDriveProject } from './cloud/drive';
+import { createDriveProject, DriveFile, DriveGone, driveTrashFolder, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
-import { SentToTrash, TrashBar } from './trashbar';
+import { SentToTrash, trashAsk, TrashBar, trashFileOnly } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
@@ -4325,18 +4325,25 @@ async function openFromDrive(f: DriveFile) {
   await opener.openDrive(f);
 }
 
+/** Projects being asked about: what would go to the trash is looked up first. */
+const trashing = new Set<string>();
 async function trashDrive(f: DriveFile): Promise<boolean> {
-  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce „AIDraft – verze projektů“ zůstávají.`))) return false;
+  if (trashing.has(f.id)) return false;
+  trashing.add(f.id);
   try {
-    const root = await rootFolderId();
-    const parent = f.parents?.[0];
-    await trashDriveProject(f.id, parent && parent !== root ? parent : null);
+    const name = iso(projectNameFromFile(f.name));
+    const withFolder = !!(await driveTrashFolder(f.id));
+    if (!(await ask(trashAsk(name, withFolder)))) return false;
+    const folderToo = await trashDriveProject(f.id, withFolder);
     // The voices of its table read on this device go too (D-163).
     forgetVoicesAt(locKeyOf({ kind: 'drive', fileId: f.id, folderId: null })!);
+    if (withFolder && !folderToo) void notify(trashFileOnly(name));
     return true;
   } catch (e) {
     void notify(`Projekt se nepodařilo smazat.\n${errMsg(e)}`);
     return false;
+  } finally {
+    trashing.delete(f.id);
   }
 }
 
