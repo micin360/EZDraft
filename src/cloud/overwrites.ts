@@ -2166,7 +2166,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * This device's versions that waited with `id`, gone too, for the text written over them when the window was closed: the
-   * nearest ones before it that it does not hold (none told in a record).
+   * nearest ones before it that it does not hold (none told in a record, none of this very session: `pending` has those).
    */
   const waited = (it: Y.Item, id: string): string[] => {
     const { set, whole } = closure([id]);
@@ -2175,7 +2175,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (let x = whole ? it.left : null; x?.deleted && n < CHAIN_MAX; x = x.left, n++) {
       const v = idKey(verId(x));
       if (!set.has(v)) {
-        if (anc.isMine(v) && anc.get(v) !== undefined) out.push(v);
+        if (x.id.client !== doc.clientID && anc.isMine(v) && anc.get(v) !== undefined) out.push(v);
       } else if (out.length) break;
     }
     if (!out.length) return out;
