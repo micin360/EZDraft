@@ -233,6 +233,7 @@ export class StashView {
     if (typeof out === 'object') {
       this.host.showScript();
       this.host.editor.replaceBlocks(plainBlocks(out.script), undefined, false, side, marksOf(out.script));
+      if (out.move) this.host.editor.textMoved(out.move);
       this.host.editor.selectRange(out.focus.id, out.focus.offset, out.focus.offset);
     } else if (side) this.host.editor.recordSide(side);
     else return false;

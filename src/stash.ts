@@ -20,6 +20,7 @@
  */
 import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
 import { stableOrder, stableStringify } from './cloud/engine';
+import type { TextMove } from './anchormove';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText, clipText } from './shorttext';
 import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, sliceSpans, spansKey, spansRecord, tidy, type Span, type TextMark } from './textmarks';
@@ -339,7 +340,7 @@ export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: (
  * it at its end, else the paragraph is split there (its rest after them, as Enter does). An empty paragraph at
  * the place is replaced. Ids already in the script are renewed. The caret goes to the end of the last one.
  */
-export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point } {
+export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point; move?: TextMove } {
   const out = script.map((x) => ({ ...x }));
   let i = out.findIndex((x) => x.id === at.id);
   if (i < 0) i = out.length - 1;
@@ -349,6 +350,7 @@ export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly 
   const off = Math.max(0, Math.min(at.offset, x.text.length));
   const before = x.text.slice(0, off);
   const after = x.text.slice(off);
+  let move: TextMove | undefined;
   if (!x.text.trim() && !isOmittedHeading(x)) out.splice(i, 1, ...fresh);
   else if (!before.trim()) out.splice(i, 0, ...fresh);
   else if (!after.trim()) out.splice(i + 1, 0, ...fresh);
@@ -358,15 +360,24 @@ export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly 
     const tail: MBlock = { id: newId(), type: x.type, text: after.slice(lead) };
     setFmOf(tail, sliceSpans(x.fm ?? [], off + lead, x.text.length));
     const head = sliceSpans(x.fm ?? [], 0, off);
+    move = {
+      was: new Map([[x.id, x.text]]),
+      now: new Map([[x.id, before], [tail.id, tail.text]]),
+      pieces: [
+        { from: x.id, start: 0, end: off, to: x.id, at: 0 },
+        { from: x.id, start: off + lead, end: x.text.length, to: tail.id, at: 0 },
+      ],
+    };
     x.text = before;
     setFmOf(x, head);
     out.splice(i + 1, 0, ...fresh, tail);
   }
   const last = fresh[fresh.length - 1];
-  return { script: out, focus: { id: last.id, offset: last.text.length } };
+  return { script: out, focus: { id: last.id, offset: last.text.length }, ...(move ? { move } : {}) };
 }
 
-export type ScriptResult = { script: MBlock[]; focus: Point } | { error: string };
+/** `move`: text of the script that went to another paragraph (#790). */
+export type ScriptResult = { script: MBlock[]; focus: Point; move?: TextMove } | { error: string };
 
 /** The selection moved into a new item of the stash. */
 export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {

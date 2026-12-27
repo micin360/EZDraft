@@ -94,6 +94,7 @@ import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
+import { moveMarks } from './anchormove';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -256,6 +257,8 @@ let trackedEarly = false;
 function trackTyped() {
   if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
 }
+/** Marks went with the text of the edit being made (#790). */
+let marksMoved = false;
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -273,6 +276,18 @@ const editor = new ScriptEditor($('#script'), {
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
   beforeStep: () => trackTyped(),
+  // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790).
+  textMoved: (move) => {
+    let done = moveMarks(state.project, move);
+    marksMoved ||= done.changed;
+    return {
+      undo: () => void (marksMoved = done.back(state.project) || marksMoved),
+      redo: () => {
+        done = moveMarks(state.project, move);
+        marksMoved ||= done.changed;
+      },
+    };
+  },
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -281,6 +296,9 @@ const editor = new ScriptEditor($('#script'), {
     scenesEdited();
     cloud.localEdit();
     setDirty(true);
+    // The marks go to the others together with the text they are on, not a moment after it.
+    if (marksMoved) cloud.sendNow();
+    marksMoved = false;
     scheduleRefresh();
   },
   caret: (type, index) => {

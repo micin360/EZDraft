@@ -24,6 +24,7 @@ import { lis } from './lis';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
+import type { TextMove, TextPiece } from './anchormove';
 import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, noteIds, removeMark, renewNotes, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, wholeRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, FN_CLASS, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
@@ -98,6 +99,8 @@ interface Caret {
   /** The element's id: the caret goes back into it even when collaborators added elements above (#248). */
   id?: string;
 }
+/** The characters `start`–`end` of `from` are now in `to`, from `at` on (#790). */
+type MovedPiece = [from: HTMLElement, start: number, end: number, to: HTMLElement, at: number];
 interface Point {
   el: HTMLElement;
   offset: number;
@@ -171,6 +174,11 @@ export interface EditorEvents {
    * pages' anchors) is taken now, so it joins the step it belongs to – not the next one.
    */
   beforeStep?(): void;
+  /**
+   * The edit being made moved text to another element (#790): what is on it (notes, citations, breakdown marks) goes with it
+   * now; the side of the edit's step takes it back. null = nothing is there.
+   */
+  textMoved?(move: TextMove): StepSide | null;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -924,6 +932,22 @@ export class ScriptEditor {
         }
       : side;
     return true;
+  }
+
+  /** Text moved by the last edit (its step recorded): the marks on it go with it, in the same step (#790). */
+  textMoved(move: TextMove) {
+    const side = this.ev.textMoved?.(move);
+    if (side) this.addSide(side);
+  }
+  /** … as pieces of the elements' texts `was` that are in the elements `els` now. */
+  private moved(was: [HTMLElement, string][], els: HTMLElement[], pieces: MovedPiece[]) {
+    if (!this.ev.textMoved) return;
+    const id = (el: HTMLElement) => (el.dataset.id ||= uid());
+    this.textMoved({
+      was: new Map(was.map(([el, t]) => [id(el), t])),
+      now: new Map(els.map((el) => [id(el), textOf(el)])),
+      pieces: pieces.map(([from, start, end, to, at]): TextPiece => ({ from: id(from), start, end, to: id(to), at })),
+    });
   }
 
   /** Ids of all the elements shown now (cheap: no blocks are built); the same set as long as they are the same. */
@@ -2510,8 +2534,18 @@ export class ScriptEditor {
     const nb = this.makeEl(nextType, rest);
     this.setFm(nb.dataset.id!, sliceSpans(spans, text.length - rest.length, text.length), rest);
     el.after(nb);
+    this.movedApart(el, text, before.length, nb, rest);
     this.focusEl(nb, 0);
     this.afterEdit();
+  }
+
+  /** An element split: it keeps its text up to `cut`, `tail` has the end of it (`rest`). */
+  private movedApart(el: HTMLElement, text: string, cut: number, tail: HTMLElement, rest: string) {
+    this.moved([[el, text]], [el, tail], [[el, 0, cut, el, 0], [el, text.length - rest.length, text.length, tail, 0]]);
+  }
+  /** The element `b` joined to the end of `a` (their texts before): `a` keeps its start up to `cut`, `b` its end from `from`. */
+  private movedTogether(a: HTMLElement, at: string, cut: number, b: HTMLElement, bt: string, from: number) {
+    this.moved([[a, at], [b, bt]], [a], [[a, 0, cut, a, 0], [b, from, bt.length, a, cut]]);
   }
 
   private softBreak() {
@@ -2548,10 +2582,12 @@ export class ScriptEditor {
     const tail = textOf(b.el).slice(b.offset);
     if (ia !== ib && (this.typeOf(a.el) === 'image' || this.typeOf(b.el) === 'image')) return this.deleteAcrossImage(a.el, b.el, head, tail, els.slice(ia + 1, ib));
     // The formatting of what stays (#353): the start of the first element and the end of the last.
+    const [at, bt] = [textOf(a.el), textOf(b.el)];
     const spans = joinSpans(sliceSpans(this.spansOf(a.el), 0, a.offset), head.length, sliceSpans(this.spansOf(b.el), b.offset, textOf(b.el).length), tail.length);
     for (let i = ia + 1; i <= ib; i++) els[i].remove();
     this.setText(a.el, head + tail);
     this.setFm(a.el.dataset.id!, spans, head + tail);
+    this.movedTogether(a.el, at, a.offset, b.el, bt, b.offset);
     this.focusEl(a.el, head.length, false);
     return true;
   }
@@ -2570,6 +2606,7 @@ export class ScriptEditor {
     const bt = textOf(b);
     const fa = sliceSpans(this.spansOf(a), 0, head.length);
     const fb = sliceSpans(this.spansOf(b), bt.length - tail.length, bt.length);
+    const at = textOf(a);
     if (keepA) {
       this.setText(a, head);
       this.setFm(a.dataset.id!, fa, head);
@@ -2578,6 +2615,10 @@ export class ScriptEditor {
       this.setText(b, tail);
       this.setFm(b.dataset.id!, fb, tail);
     }
+    const pieces: MovedPiece[] = [];
+    if (keepA) pieces.push([a, 0, head.length, a, 0]);
+    if (keepB) pieces.push([b, bt.length - tail.length, bt.length, b, 0]);
+    this.moved([[a, at], [b, bt]], pieces.map((x) => x[3]), pieces);
     let caret: [HTMLElement, number] | null = keepA ? [a, head.length] : keepB ? [b, 0] : null;
     if (!caret) {
       const blank = this.makeEl('action', '');
@@ -2622,6 +2663,7 @@ export class ScriptEditor {
       this.setText(prev, pt + text);
       this.setFm(prev.dataset.id!, spans, pt + text);
       el.remove();
+      this.movedTogether(prev, pt, pt.length, el, text, 0);
       this.focusEl(prev, pt.length);
     }
     this.afterEdit();
@@ -2654,6 +2696,7 @@ export class ScriptEditor {
       this.setText(el, t + nt);
       this.setFm(el.dataset.id!, spans, t + nt);
       next.remove();
+      this.movedTogether(el, t, t.length, next, nt, 0);
       this.focusEl(el, t.length);
     }
     this.afterEdit();
@@ -3078,6 +3121,7 @@ export class ScriptEditor {
         const tail = this.makeEl(type, rest);
         this.setFm(tail.dataset.id!, sliceSpans(cur, t.length - rest.length, t.length), rest);
         last.after(tail);
+        this.movedApart(c.el, t, before.length, tail, rest);
       }
     }
     this.focusEl(last, textOf(last).length);
