@@ -1446,7 +1446,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const run = s.run.filter((p) => p.s.trim().toUpperCase() !== OMITTED);
       return run.length < s.run.length ? { ...s, run } : s;
     }
-    if (e.n) return s;
+    // (Of an omitted scene restored by several: somebody split another one's heading, this one is not in the parts, #772.)
+    if (e.n && (isBack(e) || !entriesOf(s.m).some((x) => x.a === 2 && !x.n && x.h === valueHash(OMITTED)))) return s;
     const backs = entriesOf(s.m).filter(isBack);
     const seen = new Set<string>();
     const isOld = (c: number, k: number): boolean =>
