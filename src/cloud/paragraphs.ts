@@ -1311,11 +1311,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /**
    * Whether the text `e` threw away was gone from `s` as well: nothing there is known to `e`, so it is another new text, no
-   * edit of the old one (#750). (The old one typed or taken back again is not new.)
+   * edit of the old one (#750). (The old one typed again or taken back, in new characters, is not new.)
    */
   const isNew = (s: Shot, e: Entry): boolean => {
-    const run = s.run.filter((p) => p.s);
-    return e.a === 2 && !e.u && run.some((p) => p.s.trim()) && run.every((p) => unread(e, p.c, p.k)) && valueHash(run.map((p) => p.s).join('')) !== e.h;
+    if (e.a !== 2 || e.u || !s.run.some((p) => p.s.trim()) || valueHash(s.run.map((p) => p.s).join('')) === e.h) return false;
+    const back = entriesOf(s.m).filter((x) => x.a && x.n);
+    const old = (c: number, k: number) => !unread(e, c, k) || back.some((x) => {
+      const p = placeIn(x.n!, c, k);
+      return p >= 0 && !unread(e, ...idAt(x.r, p)!);
+    });
+    return !s.run.some((p) => p.s && [...p.s.split('').keys()].some((j) => old(p.c, p.k + j)));
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (s: Shot, e: Entry): boolean => {

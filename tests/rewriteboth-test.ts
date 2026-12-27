@@ -280,18 +280,20 @@ const random = (seed: number): string => {
     const d = devs[int(n)];
     if (op < 0.36 && words < 6) {
       const t = [...TEXTS, 'Zvoní telefon', 'Bouřka!', 'Hluk'][words++];
+      const [cleared, again] = [R() < 0.2, R() < 0.1];
+      seen(d);
+      log.push(`${d.client} „${d.now}“${cleared ? ' cleared' : ''}${again ? ', starts again' : ''} = ${t}`);
+      if (cleared) d.text('');
+      if (again) d.restart();
       seen(d);
       wrote.push(t);
-      log.push(`${d.client} „${d.now}“ = ${t}`);
-      if (R() < 0.2) d.text('');
-      if (R() < 0.1) d.restart();
       d.text(t);
     } else if (op < 0.41) {
       seen(d);
       log.push(`${d.client} clears „${d.now}“`);
       d.text('');
     } else if (op < 0.47 && d.now) {
-      const w = [' <a>', ' <b>', ' <c>', ' <d>'].find((x) => !wrote.includes(x));
+      const w = ['①②', '③④', '⑤⑥', '⑦⑧'].find((x) => !wrote.includes(x));
       if (!w) continue;
       wrote.push(w);
       log.push(`${d.client} adds ${w}`);
