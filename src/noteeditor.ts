@@ -154,7 +154,12 @@ export class NoteEditor {
     el.addEventListener('mousedown', () => (this.pending = null));
     el.addEventListener('keyup', () => this.remember());
     el.addEventListener('mouseup', () => this.remember());
-    keepsCaret(el, { seen: () => this.remember(), back: () => this.select(this.last.s, this.last.e) });
+    keepsCaret(el, {
+      seen: () => this.remember(),
+      back: () => this.select(this.last.s, this.last.e),
+      at: () => ({ start: this.selectionStart, end: this.selectionEnd, value: this.value }),
+      put: (s, e) => this.select(s, e),
+    });
     this.draw();
   }
 

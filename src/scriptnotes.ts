@@ -15,7 +15,7 @@ import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn, holdsHere } from './askdelete';
-import { openModal, typingTarget } from './focusreturn';
+import { aroundField, openModal, typingTarget } from './focusreturn';
 import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
 import { showText } from './domwrite';
@@ -707,7 +707,7 @@ export class ScriptNotes {
           q.noteTags = rest;
           this.filter.delete(t.id);
           this.host.change();
-          this.renderTagRows();
+          aroundField(() => this.renderTagRows());
           this.refresh();
         });
         row.append(color, name, h('span', 'sn-tag-count', String(count)), del);

@@ -356,6 +356,72 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('V4b a panel opened in the mode: not tucked', document.getElementById('breakdown-panel')!.classList.contains('focus-tucked'), false);
   document.getElementById('breakdown-panel')!.hidden = true;
 
+  // The corner's buttons and a panel shown (#781): beside each other, and in a narrow window one under the other.
+  {
+    const W = window.innerWidth;
+    const px = (v: string) => parseFloat(v) || 0;
+    const box = (el: HTMLElement, at: () => { left: number; top: number; width: number; height: number }) =>
+      (el.getBoundingClientRect = () => {
+        const { left, top, width, height } = at();
+        return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => '' } as DOMRect;
+      });
+    const v = (name: string) => px(app.style.getPropertyValue(name));
+    const drop = (el: HTMLElement) => px(el.style.getPropertyValue('--focus-drop'));
+    box(float, () => ({ left: W - 12 - v('--focus-rp-w') - 300, top: 8, width: 300, height: 30 }));
+    // The find bar, as findbar.ts makes it: in the corner of the text, 560 px wide.
+    const find = document.createElement('div');
+    find.className = 'find-bar';
+    find.hidden = true;
+    document.getElementById('editor-view')!.append(find);
+    box(find, () => ({ left: W - 12 - 560, top: 8 + drop(find), width: 560, height: 40 }));
+    const right = document.getElementById('breakdown-panel')!;
+    const left = document.getElementById('notes-panel')!;
+    let wide = 320;
+    box(right, () => ({ left: W - wide, top: drop(right), width: wide, height: 500 }));
+    left.classList.remove('focus-tucked');
+    left.hidden = true;
+    box(left, () => ({ left: 0, top: drop(left), width: 320, height: 500 }));
+    const over = (p: HTMLElement) => {
+      const [a, b] = [float.getBoundingClientRect(), p.getBoundingClientRect()];
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    };
+    right.hidden = false;
+    await settle();
+    eq('V9 a panel opened on the right: the buttons beside it, the panel where it was', [v('--focus-rp-w'), drop(right), over(right)], [320, 0, false]);
+    find.hidden = false;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … with the find bar: it starts below the buttons, the panel stays', [over(find), find.getBoundingClientRect().top, drop(right), over(right)], [false, 46, 0, false]);
+    right.hidden = true;
+    await settle();
+    eq('V9 the find bar alone: below the buttons in their corner', [over(find), find.getBoundingClientRect().top, app.style.getPropertyValue('--focus-rp-w')], [false, 46, '']);
+    find.hidden = true;
+    right.hidden = false;
+    wide = W - 100;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 no room beside it: the panel starts below the buttons', [v('--focus-rp-w'), right.getBoundingClientRect().top, over(right)], [0, 46, false]);
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … placed again: the same', right.getBoundingClientRect().top, 46);
+    wide = W - 320 - 200;
+    left.hidden = false;
+    await settle();
+    eq('V9 between two panels without room: none of them is under the buttons', [over(left), over(right), right.getBoundingClientRect().top], [false, false, 46]);
+    left.hidden = true;
+    right.hidden = true;
+    await settle();
+    eq('V9 closed: the buttons back in the corner', [app.style.getPropertyValue('--focus-rp-w'), drop(right)], ['', 0]);
+    wide = W - 100;
+    right.hidden = false;
+    await settle();
+    fv.exit();
+    eq('V9 the mode ended: nothing stays on the panel', right.style.getPropertyValue('--focus-drop'), '');
+    fv.enter();
+    eq('V9 a panel open before the mode: tucked, the buttons in the corner', [right.classList.contains('focus-tucked'), app.style.getPropertyValue('--focus-rp-w')], [true, '']);
+    right.hidden = true;
+    await settle();
+    for (const el of [float, right, left]) delete (el as Partial<HTMLElement>).getBoundingClientRect;
+    find.remove();
+  }
+
   // A saving error while the bars are hidden: said in the notice bar, staying; once per error text.
   const saveSt = document.getElementById('save-status')!;
   said.length = 0;

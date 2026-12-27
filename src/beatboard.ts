@@ -22,7 +22,7 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
-import { giveBack, noteFocus, typingTarget } from './focusreturn';
+import { aroundField, giveBack, noteFocus, typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { holdScroll } from './redraw';
@@ -790,7 +790,7 @@ export class BeatBoard {
       this.renderMain();
     };
     if (onceLeft(this.inspector, later)) return;
-    if (inspector) this.renderInspector();
+    if (inspector) aroundField(() => this.renderInspector());
     this.renderMain();
   }
 

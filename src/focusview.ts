@@ -60,7 +60,7 @@ export class FocusView {
   /** The full screen was turned on by the mode (and is turned off with it). */
   private ownFullscreen = false;
   private float: HTMLElement | null = null;
-  /** Panels, the find bar and the buttons shown, hidden or of another size: placed again (only while the mode is on). */
+  /** Panels, the chat, the find bar and the buttons shown, hidden or of another size: placed again (only while the mode is on). */
   private sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.on && this.place());
   private kwBtn: HTMLButtonElement | null = null;
   private barsBtn: HTMLButtonElement | null = null;
@@ -77,7 +77,10 @@ export class FocusView {
   ) {
     document.addEventListener('pointermove', (e) => this.onPointer(e), { passive: true });
     window.addEventListener('resize', () => this.on && this.place());
-    document.addEventListener('focusin', () => this.keepIfFocused());
+    document.addEventListener('focusin', () => {
+      this.keepIfFocused();
+      if (this.on) this.place(); // (the find bar or the chat opened for the first time)
+    });
     document.addEventListener('focusout', () => queueMicrotask(() => this.keepIfFocused()));
     // A tap into the script hides the bars shown by the touch button.
     document.getElementById('editor-view')?.addEventListener('pointerdown', () => {
@@ -174,7 +177,7 @@ export class FocusView {
     this.float!.hidden = false;
     this.float!.classList.remove('quiet');
     this.syncButtons();
-    for (const el of [this.float!, document.getElementById('toolbar')]) if (el) this.sizes?.observe(el);
+    this.sizes?.observe(this.float!);
     this.place();
     this.alerted.clear();
     this.checkAlerts();
@@ -251,9 +254,9 @@ export class FocusView {
   }
 
   /**
-   * The corner's buttons and the side panels start below the bars above the page (the find bar too), and the buttons
-   * never lie over a panel shown (#781): they stand beside it, over the text – and where the window has no room for
-   * that, the panel starts below them.
+   * The corner's buttons and the side panels start below the bars above the page, and the buttons never lie over a panel
+   * shown (#781): they stand beside it, over the text – and where the window has no room for that, the panel starts below
+   * them. So does the find bar, in the corner of the text.
    */
   private place() {
     const height = (id: string) => {
@@ -261,24 +264,22 @@ export class FocusView {
       return b && !b.hidden ? b.getBoundingClientRect().height || 0 : 0;
     };
     this.setVar('--focus-lb-h', BANNERS.reduce((n, id) => n + height(id), 0));
-    const bar = height('toolbar');
-    if (bar || this.peeks.size) this.setVar('--focus-tb-h', bar);
-    else this.app.style.removeProperty('--focus-tb-h');
     this.app.style.removeProperty('--focus-rp-w');
-    const all: { el: HTMLElement; edge: Edge }[] = PANELS.flatMap(([id, edge]) => {
+    const all: { el: HTMLElement; edge: Edge | null }[] = PANELS.flatMap(([id, edge]) => {
       const el = document.getElementById(id);
       return el ? [{ el, edge }] : [];
     });
     for (const el of document.querySelectorAll<HTMLElement>('.chat-panel')) all.push({ el, edge: 'right' });
+    for (const el of document.querySelectorAll<HTMLElement>('.find-bar')) all.push({ el, edge: null });
     for (const { el } of all) el.style.removeProperty('--focus-drop');
     const { float } = this;
     if (!float) return;
     const f = float.getBoundingClientRect();
     const width = window.innerWidth;
     const shown = all
-      .filter(({ el, edge }) => !el.hidden && (!el.classList.contains('focus-tucked') || this.peeks.has(edge)))
+      .filter(({ el, edge }) => !el.hidden && (!el.classList.contains('focus-tucked') || (!!edge && this.peeks.has(edge))))
       .map((p) => ({ ...p, r: p.el.getBoundingClientRect() }));
-    for (const { el } of all) this.sizes?.observe(el); // (the chat is made later)
+    for (const { el } of all) this.sizes?.observe(el); // (the chat and the find bar are made later)
     // Those that start lower (the chat under a hidden bar) are not in the way.
     const beside = shown.filter(({ r }) => r.top < f.bottom + GAP);
     const right = beside.filter((p) => p.edge === 'right').map((p) => p.r);
@@ -286,12 +287,9 @@ export class FocusView {
     const to = Math.min(width, ...right.map((r) => r.left));
     const room = to - from >= f.width + (width - f.right) + GAP;
     if (right.length) this.setVar('--focus-rp-w', room ? width - to : 0);
-    for (const { el, r } of beside) {
-      const over = !room && r.left < f.right + GAP && r.right > f.left - GAP;
-      // (The find bar is over the page; the other bars only while the pointer is at the edge.)
-      const top = over ? f.bottom + GAP : this.peeks.has('top') ? 0 : bar;
-      if (top > r.top) el.style.setProperty('--focus-drop', `${Math.round(top - r.top)}px`);
-    }
+    const { left, right: end } = float.getBoundingClientRect(); // (where they stand now)
+    for (const { el, r } of beside)
+      if (r.left < end + GAP && r.right > left - GAP) el.style.setProperty('--focus-drop', `${Math.round(f.bottom + GAP - r.top)}px`);
   }
 
   /**
@@ -359,6 +357,7 @@ export class FocusView {
     const st = this.peeks.has('bottom') ? h('statusbar') : 0;
     this.setVar('--focus-st-h', st);
     this.setVar('--focus-bt-h', this.peeks.has('bottom') ? st + h('sidebar') : 0);
+    this.setVar('--focus-tb-h', this.peeks.has('top') ? h('toolbar') : 0);
     this.place();
     if (this.barsBtn) this.barsBtn.setAttribute('aria-pressed', String(this.peeks.size > 1));
   }

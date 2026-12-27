@@ -1,9 +1,12 @@
 // A dialog closed (#781): who was writing goes on exactly where they were. The browser alone gives back the focus with
 // the caret lost (measured in Chromium: the field focused, its selection 0–0) – so does the stand-in for it here.
+import { readdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { readProjectFile } from './css-util';
 import { settle } from './dom-setup';
-const { giveBack, holdFocus, keepsCaret, noteFocus, openModal, typingTarget } = await import('../src/focusreturn');
+const { aroundField, giveBack, holdFocus, keepsCaret, noteFocus, openModal, typingTarget } = await import('../src/focusreturn');
 const { chooseAction, promptText } = await import('../src/promptdialog');
-const { ask } = await import('../src/fileio');
+const { ask, notify } = await import('../src/fileio');
 const { mayLose, maySwitch } = await import('../src/closing');
 
 let fails = 0;
@@ -102,7 +105,9 @@ write();
 name = promptText('Dole', 'Název', 'abc', 'Uložit');
 const input = dlg().querySelector('input')!;
 input.setSelectionRange(1, 1);
+const lower = dlg();
 const over = chooseAction('Nahoře', 'Text', [{ value: 'a', label: 'Ano' }]);
+eq('a question over a dialog: the page knows its field, the dialog its own', [typingTarget() === ta, typingTarget(ta.form!) === ta, typingTarget(lower) === input], [true, true, true]);
 await esc();
 eq('a question over a dialog closed: back in the dialog, at its caret', [document.activeElement === input, input.selectionStart], [true, 1]);
 eq('… the field under it is still the one written in', typingTarget() === ta, true);
@@ -110,6 +115,12 @@ eq('… and a view in the dialog knows its own field', typingTarget(dlg()) === i
 await esc();
 eq('… then the dialog: the caret of the field', at(), [TEXT, 9, 9]);
 await Promise.all([name, over]);
+write();
+name = promptText('Dole', 'Název', 'abc', 'Uložit');
+const both = [dlg(), (void chooseAction('Nahoře', 'Text', [{ value: 'a', label: 'Ano' }]), [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].pop()!)];
+for (const d of both) d.close();
+await settle(10);
+eq('closed the lower one first: the caret of the field all the same', at(), [TEXT, 9, 9]);
 
 // --- the view under the dialog
 write();
@@ -144,6 +155,19 @@ ta = comment('k1', 'Jiný text');
 await esc();
 eq('another text in the new field: it is not taken for the same one', document.activeElement === ta, false);
 ta.value = TEXT;
+write();
+void promptText('Název', 'Název', '', 'Uložit');
+ta.form!.remove();
+ta = comment();
+const third = comment();
+await esc();
+eq('one more alike since: not guessed which one it was', [document.activeElement === ta, document.activeElement === third], [false, false]);
+third.form!.remove();
+write(3, 9);
+ta.setSelectionRange(3, 9, 'backward');
+void promptText('Název', 'Název', '', 'Uložit');
+await esc();
+eq('selected backwards: so again', [at(), ta.selectionDirection], [[TEXT, 3, 9], 'backward']);
 
 // --- an editing host
 const host = document.createElement('div');
@@ -170,12 +194,50 @@ const copy = host.cloneNode(true) as HTMLElement;
 host.replaceWith(copy);
 await esc();
 eq('… drawn anew: the same place', [document.activeElement === copy, spot()], [true, ['host', 'spí', 2]]);
+void promptText('Název', 'Název', '', 'Uložit');
+const changed = copy.cloneNode(true) as HTMLElement;
+changed.querySelector('b')!.textContent = 'nespí';
+copy.replaceWith(changed);
+await esc();
+eq('… with another text: not taken for the same', document.activeElement === changed, false);
+changed.replaceWith(copy);
+copy.focus();
+put(copy.querySelector('b')!.firstChild!, 2);
 let backs = 0;
 keepsCaret(copy, { seen: () => {}, back: () => void backs++ });
 void promptText('Název', 'Název', '', 'Uložit');
 await esc();
 eq('a host that knows its caret puts it back itself', backs, 1);
 copy.remove();
+/** A note's editor: one of its own for every drawing. */
+const note = (id: string, value: string, start: number) => {
+  const box = document.createElement('div');
+  box.dataset.note = id;
+  const el = document.createElement('div');
+  el.contentEditable = 'true';
+  el.tabIndex = 0;
+  el.className = 'note-text';
+  box.append(el);
+  document.body.append(box);
+  const s = { start, end: start };
+  keepsCaret(el, { seen: () => {}, back: () => void (s.start = s.end = 0), at: () => ({ ...s, value }), put: (a, b) => void Object.assign(s, { start: a, end: b }) });
+  return { el, box, s };
+};
+const n1 = note('n1', 'Text poznámky', 6);
+n1.el.focus();
+void promptText('Název', 'Název', '', 'Uložit');
+n1.box.remove();
+const n2 = note('n2', 'Text poznámky', 0);
+const n1b = note('n1', 'Text poznámky', 0);
+await esc();
+eq('a note drawn by a new editor: its place in the text, in that note', [document.activeElement === n1b.el, n1b.s.start, n2.s.start], [true, 6, 0]);
+void promptText('Název', 'Název', '', 'Uložit');
+n1b.box.remove();
+const n1c = note('n1', 'Jiný text', 0);
+await esc();
+eq('… with another text: not there', document.activeElement === n1c.el, false);
+n1c.box.remove();
+n2.box.remove();
 
 // --- the button it was opened by
 const b = document.createElement('button');
@@ -213,6 +275,47 @@ ta.form!.remove();
 await esc();
 eq('… the field gone meanwhile: the button', at(), ['open']);
 ta = comment();
+write();
+press(b);
+ta.blur(); // (WebKit: a pressed button takes no focus)
+void promptText('Název', 'Název', '', 'Uložit');
+await esc();
+eq('pressed by the mouse and not focused: the text', at(), [TEXT, 9, 9]);
+write();
+press(b);
+const b2 = b.cloneNode(true) as HTMLElement;
+b.replaceWith(b2);
+b2.focus();
+void promptText('Název', 'Název', '', 'Uložit');
+await esc();
+eq('the button drawn anew by its press: the text', at(), [TEXT, 9, 9]);
+b2.replaceWith(b);
+write();
+press(b);
+const elsewhere = document.createElement('button');
+elsewhere.id = 'elsewhere';
+document.body.append(elsewhere);
+elsewhere.focus();
+void promptText('Název', 'Název', '', 'Uložit');
+await esc();
+eq('another button than the pressed one: that button', at(), ['elsewhere']);
+elsewhere.remove();
+write();
+press(b);
+const menu = document.createElement('div');
+menu.className = 'ctx-menu';
+menu.append(Object.assign(document.createElement('button'), { id: 'item' }));
+document.body.append(menu);
+menu.querySelector('button')!.focus();
+const b3 = document.createElement('button');
+document.body.append(b3);
+press(b3);
+menu.remove();
+b3.focus();
+void promptText('Název', 'Název', '', 'Uložit');
+await esc();
+eq('a button pressed while the menu of another one was open: the text', at(), [TEXT, 9, 9]);
+b3.remove();
 
 // --- moved on purpose
 write();
@@ -223,6 +326,13 @@ other.focus();
 other.setSelectionRange(2, 2);
 await settle(10);
 eq('the app moved the focus after closing it: it stays there', [document.activeElement === other, other.selectionStart], [true, 2]);
+write();
+void promptText('Název', 'Název', '', 'Uložit');
+proto.close.call(dlg());
+other.focus();
+other.setSelectionRange(2, 2);
+await settle(10);
+eq('… the same before the `close` of an Esc came', [document.activeElement === other, other.selectionStart], [true, 2]);
 write();
 const again = document.createElement('dialog');
 document.body.append(again);
@@ -259,6 +369,53 @@ press(b);
 b.focus();
 window.confirm = () => true;
 eq('asked by a button pressed by the mouse: the text', [await ask('Opravdu?'), at()], [true, [TEXT, 9, 9]]);
+
+// The desktop app: its own dialogs, loaded by the first question.
+{
+  write();
+  press(b);
+  b.focus();
+  const w = window as unknown as Record<string, unknown>;
+  const calls: [string, unknown, unknown][] = [];
+  let held: unknown;
+  w.__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string) => {
+      calls.push([cmd, held, 0]);
+      held = typingTarget() === ta;
+      if (cmd.startsWith('plugin:dialog')) {
+        ta.form!.remove();
+        ta = comment();
+      }
+      return cmd.includes('message') ? 'Cancel' : false;
+    },
+  };
+  const q = ask('Opravdu?', { ok: 'Ano', cancel: 'Ne' });
+  eq('desktop: the field is held at once, before the dialog is loaded', typingTarget() === ta, true);
+  await q;
+  eq('… drawn anew under it: the same place', [calls.some(([c]) => c.startsWith('plugin:dialog')), at()], [true, [TEXT, 9, 9]]);
+  write();
+  await notify('Hotovo.');
+  eq('… a message likewise', [document.activeElement === ta, at()], [true, [TEXT, 9, 9]]);
+  delete w.__TAURI_INTERNALS__;
+}
+
+// --- a view drawn anew after the answer
+write();
+aroundField(() => {
+  ta.form!.remove();
+  ta = comment();
+});
+eq('a change that draws the field anew: written on in it', [document.activeElement === ta, at()], [true, [TEXT, 9, 9]]);
+b.focus();
+aroundField(() => ta.focus());
+eq('… moved by the change itself: it stays there', document.activeElement === ta, true);
+
+// Every dialog opens by openModal (the palette gives the focus back by itself).
+const raw = readdirSync(new URL('../src', pathToFileURL(`${process.cwd()}/tests/x`)), { recursive: true })
+  .map((f) => String(f).replace(/\\/g, '/'))
+  .filter((f) => f.endsWith('.ts') && !/(^|\/)(focusreturn|palette)\.ts$/.test(f))
+  .filter((f) => /^(?!\s*(\/\/|\*)).*\.showModal\(/m.test(readProjectFile(`src/${f}`)));
+eq('no dialog is opened past openModal', raw, []);
 
 // --- another project refused
 const refuse = { unsent: () => ['neodeslaný komentář'], ask: async () => (ta.blur(), false) };
