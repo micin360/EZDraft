@@ -32,8 +32,8 @@ export interface TrashAskHost {
   ask(text: string): Promise<boolean>;
   /** The open project (or one being opened) is never put there from Projekty. */
   isOpen(): boolean;
-  /** … nor one another window edits (#749). */
-  openElsewhere(): Promise<boolean>;
+  /** … nor one another window edits (#749); null = that could not be learned. */
+  openElsewhere(): Promise<boolean | null>;
   account(): string | null;
   say(text: string): void;
   errText(e: unknown): string;
@@ -57,6 +57,7 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
       if (h.isOpen()) h.say(`Projekt „${name}“ je teď otevřený, proto se do koše nepřesunul.`);
       else if (h.account() !== uid) h.say('Mezitím se změnil účet Google, proto se projekt do koše nepřesunul.');
       else if (elsewhere) h.say(`Projekt „${name}“ je teď otevřený v jiném okně, proto se do koše nepřesunul.`);
+      else if (elsewhere === null) h.say(`Nepodařilo se ověřit, jestli projekt „${name}“ neupravuje jiné okno, proto se do koše nepřesunul. Zkuste to znovu.`);
       else return true;
       return false;
     };
