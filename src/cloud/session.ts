@@ -696,7 +696,8 @@ export class CollabSession {
   private closed: Promise<void> = Promise.resolve();
   /** How many edits this session has queued (sent meanwhile or not). */
   queuedCount = 0;
-  private queueing: Promise<void> = Promise.resolve();
+  /** The write running (or the last one): did it get into the queue? */
+  private queueing: Promise<boolean> = Promise.resolve(true);
 
   /**
    * Edits go into the queue one write after another, each with all that came meanwhile (#742): on a busy computer a
@@ -712,6 +713,7 @@ export class CollabSession {
       this.storing = 0;
       if (!ok) this.unqueued += now.length;
       this.store();
+      return ok;
     });
   }
 
@@ -733,9 +735,10 @@ export class CollabSession {
     if (!stored) return;
     this.closing++;
     this.unstored.length = this.storing;
-    this.closed = Promise.all([stored, this.queueing, this.closed]).then(async ([seqs]) => {
+    this.closed = Promise.all([stored, this.queueing, this.closed]).then(async ([seqs, ran]) => {
       this.closing--;
       if (!seqs) this.unstored.splice(this.storing, 0, ...rest);
+      else if (!ran) this.unqueued -= running.length; // (only what was written now is there)
       else if (running.length) await syncQueue.drop(seqs.slice(0, running.length));
       this.store();
     });

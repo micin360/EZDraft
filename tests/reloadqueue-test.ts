@@ -12,6 +12,7 @@ import { syncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
 import { db, getDoc, putDoc, setCurrentAccount } from '../src/local/db';
 import { newProject, type Block, type Project } from '../src/types';
+import { cpuMs } from './cputime';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -439,9 +440,18 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   await until(() => z.stored);
   syncQueue.enqueueNow = now;
   eq('… no room in that step: written as before, in order', [await queued(pid), z.stored], [15, true]);
+  // The write that was running fails after all, the one of the closing didn't: nothing is taken out.
+  let failed!: (ok: boolean) => void;
+  syncQueue.enqueueAll = () => new Promise((r) => (failed = r));
+  for (const t of 'pq') write(z, (p) => (p.blocks[1].text += t));
+  z.storeNow();
+  await until(async () => (await queued(pid)) === 17);
+  syncQueue.enqueueAll = all;
+  failed(false);
+  eq('… the write before it failed: they are there once, all stored', [await until(() => z.stored), await queued(pid)], [true, 17]);
   await gone(z);
   const { s: q } = await opened(pid, server);
-  eq('… all of it', text(q), 'Petr jde.abcdefghijklmno');
+  eq('… all of it', text(q), 'Petr jde.abcdefghijklmnopq');
   await q.start();
   await until(async () => (await queued(pid)) === 0);
   const sent = (await getDoc(`ysent:u1:${pid}`))?.info as Record<string, number>;
@@ -468,6 +478,25 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   }
   eq('… the next one not at once', (await getDoc(`y:u1:${pid}`))!.version, version);
   eq('written on and on: the copy is written all the same, not with every key', [at > PERSIST_MAX_MS - 500, at > 0 && at < PERSIST_MAX_MS + 1_500], [true, true]);
+  await s.stop();
+  await db.sync_queue.clear();
+}
+
+// ------------------------------------------------------------------ a long script, thousands of edits waiting
+{
+  const pid = 'p742v';
+  const long = newProject(Array.from({ length: 3_000 }, (_, i) => ({ id: `b${i}`, type: 'action', text: `Odstavec číslo ${i} s delším textem.` })) as Block[]);
+  const e = new SyncEngine();
+  e.seed(long);
+  await copy(pid, Y.encodeStateAsUpdate(e.doc));
+  const out: Uint8Array[] = [];
+  e.doc.on('update', (u: Uint8Array) => out.push(u));
+  for (let i = 0; i < 2_000; i++) (e.doc.getArray<Y.Map<unknown>>('blocks').get(7).get('text') as Y.Text).insert(0, `${i % 10}`);
+  await syncQueue.enqueueAll('yjs', pid, out, 'u1');
+  const from = cpuMs();
+  const { s } = await opened(pid, new Server());
+  const took = cpuMs() - from;
+  eq('a long script with 2,000 edits waiting: whole, opened quickly', [s.read(long).blocks[7].text.length, took < 4_000 || Math.round(took)], [2_000 + long.blocks[7].text.length, true]);
   await s.stop();
   await db.sync_queue.clear();
 }
