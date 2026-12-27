@@ -496,6 +496,17 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('#796 Hub: „⋯“ opens the menu as its own button', [document.querySelectorAll('.ctx-menu').length, dots.getAttribute('aria-expanded')], [1, 'true']);
   dots.click();
   eq('#796 Hub: … the second press closes it', [document.querySelectorAll('.ctx-menu').length, dots.getAttribute('aria-expanded')], [0, 'false']);
+  const onDrive = hub['driveCard']({ id: 'f796', name: 'TK.aidraft', modifiedTime: '2026-01-01T00:00:00Z' } as Parameters<(typeof hub)['driveCard']>[0]);
+  document.body.append(onDrive);
+  const its = onDrive.querySelector<HTMLButtonElement>('.hub-more')!;
+  its.click();
+  eq('#796 Hub: „⋯“ of a project on Drive too', [document.querySelectorAll('.ctx-menu').length, its.getAttribute('aria-expanded')], [1, 'true']);
+  its.click();
+  eq('#796 Hub: … closed by the second press', document.querySelectorAll('.ctx-menu').length, 0);
+  onDrive.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  eq('#796 Hub: … a right click on its card: a menu of no button', [document.querySelectorAll('.ctx-menu').length, its.getAttribute('aria-expanded')], [1, 'false']);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  onDrive.remove();
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 
