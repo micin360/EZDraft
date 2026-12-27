@@ -209,7 +209,8 @@ const MARKER_ONE = new RegExp(`^[ \\t]?(?:${MARKER_SRC})$`, 'iu');
 
 /** Whether a token is one whole marker. */
 export function isMarker(t: string): boolean {
-  return MARKER_ONE.test(t);
+  // (Asked about every word of a merged text: its last character says no at once.)
+  return (t.endsWith('⟧') || t.endsWith('}')) && MARKER_ONE.test(t);
 }
 
 /** The markers of a text: where, and the other version each holds. */
