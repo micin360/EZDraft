@@ -447,11 +447,12 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   A.type('třetí');
   A.leave();
   const lost = stored;
+  const third = rawOf(A)!.next![0];
   A.type('čtvrtá');
   A.leave();
   const both = rawOf(A)!;
   const older = await R.backups.readFull(id);
-  eq('big: two not stored in a row – still the last one that is, and it is known to be older', [both.big, both.next?.length, texts(older?.project), older?.older], [first, 2, ['velký', 'první'], true]);
+  eq('big: two not stored in a row – still the last one that is, and it is known to be older', [both.big, both.next?.length, both.next?.[1] === third, texts(older?.project), older?.older], [first, 2, true, ['velký', 'první'], true]);
   // The former of the two got there after all: that one, known to be older; the latter: whole
   const row = (await db.docs.get(first))!;
   const got = async (key: string, text: string) => {
@@ -460,16 +461,19 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
     return [texts(d?.project), !!d?.older];
   };
   eq('big: the newest one that got there is read', [await got(both.next![1], 'třetí'), await got(both.next![0], 'čtvrtá')], [[['třetí'], true], [['čtvrtá'], false]]);
-  await db.docs.bulkDelete(both.next!);
-  const no: BigStore = { ...okBig, get: async () => Promise.reject(new Error('test')) };
+  const no: BigStore = { ...okBig, get: async (k) => (k === first ? okBig.get(k) : Promise.reject(new Error('test'))) };
   const U = open('W5', { big: no });
   const unread = await U.backups.readFull(id);
   eq('big: can’t be read now – it waits, no older content instead', [unread?.missing, unread?.project], ['unread', undefined]);
   const at = { ls: ls.snapshot(), docs: (await db.docs.toArray()) as unknown[] };
   // The clearing of rows nobody names leaves it, however old
   const later = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('W3'), newId: () => 'w3', big: okBig, now: () => Date.now() + 3 * 3600_000 });
+  await db.docs.put({ ...row, key: `wbak:${(1e12).toString(36)}-${id}-nikdo` });
   await (later as unknown as { sweep(): Promise<void> }).sweep();
-  eq('big: … not cleared by another window', (await rows()).includes(first), true);
+  const left = await rows();
+  eq('big: a row nobody names is cleared', left.some((k) => k.endsWith('nikdo')), false);
+  eq('big: … not cleared by another window, nor those asked for', [first, ...both.next!].filter((k) => !left.includes(k)), []);
+  await db.docs.bulkDelete(both.next!);
   lost(false);
   stored(false);
   await wait(10);
