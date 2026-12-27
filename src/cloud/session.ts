@@ -519,6 +519,7 @@ export class CollabSession {
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       this.updates++;
       if (origin === LOCAL_ORIGIN) {
+        this.ownAt = this.updates;
         if (this.queued) {
           if (this.canWrite) {
             this.queuedCount++;
@@ -746,8 +747,12 @@ export class CollabSession {
   private savedSv: Uint8Array | undefined;
   /** Updates of the document so far; at the last tail written, at the last write of the copy. */
   private updates = 0;
+  /** … at the last edit made here. */
+  private ownAt = 0;
   private savedAt = 0;
   private tailAt = -1;
+  /** … at the last one that is there for sure. */
+  private tailThere = -1;
 
   /**
    * The window is hidden or closing and the copy is behind: what it lacks – edits that didn't get into the queue, those
@@ -763,8 +768,10 @@ export class CollabSession {
     for (const [c, n] of [...this.queueLacks, ...startsOf(this.unstored)]) from.set(c, Math.min(n, from.get(c) ?? 0));
     const state = this.notQueued ? Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(from)) : lacks;
     const mine = [...clientsOf([state])].filter((c) => this.ancestors?.isMine(`${c}:0`));
-    if (!putTail({ key, state, bases, at, client: this.engine.doc.clientID, mine, unqueued: this.notQueued }, this.savedAt === this.updates ? undefined : lacks)) return;
+    const put = putTail({ key, state, bases, at, client: this.engine.doc.clientID, mine, unqueued: this.notQueued }, this.savedAt === this.updates ? undefined : lacks);
+    if (!put) return;
     this.tailAt = this.updates;
+    if (put === 'there') this.tailThere = this.updates;
     this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
   }
 
@@ -956,6 +963,25 @@ export class CollabSession {
   /** Every edit made here is in the device's queue (#720): closed now, it is sent the next time. */
   get stored(): boolean {
     return this.queued && !this.unstored.length && !this.unqueued;
+  }
+
+  /** Edits are on their way into the queue, or it had no room for one that is nowhere else on the device yet. */
+  get storingEdits(): boolean {
+    return this.unstored.length > 0 || (this.unqueued > 0 && this.savedAt < this.ownAt && this.tailThere < this.ownAt);
+  }
+
+  /**
+   * The window closes (#787): once nothing is on its way – true = every edit made here is on the device and goes out the
+   * next time: in the queue, or where it had no room for one, in the copy or beside it (`storeNow`).
+   */
+  async onDevice(): Promise<boolean> {
+    for (;;) {
+      await this.allStored();
+      if (!this.unqueued || this.savedAt >= this.ownAt) return true; // (a collaborator's change since isn't lost with the window)
+      if (!(await this.persistNow())) break;
+    }
+    this.storeNow();
+    return this.tailThere >= this.ownAt;
   }
 
   /** Never two writes at once: the second would take the first one for another window's. */

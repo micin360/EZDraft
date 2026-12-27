@@ -553,6 +553,52 @@ for (const how of ['said', 'came back'] as const) {
   await Promise.all([b.stop(), c.stop()]);
 }
 {
+  // The closing window waits till its edits are on the device (#787), the other one takes over what the queue had no room for.
+  const pid = 'p788w';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  const refuse = async (s: Session, change: (p: Project) => void) => {
+    const refused = () => (s as unknown as { unqueued: number }).unqueued;
+    const before = refused();
+    syncQueue.enqueueAll = () => Promise.resolve(false);
+    write(s, change);
+    await until(() => refused() > before);
+    syncQueue.enqueueAll = real;
+  };
+  const noCopy = (s: Session) => Object.assign(s, { persist: async () => false, persistNow: async () => false });
+  await refuse(a, more(' Kopie.'));
+  eq('no room in the queue, the copy has it: may be closed', [await a.onDevice(), left(pid).length], [true, 0]);
+  a.storeNow();
+  eq('… and leaves it for the other window', left(pid).length, 1);
+  cut(a);
+  news(pid);
+  eq('… which sends it', await until(() => server.shows.blocks[1].text === 'Petr jde. Kopie.' && !left(pid).length), true);
+  // No room in the copy either: beside it. Taken over while this window is still there, it has nothing to ask about.
+  const c = await opened(pid, server);
+  noCopy(c);
+  await refuse(c, more(' Vedle.'));
+  eq('no room in the copy either: beside it', [await c.onDevice(), left(pid).length], [true, 1]);
+  news(pid);
+  eq('… taken over from a window still open', await until(() => server.shows.blocks[1].text === 'Petr jde. Kopie. Vedle.' && !left(pid).length), true);
+  eq('… which may still be closed', [await c.onDevice(), c.storingEdits], [true, false]);
+  c.storeNow();
+  eq('… and leaves nothing again', left(pid).length, 0);
+  cut(c);
+  await wait(300);
+  eq('… once in both', [server.shows.blocks[1].text, text(b)], ['Petr jde. Kopie. Vedle.', 'Petr jde. Kopie. Vedle.']);
+  // The whole too big for localStorage: what the copy lacks is there, the rest the copy has.
+  const d = await opened(pid, server);
+  await refuse(d, (p) => (p.schedule.days[0].notes = 'y'.repeat(260_000)));
+  await d.persistNow();
+  noCopy(d);
+  await refuse(d, more(' Část.'));
+  eq('only what the copy lacks fits: may be closed', await d.onDevice(), true);
+  cut(d);
+  await b.stop();
+}
+{
   // Only switched to: all is in the queue, the other window does nothing.
   const pid = 'p788n';
   await copy(pid);

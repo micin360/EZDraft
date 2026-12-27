@@ -47,19 +47,20 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Written in this very step; false = nowhere. `less`: what the copy lacks alone – kept where it surely stays when the whole
- * is too big for that (the rest is in the copy; only the other windows need it).
+ * Written in this very step; false = nowhere, 'asked' = the database was only asked for it (it may fail yet).
+ * `less`: what the copy lacks alone – kept where it surely stays when the whole is too big for that (the rest is in
+ * the copy; only the other windows need it).
  */
-export function putTail(t: Tail, less?: Uint8Array): boolean {
+export function putTail(t: Tail, less?: Uint8Array): 'there' | 'asked' | false {
   const sure = keepSure(t);
   const part = !sure && !!less && keepSure({ ...t, state: less, part: true });
-  const there = sure || putDocNow({ key: t.key, state: t.state, info: infoOf(t), updatedAt: t.at }) || part;
+  const asked = !sure && putDocNow({ key: t.key, state: t.state, info: infoOf(t), updatedAt: t.at });
   try {
-    if (there) bus?.post(t.key);
+    if (sure || asked) bus?.post(t.key);
   } catch {
     /* found when the user comes to the other window */
   }
-  return there;
+  return sure || part ? 'there' : asked && 'asked';
 }
 
 function keepSure(t: Tail): boolean {
