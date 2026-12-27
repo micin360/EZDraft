@@ -123,12 +123,14 @@ for (const f of FIELDS) {
             for (const again of [NEVER, 0, 1, 2]) {
               const { a, b, c } = start(ca, cb, cc);
               const first = b.edit((p) => f.set(p, 'Ráno prší je tma'));
-              const one = c.edit((p) => f.set(p, 'Dnes Ráno je tma'));
-              // (The second part may hold this device's text already.)
+              const none = Y.encodeStateVector(c.e.doc);
+              c.edit((p) => f.set(p, 'Dnes Ráno je tma'));
+              // (The first part may hold this device's text already.)
               if (merges) {
                 c.get(first);
                 c.read();
               }
+              const one = Y.encodeStateAsUpdate(c.e.doc, none);
               const had = Y.encodeStateVector(c.e.doc);
               c.edit((p) => f.set(p, `${f.get(p)} venku`));
               const two = Y.encodeStateAsUpdate(c.e.doc, had);
@@ -136,8 +138,7 @@ for (const f of FIELDS) {
               a.read();
               a.get(all(c));
               a.read();
-              const part = merges ? Y.encodeStateAsUpdate(c.e.doc, Y.encodeStateVectorFromUpdate(Y.mergeUpdates([all(a), one]))) : null;
-              const units = [gone(a), part ? Y.mergeUpdates([one, part]) : one, two];
+              const units = [gone(a), one, two];
               let d = b;
               let words = ['prší', 'Dnes', 'venku'];
               let whole = 'Dnes Ráno prší je tma venku';
