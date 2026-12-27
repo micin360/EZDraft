@@ -1,0 +1,188 @@
+// A scene moved while somebody else writes its synopsis, colour or type (#769): moving changes nothing about how these
+// merge. Every run is made twice – with the move and with an ordinary edit elsewhere in its place – and both end the same:
+// the same value and the same records, on every device. All orders of the devices and of the messages, read between them
+// or not, a restart between them, one of the two gone for good.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { newProject, type Block, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const START = 'Ráno je tma';
+const base = (): Project => {
+  const p = newProject([
+    { id: 's1', type: 'scene', text: 'INT. BYT - DEN', synopsis: START, color: '#111111' },
+    { id: 'x1', type: 'action', text: 'Prší.' },
+    { id: 's2', type: 'scene', text: 'EXT. ULICE - NOC' },
+    { id: 'x2', type: 'action', text: 'Sněží.' },
+    { id: 's3', type: 'scene', text: 'INT. KINO - DEN' },
+  ]);
+  p.meta.title = 'Film';
+  return p;
+};
+
+/** A window of the app: what the project here has is sent before every read. */
+class App {
+  e = new SyncEngine();
+  p: Project = base();
+  private anc;
+  constructor(client: number, private rows = new Map<string, AncestorRow>()) {
+    this.e.doc.clientID = client;
+    this.anc = watchOverwrites(this.e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) }).ancestors;
+  }
+  push() {
+    this.e.pushBlocks(this.p.blocks);
+    this.e.pushData(this.p);
+  }
+  read() {
+    this.push();
+    this.p = clone(this.e.read(base()));
+  }
+  get(u: Uint8Array) {
+    Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
+  }
+  /** An edit; what is new with it. */
+  edit(f: (p: Project) => void): Uint8Array {
+    const had = Y.encodeStateVector(this.e.doc);
+    f(this.p);
+    this.push();
+    return Y.encodeStateAsUpdate(this.e.doc, had);
+  }
+  restart(client: number): App {
+    const n = new App(client, this.rows);
+    n.anc.load([...this.rows.values()]);
+    n.get(Y.encodeStateAsUpdate(this.e.doc));
+    n.p = clone(n.e.read(base()));
+    return n;
+  }
+}
+const converge = (...apps: App[]): boolean => {
+  for (let n = 0; n < 8; n++) {
+    let writes = 0;
+    const off = apps.map((d) => {
+      const f = () => void writes++;
+      d.e.doc.on('update', f);
+      return () => d.e.doc.off('update', f);
+    });
+    for (const x of apps) for (const y of apps) if (x !== y) y.get(Y.encodeStateAsUpdate(x.e.doc, Y.encodeStateVector(y.e.doc)));
+    for (const d of apps) d.read();
+    off.forEach((o) => o());
+    if (!writes) return true;
+  }
+  return false;
+};
+const scene = (p: Project): Block => p.blocks.find((x) => x.id === 's1')!;
+/** The value and the records (either way round: which of the two is shown is not the question here, only that it is one). */
+const state = (d: App, get: (b: Block) => unknown) => ({
+  v: get(scene(d.p)) ?? '',
+  r: (d.p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kind, c.place?.field, ...[String(c.kept ?? ''), String(c.other ?? '')].sort()].join(' | ')).sort(),
+});
+
+interface Change {
+  name: string;
+  get(b: Block): unknown;
+  /** The edit of the one who moves (null = none) and of the other one. */
+  mover: ((b: Block) => void) | null;
+  other(b: Block): void;
+}
+const syn = (v: string) => (b: Block) => void (b.synopsis = v);
+const CHANGES: Change[] = [
+  { name: 'the synopsis, only the other one', get: (b) => b.synopsis, mover: null, other: syn('Dnes Ráno je tma') },
+  { name: 'the synopsis at two places', get: (b) => b.synopsis, mover: syn('Ráno je tma venku'), other: syn('Dnes Ráno je tma') },
+  { name: 'the synopsis at one place', get: (b) => b.synopsis, mover: syn('Ráno je zima'), other: syn('Ráno je světlo') },
+  { name: 'the synopsis cleared by the other one', get: (b) => b.synopsis, mover: syn('Ráno je tma venku'), other: (b) => void delete b.synopsis },
+  { name: 'the synopsis cleared by the one who moves', get: (b) => b.synopsis, mover: (b) => void delete b.synopsis, other: syn('Dnes Ráno je tma') },
+  { name: 'the colour, only the other one', get: (b) => b.color, mover: null, other: (b) => void (b.color = '#ff0000') },
+  { name: 'the colour, both', get: (b) => b.color, mover: (b) => void (b.color = '#0000ff'), other: (b) => void (b.color = '#ff0000') },
+  { name: 'the type, only the other one', get: (b) => b.type, mover: null, other: (b) => void (b.type = 'shot') },
+  { name: 'the type, both', get: (b) => b.type, mover: (b) => void (b.type = 'general'), other: (b) => void (b.type = 'shot') },
+];
+const order = (...ids: string[]) => (p: Project) => void (p.blocks = ids.map((id) => p.blocks.find((x) => x.id === id)!));
+const MOVES: { name: string; moves: ((p: Project) => void)[]; also?: (p: Project) => void }[] = [
+  { name: 'a scene', moves: [order('x1', 's2', 'x2', 's1', 's3')] },
+  { name: 'a block of scenes', moves: [order('s3', 's1', 'x1', 's2', 'x2')] },
+  { name: 'a scene and back', moves: [order('x1', 's2', 'x2', 's1', 's3'), order('s1', 'x1', 's2', 'x2', 's3')] },
+  { name: 'a scene, the other one moves it too', moves: [order('x1', 's2', 'x2', 's1', 's3')], also: order('x1', 's2', 's1', 'x2', 's3') },
+];
+/** When the one who moves writes: before the move, after it. */
+const WHEN = ['before', 'after'] as const;
+/** Who is there at the end: everybody, or one of the two is gone once all of theirs is sent. */
+const LEFT = ['all', 'without the other one', 'without the one who moves'] as const;
+const IDS = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
+/** In which order the messages of the two (m = the one who moves, o = the other one) come to the third. */
+const ORDERS = ['mmo', 'mom', 'omm'];
+
+/** One run; `real` = with the move. */
+const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number], ids: number[], ord: string, reads: number, restart: boolean, left: (typeof LEFT)[number], real: boolean) => {
+  const a = new App(ids[0]);
+  a.e.seed(a.p);
+  a.read();
+  let [m, o] = ids.slice(1).map((id) => {
+    const d = new App(id);
+    d.get(Y.encodeStateAsUpdate(a.e.doc));
+    d.p = clone(d.e.read(base()));
+    return d;
+  });
+  let n = 0;
+  const move = () => mv.moves.map((f) => m.edit(real ? f : (p) => void (p.meta.logline = `${++n}`)));
+  const write = () => (ch.mover ? [m.edit((p) => ch.mover!(scene(p)))] : []);
+  const mine = when === 'before' ? [...write(), ...move()] : [...move(), ...write()];
+  const theirs = [o.edit((p) => ch.other(scene(p))), ...(mv.also ? [o.edit(real ? mv.also : (p) => void (p.meta.contact = 'x'))] : [])];
+  // (Two messages of the one who moves at most: the first edit, the rest.)
+  const two = mine.length > 1 ? [mine[0], Y.mergeUpdates(mine.slice(1))] : [mine[0], mine[0]];
+  const his = Y.mergeUpdates(theirs);
+  let k = 0;
+  [...ord].forEach((x, i) => {
+    a.get(x === 'm' ? two[k++] : his);
+    if (reads & 1 || i === 2) a.read();
+  });
+  // The other one gets the two messages, the one who moves the other's.
+  for (const u of two) {
+    o.get(u);
+    if (reads & 2) o.read();
+  }
+  if (restart) o = o.restart(ids[2] + 10);
+  m.get(his);
+  if (restart) m = m.restart(ids[1] + 20);
+  const there = left === 'all' ? [a, m, o] : left === 'without the other one' ? [a, m] : [a, o];
+  const ends = converge(...there);
+  const got = there.map((d) => state(d, ch.get));
+  return { ends, same: got.every((x) => JSON.stringify(x) === JSON.stringify(got[0])), got: got[0], ids: there.map((d) => d.p.blocks.map((b) => b.id).sort().join()) };
+};
+
+const all = 's1,s2,s3,x1,x2';
+for (const mv of MOVES)
+  for (const ch of CHANGES) {
+    const bad: Record<string, string[]> = { ends: [], differ: [], blocks: [], lost: [], value: [], records: [] };
+    let runs = 0;
+    for (const when of ch.mover ? WHEN : (['before'] as const))
+      for (const ids of IDS)
+        for (const ord of ORDERS)
+          for (const reads of [0, 1, 2, 3])
+            for (const restart of [false, true])
+              for (const left of LEFT) {
+                runs++;
+                const say = `${when} the move, clients ${ids.join('/')}, ${ord}, read ${reads}${restart ? ', restarted' : ''}, ${left}`;
+                const [x, y] = [true, false].map((real) => run(ch, mv, when, ids, ord, reads, restart, left, real));
+                const both = `${say}: ${JSON.stringify(x.got)} instead of ${JSON.stringify(y.got)}`;
+                if (!x.ends) bad.ends.push(say);
+                if (!x.same) bad.differ.push(say);
+                if (x.ids.some((l) => l !== all)) bad.blocks.push(`${say}: ${x.ids[0]}`);
+                // Anything the run without the move has somewhere is somewhere in this one.
+                const words = (z: typeof x) => [...new Set(JSON.stringify(z.got).match(/[\p{L}#\d]+/gu))];
+                const there = words(x);
+                if (words(y).some((w) => !there.includes(w) && !['r', 'v', 'value', 'deleted'].includes(w))) bad.lost.push(both);
+                else if (x.got.v !== y.got.v && !(y.got.r.length && x.got.r.length)) bad.value.push(both);
+                if (JSON.stringify(x.got.r) !== JSON.stringify(y.got.r)) bad.records.push(both);
+              }
+    const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', blocks: 'a paragraph missing or twice', lost: 'something lost', value: 'another value', records: 'other records' };
+    for (const [k, list] of Object.entries(bad)) eq(`${mv.name} moved, ${ch.name}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 2)], [0, []]);
+  }
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
