@@ -218,6 +218,61 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   hub.crash('B1');
 }
 {
+  // A project saved at least once by this version: the backup goes on from exactly what it holds – put into it (#720)
+  const cutAfter = async (id: string, file: string, share?: Project['share']) => {
+    const A = open(id);
+    await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
+    A.type('uložené');
+    await A.store.flush();
+    drive.set(file, (await queued(file))[0].payload as string);
+    await db.sync_queue.clear();
+    const before = await device();
+    A.type('poslední');
+    A.leave();
+    before.ls = ls.snapshot();
+    await cut(A, id, before);
+  };
+  await cutAfter('C1', 'c1');
+  const B = open('C2');
+  const r = await B.opener.restoreLast();
+  eq('Drive: the save cut off – the next window shows the words in the project itself, said', [r.r, texts(B.w.shown), B.store.locKey, r.kept, /nestihly uložit\. Doplnil/.test(r.note ?? '')], [true, ['původní', 'uložené', 'poslední'], 'drive:c1', undefined, true]);
+  eq('… to be saved, or asked about', [B.store.pending, B.leave()], [true, false]);
+  await B.store.flush();
+  eq('… saved, nothing left on the start page', [texts(JSON.parse((await queued('c1'))[0].payload as string)), (await B.backups.list()).length], [['původní', 'uložené', 'poslední'], 0]);
+  B.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('C2');
+
+  // The project went on elsewhere meanwhile: never put over it, offered (D-073)
+  await cutAfter('C3', 'c3');
+  const other = JSON.parse(drive.get('c3')!) as Project;
+  drive.set('c3', JSON.stringify({ ...other, blocks: [...other.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: { ...other.rev!, version: other.rev!.version + 1, updatedAt: Date.now() + 5, id: 'jinyjinyji.1', anc: { ...other.rev!.anc, jinyjinyji: 1 } } }));
+  const D = open('C4');
+  const rd = await D.opener.restoreLast();
+  eq('Drive: changed elsewhere meanwhile – its version shown, the backup offered', [texts(D.w.shown), !!rd.kept, D.store.pending], [['původní', 'uložené', 'odjinud'], true, false]);
+  hub.crash('C4');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+
+  // Edited in another window: read-only here, the backup stays
+  await cutAfter('C5', 'c5');
+  const holder = new ProjectLocks(hub.client('C6'), bus.client('C6'), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
+  await holder.acquire('drive:c5', 300);
+  const E = open('C7');
+  const re = await E.opener.restoreLast();
+  eq('Drive: read-only here – the backup stays, offered', [texts(E.w.shown), !!re.kept, E.store.readOnly], [['původní', 'uložené'], true, true]);
+  hub.crash('C6');
+  hub.crash('C7');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+
+  // An own shared project: its shared copy brings them, never twice
+  await cutAfter('C8', 'c8', { pid: 'pX' } as Project['share']);
+  const F = open('C9');
+  const rf = await F.opener.restoreLast();
+  eq('Drive: a shared one – its shared copy has them, the backup is offered', [texts(F.w.shown), !!rf.kept], [['původní', 'uložené'], true]);
+  hub.crash('C9');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+}
+{
   // No room in localStorage nor in the database: asked
   const A = open('A2', { big: { put: async () => null, get: async () => null, remove: async () => undefined, keys: async () => [], putNow: () => null } });
   await A.onDrive('d3', proj('Plno', 'původní'));

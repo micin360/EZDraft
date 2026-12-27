@@ -151,7 +151,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -3625,6 +3625,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
   if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
+  else if (opened.ahead) showNotice(aheadNote(opened.data.name || ''), 0);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' ? null : opened.data.guestPid;

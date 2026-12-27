@@ -13,6 +13,7 @@ import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
+import { follows } from './caps';
 import { sameContent } from './local/merge';
 import { BackupData, type BackupInfo, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
@@ -534,6 +535,21 @@ export function lostNote(title: string): string {
 export const contentMissing = (why: 'place' | 'gone' | 'unread'): string =>
   why === 'unread' ? 'Obsah zálohy teď nejde z úložiště tohoto zařízení přečíst. Zkuste to za chvíli znovu.' : 'Obsah zálohy v tomto zařízení už není.';
 
+/** The last changes from the backup went on into the project (#720). */
+export function aheadNote(title: string): string {
+  return `Poslední změny projektu „${title || 'Bez názvu'}“ se před zavřením nestihly uložit. Doplnil jsem je ze zálohy.`;
+}
+
+/**
+ * The backup goes on from exactly what the project holds (#720): made over this very save, or over one that comes from
+ * it (its own save cut off by the closing). A shared project isn't: its shared copy has the changes, put in twice they could double.
+ */
+function goesOn(file: Project, backup: Project): boolean {
+  if (file.share || backup.share || !file.rev || !backup.rev) return false;
+  if (file.rev.id || backup.rev.id) return file.rev.id === backup.rev.id || follows(file, backup);
+  return file.rev.version === backup.rev.version && file.rev.updatedAt === backup.rev.updatedAt;
+}
+
 export function restoreMessage(t: Taken): string {
   return t.info.locKey
     ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
@@ -545,7 +561,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -871,6 +887,7 @@ export class ProjectOpener {
         : taken.foreign ? detachedMessage('foreign', title)
         : o.kept ? keptNote(title)
         : o.lost ? lostNote(title)
+        : o.ahead ? (taken.own ? null : aheadNote(title))
         : !taken.own && o.used ? restoreMessage(taken)
         : null;
       // Kept: told with its actions once shown (and then left for the Hub – #66).
@@ -961,6 +978,8 @@ export class ProjectOpener {
     let kept = false;
     let detached: Detached | null = null;
     let lost = false;
+    /** A Drive project's changes that only wait to be saved into it (#720). */
+    let ahead: Project | null = null;
     const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}) });
     /**
      * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
@@ -981,7 +1000,9 @@ export class ProjectOpener {
         lost = !kept;
       } else if (data.pending) {
         try {
-          kept = !sameContent(p, normalizeProject(data.project));
+          const own = normalizeProject(data.project);
+          kept = !sameContent(p, own);
+          if (kept && loc.kind === 'drive' && goesOn(p, own)) ahead = own;
         } catch {
           kept = true;
         }
@@ -997,7 +1018,8 @@ export class ProjectOpener {
       opts.onDiffers === 'unsaved' && data.pending && data.project
         ? (content: string) => {
             try {
-              return sameContent(normalizeProject(JSON.parse(content)), normalizeProject(data.project));
+              const [file, own] = [normalizeProject(JSON.parse(content)), normalizeProject(data.project)];
+              return sameContent(file, own) || (loc.kind === 'drive' && goesOn(file, own));
             } catch {
               return true;
             }
@@ -1061,6 +1083,14 @@ export class ProjectOpener {
           o.done = true;
         }, accept, undefined, opts.start && { ...opts.start, folderId: loc.folderId ?? null });
         if (!o.still()) return res('stale');
+        // Bound, its lock held, nothing ran since it was shown: the user's changes go on in it (read-only: the backup stays, D-073).
+        if (ahead && !store.readOnly) {
+          kept = false;
+          this.h.load(ahead);
+          store.changed();
+          this.h.writer.changed();
+          return { ...res(true), ahead: true };
+        }
         return res(true);
       }
     } catch (e) {
