@@ -357,6 +357,21 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   await Q.writer.write();
   eq('without Web Locks: a backup that could not be read stays with its rows, asked', [rq.r, asked, ls.getItem(LEGACY_KEY) === waiting, removed], [false, true, true, []]);
   Q.writer.cancel();
+  // The same with a newer row it doesn't name
+  const { next: _n, ...bare } = JSON.parse(waiting) as BackupData;
+  const nameless = JSON.stringify(bare);
+  ls.setItem(LEGACY_KEY, nameless);
+  const own2 = new FakeStorage();
+  own2.setItem(WINDOW_HINT, LEGACY_ID);
+  const N = open('A8', { noLocks: true, session: own2, big: { put: async () => null, get: async () => Promise.reject(new Error('test')), remove: async (k) => void removed.push(k), keys: async () => [`wbak:${Date.now().toString(36)}-v1-abc`], putNow: () => null } });
+  const rn = await N.opener.restoreLast();
+  N.writer.projectLoaded();
+  N.w.shown = proj('Jiný', 'nový');
+  N.type('píše dál');
+  const askedN = N.leave();
+  await N.writer.write();
+  eq('… nor one whose newer row is not named', [rn.r, askedN, ls.getItem(LEGACY_KEY) === nameless, removed], [false, true, true, []]);
+  N.writer.cancel();
   ls.removeItem(LEGACY_KEY);
 }
 {

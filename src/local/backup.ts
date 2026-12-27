@@ -1412,8 +1412,8 @@ export class WindowBackups {
 
   /** The single key holds another account's work that must be moved aside first (D-204). */
   private othersWork(): BackupData | null {
-    const old = this.o.account || this.unread ? parseBackup(this.get(LEGACY_KEY)) : null;
-    const unread = !!old && !!this.unread && rowsOf(this.get(LEGACY_KEY)).join() === this.unread;
+    const old = this.o.account || this.unread !== null ? parseBackup(this.get(LEGACY_KEY)) : null;
+    const unread = !!old && this.unread !== null && rowsOf(this.get(LEGACY_KEY)).join() === this.unread;
     return old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old))))) ? old : null;
   }
 
