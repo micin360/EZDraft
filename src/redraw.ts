@@ -162,9 +162,9 @@ export function seenItems(root: HTMLElement, items: string): HTMLElement[] {
 /**
  * The heights of `items` drawn only in view (`content-visibility: auto`), before `root` is drawn again: a new element
  * has only the estimated height until the next frame, so a place measured by it would be wrong (#713). The result gives
- * each new one above the height its item had, and those near the first one seen that is still there the height they really have now:
- * the one `holdScroll` holds is on the same screen. What is further down moves nothing:
- * it is left as it is, a long list is quick. Called before `holdScroll` puts the place back.
+ * each new one above the height its item had, and those near the first one seen that is still there the height they
+ * really have now (the one `holdScroll` holds is on the same screen). What is further down moves nothing: it is left
+ * as it is, a long list is quick. Called before `holdScroll` puts the place back.
  */
 export function holdHeights(root: HTMLElement, items: string): () => void {
   const was = new Map<string, number>();

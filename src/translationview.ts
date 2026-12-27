@@ -742,6 +742,7 @@ export class TranslationView {
       const ids = new Set([...rows.map((r) => r.block.id), at.dataset.id]);
       rows = trRows(p, l).filter((r) => ids.has(r.block.id));
     }
+    const shown = this.shown;
     // (Never fewer than down to it: paragraphs may have been added above.)
     if (at) this.shown = Math.max(this.shown, rows.findIndex((r) => r.block.id === at.dataset.id) + 1);
     // Nor fewer than down to what is on the screen: it stays there (another language, paragraphs added above – #713).
@@ -766,6 +767,7 @@ export class TranslationView {
       const home = () => focusView(this.root, 'Překlad');
       if (this.bar) redrawBar(this.bar, bar, home);
       this.pending = !redrawKeeping(this.root, fresh, home);
+      if (this.pending) this.shown = shown; // (nothing was drawn: `more()` goes on from what is there)
       // What is typed on still belongs to the original it was begun for: the paragraph stays marked as changed.
       if (at?.isConnected && atOrig !== undefined) at.dataset.orig = atOrig;
     } else {

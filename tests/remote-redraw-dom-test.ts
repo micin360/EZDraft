@@ -591,6 +591,16 @@ const near = async (edit: () => void, refresh: () => void) => {
   const y4 = placeOf(last);
   await near(() => (p.blocks = [...Array.from({ length: 30 }, (_, i) => ({ id: `z${i}`, type: 'action' as const, text: 'Nový.' })), ...p.blocks]), () => v.refresh());
   eq('… thirty paragraphs added at the beginning', [y4 !== null, placeOf(last), all().length >= 410], [true, y4, true]);
+  // The paragraph being written in deleted: nothing is drawn until it is left, the rest still comes as it is scrolled.
+  p = newProject(Array.from({ length: 315 }, (_, i) => ({ id: `q${i + 1}`, type: 'action' as const, text: `Odstavec ${i + 1}.` })));
+  v.load();
+  goTo(285, 200);
+  const gone = all()[284].querySelector('textarea')!;
+  gone.focus();
+  await near(() => (p.blocks = p.blocks.filter((b) => b.id !== 'q285')), () => v.refresh());
+  root.dispatchEvent(new Event('scroll'));
+  eq('Překlad: the paragraph written in deleted: it stays, the last ones still come', [gone.isConnected, !!root.querySelector('.tr-row[data-id="q315"]')], [true, true]);
+  gone.blur();
   proto.getBoundingClientRect = was;
   style.remove();
   root.remove();
