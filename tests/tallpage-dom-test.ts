@@ -146,7 +146,7 @@ for (const [name, rows] of [
     eq('… with locked pages', wrongWith(p), '');
   }
 {
-  const p = project(bl([['character', lines(52)], ['dialogue', words(300)]]), 'letter');
+  const p = project(bl([['character', words(400)], ['dialogue', words(900)]]), 'letter');
   const cues = print(p).flatMap((x) => [...x.querySelectorAll('.pcontd')].map((e) => e.textContent ?? ''));
   eq('a cue too long to be repeated: one line of it', [cues.length > 0, cues.every((c) => textLines(c, lineWidth('character')) === 1 && c.endsWith("… (CONT'D)"))], [true, true]);
   // A heading broken over pages has its number once.
@@ -193,17 +193,22 @@ for (const [name, rows] of [
   const fits = (pages: HTMLElement[]) => pages.every((x) => pageLines(x) + footLines(x) <= 54);
   const usual = print(make(bl([['action', 'Petr sedí.'], ['action', 'Jana.']]), [[0, 'Krátká.'], [0, 'Druhá.']]));
   eq('footnotes that fit: on their page, nothing after the script', [notesOn(usual[0]), printRoot.querySelectorAll('.print-fnotes').length], [['1Krátká.', '2Druhá.'], 0]);
-  const long = words(700);
+  // A footnote has at most 1 000 characters (17 lines): five of them on one element are more than a page.
+  const long = Array.from({ length: 5 }, () => words(120));
   for (const [name, rows] of [
     ['an action', [['action', 'Petr sedí.'], ['action', words(3)]]],
     ['a dialogue', [['character', 'ANNA'], ['dialogue', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a parenthetical', [['parenthetical', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a pair', [['character', 'ANNA'], ['dialogue', lines(9)], ['character', 'BOB', 1], ['dialogue', lines(9)]]],
   ] as [string, Row[]][]) {
-    const p = make(bl(rows), [[name === 'an action' || name === 'a parenthetical' ? 0 : 1, long], [rows.length - 1, 'Krátká.']]);
+    const at = name === 'an action' || name === 'a parenthetical' ? 0 : 1;
+    const p = make(bl(rows), [...long.map((t) => [at, t] as [number, string]), [rows.length - 1, 'Krátká.']]);
     const pages = print(p);
-    const rest = printRoot.querySelector('.print-fnotes');
-    eq(`a footnote longer than a page in ${name}: whole after the script, its page says so`, [wordsOf(rest?.textContent ?? '').length, pages.flatMap(notesOn).filter((x) => x.startsWith('→')), pages.flatMap(notesOn).includes('2Krátká.')], [700, ['→Celé znění na konci: 1'], true]);
+    const drawn = pages.flatMap(notesOn);
+    const after = [...printRoot.querySelectorAll('.print-fnotes .pn-item')].map((x) => [Number(/čarou (\d+)/.exec(x.textContent!)![1]), x.querySelector('.pn-text')!.textContent!] as const);
+    eq(`footnotes longer than a page in ${name}: each whole on its page or after the script`, long.map((t, k) => Number(drawn.includes(`${k + 1}${t}`)) + Number(after.some(([no, x]) => no === k + 1 && x === t))), [1, 1, 1, 1, 1]);
+    eq('… the page says which are after the script', drawn.filter((x) => x.startsWith('→')), [`→Celé znění na konci: ${after.map(([no]) => no).join(', ')}`]);
+    eq('… some of each, the short one on its page', [drawn.length > 2, after.length > 0, drawn.includes('6Krátká.')], [true, true, true]);
     eq('… the text all there, no page overfull', [printedWords(pages).length, fits(pages)], [p.blocks.flatMap((b) => wordsOf(b.text)).length, true]);
   }
   // An element taller than a page: its notes are on the page of their mark, or after the script – never over the text.
