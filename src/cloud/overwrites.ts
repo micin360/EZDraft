@@ -1832,14 +1832,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // (… or the collaborator's version the project here has read: the edit was written over that one.)
     // (… or one that a version waiting here has already and the one shown has not.)
     const shown = tip ? closureOf(tip).set : new Set<string>();
-    const own = ownTip(k) ?? [...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? [...closure([...(r?.others.keys() ?? [])]).set].find((v) => !shown.has(v) && rawAt(v) === seen) ?? null;
+    // (The very version the project here has, when the one shown has it: an older one may have the same text, a word put back.)
+    const h = had.get(k)?.id;
+    const exact = h !== undefined && h !== tip && shown.has(h) && rawAt(h) === seen ? h : undefined;
+    const own = ownTip(k) ?? (exact ? null : ([...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? [...closure([...(r?.others.keys() ?? [])]).set].find((v) => !shown.has(v) && rawAt(v) === seen) ?? null));
     typed(where, seen, local, '');
     const b = burstAt(where);
     const mid = own && r ? (r.others.get(own) ?? rawAt(own)) : undefined;
     const base = own && r && tip ? baseOf(r, [tip], own) : null;
     if (typeof mid !== 'string' || !base || !(base.value === undefined || typeof base.value === 'string')) {
       // (What came since the version the project here has.)
-      const known = b && tip ? [...shown].find((v) => v !== tip && rawAt(v) === seen) : undefined;
+      const known = b && tip ? exact ?? [...shown].find((v) => v !== tip && rawAt(v) === seen) : undefined;
       const m = meet(where, b, { value: seen }, local, there, !!b && !!tip && (!known || putBack(tip, closureOf(known).set)), merge);
       return m && { value: m.value, done: () => written(k, null, m.found, map, key, tip, known) };
     }
