@@ -33,7 +33,7 @@ import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
 import { fieldText, mergeItem, otherFormat, otherNotes, isMarkPlace, isTextPlace, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
 import { aroundDifference, conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
-import { matchMap, mergeShort, mergeTyped, tokens, writtenOn } from '../local/mergetext';
+import { lettersApart, mergeShort, mergeTyped, writtenOn } from '../local/mergetext';
 import { shiftMany, type Span } from '../textmarks';
 import { CONFLICT_LIMITS, type ConflictPlace } from '../types';
 import { samePlace } from '../writingplace';
@@ -1065,14 +1065,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     goesOn(b, before, own);
     [b.own, b.v] = [own, v];
   };
-  /** How much of two texts is not the same (their words). */
-  const apart = (a: string, b: string): number => {
-    const [x, y] = [tokens(a), tokens(b)];
-    const map = matchMap(x, y);
-    const met = new Set(map);
-    const size = (list: string[]) => list.reduce((n, t) => n + t.trim().length, 0);
-    return size(x.filter((_, i) => map[i] < 0)) + size(y.filter((_, i) => !met.has(i)));
-  };
   /**
    * The user's version `mine` merged with the collaborator's `theirs` against their last common one, as any two
    * versions. Only where the same place was changed on both sides before (`Burst.other`) the common version has the
@@ -1089,11 +1081,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [was, own, there] = [text(base.value), text(mine), text(theirs)];
     let from = base.value;
     if (was !== undefined && there !== undefined && was !== there) {
-      let [least, near] = [apart(was, there), was];
+      let [least, near] = [lettersApart(was, there), was];
       const crossed = base.other === undefined ? undefined : text(base.other);
       for (const x of [b.other.get(was), crossed, crossed === undefined ? undefined : b.other.get(crossed)]) {
         if (x === undefined || x === was) continue;
-        const n = apart(x, there);
+        const n = lettersApart(x, there);
         if (n <= least) [least, near] = [n, x];
       }
       if (near !== was) from = withText(where, base.value, f, near) ?? base.value;
@@ -1819,6 +1811,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const m = over(where, doc.getMap<unknown>(col), key, seen, local, there, (b, l, r) => mergeConcurrent(col, key, b as string | undefined, l as string, r as string));
       return m && { value: m.value as string, done: m.done };
     },
+    waits: (place) => pending.has(place) && pending.get(place)!.others.size > 0,
     mergeText: (m, id, field, seen, local, there) => {
       const where: Where = { col: 'blocks', item: id, field, json: false };
       const got = over(where, m, field, seen, local, there, (b, l, r) => mergeVersions(where, b, l, r));

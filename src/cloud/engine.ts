@@ -69,6 +69,11 @@ export interface ConcurrentHooks {
    * new on both sides): merged. `done` = called once `value` is written (its records, what the version holds).
    */
   merge(col: string, key: string, seen: string | undefined, local: string, there: string): { value: string; done(): void } | null;
+  /**
+   * Whether a version of a place waits to be merged with the one shown (no read since): a local edit is merged then even
+   * when the value there is the very one this session saw – another version may have the same (a word put back, #695).
+   */
+  waits(place: string): boolean;
   /** The same for a text of an element (`field`, plain): changes at different places of it are both kept (#695). */
   mergeText(m: Y.Map<unknown>, id: string, field: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
   /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
@@ -1395,7 +1400,7 @@ export class SyncEngine {
         // (The synopsis is a text: merged, also when the two are the same now – a version of its own then, as an item's;
         // one of the two cleared is a value written over the other.)
         const [syn, synThere] = [b.synopsis ?? '', m.get('synopsis')];
-        const met = this.concurrent && was && syn && typeof synThere === 'string' && synThere && was[1] !== synThere && was[1] !== syn ? this.concurrent.mergeText(m, b.id, 'synopsis', was[1], syn, synThere) : null;
+        const met = this.concurrent && was && syn && typeof synThere === 'string' && synThere && was[1] !== syn && (was[1] !== synThere || this.concurrent.waits(`blocks/${b.id}/synopsis`)) ? this.concurrent.mergeText(m, b.id, 'synopsis', was[1], syn, synThere) : null;
         if (met) clashes.push(met.done);
         else clash(1, 'synopsis', syn, synThere);
         clash(2, 'color', b.color ?? '', m.get('color'));
@@ -1975,7 +1980,7 @@ export class SyncEngine {
         const there = this.map(col).get(key);
         // (A metadata field from the old one value, #419: seen there.)
         const seen = this.docSeen.get(k) ?? this.goneSeen.get(k) ?? join?.get(k);
-        const m = this.concurrent && typeof there === 'string' && there !== seen && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
+        const m = this.concurrent && typeof there === 'string' && (there !== seen || this.concurrent.waits(col === 'meta' ? `f/meta/${key}` : `${k}/`)) && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
           this.map(col).set(key, m.value);
           m.done();
@@ -2249,7 +2254,7 @@ export class SyncEngine {
     let own = mine;
     const there = this.map(col).get(key);
     const seen = this.docSeen.get(k) ?? this.goneSeen.get(k);
-    const m = this.concurrent && typeof there === 'string' && there !== seen ? this.concurrent.merge(col, key, seen, own, there) : null;
+    const m = this.concurrent && typeof there === 'string' && (there !== seen || this.concurrent.waits(`${k}/`)) ? this.concurrent.merge(col, key, seen, own, there) : null;
     if (m) own = m.value;
     this.map(col).set(key, own);
     m?.done();
