@@ -600,6 +600,21 @@ for (const ids of [[1, 2], [2, 1]]) {
   const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes('EXT. LES - NOC'));
   eq(`${ids.join('')}: a heading written over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(2).fill(['OMITTED', true]));
 }
+// Two (three) leave the same scene out at once (#778): „OMITTED“ stands there once, whatever comes first; nothing is told.
+for (const n of [2, 3]) for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1, 2]) for (const reads of [false, true]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  devs.slice(0, n).forEach((d, i) => d.omit(`o${i}`));
+  if (first < 2) {
+    give(devs[first], devs[2]);
+    if (reads) devs[2].read();
+    give(devs[1 - first], devs[2]);
+    if (reads) devs[2].read();
+    give(devs[2], devs[first]);
+  }
+  round(devs);
+  settle(devs);
+  eq(`${n} leave a scene out at once (${ids.join('')}, ${first}, ${reads ? 'one by one' : 'at once'})`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['OMITTED', 0]));
+}
 // The same with two new headings, heard of one after the other.
 for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1]) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
