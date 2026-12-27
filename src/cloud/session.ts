@@ -949,8 +949,13 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       this.savedAt = at;
-      // (One written meanwhile has more than the copy: it stays for the next write. Also while the queue lacks some of it.)
-      if (this.tails.length && this.tailAt <= at && !this.unstored.length) await dropTails(this.tails.splice(0));
+      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue lacks some of it, #788.)
+      if (this.tails.length && this.tailAt <= at) {
+        const own = this.unstored.length ? tailKey(this.uid, this.pid, this.tagBase) : '';
+        const had = this.tails;
+        this.tails = had.filter((t) => t.key === own);
+        await dropTails(had.filter((t) => t.key !== own));
+      }
     }
     return ok;
   }
