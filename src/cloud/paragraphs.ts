@@ -1680,7 +1680,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const now = id === shown ? v.now : valueAt(v, id);
       // (Only a merge of what the other one had and merged too: nothing new, whatever became of it there. One made from the
       // very version that went on is a later one: a text put back over it, #695.)
-      if ((its || e.w) && !heldBy(v, id)?.has(e.v[key] ?? '') && isOnlyMerge(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x))))) continue;
+      if ((its || e.w) && isOnlyMerge(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x)))) && !heldBy(v, id)?.has(e.v[key] ?? '')) continue;
       // (Written, and nothing changed by it since the version both know.)
       const base = commonValue(s, e, key, id, null, () => false);
       if (now && base?.value !== now) out.push({ now, id, base: null, free: false });

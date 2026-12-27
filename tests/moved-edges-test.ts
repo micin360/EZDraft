@@ -329,7 +329,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     }
   }
   // Written at one place by both; one has its own put back over the other's (as while typing), the scene moved before that came.
-  {
+  for (const then of ['moved', 'moved by both', 'moved, written elsewhere', 'moved, written there', 'put away', 'deleted']) {
     const [a, x] = devices(ids);
     const one = a.edit(syn('Ráno je zima'));
     a.get(x.edit(syn('Ráno je světlo')));
@@ -347,9 +347,14 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
       a.e.doc.getMap('mv').set(`${ver()}>${seen}`, 'm');
     }, LOCAL_ORIGIN);
     a.p = clone(a.e.read(base()));
-    x.edit(move(3));
-    ends(n('a text put back, moved without it'), a, x);
-    eq(n('… the one put back is there'), field(x, 'synopsis'), back);
+    const before = open(x).length;
+    if (then === 'moved by both') a.edit(move(1));
+    x.edit(then === 'put away' ? stash : then === 'deleted' ? (p: Project) => void p.blocks.splice(p.blocks.findIndex((x) => x.id === 's1'), 1) : move(3));
+    if (then === 'moved, written elsewhere') x.edit(syn(`Dnes ${was}`));
+    if (then === 'moved, written there') x.edit(syn('Ráno je šero'));
+    ends(n(`a text put back, ${then} without it`), a, x);
+    eq(n(`… ${then}: nothing missing`), missing(x, 'synopsis', [back, ...(then === 'moved, written elsewhere' ? ['Dnes'] : then === 'moved, written there' ? ['šero'] : [])]), []);
+    if (['moved', 'moved by both', 'put away'].includes(then)) eq(n(`… ${then}: the one put back is there, no record more`), [field(x, 'synopsis'), open(x).length], [back, before]);
   }
   // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
   {
