@@ -1440,8 +1440,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
       // And when the shown one has all of the others: a version of its own says so (#695) – the shown one may have been
-      // written on by its device, which had not seen them, so nothing may be said about it afterwards.
-      if (value !== shown || (fresh && more.length) || more.some((id) => r.others.get(id) !== shown)) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
+      // written on by its device, which had not seen them, so nothing may be said about it afterwards. (The same value may
+      // be another edit: a word changed and put back. Two merges of the same edits are the same.)
+      const unknown = more.some((id) => [...closureOf(id).set].some((x) => !held.has(x) && rawAt(x) !== shown));
+      if (value !== shown || (fresh && more.length) || unknown) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
     }
 
     for (const id of arrived) {

@@ -82,8 +82,10 @@ class Device {
   private stopped: (() => void)[] | null = null;
   /** When the last message sent to each of the others gets there. */
   private last = new Map<Device, number>();
+  private out: Uint8Array[] = [];
+  private sending = false;
 
-  constructor(private clock: Clock, client: number, delay: () => number) {
+  constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean) {
     this.e.doc.clientID = client;
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
     this.together = new SamePlace({
@@ -95,11 +97,26 @@ class Device {
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === REMOTE_ORIGIN) return;
-      for (const d of this.others) {
-        const t = Math.max(this.last.get(d) ?? 0, clock.now + delay());
-        this.last.set(d, t);
-        clock.at(t - clock.now, () => d.does(() => d.receive(u)));
-      }
+      this.out.push(u);
+      if (!this.sending) this.send(delay);
+    });
+  }
+  /** What waits goes out as one message once the one before it is there (`joins`), as the app sends it. */
+  private send(delay: () => number) {
+    const u = this.out.length === 1 ? this.out[0] : Y.mergeUpdates(this.out);
+    this.out = [];
+    let most = 0;
+    for (const d of this.others) {
+      const t = Math.max(this.last.get(d) ?? 0, this.clock.now + delay());
+      this.last.set(d, t);
+      most = Math.max(most, t - this.clock.now);
+      this.clock.at(t - this.clock.now, () => d.does(() => d.receive(u)));
+    }
+    if (!this.joins) return;
+    this.sending = true;
+    this.clock.at(most, () => {
+      this.sending = false;
+      if (this.out.length) this.send(delay);
     });
   }
   /** `f` in this window – later when it does nothing just now. */
@@ -179,9 +196,11 @@ const run = (seed0: number, people: number, kind: Kind) => {
   const clock = new Clock();
   const most = pick([1_000, 4_000, 12_000, 26_000]);
   const delay = () => (rnd(3) ? 500 + rnd(most - 499) : 500);
+  // (Two people also with every edit a message of its own.)
+  const joins = people > 2 || rnd(2) > 0;
   const field = FIELDS[Math.max(0, rnd(6) - 2)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
-  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay));
+  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins));
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
   p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
   p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
