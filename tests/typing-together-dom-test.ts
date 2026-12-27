@@ -172,6 +172,7 @@ class Device {
     this.writing!.value = this.text;
     this.together.typed(this.field.place, this.text, t);
     this.changed();
+    this.note(ch);
   }
   digits(v: string) {
     this.at(RATE_PLACE);
@@ -189,6 +190,11 @@ class Device {
     this.cancel = this.clock.at(PUSH_MS, () => this.push());
   }
   /** As a session does (session.ts). */
+  // TEMP
+  static log: string[] | null = null;
+  note(what: string) {
+    Device.log?.push(`FAIL T ${this.clock.now} ${what} ${this.wrong === 'x' ? 1 : 2} ${JSON.stringify(this.text.slice(21, 60))} ${this.open.map((c) => `[${(c.kept ?? '').slice(21, 50)}|${(c.other ?? '').slice(21, 50)}]`).join('')}`);
+  }
   push() {
     this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
@@ -198,6 +204,7 @@ class Device {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
     this.push();
     this.read();
+    this.note('got');
   }
   read() {
     const next = this.e.read(this.p);
@@ -272,7 +279,10 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     const { clock, a, b } = pair(ids, delay);
     write(clock, a, A, ea);
     write(clock, b, B, eb, 90);
+    Device.log = delay === 300 && ids[0] === 1 ? [] : null;
     clock.run();
+    if (Device.log) for (const x of Device.log) console.log(x);
+    Device.log = null;
     const name = `Rešerše, klienti ${ids.join('/')}, zpoždění ${delay} ms`;
     eq(`${name}: both have the same text`, a.text, b.text);
     eq(`${name}: one record on both devices`, [a.open.length, b.open.length], [1, 1]);
