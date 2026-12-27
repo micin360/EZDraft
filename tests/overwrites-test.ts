@@ -967,6 +967,7 @@ for (const [ca, cb] of [
   for (const [name, get, set] of [
     ['a synopsis', (p: Project) => p.blocks[0].synopsis ?? '', (p: Project, v: string) => void (p.blocks[0].synopsis = v || undefined)],
     ['a metadata field', (p: Project) => p.meta.author, (p: Project, v: string) => void (p.meta.author = v)],
+    ['an optional metadata field', (p: Project) => p.meta.subtitle ?? '', (p: Project, v: string) => void (p.meta.subtitle = v || undefined)],
     ['a card', (p: Project) => p.beatBoard.beats[0]?.text ?? '', (p: Project, v: string) => void (p.beatBoard.beats[0].text = v)],
   ] as const) {
     const start = () => {
@@ -1027,9 +1028,14 @@ for (const [ca, cb] of [
     for (const read of [false, true]) {
       // Written on after the first part of the other text came, gone already: what is new in that part stays too.
       const { a, b, c } = start();
-      change(b.e, (p) => set(p, 'Ráno prší'));
+      change(a.e, (p) => set(p, 'Ráno je tma'));
+      for (const d of [b, c]) {
+        send(a.e, d.e);
+        d.e.read(base());
+      }
+      change(b.e, (p) => set(p, 'Ráno prší je tma'));
       const parts: Uint8Array[] = [];
-      for (const t of ['Dnes Ráno', 'Dnes je Ráno']) {
+      for (const t of ['Dnes Ráno je tma', 'Dnes Ráno je tma venku']) {
         const had = Y.encodeStateVector(c.e.doc);
         change(c.e, (p) => set(p, t));
         parts.push(Y.encodeStateAsUpdate(c.e.doc, had));
@@ -1043,7 +1049,7 @@ for (const [ca, cb] of [
       Y.applyUpdate(b.e.doc, parts[0], REMOTE_ORIGIN);
       if (read && name !== 'a card') change(b.e, (q) => set(q, 'Večer'));
       else {
-        set(p, 'Ráno prší a hřmí');
+        set(p, 'Ráno prší a hřmí je tma');
         b.e.pushBlocks(p.blocks);
         b.e.pushData(p);
       }
@@ -1052,6 +1058,7 @@ for (const [ca, cb] of [
       b.e.read(base());
       ends(n(`${name} written on after a part of the other${read ? ', read' : ''}`), converge(a.e, b.e));
       const got = state(a.e, b.e);
+      if (!read && name !== 'a card') eq(n(`${name} written on after a part of the other: both are there`), got, Array(2).fill(['Dnes Ráno prší a hřmí je tma venku', []]));
       eq(n(`${name} written on after a part of the other${read ? ', read' : ''}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
     }
     if (name === 'a card') continue; // (really deleted, it has its mark `g`)
@@ -1067,9 +1074,9 @@ for (const [ca, cb] of [
       Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(c.e.doc), REMOTE_ORIGIN);
       b.e.read(base());
       ends(n(`${name} cleared, another edit not knowing it`), converge(a.e, b.e));
-      eq(n(`${name} cleared, another edit not knowing it: the cleared one stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', name === 'a synopsis' ? [] : ['', 'Dnes je Ráno']])); // (a metadata field: cleared = an empty value)
+      eq(n(`${name} cleared, another edit not knowing it: the cleared one stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', name !== 'a metadata field' ? [] : ['', 'Dnes je Ráno']])); // (a metadata field: cleared = an empty value)
     }
-    if (name === 'a synopsis') for (const how of ['at once', 'the word of it later', 'more held', 'twice'] as const) {
+    if (name !== 'a metadata field') for (const how of ['at once', 'the word of it later', 'more held', 'twice'] as const) {
       // The clearing, the edit not knowing it and what was cleared come in one message; the mark later than the deletion.
       const { a, b, c } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
@@ -1091,7 +1098,7 @@ for (const [ca, cb] of [
       ends(n(`${name} cleared, ${how}`), converge(a.e, b.e));
       eq(n(`${name} cleared, ${how}: it stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', []]));
     }
-    if (name === 'a synopsis') {
+    if (name !== 'a metadata field') {
       // Cleared, the other text comes and before it is read a new one is begun: no word of the cleared one.
       const { a, b, c } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
@@ -1106,7 +1113,7 @@ for (const [ca, cb] of [
       ends(n(`${name} cleared and begun anew`), converge(a.e, b.e));
       eq(n(`${name} cleared and begun anew: nothing of the cleared one`), state(a.e, b.e).map((x) => /prší/.test(JSON.stringify(x))), [false, false]);
     }
-    if (name === 'a synopsis') for (const read of [true, false]) {
+    if (name !== 'a metadata field') for (const read of [true, false]) {
       // Three wrote at once; what is gone comes before the third one's text.
       const { a, b, c } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
@@ -1131,10 +1138,12 @@ for (const [ca, cb] of [
       send(b.e, a.e);
       change(a.e, (p) => set(p, ''));
       const mv = a.e.doc.getMap('mv');
-      if (older) for (const k of [...mv.keys()]) if (k.startsWith('c:')) mv.delete(k);
+      const unmark = () => older && [...mv.keys()].filter((k) => k.startsWith('c:')).forEach((k) => mv.delete(k));
+      unmark();
       send(a.e, b.e);
       b.e.read(base());
       for (const t of ['Večer', '', 'Noc']) change(a.e, (p) => set(p, t));
+      unmark();
       send(a.e, b.e);
       b.e.read(base());
       ends(n(`${name} cleared and written anew${older ? ', older app' : ''}`), converge(a.e, b.e));

@@ -2007,18 +2007,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (!o) continue;
           if (isAway(where, idKey(o))) {
             // Not cleared: what is being written goes on from it – unless the project here had this device's version still
-            // waiting (then from that one): it has nothing of `o`, which is merged with it too.
+            // waiting (then from that one, and it has nothing of `o`: what is new there comes with the text to come).
             const k = placeKey(where);
             const own = ownTip(k);
             if (!own) continue;
             let first = cur;
             for (let x: Y.Item | null = cur; x?.origin && isNew(x.origin); ) if ((x = structAt(doc, x.origin))) first = x;
-            const [now, there, others] = [idKey(first.id), idKey(o), pending.get(k)!.others];
-            mv().set(`${now}!${there}`, '1');
+            const now = idKey(first.id);
+            mv().set(`${now}!${idKey(o)}`, '1');
             hold(now, [own], '1');
-            others.delete(own);
-            const v = rawAt(there);
-            if (v !== undefined) others.set(there, v);
+            pending.get(k)!.others.delete(own);
             continue;
           }
           readKeys();
