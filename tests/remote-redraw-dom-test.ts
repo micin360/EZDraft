@@ -526,7 +526,7 @@ const near = async (edit: () => void, refresh: () => void) => {
       moved.push(Math.round(ta.getBoundingClientRect().top - y0));
     }
     eq(`Překlad: paragraph ${n}, ten changes in ${others.join(' and ')}: the field stays in its place`, [moved.filter((x) => x), ...caret(ta)], [[], 'mine', 2, true]);
-    eq('… only the rows around it are laid out', [forced.size > 0, forced.size <= 10 * 121], [true, true]);
+    eq('… only the rows around it are laid out', [forced.size > 0, forced.size <= 10 * 121, all().some((x) => css(x, 'content-visibility'))], [true, true, false]);
     ta.blur();
   }
   proto.getBoundingClientRect = was;
