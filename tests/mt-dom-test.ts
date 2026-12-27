@@ -247,7 +247,7 @@ g.__TAURI_INTERNALS__ = {
   eq('a second run while one is open: told, one dialog', [/už běží/.test(last()), document.querySelectorAll('dialog.tr-mt-dialog').length <= 1], [true, true]);
   await settle(50);
   dlg()!.dispatchEvent(new Event('cancel'));
-  dlg()!.close();
+  dlg()?.close();
   await run1;
   eq('Esc: nothing sent', sentTexts(at), []);
   view.setLang('cs');

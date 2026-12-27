@@ -354,7 +354,7 @@ export class ScriptEditor {
     this.popup.hide();
     this.lastCaret = null;
     if (this.lockFrom !== null) {
-      this.setWriteLock(false);
+      this.lockTo(false);
       this.ev.lockEnded?.('load');
     }
   }
@@ -1503,9 +1503,68 @@ export class ScriptEditor {
   /** The id of the first writable element; the ones before it are hidden and locked (focusmode.ts). null = off. */
   private lockFrom: string | null = null;
 
-  /** Turns „Jen piš dál“ on – written from the caret's element on – or off. */
+  /** Turns „Jen piš dál“ on – written from the caret's element on – or off; that element stays where it is on the screen (#794). */
   setWriteLock(on: boolean) {
+    if (!on && this.lockFrom === null) return;
+    this.keepPlace(() => {
+      const room = on ? this.roomAbove() : 0;
+      this.lockTo(on);
+      if (room > 0) this.setSpace(room);
+    });
+  }
+  /**
+   * How much room the caret's element will miss above it with everything but the one before it hidden – measured while all is
+   * shown, so that the page is laid out only once (`keepPlace` corrects what is left). None when it is out of view.
+   */
+  private roomAbove(): number {
+    const view = this.root.closest('.scroll');
+    const el = view?.clientHeight ? this.getCaret()?.el : undefined;
+    const prev = el?.previousElementSibling;
+    if (!view || !el || !prev || !this.inView(el, view)) return 0;
+    const zoom = cssZoomOf(this.root);
+    const px = (of: Element, name: 'paddingTop' | 'marginTop') => (parseFloat(getComputedStyle(of)[name]) || 0) * zoom;
+    const above = this.root.getBoundingClientRect().top + view.scrollTop + px(this.root, 'paddingTop') + px(prev, 'marginTop') - prev.getBoundingClientRect().top;
+    return -above / zoom;
+  }
+  private inView(el: HTMLElement, view: Element): boolean {
+    const [r, v] = [el.getBoundingClientRect(), insideOf(view)];
+    return r.height > 0 && r.bottom > v.top && r.top < v.bottom;
+  }
+  private setSpace(px: number) {
+    this.space = px;
+    this.root.style.setProperty('--kw-space', `${px}px`);
+  }
+
+  /**
+   * `f` hides or shows what is around the text: the element with the caret (out of view: the first one in it) stays where
+   * it is on the screen. Hidden now, there is only the caret to go to.
+   */
+  keepPlace(f: () => void) {
+    const view = this.root.closest('.scroll');
+    const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
+    const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
+    const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
+    const top = el?.getBoundingClientRect().top ?? 0;
+    f();
+    if (!view || !el) return;
+    if (!el.getBoundingClientRect().height) {
+      if (caret) this.showCaret(caret);
+      return;
+    }
+    const off = () => el.getBoundingClientRect().top - top;
+    view.scrollTop += off();
+    // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
+    const short = -off();
+    if (short < 1 || this.lockFrom === null) return;
+    this.setSpace(this.space + short / cssZoomOf(this.root));
+    view.scrollTop += off();
+  }
+  private space = 0;
+
+  private lockTo(on: boolean) {
     this.lockFrom = null;
+    this.space = 0;
+    this.root.style.removeProperty('--kw-space');
     if (on) {
       const els = this.els();
       const c = this.getCaret();

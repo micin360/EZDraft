@@ -20,6 +20,8 @@ export interface FocusHost {
     setWriteLock(on: boolean): void;
     readonly writeLocked: boolean;
     restoreCaret(): boolean;
+    /** The paragraph with the caret stays where it is on the screen while `f` changes what is around the text (#794). */
+    keepPlace(f: () => void): void;
   };
   /** The Editor alone is on screen (not the Beat Board with the script beside it). */
   inEditor(): boolean;
@@ -164,6 +166,11 @@ export class FocusView {
       return;
     }
     this.on = true;
+    this.host.editor.keepPlace(() => this.show());
+    if (getSetting('focusFullscreen') === 'on') void this.fullscreen(true);
+    this.host.editor.restoreCaret();
+  }
+  private show() {
     // The open panels are tucked away: shown at their edge. A panel opened in the mode shows as usual.
     for (const [id, edge] of PANELS) {
       const p = document.getElementById(id);
@@ -181,13 +188,21 @@ export class FocusView {
     this.place();
     this.alerted.clear();
     this.checkAlerts();
-    if (getSetting('focusFullscreen') === 'on') void this.fullscreen(true);
-    this.host.editor.restoreCaret();
   }
 
   exit() {
     if (!this.on) return;
+    this.leave();
+    if (this.host.inEditor()) this.host.editor.restoreCaret();
+  }
+  /** The mode ended, the focus left where it is (another workspace is coming). */
+  leave() {
+    if (!this.on) return;
     this.on = false;
+    this.host.editor.keepPlace(() => this.hide());
+    if (this.ownFullscreen) void this.fullscreen(false);
+  }
+  private hide() {
     clearTimeout(this.edgeTimer);
     this.edgeWait = null;
     this.hidePeek();
@@ -202,8 +217,6 @@ export class FocusView {
     }
     if (this.float) this.float.hidden = true;
     this.syncButtons();
-    if (this.ownFullscreen) void this.fullscreen(false);
-    if (this.host.inEditor()) this.host.editor.restoreCaret();
   }
 
   /** „Jen piš dál“ on / off; on turns the focus mode on too. */
@@ -220,10 +233,14 @@ export class FocusView {
       this.host.say('Projekt je jen pro čtení – Jen piš dál tu nejde.');
       return;
     }
-    if (!this.on) this.enter();
+    // (In one: the bars going away move the text as well.)
+    ed.keepPlace(() => {
+      if (!this.on) this.enter();
+      if (!this.on) return;
+      ed.restoreCaret();
+      ed.setWriteLock(true);
+    });
     if (!this.on) return;
-    ed.restoreCaret();
-    ed.setWriteLock(true);
     this.syncButtons();
     this.host.say('Jen piš dál zapnuto – text nad prvkem, ve kterém píšete, je skrytý a zamčený.');
   }
