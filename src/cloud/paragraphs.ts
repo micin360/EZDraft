@@ -1318,7 +1318,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const text = s.run.map((p) => p.s).join('');
     if (e.a !== 2 || e.u || (e.n && !isBack(e)) || !text.trim() || valueHash(text) === e.h || s.run.some((p) => p.s && !unread(e, p.c, p.k))) return false;
     const [c, k] = s.m.split(':').map(Number);
-    return text.trim().toUpperCase() === OMITTED || !textOf(c, k).toUpperCase().includes(OMITTED);
+    return text.trim().toUpperCase() === OMITTED ? !e.n : !textOf(c, k).toUpperCase().includes(OMITTED);
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (s: Shot, e: Entry): boolean => {
