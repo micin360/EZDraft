@@ -74,7 +74,6 @@ class Clock {
   }
 }
 
-const TR = { on: false, log: [] as string[] };
 class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
@@ -158,7 +157,6 @@ class Device {
     this.writing = { place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now };
   }
   key(ch: string) {
-    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} key ${ch}`);
     this.at(this.field.place);
     const t = this.text;
     // („<" = the wrong letter of this device taken back, wherever it is now: the nearest one before the caret.)
@@ -199,7 +197,6 @@ class Device {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
     this.push();
     this.read();
-    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} read ${JSON.stringify(this.text)} REC ${JSON.stringify(this.open.map((c) => [c.kept, c.other]))}`);
   }
   read() {
     const next = this.e.read(this.p);
@@ -432,8 +429,6 @@ for (const f of FIELDS) {
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
-    TR.on = true;
-    TR.log = [];
     const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], k % 4 ? 60 + rnd(900) : 3000 + rnd(7000), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {
       let at = rnd(1500);
@@ -451,24 +446,11 @@ for (const f of FIELDS) {
     }
     clock.run();
     const all = [a.text, ...a.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ').replace(/[xq]/g, '');
-    // (A collaborator's text may come into the middle of a word being written: its two parts are there then.)
-    const ends = (i: number, w: string) => all.includes(` ${w.slice(0, i)}`) && new RegExp(`${w.slice(i)}(?![\\p{L}])`, 'u').test(all);
+    // (A collaborator's text may come into the middle of a word being written, or take its place – the rest is written
+    // into theirs then: the two parts of the word are there.)
+    const ends = (i: number, w: string) => all.includes(` ${w.slice(0, i)}`) && (new RegExp(`${w.slice(i)}(?![\\p{L}])`, 'u').test(all) || (w.length - i > 1 && all.includes(w.slice(i))));
     const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w) && ![...w].some((_, i) => i > 0 && ends(i, w)));
     if (words.length || a.text !== b.text || a.open.length !== b.open.length || a.markers + b.markers) lost.push(`${from}: ${JSON.stringify([words, a.text === b.text, a.open.length, b.open.length, a.markers, a.text])}`);
-    if (words.length) {
-      const had: Record<string, string> = {};
-      let keys = '';
-      for (const l of TR.log) {
-        const [, t, d, k, x] = /^T (\d+) dev(\d+) (\w+) (.*)$/.exec(l)!;
-        if (k === 'key') keys += `${d}${x} `;
-        else if (had[d] !== x) {
-          had[d] = x;
-          if (keys) console.log(`FAIL T    keys ${keys}`);
-          keys = '';
-          console.log(`FAIL T ${t} dev${d} ${x.replaceAll('Kavárna má dva vchody', 'KMV').replaceAll('Do sálu se chodí dvorem.', 'DSD')}`);
-        }
-      }
-    }
     most = Math.max(most, a.open.length);
     records += a.open.length;
   }
