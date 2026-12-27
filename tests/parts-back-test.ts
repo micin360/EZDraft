@@ -99,11 +99,12 @@ class App {
     this.push();
     return Y.encodeStateAsUpdate(this.e.doc, had);
   }
-  /** Closed and opened again: the kept versions first, then the stored copy. */
-  restart(client: number): App {
+  /** Closed and opened again: the kept versions first, then the stored copy (and the edits it has not). */
+  restart(client: number, copy = all(this), queued?: Uint8Array): App {
     const n = new App(client, this.rows);
     n.anc.load([...this.rows.values()]);
-    n.get(all(this));
+    n.get(copy);
+    if (queued) n.get(queued);
     n.p = clone(n.e.read(base()));
     return n;
   }
@@ -203,6 +204,7 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
   return { ends, same: JSON.stringify(x) === JSON.stringify(y), got: x };
 };
 
+const card = ITEMS[0];
 const whole = Object.fromEntries(ITEMS.map((it) => [it.name, JSON.stringify(it.parts(base()))]));
 const LESS: Record<string, string> = Object.fromEntries(ITEMS.map((it) => {
   const p = base();
@@ -241,7 +243,6 @@ for (const it of ITEMS)
 // version taken back is written over before it comes.
 for (const ids of IDS)
   for (const reads of [false, true]) {
-    const card = ITEMS[0];
     const a = new App(ids[0]);
     a.e.seed(a.p);
     a.read();
@@ -277,7 +278,6 @@ for (const ids of IDS)
   }
 // Deleted here; one edit that knew the text here comes, not read yet, then another one written over it unseen: both merged.
 for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
-  const card = ITEMS[0];
   const [a, b, c] = ids.map((id) => new App(id));
   a.e.seed(a.p);
   a.read();
@@ -297,6 +297,82 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
   b.read();
   const text = `${String(card.of(b.p)?.text)} ${JSON.stringify(b.p.mergeConflicts ?? [])}`;
   eq(`clients ${ids.join('/')}, deleted, two edits unread: both there`, ['prší', 'Dnes'].filter((w) => !text.includes(w)), []);
+}
+// Where it is not certain that all belongs together, everything goes on as for any other version.
+/** One who got the others' versions gone before they came themselves. */
+const share = (...ids: number[]): App[] => {
+  const list = ids.map((id) => new App(id));
+  list[0].e.seed(list[0].p);
+  list[0].read();
+  for (const x of list.slice(1)) {
+    x.get(all(list[0]));
+    x.p = clone(x.e.read(base()));
+  }
+  return list;
+};
+const write = (v: string) => (p: Project) => void (card.of(p)!.text = v);
+const goneOf = (x: App) => Y.encodeStateAsUpdate(x.e.doc, Y.encodeStateVector(x.e.doc));
+const back = (was: Project) => (p: Project) => void (p.beatBoard = clone(was.beatBoard));
+const link = (p: Project) => p.beatBoard.canvas.links?.l1 ?? null;
+for (const ids of IDS) {
+  {
+    // Taken back (Zpět) over a version never shown; the app ends before its copy has that, the edit waits to be sent.
+    const [b, c] = share(ids[1], ids[2]);
+    const was = clone(b.p);
+    b.edit(card.del);
+    b.read();
+    const one = c.edit(write('Dnes Ráno je tma'));
+    c.edit(write('Dnes Ráno je tma venku'));
+    b.get(goneOf(c));
+    b.get(one);
+    b.read();
+    const copy = all(b);
+    const queued = b.edit(back(was));
+    const n = b.restart(20, copy, queued);
+    n.read();
+    eq(`clients ${ids.slice(1).join('/')}, taken back over a version never shown, then a crash: the card stays, whole`, [!!card.of(n.p), JSON.stringify(card.parts(n.p)) === whole[card.name]], [true, true]);
+  }
+  {
+    // Deleted by two, a version never shown to both; one of them takes it back, then deletes the link.
+    const [a, b, c] = share(...ids);
+    const was = clone(a.p);
+    a.edit(card.del);
+    b.edit(card.del);
+    const one = c.edit(write('Dnes Ráno je tma'));
+    c.edit(write('Dnes Ráno je tma venku'));
+    for (const x of [a, b]) {
+      x.read();
+      x.get(goneOf(c));
+      x.get(one);
+      x.read();
+    }
+    a.edit(back(was));
+    a.read();
+    a.edit((p) => void delete p.beatBoard.canvas.links!.l1);
+    a.read();
+    b.get(all(a));
+    b.read();
+    eq(`clients ${ids.join('/')}, deleted by two, taken back by one over a version never shown, the link deleted: it stays deleted`, [!!card.of(b.p), link(b.p)], [true, null]);
+  }
+}
+// A fourth one's version, gone when it came, that the one written over it does not hold: its words are told or there.
+for (const ids of [[2, 3, 4], [2, 4, 3], [3, 2, 4], [3, 4, 2], [4, 2, 3], [4, 3, 2]]) {
+  const [a, b, c, d] = share(1, ...ids);
+  d.get(b.edit(write('Ráno je tma dole')));
+  d.read();
+  const his = d.edit(write('Ráno prší je tma dole'));
+  const theirs = c.edit(write('Dnes Ráno je tma'));
+  a.get(all(d));
+  a.get(all(c));
+  b.edit(card.del);
+  b.read();
+  b.get(goneOf(a));
+  b.get(his);
+  b.read();
+  b.get(theirs);
+  b.read();
+  const text = `${String(card.of(b.p)?.text)} ${JSON.stringify(b.p.mergeConflicts ?? [])}`;
+  eq(`clients 1/${ids.join('/')}, a fourth one's version never shown: both texts there`, ['prší', 'Dnes'].filter((w) => !text.includes(w)), []);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
