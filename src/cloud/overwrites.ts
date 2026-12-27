@@ -1328,7 +1328,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const both = (x: { of: string[] }) => !!kept.c && x.of.slice(0, 2).every((v) => v === theirs || isOwn(v));
         for (const x of found.splice(0)) {
           if (!samePlace(x.c.place, b.place)) found.push(x);
-          else if (!(both(x) || [had, over, text].includes(x.c.other))) found.push({ ...x, c: { ...x.c, kept: text } });
+          else if (!(both(x) || [had, text].includes(x.c.other) || (x.c.other === over && (!!kept.c || writtenOn(over!, text) === 'whole')))) found.push({ ...x, c: { ...x.c, kept: text } });
           else if (x.old && ![x.c.kept, x.c.other].every((t) => [had, over, text].some((y) => y !== undefined && writtenOn(t, y) !== null))) out.gone.delete(x.old); // (a text of it is nowhere else)
         }
         if (kept.c) found.push({ c: kept.c, of: [b.v, theirs] });
@@ -1731,7 +1731,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // edit continues the own one (which may hold a merge the project here has not read), then both are compared
       // with the last version they both come from.
       const r = pending.get(k);
-      const own = ownTip(k);
+      // (… or the collaborator's version the project here has read: the edit was written over that one.)
+      const own = ownTip(k) ?? [...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? null;
       typed(where, seen, local, '', own ?? '');
       /** The place being written in: the user's text there (`stays`). */
       const writing = (m: { value: string; found: Candidate[] }): { value: string; found: Candidate[] } => {

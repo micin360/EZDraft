@@ -408,6 +408,24 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   eq(`an edit from before the connection was lost, klienti ${ids.join('/')}, a conflict: all of both is there`, [b.text === a.text, [' a za barem', 'Zavírá se v deset.', ' Vrchní spí.'].filter((w) => !texts(a).some((t) => t.includes(w)))], [true, []]);
 }
 // ---- An old edit of a third device comes over the collaborator's one the user has read, a letter not sent yet
+for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [3, 2, 1], [2, 1, 3], [2, 3, 1]] as const) {
+  // … in the middle of the collaborator's word: a conflict, all of what was there before is there still.
+  const { clock, a, b, more } = pair([ids[0], ids[1]], 100);
+  const c = more(ids[2]);
+  c.waiting = [];
+  c.field.set(c.p, NOTE.replace('chodí', 'chodí zadním'));
+  c.push();
+  clock.at(1500, () => {
+    b.field.set(b.p, `${b.text.replace('dva', 'dva velké')} Zavírá se v deset.`);
+    b.push();
+  });
+  clock.at(4500, () => void (a.caret = a.text.indexOf('velké') + 5));
+  write(clock, a, 'ho', 170, 4600);
+  clock.at(4650, () => a.receive(Y.encodeStateAsUpdate(c.e.doc)));
+  clock.at(5400, () => c.online());
+  clock.run();
+  eq(`an old edit of a third device, a letter in the collaborator's word, klienti ${ids.join('/')}: nothing is lost`, [b.text === a.text, c.text === a.text, ['velké', 'velkého', 'zadním', 'Zavírá se v deset.'].filter((w) => !texts(a).some((t) => t.includes(w)))], [true, true, []]);
+}
 for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   const { clock, a, b, more } = pair([ids[0], ids[1]], 100);
   const c = more(ids[2]);
