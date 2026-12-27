@@ -88,8 +88,6 @@ export interface ConcurrentHooks {
   moved(col: string, seen: string, there: string): boolean;
   /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
-  /** Whether a value missing in the document was only written over by one that has not come yet (#748). */
-  awaited(col: string, key: string): boolean;
   /**
    * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
    * `returned` = the items (`<collection>/<id>`) deleted here since the last read and written again now.
@@ -1004,8 +1002,7 @@ export class SyncEngine {
     // entry that was left out (broken / invalid) is neither rewritten nor deleted. Entries missing
     // in the document are not in the shadow and get written, as before.
     const shadow = new Map<string, string>();
-    // (One whose text is still to come too: the empty value shown meanwhile is nobody's edit, #748.)
-    for (const [k, v] of entries) if (kv.has(k) || this.concurrent?.awaited(...splitKey(k))) shadow.set(k, v);
+    for (const [k, v] of entries) if (kv.has(k)) shadow.set(k, v);
     // A research item without its place (a concurrent deletion of the place, D-149): its place as read here
     // counts as the document's – nothing is written for it and nothing is reported as not sent.
     for (const [k, v] of entries) {
