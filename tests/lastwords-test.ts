@@ -2009,7 +2009,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     W.type('SLOVO');
     const ask = W.leave();
     await P.finish();
-    const again = W.leave();
+    const again = !W.writer.writeNow() || W.leave();
     const asked = P.asked.length;
     // More of it: the row before stays until the new one is there, then goes
     W.type('a dál');
@@ -2030,6 +2030,31 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     N.backups.untold('b', 'chybí b');
     eq('#759 a message kept in the tab stays beside another project’s', [N.backups.stillUntold('a')?.slice(0, 7), N.backups.stillUntold('b')], ['chybí a', 'chybí b']);
     await over(N, 'ZW2');
+  }
+  // … and there is room again: the row without a name goes once the next content is stored, by either way
+  for (const usual of [false, true]) {
+    await wipe();
+    const id = usual ? 'ZYb' : 'ZYa';
+    const { W, P } = await bare(id, id.toLowerCase());
+    const spare = rawOf(W)!.from;
+    const place = ls.getItem(slotKey(W.backups.id!))!.replace(/"from":"[^"]+",/, '');
+    ls.setItem(slotKey(W.backups.id!), place);
+    (W.backups as unknown as { last: string }).last = place;
+    ls.limit = used();
+    W.type('bez místa');
+    W.hide();
+    await P.finish();
+    const lone = (await rows()).filter((k) => k !== spare);
+    ls.limit = null;
+    W.type('dál');
+    if (usual) await W.writer.write();
+    else {
+      W.hide();
+      await P.finish();
+    }
+    const left = async () => (await rows()).filter((k) => k !== spare);
+    eq(`#759 room again (${usual ? 'the usual write' : 'hidden'}): the row without a name goes`, [lone.length, await until(async () => (await left()).length === 1), (await left())[0] === rawOf(W)!.big, (await left())[0] !== lone[0]], [1, true, true, true]);
+    await kill(W, P, id);
   }
   {
     // Not a character of room, twice: only the row of the last moment is the last state
