@@ -123,6 +123,15 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n('put away, written by two'), a, x);
     eq(n('… both are there'), missing(a, 'synopsis', ['Dnes', 'venku']), []);
   }
+  // Put away and the first synopsis written there, another one's where the scene was.
+  {
+    const [, x, y] = devices(ids, (b) => void delete b.synopsis);
+    x.edit(stash);
+    x.edit((p) => void ((p.stash!.paras[0] as unknown as Block).synopsis = 'První'));
+    y.edit(syn('Druhá'));
+    ends(n('written in the stash and where it was'), x, y);
+    eq(n('… both are there, one in the stash'), missing(x, 'synopsis', ['První', 'Druhá']), []);
+  }
   // Moved by one; by another one put away, changed there by a third and returned.
   for (const [at, other] of [[1, 3], [3, 1]]) {
     const [a, b, c] = devices(ids);

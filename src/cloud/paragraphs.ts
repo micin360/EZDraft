@@ -2920,7 +2920,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           // after a clearing. What it was made from is not known.)
           if (v.now && now && !e.v[k] && !common.put) common.value = null;
           // Not changed by the other one – neither before the move nor since; or nothing is there.
-          if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k)) : now === common.value)) {
+          if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k) && !!e.v[k]) : now === common.value)) {
             put(v.now);
             continue;
           }
