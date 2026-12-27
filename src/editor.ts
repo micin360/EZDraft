@@ -1553,7 +1553,8 @@ export class ScriptEditor {
     this.syncMarks(true);
     if (caretId && document.activeElement === root) {
       const el = this.blockEl(caretId);
-      if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
+      // (Standing there still, it is left alone: put again, the browser would lay the page out for it at once, #715.)
+      if (el && !this.caretIsAt(el, Math.min(caretOffset, textOf(el).length))) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
     }
     if (!keepHistory) {
       this.undoStack = [];
@@ -2012,6 +2013,14 @@ export class ScriptEditor {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return null;
     return this.pointFor(sel.focusNode, sel.focusOffset);
+  }
+
+  /** The caret (nothing selected) is in the text of `el` at `offset`. */
+  private caretIsAt(el: HTMLElement, offset: number): boolean {
+    const sel = window.getSelection();
+    if (!sel?.isCollapsed || sel.focusNode?.nodeType !== Node.TEXT_NODE) return false;
+    const c = this.getCaret();
+    return c?.el === el && c.offset === offset;
   }
 
   private setCaret(el: HTMLElement, offset: number) {

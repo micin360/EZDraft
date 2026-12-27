@@ -130,8 +130,48 @@ const type = (el: HTMLElement, s: string) => {
   eq('key: three keys look only at the speeches beside theirs (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102', 'p103', 'p104'].includes(id)), []);
   for (const x of root.querySelectorAll<HTMLElement>('.el')) for (const k of ['dataset', 'childNodes']) delete (x as unknown as Record<string, unknown>)[k];
   eq('key: (setup) a look at another paragraph is seen', seen.includes('p102'), true);
+  // The whole script is asked for with every key in a shared project: only the paragraph typed in is read (#715).
+  ed.getBlocks();
+  const read: string[] = [];
+  const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Element.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.push(x.dataset.id!), text.get!.call(x)) });
+  type(el('p101'), 'e');
+  const last = ed.getBlocks()[101].text;
+  ed.getBlocks();
+  eq('key: the script asked for reads only its paragraph', [[...new Set(read)], last.endsWith('domu.abcde')], [['p101'], true]);
+  type(el('p101'), 'f');
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) delete (x as unknown as Record<string, unknown>).textContent;
+  el('p101').textContent = el('p101').textContent!.replace(/ef$/, '');
+  root.dispatchEvent(new Event('input'));
   eq('key: the text is typed', ed.getBlocks()[101].text.endsWith('domu.abcd'), true);
   eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
+}
+
+// ---------------------------------------------------------------- a colleague's change: the caret stays, untouched when it can (#715)
+{
+  const { ed, root, el } = editor(long(12));
+  await settle();
+  root.tabIndex = 0;
+  root.focus();
+  const sel = getSelection()!;
+  const put = (id: string, at: number) => sel.collapse(el(id).firstChild, at);
+  const caret = () => [(sel.focusNode?.parentElement?.closest('.el') as HTMLElement | null)?.dataset.id, sel.focusOffset, sel.isCollapsed];
+  let set = 0;
+  const add = sel.addRange.bind(sel);
+  sel.addRange = (r) => (set++, add(r));
+  const theirs = (f: (b: Block) => Block) => ed.applyExternal(ed.getBlocks().map(f), true, []);
+  put('p1', 7);
+  theirs((b) => (b.id === 'p6' ? { ...b, text: 'Kolega psal jinde.' } : b));
+  eq('colleague: writes elsewhere, the caret is left alone', [document.activeElement === root, caret(), set, el('p6').textContent], [true, ['p1', 7, true], 0, 'Kolega psal jinde.']);
+  theirs((b) => (b.id === 'p1' ? { ...b, text: `Ano. ${b.text}` } : b));
+  eq('colleague: writes before the caret, it moves with its text', [caret(), set], [['p1', 12, true], 1]);
+  const blocks = ed.getBlocks();
+  ed.applyExternal([blocks[1], blocks[0], ...blocks.slice(2)], true, []);
+  eq('colleague: moves the paragraph with the caret, it stays in it', caret(), ['p1', 12, true]);
+  sel.setBaseAndExtent(el('p1').firstChild!, 2, el('p1').firstChild!, 5);
+  theirs((b) => (b.id === 'p6' ? { ...b, text: 'A znovu.' } : b));
+  eq('colleague: a selection ends as a caret at its end, as before', caret(), ['p1', 5, true]);
+  delete (sel as unknown as Record<string, unknown>).addRange;
 }
 
 // ---------------------------------------------------------------- what the browser leaves behind is still put right
@@ -178,6 +218,16 @@ const type = (el: HTMLElement, s: string) => {
   eq('at once: a paragraph taken out is gone from every list', [ed.blockIds().has('p3'), ed.blockEl('p3'), ed.blockOrder().has('p3'), now().includes('p3')], [false, null, false, false]);
   root.append(gone);
   eq('at once: …and put elsewhere it is there', [ed.blockIds().has('p3'), ed.blockEl('p3') === gone, ed.blockIdAt(now().length - 1)], [true, true, 'p3']);
+  // Changed while it was out of the page, where nothing is watched.
+  gone.remove();
+  ed.getBlocks();
+  gone.textContent = 'Jinde napsané';
+  gone.dataset.type = 'shot';
+  root.append(gone);
+  eq('at once: …changed meanwhile, it is read again', ed.getBlocks().filter((b) => b.id === 'p3').map((b) => [b.type, b.text]), [['shot', 'Jinde napsané']]);
+  const given = ed.getBlocks();
+  given[0].text = 'Změněno v kopii';
+  eq('the blocks given out are copies', ed.getBlocks()[0].text === 'Změněno v kopii', false);
   root.replaceChildren();
   input();
   eq('repair: an emptied script has a paragraph', [root.children.length, ed.getBlocks()[0].type], [1, 'action']);
@@ -236,6 +286,9 @@ const type = (el: HTMLElement, s: string) => {
       root.dispatchEvent(new Event('input'));
     });
     if (state(pair[0]) !== state(pair[1])) bad = `step ${step}, change ${op}`;
+    // What the editor keeps of the paragraphs is what is on the page.
+    const page = [...pair[0].root.children].map((x) => [(x as HTMLElement).dataset.id, (x as HTMLElement).dataset.type, x.textContent]);
+    if (JSON.stringify(pair[0].ed.getBlocks().map((b) => [b.id, b.type, b.text])) !== JSON.stringify(page)) bad = `step ${step}, change ${op}: not as on the page`;
     if (pair[0].ed.getBlocks().some((b, k, l) => l.findIndex((x) => x.id === b.id) !== k)) bad = `step ${step}: an id twice`;
   }
   eq('repair: the changed paragraphs only leave the same script as all of them, over 400 changes', bad, '');

@@ -1,0 +1,158 @@
+// #715 (D-252): a push of the script looks closely only at the paragraphs that are not as at the last sync
+// (`asShadow`). The same random work of three devices – with and without that short cut – must send the very same
+// bytes and end with the same documents: texts, types, scenes' settings, dual dialogue, formatting, footnotes,
+// alternates, splits, moves and deletes, pushed also over a colleague's changes not read here yet.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { altsFor, promoteAlt } from '../src/alts';
+import { flatMarks, groupMarks, tidy, type Span } from '../src/textmarks';
+import { newProject, type Block, type ElementType, type Project } from '../src/types';
+import { rndFrom, tally } from './rnd';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+
+// The clock and chance the same in both runs.
+let clock = 0;
+const now = () => 1_800_000_000_000 + clock * 1000;
+const RealDate = Date;
+globalThis.Date = class extends RealDate {
+  constructor(...a: unknown[]) {
+    super(...((a.length ? a : [now()]) as [number]));
+  }
+  static now = now;
+} as DateConstructor;
+Math.random = () => 0.5;
+
+const TYPES: ElementType[] = ['action', 'character', 'dialogue', 'parenthetical', 'transition'];
+const first = (): Project => {
+  const p = newProject(
+    Array.from({ length: 5 }, (_, s): Block[] => [
+      { id: `s${s}`, type: 'scene', text: `INT. MÍSTO ${s} - DEN` },
+      { id: `a${s}`, type: 'action', text: `Petr jde k oknu ${s}.` },
+      { id: `c${s}`, type: 'character', text: 'PETR' },
+      { id: `d${s}`, type: 'dialogue', text: 'Kdo je tam?' },
+      { id: `e${s}`, type: 'character', text: 'JANA', ...(s % 2 ? { dual: 1 as const } : {}) },
+      { id: `f${s}`, type: 'dialogue', text: 'To jsem já.' },
+    ]).flat(),
+  );
+  p.alts = [{ id: 'v0', b: 'a0', type: 'action', text: 'Petr stojí u dveří.', at: 5, o: 0 }, { id: 'v1', b: 'a1', type: 'action', text: 'Nikdo tu není.', at: 5, o: 0 }];
+  return p;
+};
+const KINDS = 14;
+const tried = tally(KINDS);
+/** How often a paragraph was passed over by the short cut, and how often not. */
+const seen = { passed: 0, looked: 0 };
+
+function work(seed: number, short: boolean) {
+  const rnd = rndFrom(seed);
+  clock = seed;
+  let made = 0;
+  const sent: string[] = [];
+  const devs = [1, 2, 3].map((client) => {
+    const e = new SyncEngine();
+    e.doc.clientID = client;
+    const rows = new Map<string, AncestorRow>();
+    watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
+    const inner = e as unknown as { asShadow(b: Block, m?: unknown): boolean };
+    const same = inner.asShadow.bind(e);
+    inner.asShadow = (b, m) => {
+      const x = short && same(b, m);
+      if (short) seen[x ? 'passed' : 'looked']++;
+      return x;
+    };
+    e.doc.on('update', (u: Uint8Array, origin: unknown) => origin !== REMOTE_ORIGIN && sent.push(`${client}:${Buffer.from(u).toString('base64')}`));
+    return { e, p: newProject([]) };
+  });
+  type D = (typeof devs)[number];
+  const read = (d: D) => void (d.p = clone(d.e.read(d.p)));
+  const push = (d: D) => (d.e.pushBlocks(d.p.blocks, groupMarks(d.p.textMarks), () => d.p.alts), d.e.pushData(d.p));
+  const get = (from: D, to: D) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+  devs[0].p = first();
+  devs[0].e.seed(devs[0].p);
+  devs[0].e.pushData(devs[0].p);
+  for (const d of devs) {
+    if (d !== devs[0]) get(devs[0], d);
+    read(d);
+  }
+  for (let step = 0; step < 30; step++) {
+    clock++;
+    const d = devs[rnd(3)];
+    const { p } = d;
+    const i = rnd(p.blocks.length);
+    const b = p.blocks[i];
+    const at = rnd(b.text.length + 1);
+    const by = groupMarks(p.textMarks);
+    const what = rnd(KINDS);
+    if (short) tried.add(what);
+    if (what === 0) b.text = `${b.text.slice(0, at)}x${step}${b.text.slice(at)}`;
+    else if (what === 1) b.text = b.text.slice(0, at) + b.text.slice(at + 3);
+    else if (what === 2) b.text = rnd(2) ? '' : `Nový text ${step}.`;
+    else if (what === 3) b.type = TYPES[rnd(TYPES.length)];
+    else if (what === 4) {
+      const s = p.blocks.find((x) => x.type === 'scene' && x.id === `s${rnd(5)}`);
+      if (s) s.synopsis = rnd(3) ? `Synopse ${step}` : undefined;
+    } else if (what === 5) {
+      const s = p.blocks.find((x) => x.type === 'scene' && x.id === `s${rnd(5)}`);
+      if (s) s.color = rnd(3) ? ['a', 'b', 'c'][rnd(3)] : undefined;
+    } else if (what === 6) {
+      const c = p.blocks.find((x) => x.type === 'character' && x.id === `e${rnd(5)}`);
+      if (c) c.dual = c.dual ? undefined : 1;
+    } else if (what === 7 && b.text.length > 2) {
+      const s = rnd(b.text.length - 1);
+      const span: Span = rnd(4) ? { s, e: s + 1 + rnd(b.text.length - s), k: (['bold', 'italic'] as const)[rnd(2)] } : { s, e: s + 1, k: 'footnote', n: { id: `n${step}`, text: `Pozn. ${step}` } };
+      by.set(b.id, rnd(3) ? [span] : []);
+      p.textMarks = flatMarks(by, p.blocks);
+    } else if (what === 8) {
+      p.blocks.splice(i + 1, 0, { id: `k${seed}-${++made}`, type: b.type === 'scene' ? 'action' : b.type, text: b.text.slice(at) });
+      b.text = b.text.slice(0, at);
+    } else if (what === 9 && p.blocks.length > 12) p.blocks.splice(i, 1);
+    else if (what === 10) p.blocks.splice(rnd(p.blocks.length), 0, ...p.blocks.splice(i, 1));
+    else if (what === 11) {
+      const x = p.blocks.find((y) => y.id === `a${rnd(2)}`);
+      const a = x && altsFor(p, x.id)[0];
+      const v = x && a ? promoteAlt(p, { ...x, fm: by.get(x.id) }, a.id, 1000 + step, `w${seed}-${step}`) : null;
+      if (x && v) Object.assign(x, { type: v.type, text: v.text });
+    } else if (what === 12) get(devs[rnd(3)], d); // not read: the next push goes over it
+    else if (what === 13) {
+      push(d);
+      get(devs[rnd(3)], d);
+      read(d);
+    }
+    // (Formatting never beyond the text it stands on – as the editor keeps it.)
+    const marks = groupMarks(p.textMarks);
+    for (const x of p.blocks) if (marks.has(x.id)) marks.set(x.id, tidy(marks.get(x.id)!, x.text.length));
+    p.textMarks = flatMarks(marks, p.blocks);
+    push(d);
+  }
+  for (let k = 0; k < 3; k++) {
+    for (const x of devs) for (const y of devs) if (x !== y) get(x, y);
+    for (const d of devs) read(d);
+  }
+  return { sent, end: devs.map((d) => JSON.stringify([d.e.blocks.toJSON(), d.p])) };
+}
+
+const other: string[] = [];
+const apart: number[] = [];
+let updates = 0;
+for (let seed = 1; seed <= 250; seed++) {
+  const a = work(seed, true);
+  const b = work(seed, false);
+  updates += a.sent.length;
+  const k = a.sent.findIndex((u, i) => u !== b.sent[i]);
+  if (k >= 0 || a.sent.length !== b.sent.length || JSON.stringify(a.end) !== JSON.stringify(b.end)) other.push(`seed ${seed}, update ${k} of ${a.sent.length}`);
+  if (JSON.stringify(a.end.map((x) => JSON.parse(x)[0])) !== JSON.stringify(Array(3).fill(JSON.parse(a.end[0])[0]))) apart.push(seed);
+}
+eq('250 random runs of three devices: the same bytes sent and the same end as with every paragraph looked at', other.slice(0, 5), []);
+eq('… and the devices end with one script', apart.slice(0, 5), []);
+eq('(setup) every kind of a change was tried', tried.even(), true);
+eq('(setup) changes were really sent, most paragraphs passed over', [updates > 5000, seen.passed > seen.looked * 5], [true, true]);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
