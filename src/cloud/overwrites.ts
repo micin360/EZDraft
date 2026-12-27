@@ -2224,6 +2224,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // happened (and a big first load stays cheap). Two windows' work met in the stored copy: loaded in two steps.
     if (![...tr.beforeState.values()].some((n) => n > 0)) return;
     const watched = origins.includes(tr.origin);
+    // (A paragraph deleted or moved by the other device: its versions go on where it went, `paras` – never merged here too, #769.)
+    if (watched) for (const [k, r] of [...pending]) if (r.where.col === 'blocks' && r.type._item?.deleted && Y.isDeleted(tr.deleteSet, r.type._item.id)) pending.delete(k);
     const isNew = (it: Y.Item) => it.id.clock >= (tr.beforeState.get(it.id.client) ?? 0);
     const fresh = new Map<Y.AbstractType<unknown>, Map<string, Y.Item[]>>();
     for (const [client, after] of tr.afterState) {
