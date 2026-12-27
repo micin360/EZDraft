@@ -154,7 +154,7 @@ for (const colleague of [false, true]) {
   }
   const name = () => root.querySelector('.rs-item-name')!.textContent!;
   await move(t2, null, { changed: false });
-  eq('… then left: drawn, nothing waits any more', [t2.isConnected, field('title').value, name().includes('Kniha 2'), (v as unknown as { pending: boolean }).pending], [false, 'Kniha 2', true, false]);
+  eq('… then left: drawn, nothing waits any more (all is already, where the collaborator’s change was drawn)', [t2.isConnected, field('title').value, name().includes('Kniha 2'), (v as unknown as { pending: boolean }).pending], [colleague, 'Kniha 2', true, false]);
   // By the keyboard (Tab to the button, Enter): the focus stays on it.
   const t4 = field('title');
   t4.focus();
@@ -433,8 +433,20 @@ for (const colleague of [false, true]) {
   await move(dayTitle, more(), { press: true });
   await pick('Oběd');
   eq('… from the title: the item done, the focus back in the title', [strips(), dayTitle.isConnected, document.activeElement === dayTitle, p.schedule.days[0].title], [before + 2, true, true, 'Den u řeky']);
+  // … whose day a collaborator deletes while the menu of another day is open: the item shows all the same.
+  p.schedule.days.unshift({ ...clone(p.schedule.days[0]), id: 'd0', items: [] });
+  v.refresh();
+  await settle();
+  const first = root.querySelector<HTMLInputElement>('.sched-day[data-day="d0"] .sched-day-title')!;
+  const of1 = () => root.querySelector<HTMLElement>('.sched-day[data-day="d1"] [aria-haspopup="menu"]')!;
+  first.focus();
+  await move(first, of1(), { press: true, changed: false });
+  p.schedule = clone(p.schedule);
+  p.schedule.days.shift();
+  v.refresh();
+  await pick('Oběd');
+  eq('… a day deleted under the menu: its field gone, the item shown, the focus on the button', [root.querySelectorAll('.sched-day').length, root.querySelectorAll('.sched-day .banner').length, document.activeElement === of1()], [1, 3, true]);
   p.schedule.days[0].items.splice(before);
-  dayTitle.blur();
   v.refresh();
   await settle();
   // Nothing typed: only `blur` comes (no `change`).

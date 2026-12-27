@@ -167,7 +167,8 @@ export class Stripboard {
   private arrive() {
     if (!this.pending || !this.visible) return;
     if (this.dnd.isDragging()) setTimeout(() => this.arrive(), 200);
-    else this.render(true);
+    // (An item deleted under a menu: the focus is back in its field only now, #763.)
+    else if (!this.left.mark()) this.render(true);
   }
 
   // ------------------------------------------------------------------ data helpers
@@ -467,7 +468,13 @@ export class Stripboard {
             if (!day) return;
             addBanner(day, kind);
             this.changed(false);
-            this.render(true); // the focus stays: in the field written in, or on this button (#763)
+            // The focus stays: in the field written in, or on this button (#763).
+            this.render(true);
+            if (!this.pending) return;
+            // That field is in a day a collaborator deleted meanwhile: the new strip shows all the same.
+            this.left.mark();
+            this.render();
+            this.root.querySelector<HTMLElement>(`.sched-day[data-day="${CSS.escape(d.id)}"] [aria-haspopup="menu"]`)?.focus({ preventScroll: true });
           },
         });
         showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')], { opener: more });

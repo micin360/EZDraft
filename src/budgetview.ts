@@ -102,7 +102,8 @@ export class BudgetView {
     if (onceLeft(this.root, () => this.refresh())) return;
     if (this.left.mark()) return;
     // Never under the button being pressed.
-    afterClick(() => this.pending && this.visible && this.render(true));
+    // (Marked once more: a field gets the focus back only when a menu is closed, #763.)
+    afterClick(() => this.pending && this.visible && !this.left.mark() && this.render(true));
   }
 
   /** „× natáčecí dny“ as the items have it now (#572): the box, and the quantity it counts – locked, or free again. */
