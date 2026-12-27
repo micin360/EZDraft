@@ -148,7 +148,7 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
   eq('main.ts: leaving an unsaved project asks through it', main.includes("if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {\n    if (!(await mergeFailed.discard())) return false;"), true);
   eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts\n      footnotes.close(true);\n    } finally {')], [true, true]);
-  eq('main.ts: the field is left (it writes its text) and entered again, what is not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('  unsent: () => unsentTexts(),\n  saveAs') && / unsentDraft\([^\n]*\) \|\| !!chatApp\?\.chat\.unsent \|\| breakdown\.unsent \|\| /.test(main), true);
+  eq('main.ts: the field is left (it writes its text) and entered again, what is not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('  unsent: () => unsentTexts().length > 0,\n  saveAs') && /comment: unsentDraft\([^\n]*\n\s*message: !!chatApp\?\.chat\.unsent,\n\s*item: breakdown\.unsent,/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

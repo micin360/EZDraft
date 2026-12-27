@@ -155,6 +155,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
+import { guardReload, lossText, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2849,6 +2850,20 @@ const cloud = new CloudController({
     void hub.show();
   },
   mayCloseShared: async (uid, stored, seen) => {
+    // What is written and not sent goes with the project (#758).
+    const texts = unsentTexts();
+    if (texts.length) {
+      const lost = await chooseAction(
+        'Zavřít projekt s rozepsaným textem?',
+        lossText(texts, 'Odhlášením se projekt kolegy zavře a rozepsaný text se ztratí'),
+        [
+          { value: 'keep', label: 'Nechat otevřený' },
+          { value: 'close', label: 'Zahodit a odhlásit' },
+        ],
+        null,
+      );
+      if (lost !== 'close') return false;
+    }
     if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
     if (await stored()) return true;
@@ -3185,7 +3200,7 @@ const mergeFailed = new MergeFailed({
       }
     }
   },
-  unsent: () => unsentTexts(),
+  unsent: () => unsentTexts().length > 0,
   saveAs: () => cmdSaveAs('local'),
   reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
 });
@@ -3274,8 +3289,16 @@ function projectName(): string {
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
 }
 
-/** Written and not sent or added yet: a comment, a chat message, a new item of the breakdown, a new task. */
-const unsentTexts = (): boolean => unsentDraft((key) => remoteGone.has(key) || draftItemThere(key)) || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent;
+const writtenForms = watchForms(document);
+/** Written and not sent, added or confirmed yet – the web and the desktop app ask by it (#758). */
+const unsentTexts = (): string[] =>
+  unsentNames({
+    comment: unsentDraft((key) => remoteGone.has(key) || draftItemThere(key)),
+    message: !!chatApp?.chat.unsent,
+    item: breakdown.unsent,
+    task: !!workApp?.view.unsent,
+    forms: writtenForms(),
+  });
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -6201,7 +6224,7 @@ if (!isTauri() || mobileApp) {
     backup: () => writer.writeNow() || cloud.guestStored,
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
-    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts(),
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0,
     // An entry of the Bible finished on leaving: its fields write into a new draft.
     back: () => bibleView.discard(),
   });
@@ -6216,44 +6239,31 @@ if (desktopWindows) {
 }
 
 if (isTauri()) {
-  void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
-    getCurrentWindow().onCloseRequested(async (e) => {
-      // „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225).
-      if (cloud.signingOut) {
-        e.preventDefault();
-        closeRefused();
-        return;
-      }
-      // Unsaved edits of a Bible entry: save or discard.
-      if (!(await bibleView.confirmLeave())) {
-        e.preventDefault();
-        closeRefused();
-        return;
-      }
+  const closing = new WindowClosing({
+    signingOut: () => cloud.signingOut,
+    unsent: unsentTexts,
+    ask,
+    leaveBible: () => bibleView.confirmLeave(),
+    finish: () => {
       // What is written in the title page's dialog or a footnote's bubble goes into the project first (#688).
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left (#720)
       footnotes.close(true);
       titleView.finish();
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
-      // Finish the autosave before closing: the current content, not only a save already running (#114).
-      if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
-        e.preventDefault();
-        closeRefused();
-        return;
-      }
-      // One of more windows (D-161): only this window closes (the app with its last one).
-      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) {
-        e.preventDefault();
-        closeRefused();
-        return;
-      }
+    },
+    save: async () => !store.pending || store.saveCurrent(),
+    unsaved: () => state.dirty,
+    closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
       // Its writing sprint is free for the next window started (#488) – not left to `pagehide`.
       sprintView.closing();
-    }),
-  );
+    },
+    refused: closeRefused,
+  });
+  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0);
+  void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested((e) => closing.request(e)));
 }
 
 // ------------------------------------------------------------------ start

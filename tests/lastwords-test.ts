@@ -29,6 +29,7 @@ const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, 
 const { lockName } = await import('../src/local/projectlock');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
+const { watchForms } = await import('../src/closing');
 const { DriveGone } = await import('../src/cloud/drive');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
 const { heldNow, heldOf, readHeld, toHeld } = await import('../src/cloud/heldstate');
@@ -129,6 +130,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     addRecent() {},
     errMsg: String,
   });
+  const forms = watchForms(doc);
   installLastWords(win, doc, {
     script,
     settle: () => {
@@ -144,7 +146,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     atRisk: () => store.pending || w.dirty,
     backup: () => writer.writeNow() || !!o.guest?.(),
     save: () => store.saveNow(),
-    unsaved: () => (w.dirty && !o.guest?.()) || !!(store.pending && store.error),
+    unsaved: () => (w.dirty && !o.guest?.()) || !!(store.pending && store.error) || forms().length > 0,
     back: () => void w.back++,
   });
   const type = (text: string) => {
@@ -1703,7 +1705,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = src.slice(src.indexOf('installLastWords(window, document, {'));
   const has = (s: string) => at.slice(0, 1600).includes(s);
-  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
+  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts().length > 0'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes('    message: !!chatApp?.chat.unsent,\n    item: breakdown.unsent,\n    task: !!workApp?.view.unsent,\n    forms: writtenForms(),'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
   eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
 }

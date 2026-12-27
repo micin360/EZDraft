@@ -419,24 +419,23 @@ export function fromRuns(runs: readonly Run[]): Span[] {
  * local side's where it changed it against the base, else the remote side's.
  */
 export function mergeSpans(base: readonly Span[], local: readonly Span[], remote: readonly Span[], text: string): Span[] {
-  const each = (spans: readonly Span[]): Format[] => {
-    const out: Format[] = [];
-    for (const r of toRuns(text, tidy(spans, text.length))) for (let i = 0; i < r.t.length; i++) out.push(r.f);
-    return out;
-  };
-  const b = each(base);
-  const l = each(local);
-  const r = each(remote);
+  const sides = [base, local, remote].map((spans) => tidy(spans, text.length));
+  if (sides.every((spans) => !spans.length)) return [];
+  // By pieces in which no side's format changes (#756: a character at a time took long in a long text).
+  const cuts = new Set<number>([0, text.length]);
+  for (const spans of sides) for (const m of spans) cuts.add(m.s).add(m.e);
+  const at = [...cuts].sort((x, y) => x - y);
   const runs: Run[] = [];
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i < at.length - 1; i++) {
+    const [b, l, r] = sides.map((spans) => formatAt(spans, at[i]));
     const f: Format = {};
-    for (const k of STYLE_KINDS) if (!!l[i][k] !== !!b[i][k] ? l[i][k] : r[i][k]) f[k] = true;
-    const h = (l[i].highlight ?? '') !== (b[i].highlight ?? '') ? l[i].highlight : r[i].highlight;
+    for (const k of STYLE_KINDS) if (!!l[k] !== !!b[k] ? l[k] : r[k]) f[k] = true;
+    const h = (l.highlight ?? '') !== (b.highlight ?? '') ? l.highlight : r.highlight;
     if (h) f.highlight = h;
     // A footnote (#359): the side that added, removed or edited it wins (both: the local one).
-    const n = !sameNote(l[i].fn, b[i].fn) ? l[i].fn : r[i].fn;
+    const n = !sameNote(l.fn, b.fn) ? l.fn : r.fn;
     if (n) f.fn = n;
-    runs.push({ t: text[i], f });
+    runs.push({ t: text.slice(at[i], at[i + 1]), f });
   }
   return fromRuns(runs);
 }
