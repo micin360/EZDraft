@@ -626,7 +626,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
     ['a damaged file replaced', fn('async function askReplaceDamaged(')],
   ];
   for (const [name, src] of waits) {
-    const taken = src.search(/holdsHere\(|sameProjectStill\(\)/);
+    const taken = src.search(/holdsHere\(|sameProjectStill\(\)|\bholds\(\)/);
     const wait1 = src.search(/await (ask|chooseAction|openScript|mayLose)\(|askLocked\(q\)|pick = await/);
     eq(`main.ts: ${name} – the project taken before the wait`, taken >= 0 && taken < wait1, true);
   }

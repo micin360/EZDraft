@@ -421,9 +421,9 @@ export class SeasonView {
           failed.push(`„${c.act.name || `Epizoda ${c.index + 1}`}“: ${known.error}`);
           continue;
         }
-        // Another project while it was read or asked about (#775): no file for it.
-        if (this.host.locKey() !== near) {
-          failed.push(OTHER_PROJECT);
+        // Another project, or read-only, while it was read or asked about (#775): no file.
+        if (this.host.locKey() !== near || this.host.refused()) {
+          failed.push(this.host.locKey() !== near ? OTHER_PROJECT : NOW_READONLY);
           break;
         }
         const ep = makeEpisode(snapshot, c.act.id);
