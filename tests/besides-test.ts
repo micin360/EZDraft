@@ -187,12 +187,12 @@ const settle = (devs: readonly Dev[]) => {
     for (const x of devs) x.read();
   }
 };
-/** All that is there but the records told besides: the records by what they say (their names go by the clocks). */
+/** All that is there but the records told besides: records and saved alternates by what they say (their names go by the clocks). */
 const view = ({ p }: Dev) => JSON.stringify({
   blocks: p.blocks.map((b) => [b.id, b.type, b.text]),
   marks: p.textMarks ?? [],
   stash: p.stash ?? null,
-  alts: p.alts ?? [],
+  alts: (p.alts ?? []).map((a) => JSON.stringify({ ...a, id: a.id.replace(/^av[a-z0-9]{8,}$/, 'av') })).sort(),
   records: (p.mergeConflicts ?? []).filter((c) => !c.id.startsWith('mc-')).map((c) => JSON.stringify([c.state, c.kind, c.place, c.kept, c.other, c.cut])).sort(),
 });
 const besides = ({ p }: Dev) => (p.mergeConflicts ?? []).filter((c) => c.id.startsWith('mc-') && c.state === 'open');
@@ -229,7 +229,24 @@ const run = (seed: number): string | null => {
     return same();
   };
   let bad = same();
-  const steps = 8 + int(10);
+  // Every other one begins as #703 does: one deletes and takes it back, another one reads the deletion only, a third
+  // one puts the paragraph away.
+  if (seed % 2 && !bad) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
+    const [from, to] = R() < 0.4 ? [0, 20] : [int(10), 10 + int(11)];
+    const [t, at, how] = [TYPED[int(TYPED.length)], int(20), R()];
+    bad = both(`${a} p ${from}-${to} = ""`, (w) => w[a].text(texts.p.slice(0, from) + texts.p.slice(to)));
+    bad ??= both(`${a} ⇒ ${c}`, (w) => take(w[a], w[c]));
+    const left = worlds[0][c].p.blocks.find((x) => x.id === 'p')!.text;
+    if (R() < 0.2) bad ??= both(`${c} types " " at the end of p`, (w) => w[c].text(`${left} `));
+    if (R() < 0.2 && left) bad ??= both(`${c} bold p`, (w) => w[c].bold(0, left.length, true));
+    bad ??= both(`${a} takes back`, (w) => w[a].undo());
+    if (R() < 0.5) bad ??= both(`${a} types "${t}" at ${at} of p`, (w) => w[a].text(texts.p.slice(0, at) + t + texts.p.slice(at)));
+    if (R() < 0.5) bad ??= both(`${a} ⇒ ${d}`, (w) => take(w[a], w[d]));
+    bad ??= both(`${b} ${how < 0.4 ? 'stashes' : how < 0.8 ? 'alternate of' : 'splits'} p`, (w) => (how < 0.4 ? w[b].stash('p') : how < 0.8 ? w[b].alt('p', 'x1') : w[b].split(at || 1, 'p', 'n0')));
+    if (R() < 0.7) bad ??= both(`${b} ⇒ ${c}`, (w) => take(w[b], w[c]));
+  }
+  const steps = seed % 2 ? int(8) : 8 + int(10);
   for (let i = 0; i < steps && !bad; i++) {
     const n = int(4);
     const w = worlds[0][n];
