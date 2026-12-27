@@ -156,7 +156,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
 import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
@@ -3790,6 +3790,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
   else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
+  else if (neverJoined(opened)) showUrgent(UNJOINED, true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' || opened.copied === false ? null : opened.data.guestPid;
   copiedTell = pid ? sharedTell(opened, opened.data.name || '') : null;
@@ -3995,7 +3996,7 @@ const beforeSwitch = (same = false): Promise<boolean> => {
   agreed.start();
   return maySwitch(agreed.host, same, [
     () => bibleView.confirmLeave(),
-    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) || mergeFailed.discard(),
+    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || mergeFailed.discard(),
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
     // storage full): asked, as when closing the app.
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.

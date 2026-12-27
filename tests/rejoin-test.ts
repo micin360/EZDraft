@@ -54,9 +54,12 @@ const server = new Map<string, Uint8Array>();
 const starts = new Map<string, number>();
 const sentTo: string[] = [];
 let down = false;
+/** The server answers only once this is done. */
+let held: Promise<void> | null = null;
 const FT = FirestoreTransport.prototype as unknown as Record<string, unknown>;
 FT.start = async function (this: { pid: string }, h: TransportHandlers) {
   starts.set(this.pid, (starts.get(this.pid) ?? 0) + 1);
+  await held;
   if (down) throw new Error('Failed to get document because the client is offline.');
   const st = server.get(this.pid);
   if (st) h.update(st);
@@ -285,6 +288,32 @@ for (const big of [false, true]) {
   W.type('potom');
   await until(async () => (await outbox(pid)) > 0);
   eq('… what is typed from then on is sent', [(await outbox(pid)) > 0, (await copies(pid)).length], [true, 1]);
+  await W.end();
+}
+
+// Typed while the server lets the joining wait, then the project's card clicked: a copy too
+{
+  const pid = 'pWaits';
+  const tab = new FakeStorage();
+  await joinedOnce(pid, false, tab);
+  await wait(300);
+  await deleteDocs(`y:u1:${pid}`);
+  await forgetTails('u1', pid);
+  const W = open('WaitsB', tab);
+  W.signIn();
+  await W.restore();
+  let go = () => {};
+  held = new Promise<void>((r) => (go = r));
+  void W.cloud.reconnect();
+  await wait(50);
+  W.type('mezitím');
+  const kept = W.cloud.guestKept(false);
+  const again = W.cloud.openCloud(pid, false, false, true);
+  held = null;
+  go();
+  await again;
+  await until(() => W.joined() === pid);
+  eq('typed while it is being joined, opened again on purpose: a copy, joined', [kept, W.joined(), texts(W.w.shown), await copies(pid)], [false, pid, ['jejich'], [['jejich', 'mezitím']]]);
   await W.end();
 }
 

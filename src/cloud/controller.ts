@@ -349,6 +349,9 @@ const NEWER_SHARED_COPY = 'Sdílený projekt upravuje novější verze EZDraftu.
 /** The colleague's project shown stays not joined (#767): why, and what to do. */
 const STAYS_APART = 'Otevřený projekt zůstal i s úpravami, které kolegové ještě nemají, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.';
 
+/** … refused in the question about its link: not asked again by itself. */
+const NOT_JOINED = 'Otevřený projekt zůstal nepřipojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako, nebo sdílený projekt otevřete znovu.';
+
 export class CloudController {
   user: CloudUser | null = null;
   session: CollabSession | null = null;
@@ -463,7 +466,12 @@ export class CloudController {
 
   /** The opening of `failed` ended in vain: the project still shown is joined to its sharing again. */
   private stayWithOpen(failed: string) {
-    if (this.rejoinPid && this.rejoinPid !== failed) this.pendingShared = this.rejoinPid;
+    if (this.rejoinPid === failed) {
+      this.rejoin = null;
+      this.ownWaitOver();
+      return void notify(NOT_JOINED);
+    }
+    if (this.rejoinPid) this.pendingShared = this.rejoinPid;
     void this.reconnect(true);
   }
 
@@ -669,6 +677,7 @@ export class CloudController {
       this.ownTimer = 0;
       if (this.openings) return; // it goes on once that ends
       if (this.ownWaitEnds()) return this.ownWaitOver();
+      if (this.sharingStarts === this.loads) return this.ownAgain();
       // Edited in another window, or no network at all.
       if (!this.ownNotLive() || !connectivity.mayAsk) return this.ownAgain();
       void this.reconnect(true).catch(() => undefined);
@@ -1004,6 +1013,8 @@ export class CloudController {
       if (this.host.mayOpenOwn?.() === false) return;
       await this.openCloud(share.pid, true, byItself);
     }
+    // (Being shared by the user as their own: nothing gets in the way of that.)
+    else if (this.sharingStarts === this.loads) return;
     else if (this.pendingShared ?? this.rejoinPid) await this.openCloud((this.pendingShared ?? this.rejoinPid)!, false, byItself);
     else if (this.apart && this.shows(this.apart)) this.staysApart();
   }
@@ -1324,6 +1335,11 @@ export class CloudController {
     return pid ? typed || this.changedApart(pid) : this.isGuest && !this.guestStored;
   }
 
+  /** Another project may be opened over the colleague's shown without asking: joined, or unchanged since it was (#767). `typed` as above. */
+  guestKept(typed: boolean): boolean {
+    return !!this.guestPidShown || (!!this.rejoinPid && !typed && !this.changedApart(this.rejoinPid));
+  }
+
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
     return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
@@ -1562,7 +1578,7 @@ export class CloudController {
    * fails or is cancelled after leaving never leaves a guest bound to nothing with the sharing kept.
    */
   async leaveForSwitch() {
-    const pid = this.isGuest ? (this.info?.pid ?? null) : null;
+    const pid = this.rejoinPid ?? (this.isGuest ? (this.info?.pid ?? null) : null); // (the one shown before one only being opened)
     const { accountTurn } = this;
     await this.endSession();
     if (pid && this.apart !== pid && accountTurn === this.accountTurn) this.pendingShared = pid;
@@ -1697,7 +1713,7 @@ export class CloudController {
    *  - without one it has to load from the server first
    * `own`: the owner opening their own shared project (it keeps its location; changes made in the
    * file outside the session are merged in instead of being overwritten).
-   * `agreed`: the user was asked about what is shown and opens it (again) over that.
+   * `agreed`: the user opens it (again) knowingly, also over what could not be joined by itself.
    */
   async openCloud(pid: string, own = false, byItself = false, agreed = false): Promise<boolean> {
     this.openings++;
@@ -1739,11 +1755,10 @@ export class CloudController {
       return false;
     };
     const left = this.endSession(); // takes back what an older opening waits for
+    // (What was written in it meanwhile goes into a copy first all the same – `keepShown`.)
     if (agreed && !own && this.shows(pid)) {
       this.apart = null;
       this.rejoin = pid;
-      // (What has no copy, the user was never asked about: it goes into one first.)
-      if (this.leftPrint?.pid !== pid || this.leftPrint.print) this.leftPrint = { pid, print: workPrint(this.host.project()) };
     }
     this.openWait = () => done(); // a newer one takes back this, also while leaving
     await left.catch((e: unknown) => {
@@ -2355,10 +2370,10 @@ export class CloudController {
     void notify(
       shown
         ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
-        : state
-          ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
-          : here
-            ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+        : here
+          ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+          : state
+            ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
             : ended,
     );
     if (!shown) back();
@@ -2860,6 +2875,7 @@ export class CloudController {
     } finally {
       done();
       if (this.sharingStarts === loads) this.sharingStarts = -1;
+      if (!shared && this.loads === loads && this.rejoinPid) void this.reconnect(true); // still the colleague's
       if (claimed && !shared) this.host.unclaimShared?.();
     }
   }

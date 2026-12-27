@@ -584,6 +584,9 @@ export function copiedNote(title: string, kept = true): string {
 /** Of a colleague's project loaded again that is not joined to any sharing (#767). */
 export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
 
+/** A backup opened with its content: of a colleague's project without a sharing to join, not a file (#767). */
+export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && (o.data.loc?.kind ?? 'memory') === 'memory';
+
 /** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
 export const unjoinedCopyNote = (title: string): string =>
   `Do sdíleného projektu „${title || 'Bez názvu'}“ jste psali, když zrovna nebyl připojený ke sdílení. Kolegům se to neodeslalo. Verzi s těmito úpravami najdete na stránce Projekty jako kopii.`;
@@ -1132,15 +1135,15 @@ export class ProjectOpener {
       // A colleague's project is joined to its sharing right away: saving it elsewhere is advised only when it isn't (#739).
       const joins = !!taken.data.guestPid && !!currentAccount();
       const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && (!taken.own || o.older) && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
-      // A colleague's project that is never joined again by itself (#767): said also by the same tab.
-      const apart = o.used && taken.own && !!taken.data.owner && !taken.data.guestPid && (taken.data.loc?.kind ?? 'memory') === 'memory';
+      // A colleague's project that is never joined again by itself (#767): said by the same tab too.
+      const apart = neverJoined({ used: o.used, data: taken.data });
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
-        : apart ? UNJOINED + (o.older ? OLDER_NOTE : '')
+        : apart ? (taken.own ? '' : `${restoreMessage(taken)} `) + UNJOINED + (o.older ? OLDER_NOTE : '')
         : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);

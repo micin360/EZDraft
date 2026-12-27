@@ -635,7 +635,7 @@ const canvasProject = () => {
 // ==================================================================== opening a shared project (openCloud)
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { connectivity } = await import('../src/local/connectivity');
-const { FirestoreTransport } = await import('../src/cloud/firestore');
+const { FirestoreTransport, OpenCancelledError } = await import('../src/cloud/firestore');
 const alerts: string[] = [];
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => alerts.push(String(m));
 (ctrl as unknown as { user: unknown }).user = { uid: 'u1', name: 'Eva', email: '', photo: null };
@@ -3984,6 +3984,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const titleB = titleNow();
     local.meta.title = 'Psáno mezi tím';
     if (purpose) {
+      (host as unknown as Record<string, unknown>).keepGuestCopy = async () => true;
       await ctrl.leaveForSwitch();
       await ctrl.openCloud('pG761b', false, false, true);
       one.open();
@@ -4001,6 +4002,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(300);
     eq(`#761 joined again twice${purpose ? ', the second time on purpose' : ''}`, [priv.loaded, titleNow() === 'Psáno mezi tím', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], purpose ? [true, false, 0] : [false, true, 1]);
   }
+  delete (host as unknown as Record<string, unknown>).keepGuestCopy;
   // … loaded from its backup since (other content than when it was left): joined again
   await switchTo(projectB());
   hs.mayReplace = async () => true;
@@ -4155,6 +4157,42 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud('pG767r', false, false, true);
     eq(`#767 ${what}: opened on purpose, joined – what has no copy goes into one first`, [joined(), kept.splice(0).length], ['pG767r', what === 'newerCopyFailed' ? 1 : 0]);
   }
+  // Refused in the question about its link: said once, not asked again by itself
+  await show('pG767q');
+  await ctrl.leaveForSwitch();
+  failStart('pG767q', new OpenCancelledError());
+  alerts.length = 0;
+  const asked = ftStarts.get('pG767q') ?? 0;
+  await deleteDocs('y:u1:pG767q');
+  await ctrl.reconnect(true);
+  await wait(200);
+  eq('#767 the link’s question refused: asked once, said, not joined', [(ftStarts.get('pG767q') ?? 0) - asked, alerts.filter((a) => a.includes('nepřipojený ke sdílení')).length, ctrl.shownGuestPid], [1, 1, null]);
+  ftGate.delete('pG767q');
+  // One only being opened when another opening came to nothing: the one shown is joined, not that one
+  await show('pG767r');
+  await cacheShare('pG767x9', 'editor');
+  const p9 = pauseLoadPersisted();
+  const slow = ctrl.openCloud('pG767x9');
+  await wait(30);
+  await ctrl.leaveForSwitch();
+  p9.open();
+  await slow;
+  await ctrl.reconnect(true);
+  eq('#767 an opening given up for one that failed: the project shown is joined', joined(), 'pG767r');
+  // Being shared as the user's own: not joined meanwhile
+  await ctrl.leaveForSwitch();
+  const sh = ctrl as unknown as { sharingStarts: number; loads: number };
+  sh.sharingStarts = sh.loads;
+  await ctrl.reconnect(true);
+  const meanwhile = joined();
+  sh.sharingStarts = -1;
+  await ctrl.reconnect(true);
+  eq('#767 not joined while it is being shared as an own one', [meanwhile, joined()], [null, 'pG767r']);
+  // Another project may be opened over it without a question?
+  await ctrl.leaveForSwitch();
+  const same9 = ctrl.guestKept(false);
+  local.meta.title = 'Jen tady';
+  eq('#767 not joined: asked before another project only when something was written', [same9, ctrl.guestKept(false)], [true, false]);
   // Edits this device had no room for (neither the queue nor its copy): a copy before the shared version replaces them
   await show('pG767r');
   const se = priv.session as unknown as { unqueued: number; persist(): Promise<boolean> };
