@@ -1,6 +1,6 @@
 // An item deleted here, the other one's edit of it coming in two parts, the first of them written over already when it
-// comes (#770): the item comes back whole – the place, links and tags of a card, the scenes of a day –, the same as when
-// both parts come at once. Every order of the messages and of the deletion among them, with an edit of the item here
+// comes (#770): the item comes back whole – the place, links and tags of a card, the scenes of a day –, as when both parts
+// come at once. Every order of the messages and of the deletion among them, with an edit of the item here
 // before or not, every order of the devices, read after each message or not. And taken back (Zpět) before the rest comes,
 // a part of it deleted then: that part never returns.
 import * as Y from 'yjs';
@@ -129,10 +129,10 @@ const converge = (...apps: App[]): boolean => {
 type Step = 'gone' | 'one' | 'two' | 'del' | 'back';
 const orders = (list: Step[]): Step[][] => (list.length < 2 ? [list] : list.flatMap((x, i) => orders([...list.slice(0, i), ...list.slice(i + 1)]).map((r) => [x, ...r])));
 const STEPS = [...orders(['gone', 'one', 'two', 'del']), ...orders(['gone', 'one', 'two', 'del', 'back']).filter((l) => l.indexOf('del') < l.indexOf('back'))];
-const HOW = ['plain', 'read', 'three parts', 'the second of three later', 'restarted'] as const;
+const HOW = ['plain', 'read', 'three parts', 'the second of three later', 'joined', 'an earlier one seen', 'restarted'] as const;
 const IDS = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
 
-const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof HOW)[number], together: boolean) => {
+const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof HOW)[number]) => {
   const reads = how !== 'plain';
   const a = new App(ids[0]);
   a.e.seed(a.p);
@@ -146,8 +146,20 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
   let b = first;
   const type = (v: string) => (p: Project) => void (it.of(p)![it.text] = v);
   if (mine) b.edit(type('Ráno prší je tma'));
-  const one = [c.edit(type('Dnes Ráno je tma'))];
+  // (Seen here, deleted here: the versions written over it are one with it in the document.)
+  if (how === 'an earlier one seen') {
+    b.get(c.edit(type('Ráno je tma!')));
+    b.read();
+  }
+  const had = Y.encodeStateVector(c.e.doc);
+  let one = [c.edit(type('Dnes Ráno je tma'))];
   if (how.includes('three')) one.push(c.edit(type('Dnes Ráno je tma a')));
+  // (Three of them in one message, the first two one version of the document.)
+  if (how === 'joined') {
+    c.edit(type('Dnes Ráno je tma a'));
+    c.edit(type('Dnes Ráno je tma b'));
+    one = [Y.encodeStateAsUpdate(c.e.doc, had)];
+  }
   const two = c.edit(type('Dnes Ráno je tma venku'));
   for (const x of mine ? [b, c] : [c]) {
     a.get(all(x));
@@ -155,15 +167,11 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
   }
   const gone = Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(a.e.doc));
   let was: Project | null = null;
-  // (Both at once: when the later of them comes.)
-  const last = steps.indexOf('one') > steps.indexOf('two') ? 'one' : 'two';
   for (const [i, s] of steps.entries()) {
     if (how === 'restarted' && i === steps.length - 1) b = b.restart(ids[1] + 10);
     if (s === 'gone') b.get(gone);
     else if (s === 'one' || s === 'two') {
-      if (together) {
-        if (s === last) b.get(Y.mergeUpdates([...one, two]));
-      } else for (const u of how !== 'the second of three later' ? (s === 'one' ? one : [two]) : s === 'one' ? [one[0]] : [one[1], two]) {
+      for (const u of how !== 'the second of three later' ? (s === 'one' ? one : [two]) : s === 'one' ? [one[0]] : [one[1], two]) {
         b.get(u);
         if (reads) b.read();
       }
@@ -195,6 +203,12 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
   return { ends, same: JSON.stringify(x) === JSON.stringify(y), got: x };
 };
 
+const whole = Object.fromEntries(ITEMS.map((it) => [it.name, JSON.stringify(it.parts(base()))]));
+const LESS: Record<string, string> = Object.fromEntries(ITEMS.map((it) => {
+  const p = base();
+  it.less?.(p);
+  return [it.name, JSON.stringify(it.parts(p))];
+}));
 for (const it of ITEMS)
   for (const mine of [false, true])
     for (const back of [false, true]) {
@@ -204,22 +218,59 @@ for (const it of ITEMS)
         for (const ids of IDS)
           for (const how of HOW) {
             // (Which of the two who edit it has the higher number is what counts: all orders only once.)
-            if (how !== 'read' && ids[0] !== 1) continue;
+            if ((how !== 'read' || back) && ids[0] !== 1) continue;
+            // (Nothing of its own that the card and the day have not.)
+            if (how !== 'read' && !it.less) continue;
             runs++;
-            const say = `${ids.join('/')}, ${steps.join(' ')}${how === 'plain' ? '' : `, ${how}`}`;
-            const [x, y] = [false, true].map((together) => run(it, ids, mine, steps, how, together));
-            const both = `${say}: ${JSON.stringify(x.got)} instead of ${JSON.stringify(y.got)}`;
+            const x = run(it, ids, mine, steps, how);
+            const say = `${ids.join('/')}, ${steps.join(' ')}, ${how}: ${JSON.stringify(x.got)}`;
             if (!x.ends) bad.ends.push(say);
             if (!x.same) bad.differ.push(say);
-            const has = (z: typeof x) => ['Dnes', 'venku'].every((w) => JSON.stringify(z.got).includes(w));
-            if (has(y) && !has(x)) bad.lost.push(both);
-            if (JSON.stringify(x.got.parts) !== JSON.stringify(y.got.parts)) bad.parts.push(both);
-            // (Its text may be the first part only: the rest is an edit of what is back.)
-            // (One record more says it once more: which of two merged versions is told depends on what came first.)
-            if (y.got.r.length && !x.got.r.length) bad.records.push(both);
+            // (Deleted with all of the edit there and shown: gone.)
+            const knew = !back && steps[3] === 'del';
+            if (x.got.text === null && knew) continue;
+            if (!['Dnes', 'venku'].every((w) => String(x.got.text).includes(w))) bad.lost.push(say);
+            if (JSON.stringify(x.got.parts) !== (back ? LESS : whole)[it.name]) bad.parts.push(say);
+            if (!back && !knew && !x.got.r.length) bad.records.push(say);
           }
-      const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', lost: 'the other text lost', parts: 'other parts', records: 'other records' };
+      const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', lost: 'the other text not there', parts: 'other parts', records: 'no record' };
       for (const [k, list] of Object.entries(bad)) eq(`${it.name}${mine ? ' edited here' : ''} deleted${back ? ', taken back, a part of it deleted' : ''}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 3)], [0, []]);
     }
+
+// Deleted by two; one of them takes it back, without its link, and writes on: the link never returns, whatever comes first.
+for (const ids of IDS)
+  for (const reads of [false, true]) {
+    const card = ITEMS[0];
+    const a = new App(ids[0]);
+    a.e.seed(a.p);
+    a.read();
+    const [b, d] = ids.slice(1).map((id) => {
+      const x = new App(id);
+      x.get(all(a));
+      x.p = clone(x.e.read(base()));
+      return x;
+    });
+    b.edit(card.del);
+    const was = clone(d.p);
+    d.edit(card.del);
+    d.read();
+    const returned = d.edit((p) => {
+      p.beatBoard = clone(was.beatBoard);
+      delete p.beatBoard.canvas.links!.l1;
+    });
+    d.read();
+    const wrote = d.edit((p) => void (card.of(p)!.text = 'Ráno je tma venku'));
+    a.get(all(d));
+    a.read();
+    b.get(Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(a.e.doc)));
+    if (reads) b.read();
+    b.get(returned);
+    if (reads) b.read();
+    b.get(wrote);
+    b.read();
+    const n = `clients ${ids.join('/')}${reads ? ', read' : ''}, deleted by two, taken back by one without its link`;
+    eq(`${n}: it ends`, converge(a, b), true);
+    eq(`${n}: the text is there, the link not`, [a, b].map(({ p }) => [card.of(p)?.text, p.beatBoard.canvas.links?.l1 ?? null]), Array(2).fill(['Ráno je tma venku', null]));
+  }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
