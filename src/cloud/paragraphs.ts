@@ -1572,9 +1572,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const { root, list } = copies();
     return each(x.c).filter(([c, k]) => !n.src || within(n.src, c, k)).every(([c, k]) => [[c, k] as [number, number], ...placesOf(splitsOf(n.m), `${c}:${k}`)].some((to) => !!alive(...to) || (list.get(root(to.join(':'))) ?? []).some((y) => !!alive(...y))));
   };
-  /** The list shows exactly this text of `items` now: the other version of a value (never the kept one – the list shows what is there now), in a record nobody withdraws. */
+  /** The list shows exactly this text of `items` now: the other version of a value (never the kept one – the list shows what is there now). Should that be withdrawn for another cut, that one has its own mark. */
   const isTold = (items: string[], text: string) => [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
-    const r = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) || doc.getMap(MERGED_MAP).has(`r:${id}`) ? null : obj(raw);
+    const r = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
     const at = r?.place as { item?: unknown; field?: unknown } | undefined;
     return r?.kind === 'value' && items.includes(str(at?.item)) && (at?.field === 'text' || at?.field === 'heading') && r.other === text;
   });
