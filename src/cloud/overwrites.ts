@@ -1100,17 +1100,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * Two versions whose common ones met at one place already (`Base.other`): each device merged those in its own order,
-   * so either side may be the one that „changed“ it since. Every device takes the same one of the two, whichever it has
-   * shown – else several of them would go on for ever, each writing its own again.
+   * so either side may be the one that „changed“ it since. What was really written on wins; else every device takes the
+   * same one of the two, whichever it has shown – several of them would go on for ever, each writing its own again.
    */
   const crossed = (where: Where, base: NonNullable<Base>, x: unknown, y: unknown) => {
-    const all = [base.value, base.other].flatMap((z) => [mergeVersions(where, z, x, y), mergeVersions(where, z, y, x)]).filter((m) => m !== null);
-    const text = (m: { value: unknown }) => fieldText(m.value);
-    all.sort((m, n) => (text(m) < text(n) ? -1 : text(m) > text(n) ? 1 : n.found.length - m.found.length));
-    if (!all.length) return null;
-    // (The other side may be a later text than the one in the record there is: told as any conflict.)
-    const rest = all.filter((m, i) => i && text(m) !== text(all[i - 1])).flatMap((m) => fieldsOf(where, all[0].value, m.value));
-    return { value: all[0].value, found: [...all[0].found, ...rest.filter((c) => !all[0].found.some((z) => samePlace(z.place, c.place) && z.other === c.other))] };
+    const [m, n] = [base.value, base.other].map((z) => mergeVersions(where, z, x, y));
+    if (!m || !n || (m.found.length && n.found.length)) return m;
+    if (m.found.length || n.found.length) return m.found.length ? n : m;
+    return fieldText(m.value) < fieldText(n.value) ? m : n;
   };
 
   /** Items with a record in the document (kept until the records change). */

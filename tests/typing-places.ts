@@ -187,7 +187,7 @@ const KINDS: [Kind, string][] = [
 ];
 
 /** One random run; what went wrong in it. */
-const run = (seed0: number, people: number, kind: Kind) => {
+const run = (seed0: number, people: number, kind: Kind, together = false) => {
   let seed = seed0;
   // (The upper bits: the lower ones of such a generator go round in a few steps.)
   const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n);
@@ -218,17 +218,23 @@ const run = (seed0: number, people: number, kind: Kind) => {
   const places: number[] = [];
   while (places.length < people) {
     const i = 1 + rnd(base.length - 1);
-    if (places.every((x) => Math.abs(x - i) > 1)) places.push(i);
+    // (`together`: the first two right at the same one.)
+    if (together && places.length === 1) places.push(places[0]);
+    else if (places.every((x) => Math.abs(x - i) > 1)) places.push(i);
   }
   const end = [...base];
   const words = [...WORDS];
+  /** What the two at the same place write. */
+  const both: string[] = [];
   const word = () => words.splice(rnd(words.length), 1)[0];
   all.forEach((d, n) => {
     const i = places[n];
     d.caret = base.slice(0, i + 1).join(' ').length;
-    const how = n && rnd(2) ? pick(KINDS)[0] : kind;
+    const meets = together && n < 2;
+    const how = meets ? 'write' : n && !together && rnd(2) ? pick(KINDS)[0] : kind;
     const own = base[i];
     const [x, y] = [` ${word()} ${word()}`, ` ${word()}`];
+    if (meets) both.push(...`${x}${y}`.trim().split(' '));
     let keys: string;
     if (how === 'write') [keys, end[i]] = [x + y, own + x + y];
     else if (how === 'typo') [keys, end[i]] = [[...(x + y)].map((c) => (c !== ' ' && rnd(6) === 0 ? 'xq<<' : '') + c).join(''), own + x + y];
@@ -241,25 +247,36 @@ const run = (seed0: number, people: number, kind: Kind) => {
     for (const c of keys) {
       at += 120 + rnd(131);
       if (rnd(12) === 0) at += 500 + rnd(500);
-      if (rnd(40) === 0) at += rnd(6_000);
+      if (rnd(40) === 0 && !meets) at += rnd(6_000);
       clock.at(at, () => d.does(() => d.key(c)));
     }
-    for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
+    if (!meets) for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
   });
   clock.run();
-  const want = end.filter(Boolean).join(' ');
+  let want = end.filter(Boolean).join(' ');
   const shared = all.map((d) => placeValue(d.p, field.place));
+  let lost: string[] = [];
+  if (together) {
+    // (The place of the two aside: what the text has in it is one of theirs, every word is there or in a record.)
+    const [before, after] = [end.slice(0, places[0]), end.slice(places[0] + 1)].map((x) => x.filter(Boolean).join(' '));
+    const now = shared[0] ?? '';
+    if (now.startsWith(before) && now.endsWith(after)) want = now;
+    lost = all.flatMap((d) => {
+      const texts = [placeValue(d.p, field.place) ?? '', ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ').split(/[^\p{L}]+/u);
+      return both.filter((w) => !texts.includes(w));
+    });
+  }
   return {
-    text: shared.some((t) => t !== want),
+    text: shared.some((t) => t !== want) || lost.length > 0,
     differ: shared.some((t) => t !== shared[0]),
     records: Math.max(...all.map((d) => d.open.length)),
     told: all.reduce((n, d) => n + d.told.length, 0),
     markers: Math.max(...all.map((d) => d.markers)),
-    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}`,
+    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}`,
   };
 };
 
-/** `n` random runs of each kind with so many people. */
+/** `n` random runs of each kind with so many people, every one at a place of their own. */
 export const places = (people: number, n: number) => {
   for (const [kind, name] of KINDS) {
     const sum = { text: 0, differ: 0, records: 0, told: 0, markers: 0 };
@@ -285,6 +302,25 @@ export const places = (people: number, n: number) => {
       if ((r.text || r.differ || r.records || r.told || r.markers) && bad.length < 3) bad.push(`${r.say} · ${r.records} records, ${r.told} notices, ${r.markers} markers`);
     }
     eq(`${people} people at different places, ${name}, ${n} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
+  }
+};
+/** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */
+export const meeting = (n: number) => {
+  for (const [kind, name] of KINDS) {
+    const bad: string[] = [];
+    let records = 0;
+    for (let k = 0; k < n; k++) {
+      const seed = 17 + k * 6151 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485;
+      try {
+        const r = run(seed, 3, kind, true);
+        records += r.records;
+        if (r.text || r.differ || r.markers) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers`);
+      } catch (e) {
+        bad.push(`${seed}: ${(e as Error).message}`);
+      }
+    }
+    eq(`two people at one place and the third one elsewhere, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
+    eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
   }
 };
 export const end = () => {
