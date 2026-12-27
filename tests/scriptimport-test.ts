@@ -9,7 +9,7 @@ import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
 import { parseFountain } from '../src/fountain';
 import { countTypes, decodeText, ImportError, importedProject, importFormat, IMPORT_MAX_BYTES, markdownToFountain, mdInline, parseImport } from '../src/scriptimport';
 import { openZip, ZipError } from '../src/unzip';
-import type { Block } from '../src/types';
+import type { Block, TitleMeta } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -744,7 +744,28 @@ const STYLES = enc(
   const typed = (gap: boolean) => layoutToScript([...['Dům', 'Napsali', 'Jan Novák', 'Eva Malá'].map((text, i) => ({ text, indent: 25, blank: i === 1 || (gap && i === 3) })), { text: 'INT. DŮM - DEN', indent: 0, blank: true }, { text: 'Prší.', indent: 0, blank: true }]).meta.author;
   eq('#697 … in a plain text by its empty lines', [typed(false), typed(true)], ['Jan Novák\nEva Malá', 'Jan Novák']);
   const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
-  eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
+  eq('#707 every line equally apart: the second one is the subtitle', [spaced.title, spaced.subtitle, spaced.author], ['Můj film', 'Příběh z hor', 'Jana Nováková']);
+  const fields = (m: Partial<TitleMeta>) => [m.title, m.subtitle, m.credit, m.author, m.source];
+  eq('#707 a title page of Fade In', fields(front([500, 'TR21-fade'], [476, 'Podtitul zkoušky'], [452, 'Scénář'], [428, 'Jana Nováková'], [404, 'Podle románu Hory'])), ['TR21-fade', 'Podtitul zkoušky', 'Scénář', 'Jana Nováková', 'Podle románu Hory']);
+  eq('#707 smaller letters above a credit in those of the title', [[500, 484, 468, 456], [500, 476, 452, 428]].map(([a, b, c, d]) => fields(front([a, 'Můj film'], [b, 'Příběh z hor', 9], [c, 'written by'], [d, 'Jana Nováková']))), Array(2).fill(['Můj film', 'Příběh z hor', 'written by', 'Jana Nováková', undefined]));
+  eq('#707 a subtitle of two lines, a heading above the title', [front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Drama'], [428, 'Napsala'], [404, 'Jana Nováková']), front([524, 'SCÉNÁŘ'], [500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková'])].map((m) => fields(m).filter(Boolean)), [['Můj film', 'Příběh z hor Drama', 'Napsala', 'Jana Nováková'], ['Můj film', 'Příběh z hor', 'Napsala', 'Jana Nováková']]);
+  const joined = (...l: string[]) => front(...l.map((t, i): [number, string] => [500 - 24 * i, t]), [500 - 24 * l.length, 'Napsala'], [476 - 24 * l.length, 'Jana Nováková']);
+  eq('#707 one title as before: a studio above it, capitals, a sentence that goes on', [joined('Eva Malá uvádí', 'Můj film'), joined('Studio Alfa', 'Můj film'), joined('MŮJ FILM', 'O HORÁCH'), joined('Můj film', 'O HORÁCH'), joined('Můj film', 'o horách')].map((m) => [m.title, m.subtitle]), [['Eva Malá uvádí Můj film', undefined], ['Studio Alfa Můj film', undefined], ['MŮJ FILM O HORÁCH', undefined], ['Můj film O HORÁCH', undefined], ['Můj film o horách', undefined]]);
+  const named = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Written by Jana Nováková'], [428, 'Podle románu Hory']);
+  eq('#707 a credit with the name on its line', [named.title, named.subtitle, named.author], ['Můj film', 'Příběh z hor', 'Jana Nováková']);
+  eq('#707 … what stands above a title, a title that goes on', [['Česká televize', 'Můj film'], ['Eva Malá uvádí film', 'Můj film'], ['A Film by', 'Jane Doe', 'My Film'], ['V koprodukci s', 'Českou televizí', 'Můj film'], ['Studio Alfa uvádí', 'film Jany Novákové', 'Můj film'], ['Acme Pictures', 'and', 'Beta Films', 'present', 'My Film'], ['Acme Pictures presents', 'In association with Beta', 'My Film'], ['A Film by Jane Doe', 'My Film'], ['Literární scénář', 'Můj film'], ['Cesta do', 'Prahy'], ['The Lord of the', 'Rings'], ['Já, Petr,', 'Karel a Eva']].map((l) => { const m = joined(...l); return [m.title === l.join(' '), m.subtitle]; }), Array(12).fill([true, undefined]));
+  const presented = joined('Studio Alfa uvádí', 'Můj film', 'Příběh z hor');
+  eq('#707 … the subtitle under such a title', [presented.title, presented.subtitle], ['Studio Alfa uvádí Můj film', 'Příběh z hor']);
+  const sized = (...l: [string, number][]) => { const m = front(...l.map(([t, h], i): [number, string, number] => [700 - 48 * i, t, h])); return [m.title, m.subtitle]; };
+  eq('#707 … two lines of a title in larger letters than all below', [sized(['Dlouhá cesta', 24], ['Zpátky', 24], ['Komedie', 12], ['Napsala', 12], ['Jana Nováková', 12]), sized(['Dlouhá cesta', 24], ['Domů', 24], ['Napsala', 12], ['Jana Nováková', 12]), sized(['Dlouhá cesta', 12], ['Domů', 12], ['Příběh z hor', 9], ['Napsala', 12], ['Jana Nováková', 12])], [['Dlouhá cesta Zpátky', 'Komedie'], ['Dlouhá cesta Domů', undefined], ['Dlouhá cesta Domů', 'Příběh z hor']]);
+  // A script printed at one and a half: the lines of its title page are no blocks of their own.
+  const open = layoutToScript(pdfLines([page([[500, 'Dům'], [476, 'Napsali'], [452, 'Jan Novák'], [428, 'Eva Malá'], [404, 'Podle románu Hory']].flatMap(([y, t]) => line(y as number, [37, t as string]))), page(['INT. DŮM - DEN', ...Array.from({ length: 12 }, () => 'Petr sedí u okna a dlouho čeká na déšť.')].flatMap((t, i) => line(700 - 18 * i, [15, t])))])).meta;
+  eq('#707 … two authors with the same space stay together', [open.title, open.author, open.source], ['Dům', 'Jan Novák\nEva Malá', 'Podle románu Hory']);
+  const large = front([500, 'Můj film', 14], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
+  eq('#707 a title in slightly larger letters', [large.title, large.subtitle], ['Můj film', 'Příběh z hor']);
+  const near = front([500, 'Dlouhá cesta'], [476, 'Domů'], [420, 'Napsala'], [396, 'Jana Nováková']);
+  eq('#707 … a second line nearer to the title than to what follows', [near.title, near.subtitle], ['Dlouhá cesta Domů', undefined]);
+  eq('#707 no credit: the line under the title is the author as before', fields(front([500, 'Můj film'], [476, 'Jana Nováková'], [452, 'Podle románu Hory'])), ['Můj film', undefined, undefined, 'Jana Nováková', 'Podle románu Hory']);
 }
 {
   // #697: scene numbers of a Fountain heading without a pattern that slows down on a long line.
