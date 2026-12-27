@@ -290,6 +290,35 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     eq(n('a banner of a deleted day, the word of it later: told on both'), [a, b].map((z) => [day(z.p) ?? null, said(z, () => 0).includes('Oběd ve 13:15')]), Array(2).fill([null, true]));
   }
   {
+    // A part edited here, its whole only awaited: nothing is told as deleted.
+    const [a, b, c] = waiting(ids, (p) => { day(p)!.notes = 'Ráno prší je tma'; (day(p)!.items[0] as { label?: string }).label = 'Oběd ve 13:15'; }, (p) => void (day(p)!.notes = 'Dnes Ráno je tma'));
+    eq(n('a banner of an awaited day: no record'), records(b.p).length, 0);
+    b.get(all(c));
+    b.read();
+    eq(n('a banner of an awaited day: it ends'), converge(a, b), true);
+    eq(n('a banner of an awaited day: all is there, no record'), [a, b].map((z) => said(z, (p) => [day(p)?.notes, (day(p)?.items[0] as { label?: string }).label])), Array(2).fill('[["Dnes Ráno prší je tma","Oběd ve 13:15"],[]]'));
+  }
+  {
+    // Deleted here when a part of the other text came, gone already and never shown: the deletion knows nothing of it.
+    const [a, b, c] = devices(...ids);
+    b.edit((p) => void (card(p)!.text = 'Ráno prší je tma'));
+    const one = c.edit((p) => void (card(p)!.text = 'Dnes Ráno je tma'));
+    const two = c.edit((p) => void (card(p)!.text = 'Dnes Ráno je tma venku'));
+    a.get(all(b));
+    a.read();
+    a.get(all(c));
+    a.read();
+    b.get(gone(a));
+    b.get(one);
+    b.read();
+    b.edit((p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+    b.read();
+    b.get(two);
+    b.read();
+    eq(n('deleted after a part never shown here: it ends'), converge(a, b), true);
+    eq(n('deleted after a part never shown here: the other text is there'), [a, b].map((z) => ['Dnes', 'venku'].every((w) => card(z.p)?.text.includes(w))), [true, true]);
+  }
+  {
     // An awaited item deleted here with its parts: back with them.
     const [a, b, c] = waiting(ids, (p) => { day(p)!.notes = 'Ráno prší je tma'; card(p)!.text = 'Ráno prší je tma'; }, (p) => { day(p)!.notes = 'Dnes Ráno je tma'; card(p)!.text = 'Dnes Ráno je tma'; });
     b.edit((p) => {
