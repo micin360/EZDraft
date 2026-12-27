@@ -1371,6 +1371,28 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
   return words === 0 ? 'whole' : words === 1 ? 'word' : null;
 }
 
+const inWord = (t: string, i: number): boolean => i >= 0 && i < t.length && /[\p{L}\p{M}\p{N}]/u.test(t[i]);
+/** Whether what `now` has more than `was` (`d`) begins and ends inside one word of `was`: that word is in two pieces. */
+function partsWord(was: string, now: string, d: { p: number; newEnd: number }): boolean {
+  if (!/[^\p{L}\p{M}\p{N}]/u.test(now.slice(d.p, d.newEnd))) return false;
+  // (The same text comes out with it put in sooner where the letters repeat: „žena“ and „žen a žena“.)
+  for (let p = d.p; inWord(was, p - 1) && inWord(was, p); p--) if (now[p - 1 + d.newEnd - d.p] !== was[p - 1]) return true;
+  return false;
+}
+/**
+ * Whether all of `was` is in `now`, every word of it in one piece (#800) – where somebody else may have written too:
+ * „žena“ is not in „žen a Jana“, though no letter is missing. (Who parts a word of their own writes on: `writtenOn`.)
+ */
+export function allIn(was: string, now: string): boolean {
+  if (was === now) return true;
+  const one = textDiff(was, now);
+  if (one.oldEnd === one.p && !partsWord(was, now, one)) return true;
+  return wordEdits(was, now).every(({ gone, put }) => {
+    const d = textDiff(gone, put);
+    return !gone.slice(d.p, d.oldEnd).trim() && !partsWord(gone, put, d);
+  });
+}
+
 /** How many letters are not the same in two texts, their words matched (#695). */
 export function lettersApart(a: string, b: string): number {
   return wordEdits(a, b).reduce((n, h) => {

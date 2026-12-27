@@ -1,7 +1,7 @@
 import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten, placeValue, valueHash } from './conflicts';
 import { isBesides } from './cloud/overwrites';
 import { isTextPlace } from './local/merge';
-import { writtenOn } from './local/mergetext';
+import { allIn, writtenOn } from './local/mergetext';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from './types';
 import { samePlace, WRITING_MS } from './writingplace';
 
@@ -148,7 +148,7 @@ export class SamePlace {
   private mine(w: Writing, value: string): void {
     const last = w.texts[w.texts.length - 1];
     // (A number is rewritten as a whole: what it was before is no text to keep.)
-    if (last && (last.open || (isNumber(value) && isNumber(last.last)) || writtenOn(last.last, value) === 'whole')) {
+    if (last && (last.open || (isNumber(value) && isNumber(last.last)) || allIn(last.last, value))) {
       last.forms.add(valueHash(value));
       last.last = value;
       last.open = true;
@@ -273,7 +273,7 @@ export class SamePlace {
   private inside(w: { place: ConflictPlace; base?: string }, part: string, text: string): boolean {
     if (part === text) return true;
     if (w.base === undefined || !isTextPlace(w.place, !(isNumber(part) && isNumber(text)))) return false;
-    return writtenOn(w.base, part) === 'whole' && writtenOn(part, text) === 'whole';
+    return writtenOn(w.base, part) === 'whole' && allIn(part, text);
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
     return (this.host.project().mergeConflicts ?? []).filter((c) => w.ids.has(c.id) && c.state === 'open' && c.kept !== undefined && c.other !== undefined);

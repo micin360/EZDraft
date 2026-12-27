@@ -35,7 +35,7 @@ import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
 import { fieldText, mergeItem, otherFormat, otherNotes, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
 import { aroundDifference, conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
-import { lettersApart, mergeTyped, writtenOn } from '../local/mergetext';
+import { allIn, lettersApart, mergeTyped, writtenOn } from '../local/mergetext';
 import { shiftMany, type Span } from '../textmarks';
 import { CONFLICT_LIMITS, type ConflictPlace } from '../types';
 import { samePlace } from '../writingplace';
@@ -1019,6 +1019,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [k, o] = [side(of[0], kept), side(of[1], other)];
     return k && o ? [k, o] : null;
   };
+  /** Whether `set` (what a version holds) has a merge the version `v` has not: another side's text may have come with it. */
+  const mergedSince = (where: Where, set: ReadonlySet<string>, v: string): boolean => {
+    const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
+    const before = closureOf(v).set;
+    return [...set].some((x) => !before.has(x) && (ownMerges.has(x) || made.has(x) || merged(x).length > 0));
+  };
+  /** Whether `b` has all letters of `a`, but a word of it in pieces, and a merge may have put another's text between them (#800). */
+  const parted = (where: Where, a: Side, b: Side): boolean => writtenOn(a.text, b.text) === 'whole' && !allIn(a.text, b.text) && mergedSince(where, closureOf(b.v).set, a.v);
   /**
    * Whether `now` are later forms of the two versions `was`, in either order: each side the same, or written on by the
    * one who wrote it. Anything else (a third person, a text rewritten, one edited into the other) is in doubt: false.
@@ -1035,7 +1043,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (known.some((t, i) => t !== undefined && t !== [a, b][i].text)) return false;
       // (… and never an earlier one: another device would withdraw this record for that one.)
       const [from, to] = [a, b].map((x) => originIn(where, field, x));
-      if (from[0] !== to[0] || Number(to[1]) < Number(from[1])) return false;
+      if (from[0] !== to[0] || Number(to[1]) < Number(from[1]) || parted(where, a, b)) return false;
       const how = writtenOn(a.text, b.text);
       return how === 'whole' || (word && how === 'word' && known.every((t) => t !== undefined) && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
     };
@@ -1052,7 +1060,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const originIn = (where: Where, field: string, x: Side) => originOf(where, x.v, field, rawAt(x.v), x.text).split(':');
   /** Whether both texts are one session's, one of them written on from the other (the versions may be another device's). */
   const ownForm = (where: Where, field: string, a: Side, b: Side): boolean => {
-    return originIn(where, field, a)[0] === originIn(where, field, b)[0] && (writtenOn(a.text, b.text) !== null || writtenOn(b.text, a.text) !== null);
+    return originIn(where, field, a)[0] === originIn(where, field, b)[0] && (writtenOn(a.text, b.text) !== null || writtenOn(b.text, a.text) !== null) && !parted(where, a, b) && !parted(where, b, a);
   };
   /** … and `kept` is the later one: nothing of `other` is missing in it. */
   const laterForm = (where: Where, field: string, kept: Side, other: Side): boolean =>
@@ -1526,10 +1534,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (now.length > CONFLICT_LIMITS.value) continue; // (its record has only a part of it)
           // (A merge since then may have put another side's text there: then nothing continues this one, which may be in
           // the record only – unless all of it is there, or its own writer rewrote the word being typed, #695.)
-          const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
-          const before = closureOf(hk ? kv : ov).set;
-          const merge = [...t.set].some((v) => !before.has(v) && (ownMerges.has(v) || made.has(v) || merged(v).length > 0));
-          const on = merge ? writtenOn(x, now) : 'whole';
+          const on = !mergedSince(where, t.set, hk ? kv : ov) || allIn(x, now) ? 'whole' : writtenOn(x, now) === 'word' ? 'word' : null;
           if (on !== 'whole' && !(on === 'word' && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: x, v: hk ? kv : ov }))) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
