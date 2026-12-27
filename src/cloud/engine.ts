@@ -88,10 +88,8 @@ export interface ConcurrentHooks {
   moved(col: string, seen: string, there: string): boolean;
   /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
-  /** Whether a value (an item) missing in the document was only written over by one that has not come yet (#748). */
+  /** Whether a value missing in the document was only written over by one that has not come yet (#748). */
   awaited(col: string, key: string): boolean;
-  /** An item deleted here that is awaited (nothing in the document to delete): what was shown here is not to come back. */
-  deletedAwaited(col: string, key: string): void;
   /**
    * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
    * `returned` = the items (`<collection>/<id>`) deleted here since the last read and written again now.
@@ -1962,7 +1960,7 @@ export class SyncEngine {
         // Deleted in the document since this session saw it, edited here (#571, D-199): the edit wins, as in a file
         // merge – and the conflict list says that the item was deleted.
         const had = this.shadowKV.get(k);
-        const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key) && !this.concurrent.awaited(col, key);
+        const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key);
         // A silent change alone (a position) brings nothing back: the next read takes the item away here too.
         if (back && this.concurrent!.silentEdit(col, had, v)) {
           this.shadowKV.set(k, v);
@@ -2046,7 +2044,6 @@ export class SyncEngine {
             continue;
           }
         }
-        if (this.concurrent?.awaited(col, key)) this.concurrent.deletedAwaited(col, key);
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         this.wrote.delete(k);
@@ -2067,7 +2064,7 @@ export class SyncEngine {
         for (const key of [...this.map('pord').keys()]) {
           const at = key.indexOf(':');
           const rec = `${key.slice(0, at)}/${key.slice(at + 1)}`;
-          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1)) && !this.concurrent?.awaited(key.slice(0, at), key.slice(at + 1))) {
+          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
             this.map('pord').delete(key);
             this.shadowKV.delete(`pord/${key}`);
           }
@@ -2402,7 +2399,7 @@ export class SyncEngine {
     this.img.orphanRefs = new Set();
     for (const col of IMAGE_COLLECTIONS) {
       const refs = this.map(refCollection(col));
-      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key) && !this.concurrent?.awaited(col, key)) refs.delete(key);
+      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
     }
     if (!candidates.size) return;
     // Pictures of the script's image paragraphs (#359, D-177) are used while an element shows them.
@@ -2410,7 +2407,7 @@ export class SyncEngine {
     for (const col of IMAGE_COLLECTIONS) {
       const refCol = refCollection(col);
       for (const [key, raw] of this.map(refCol).entries()) {
-        if (!this.map(col).has(key) && !this.concurrent?.awaited(col, key)) continue;
+        if (!this.map(col).has(key)) continue;
         try {
           for (const h of refList(refCol, JSON.parse(raw))) used.add(h);
         } catch {
