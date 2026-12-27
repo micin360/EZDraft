@@ -9,7 +9,7 @@
  */
 import { inPair, textDiff } from './textdiff';
 import { shortcutLetter } from './keys';
-import { keepsCaret } from './focusreturn';
+import { isBackward, keepsCaret, selectRange } from './focusreturn';
 import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from './types';
 import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
@@ -296,18 +296,18 @@ export class ScriptEditor {
     root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
-    let kept: { range: Range; from: Node; to: Node } | null = null;
+    let kept: { range: Range; from: Node; to: Node; backward: boolean } | null = null;
     let last: Caret | null = null;
     keepsCaret(root, {
       seen: () => {
         const sel = window.getSelection();
         const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
-        kept = r && root.contains(r.startContainer) && root.contains(r.endContainer) ? { range: r.cloneRange(), from: r.startContainer, to: r.endContainer } : null;
+        kept = r && root.contains(r.startContainer) && root.contains(r.endContainer) ? { range: r.cloneRange(), from: r.startContainer, to: r.endContainer, backward: isBackward(sel!) } : null;
         last = this.lastCaret;
       },
       back: () => {
         // The nodes replaced meanwhile: the range is only near them.
-        if (kept && root.contains(kept.from) && kept.range.startContainer === kept.from && kept.range.endContainer === kept.to) return void this.restoreSelection(kept.range);
+        if (kept && root.contains(kept.from) && kept.range.startContainer === kept.from && kept.range.endContainer === kept.to) return void this.restoreSelection(kept.range, kept.backward);
         // (The focus alone has put the caret at the start – maybe already noted as the last one.)
         const index = last?.id ? this.els().findIndex((e) => e.dataset.id === last!.id) : -1;
         if (last && index >= 0) this.lastCaret = { ...last, index };
@@ -814,15 +814,14 @@ export class ScriptEditor {
    * focus and exactly that range; if the text under it was re-rendered meanwhile (a collaborator),
    * only the last caret. Focus first – focusing may move the caret.
    */
-  restoreSelection(r: Range): boolean {
+  restoreSelection(r: Range, backward = false): boolean {
     // Inside a block: a range whose blocks were removed collapses onto the root itself.
     const inside = (n: Node) => n !== this.root && n.isConnected && this.root.contains(n);
     if (!inside(r.startContainer) || !inside(r.endContainer)) return this.restoreCaret();
     if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
     const sel = window.getSelection();
     if (!sel) return false;
-    sel.removeAllRanges();
-    sel.addRange(r);
+    selectRange(sel, r, backward);
     return true;
   }
 

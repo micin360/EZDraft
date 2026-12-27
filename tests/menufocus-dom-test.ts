@@ -62,16 +62,19 @@ const at = () => {
 };
 /** The script is written in, „sedí“ selected. */
 const write = () => {
-  root.focus();
+  root.focus({ preventScroll: true });
   put(text('a1'), 5, 9);
 };
 const PLACE = ['script', 'a1', 5, 9];
 
 // As a browser does: the caret of an editing host focused by a script is at its start when the selection is elsewhere.
 const focus = root.focus.bind(root);
+let scrolls = 0;
 root.focus = (o?: FocusOptions) => {
+  if (!o?.preventScroll) scrolls++;
   focus(o);
-  if (!root.contains(document.getSelection()!.getRangeAt(0).startContainer)) put(text('s1'), 0);
+  const s = document.getSelection()!;
+  if (!s.rangeCount || !root.contains(s.getRangeAt(0).startContainer)) put(text('s1'), 0);
 };
 
 const ran: unknown[] = [];
@@ -117,7 +120,7 @@ function openDialog() {
 }
 /** Closed: the browser focuses what had the focus before, `close` comes after it. */
 const closeDialog = (back: HTMLElement | null = root) => {
-  back?.focus();
+  back?.focus({ preventScroll: true });
   dlg!.close();
   dlg!.remove();
 };
@@ -184,6 +187,23 @@ key('Escape');
 note.disabled = false;
 eq('the field takes no focus any more: the button', at(), ['file']);
 
+wire(add('button', 'own'), { returnFocus: check });
+write();
+await mouse(document.getElementById('own')!);
+key('Escape');
+eq('a menu with its own place for the focus: there', at(), ['check']);
+write();
+await mouse(file);
+key('ArrowDown');
+key('ArrowUp');
+await enter();
+eq('opened by the mouse, chosen by the keyboard: the script', at(), PLACE);
+write();
+document.getSelection()!.setBaseAndExtent(text('a1'), 9, text('a1'), 5);
+await mouse(file);
+key('Escape');
+eq('selected backwards: the same way', [at(), document.getSelection()!.focusOffset], [PLACE, 5]);
+
 // --- the script drawn again while the menu was open
 write();
 await mouse(file);
@@ -219,6 +239,10 @@ write();
 await mouse(file, 'touch');
 await mouse(item('Uložit'), 'touch');
 eq('touched: the button (the keyboard on the screen stays closed)', at(), ['file']);
+write();
+await mouse(file, 'touch');
+key('Escape');
+eq('touched, then Esc on a real keyboard: the script', at(), PLACE);
 
 // --- a dialog opened by the item
 write();
@@ -245,7 +269,7 @@ eq('the dialog left the focus elsewhere: it stays there', at()[0], 'note');
 write();
 await mouse(file);
 await mouse(item('Okno'));
-root.focus();
+root.focus({ preventScroll: true });
 put(text('s1'), 0);
 dlg!.close();
 dlg!.remove();
@@ -282,7 +306,7 @@ chat.close();
 eq('the chat closed: the selection back in the script', at(), PLACE);
 write();
 chat.open();
-root.focus();
+root.focus({ preventScroll: true });
 put(text('s1'), 0);
 chat.close();
 eq('the start of the script clicked while the chat was open: it stays there', at(), ['script', 's1', 0, 0]);
@@ -296,6 +320,15 @@ eq('Konflikty opened: the focus in it', side.contains(document.activeElement), t
 put(document.body, 0);
 conflicts.open(false);
 eq('Konflikty closed: the selection back in the script', at(), PLACE);
+conflicts.open(true);
+const el = root.querySelector('[data-id="a1"]')!;
+text('a1').replaceWith(document.createTextNode('Petr sedí u okna a pije.'));
+put(el, 0); // (where the browser leaves the selection of a node replaced)
+Object.defineProperty(conflicts['opener']!.range!, 'startContainer', { value: el });
+Object.defineProperty(conflicts['opener']!.range!, 'startOffset', { value: 0 });
+conflicts.open(false);
+eq('the paragraph drawn again while Konflikty were open: the caret at its place in it', [at()[1], Number(at()[2]) > 0], ['a1', true]);
+eq('the page never scrolled by the focus given back', scrolls, 0);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -10,6 +10,8 @@ export interface FocusReturn {
   range: Range | null;
   /** The node its start was in (another one later: the text was drawn again, the range is only near it). */
   node: Node | null;
+  /** Selected backwards (from its end to its start). */
+  backward: boolean;
   /** The selection of an input / textarea, with its value then. */
   text: { start: number; end: number; dir: 'forward' | 'backward' | 'none'; value: string } | null;
 }
@@ -43,6 +45,18 @@ export function releaseFocus(): void {
   held = null;
 }
 
+/** The selection was made from its end to its start. */
+export const isBackward = (sel: Selection): boolean => {
+  const r = sel.getRangeAt(0);
+  return !r.collapsed && sel.focusNode === r.startContainer && sel.focusOffset === r.startOffset;
+};
+/** The selection set to `r`, in its direction. */
+export function selectRange(sel: Selection, r: Range, backward: boolean): void {
+  sel.removeAllRanges();
+  if (backward) sel.setBaseAndExtent(r.endContainer, r.endOffset, r.startContainer, r.startOffset);
+  else sel.addRange(r);
+}
+
 const textField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => /^(textarea|input)$/i.test(el.tagName);
 
 /** Input types that hold no text. */
@@ -71,7 +85,7 @@ export function captureFocus(doc: Document = document, hold = true): FocusReturn
   const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
   carets.get(el)?.seen();
   if (hold) held = el;
-  return { el, range, node: range?.startContainer ?? null, text };
+  return { el, range, node: range?.startContainer ?? null, backward: !!range && isBackward(sel!), text };
 }
 
 /** Back to the element and its selection; false = it is gone or could not take the focus (hidden meanwhile). */
@@ -102,15 +116,19 @@ function toRange(f: FocusReturn, doc: Document): boolean {
   // focus() put it.
   if (!r.startContainer.isConnected || !r.endContainer.isConnected || !f.el.contains(r.startContainer) || !f.el.contains(r.endContainer)) return false;
   const sel = doc.getSelection();
-  sel?.removeAllRanges();
-  sel?.addRange(r);
+  if (sel) selectRange(sel, r, f.backward);
   return true;
 }
 
-/** The selection is somewhere in `f`'s field (focusing it then keeps it, in a browser too). */
+/**
+ * The selection is somewhere in `f`'s field (focusing it then keeps it, in a browser too) – not only where the nodes it was
+ * in, drawn again meanwhile, have left it.
+ */
 const selectedIn = (f: FocusReturn, doc: Document): boolean => {
   const sel = doc.getSelection();
-  return !!sel?.rangeCount && f.el.contains(sel.getRangeAt(0).startContainer);
+  const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  const left = f.range?.startContainer !== f.node && r?.startContainer === f.range?.startContainer && r?.startOffset === f.range?.startOffset;
+  return !!r && !left && f.el.contains(r.startContainer);
 };
 
 /** The caret of an editing host back, noted or – its text drawn again meanwhile – as the host itself knows it. */
