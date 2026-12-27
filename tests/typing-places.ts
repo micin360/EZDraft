@@ -282,6 +282,8 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
   let before: string[] = [];
   if (old) {
     meetIn(clock, all, 'kocour', ['xá', 'yé'], () => 150 + rnd2(60));
+    before = all[0].records();
+    for (const x of all) x.told = [];
     const d = all[rnd2(2)];
     if (old === 'written anew') anew(clock, d, BASE);
     else if (old === 'put right') clock.at(1_000, () => d.put(BASE));
@@ -289,8 +291,6 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
     // (At once, or when nothing of it is remembered as one writing any more.)
     if (rnd2(2)) clock.at(90_000, () => {});
     clock.run();
-    before = all[0].records();
-    for (const x of all) x.told = [];
   }
   // Everybody has a place of their own, a word at least between them.
   const base = (old ? all[0].text : BASE).split(' ');
@@ -472,7 +472,7 @@ export const meeting = (n: number, old?: Old) => {
       try {
         const r = run(seed, 3, kind, true, false, old);
         records += r.records;
-        if (r.text || r.differ || r.markers) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers`);
+        if (r.text || r.differ || r.markers || !r.old) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
       } catch (e) {
         bad.push(`${seed}: ${(e as Error).message}`);
       }

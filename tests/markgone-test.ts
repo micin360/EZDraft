@@ -123,6 +123,26 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     sync(all);
     eq(`${name}: … deleted again: gone`, shown(all), everywhere(all, [OTHER]));
   }
+  // Deleted, taken back, then deleted once more while its text is moved: known to the other one, or not yet.
+  for (const seen of [true, false]) {
+    const all = start(ids);
+    const back = () => {
+      all[deletes].mark(null);
+      all[deletes].p.bible.marks = [{ ...MARK }, ...(all[deletes].p.bible.marks ?? [])];
+      all[deletes].push();
+    };
+    if (seen) {
+      back();
+      sync(all);
+      all[moves].mark(MOVED);
+    } else {
+      all[moves].mark(MOVED);
+      back();
+    }
+    all[deletes].mark(null);
+    sync(all);
+    eq(`${name}: taken back${seen ? '' : ', the other one does not know'}, deleted again while its text is moved: gone`, shown(all), everywhere(all, [OTHER]));
+  }
   {
     // Its entity deleted (the mark goes with it) and taken back.
     const all = start(ids);

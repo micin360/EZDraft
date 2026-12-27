@@ -1712,8 +1712,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const tip = cleared && map.has(key) ? versionId(map, key) : null;
       let v = tip;
       for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
-      // (Taken back by the one who deleted it: it stays.)
-      if (!tip || !v || v === tip || [...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && writtenAfter(x, v!))) continue;
+      // (Taken back by the one who deleted it, and not deleted again since: it stays.)
+      if (!tip || !v || v === tip || [...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && !isCleared(where, x) && writtenAfter(x, v!))) continue;
       const was = rawAt(v);
       if (was !== undefined && placeless(was) === placeless(map.get(key))) out.deletes.push({ map, key, over: v, item: `bmark/${key}` });
     }

@@ -272,6 +272,38 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   x.rest();
   eq('the collaborator\'s version gets there right after it all the same: said so', [x.open().length, x.t.said], [1, [CLASH_MSG, CLASH_THEIRS_MSG]]);
 }
+// A message that comes later than that: what it says of the first writing is put right and told all the same.
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(text(' i okna'), [text(' i okna'), text(' a za ')]);
+  x.rest();
+  eq('a late version and a record of a text half written: the user\'s last text in it, said whose version is there', [x.open().sort(), x.t.said], [[FIRST, [text(' i okna'), text(' a za barem')]].sort(), [CLASH_MSG, CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.rest(6_000);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.remote(text(' i okna'), [text(' i okna'), text(' u baru')]);
+  x.rest();
+  eq('a late version, the user\'s text neither in the place nor in a record: told', x.open().some((c) => c.includes(text(' a za barem'))), true);
+}
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} Tma.`, text(' a za')]);
+  x.rest();
+  eq('a late record of a text that is all in the place: taken out, the first one as it was', x.open(), [FIRST]);
+}
+// Changed otherwise than by typing (a step back) once it is over: another writing as well.
+for (const wait of [0, 6_000]) {
+  const x = after();
+  x.rest(wait);
+  x.p.research!.notes[0].text = BASE;
+  x.remote(BASE, [BASE, text(' i okno na dvůr')]);
+  x.rest();
+  eq(`a step back ${wait ? 'a while ' : ''}after it, then another record: the first one as it was`, x.open().sort(), [FIRST, [BASE, text(' i okno na dvůr')]].sort());
+}
 {
   const x = after();
   x.type(`${text(' a za barem')} T`);
