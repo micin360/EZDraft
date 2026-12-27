@@ -176,6 +176,12 @@ const textOf = (el: Element): string => el.textContent ?? '';
  */
 const SPLIT_CLASS = 'pg-split';
 
+/** What a paragraph is on the page. */
+type Held = Pick<Block, 'id' | 'type' | 'text'> & {
+  /** Nothing of formatting is drawn in it (`paintFormat` looked). */
+  bare?: true;
+};
+
 /** What an element keeps beside its text: a scene's synopsis and colour, a cue's dual dialogue mark (#350). */
 interface BlockMeta {
   synopsis?: string;
@@ -228,6 +234,8 @@ export class ScriptEditor {
   private ids: Set<string> | null = null;
   private byId: Map<string, HTMLElement> | null = null;
   private touched = new Set<HTMLElement>();
+  /** What a paragraph holds, read from the page once until it changes there (#715); see `held`. */
+  private kept = new WeakMap<HTMLElement, Held>();
   private all = true;
   /** Spans of formatted text were drawn (else an element without formatting needs no look). */
   private drawn = false;
@@ -285,13 +293,12 @@ export class ScriptEditor {
   }
   /** One paragraph as `getBlocks` gives it. */
   getBlock(id: string): Block | undefined {
-    const el = this.els().find((x) => x.dataset.id === id);
-    return el && this.blockFrom(el);
+    const el = this.blockEl(id);
+    return el ? this.blockFrom(el) : undefined;
   }
   private blockFrom(el: HTMLElement): Block {
-    if (!el.dataset.id) el.dataset.id = uid();
-    const id = el.dataset.id;
-    const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
+    const { id, type, text } = this.held(el);
+    const b: Block = { id, type, text };
     const m = this.meta.get(id);
     if (m?.synopsis) b.synopsis = m.synopsis;
     if (m?.color) b.color = m.color;
@@ -1045,27 +1052,45 @@ export class ScriptEditor {
   /** Every element's formatting fitted to its text (and drawn with `paint`); that of elements gone is forgotten. */
   private syncMarks(paint: boolean) {
     if (!this.fm.size && !this.pending && (!paint || !this.drawn)) return;
+    if (!paint) {
+      // Only fitted (#715: with every key in a shared project): the rest of the script has nothing to fit.
+      for (const id of new Set([...this.fm.keys(), ...(this.pending ? [this.pending.id] : [])])) {
+        const el = this.blockEl(id);
+        if (el) this.fitTo(el, id);
+        else if (!this.blockIds().has(id)) this.setFm(id, [], '');
+      }
+      if (this.pending && !this.blockIds().has(this.pending.id)) this.pending = null;
+      return;
+    }
     const seen = new Set<string>();
     for (const el of this.els()) {
       const id = el.dataset.id;
       if (!id) continue;
       seen.add(id);
-      if (this.fm.has(id) || this.pending?.id === id) {
-        const text = textOf(el);
-        // Changed text: what is drawn is checked again (a character typed at a span's edge).
-        if (this.fmText.get(id) !== text) delete el.dataset.fmk;
-        this.fit(id, text);
-      }
-      if (paint) this.paintFormat(el);
+      if (this.fm.has(id) || this.pending?.id === id) this.fitTo(el, id);
+      // (An element without formatting, looked at since it last changed: nothing to draw or to take away.)
+      else if (this.held(el).bare) continue;
+      this.paintFormat(el);
     }
     for (const id of [...this.fm.keys()]) if (!seen.has(id)) this.setFm(id, [], '');
     if (this.pending && !seen.has(this.pending.id)) this.pending = null;
   }
 
+  /** An element's formatting fitted to its text now. */
+  private fitTo(el: HTMLElement, id: string) {
+    const { text } = this.held(el);
+    // Changed text: what is drawn is checked again (a character typed at a span's edge).
+    if (this.fmText.get(id) !== text) delete el.dataset.fmk;
+    this.fit(id, text);
+  }
+
   /** Draws an element's formatting as spans – only when what is drawn differs (never while an input method composes in it). */
   private paintFormat(el: HTMLElement) {
     const spans = this.fm.get(el.dataset.id ?? '');
-    if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) return;
+    if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) {
+      this.held(el).bare = true;
+      return;
+    }
     const text = textOf(el);
     const key = spans?.length ? `${text.length}:${spansKey(spans)}` : '';
     if (key && el.dataset.fmk === key) return;
@@ -1707,13 +1732,17 @@ export class ScriptEditor {
         const no = br.label ?? String(br.page);
         if (el.dataset.break !== no) el.dataset.break = no;
         writeStyle(el, '--pad', `calc(var(--line) * ${br.pad})`);
-      } else if (el.dataset.break) {
-        delete el.dataset.break;
-        el.style.removeProperty('--pad');
-      }
+      } else this.dropBreak(el);
       this.applySplits(el, p.splits?.get(i));
     });
     writeStyle(this.root, '--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
+  }
+
+  /** The element starts no page (any more). */
+  private dropBreak(el: HTMLElement) {
+    if (!el.dataset.break) return;
+    delete el.dataset.break;
+    el.style.removeProperty('--pad');
   }
 
   /**
@@ -1727,12 +1756,30 @@ export class ScriptEditor {
     const up = new Map<HTMLElement, string>();
     const after = new Map<HTMLElement, string>();
     let tail = '';
+    const prop = (el: HTMLElement, attr: 'dualUp' | 'dualAfter', name: string, v: string | undefined) => {
+      if (v === undefined) {
+        if (el.dataset[attr] === undefined) return;
+        delete el.dataset[attr];
+        el.style.removeProperty(name);
+      } else {
+        if (el.dataset[attr] === undefined) el.dataset[attr] = '';
+        writeStyle(el, name, v);
+      }
+    };
     // The columns first: a note is measured at its column's width.
     for (const d of p.duals ?? []) for (let i = d.start; i < d.end && i < els.length; i++) side.set(els[i], i < d.mid ? 'l' : 'r');
     for (const el of els) {
       const s = side.get(el);
       if (s) {
         if (el.dataset.dual !== s) el.dataset.dual = s;
+        // An action after a pair or at a page's start that became a note (#715): its shift and page mark go before it
+        // is measured (a note has none, D-165) – counted in, they would move the columns until the next edit.
+        if (el.dataset.type === 'note') {
+          prop(el, 'dualUp', '--dual-up', undefined);
+          prop(el, 'dualAfter', '--dual-after', undefined);
+          this.dropBreak(el);
+          this.applySplits(el, undefined);
+        }
       } else if (el.dataset.dual) delete el.dataset.dual;
     }
     for (const d of p.duals ?? []) {
@@ -1754,16 +1801,6 @@ export class ScriptEditor {
       if (els[d.end]) after.set(els[d.end], extra);
       else tail = extra;
     }
-    const prop = (el: HTMLElement, attr: 'dualUp' | 'dualAfter', name: string, v: string | undefined) => {
-      if (v === undefined) {
-        if (el.dataset[attr] === undefined) return;
-        delete el.dataset[attr];
-        el.style.removeProperty(name);
-      } else {
-        if (el.dataset[attr] === undefined) el.dataset[attr] = '';
-        writeStyle(el, name, v);
-      }
-    };
     for (const el of els) {
       prop(el, 'dualUp', '--dual-up', up.get(el));
       prop(el, 'dualAfter', '--dual-after', after.get(el));
@@ -1896,10 +1933,22 @@ export class ScriptEditor {
     if (r.length) this.note(r);
   }
 
+  /** The id, type and text of a paragraph (after `els` or `look`, which take in what changed on the page). */
+  private held(el: HTMLElement): Held {
+    let h = this.kept.get(el);
+    if (!h) {
+      if (!el.dataset.id) el.dataset.id = uid();
+      this.kept.set(el, (h = { id: el.dataset.id, type: this.typeOf(el), text: textOf(el) }));
+    }
+    return h;
+  }
+
   private note(records: readonly MutationRecord[]) {
     for (const r of records) {
       if (r.target === this.root) {
         if (r.type !== 'childList') continue; // its own attributes
+        // (Outside the page nothing is watched: a paragraph taken out and put back is read again.)
+        for (const list of [r.removedNodes, r.addedNodes]) list.forEach((n) => this.kept.delete(n as HTMLElement));
         this.listed = null;
         this.ids = null;
         this.byId = null;
@@ -1913,7 +1962,10 @@ export class ScriptEditor {
         this.all = true;
       }
       const el = this.blockOf(r.target);
-      if (el) this.touched.add(el);
+      if (el) {
+        this.touched.add(el);
+        this.kept.delete(el);
+      }
     }
   }
 
@@ -2927,7 +2979,7 @@ export class ScriptEditor {
     if (!SUGGEST_TYPES.includes(type) || c.offset !== text.length || text.includes('\n')) return this.popup.hide();
     const others = this.els()
       .filter((e) => e !== c.el)
-      .map((e) => ({ type: this.typeOf(e), text: textOf(e) }));
+      .map((e) => this.held(e));
     const { items, exact } = suggestions(type, text, others, type === 'character' ? (this.ev.knownNames?.() ?? []) : []);
     if (!items.length) return this.popup.hide();
     // On an empty element the list is only offered (no preselection), so Enter keeps its normal meaning.

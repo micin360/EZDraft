@@ -93,6 +93,8 @@ eq('the other shortcuts unchanged', ['scene', 'act'].map((t) => typeShortcut(t a
   const sc = (bs: Block[]) => getScenes(bs)[0];
   eq('scene eighths unchanged by notes', sceneEighths(noted, sc(noted), 'letter'), sceneEighths(plain, sc(plain), 'letter'));
   eq('scriptWords leaves notes out', scriptWords(noted), scriptWords(plain));
+  const words = (...texts: string[]) => scriptWords(texts.map((text, i) => ({ id: `w${i}`, type: 'action', text })));
+  eq('scriptWords counts each text by itself, also again (#715)', [words('Petr jde.', 'Petr jde k oknu.', 'Petr jde.'), words('Petr jde k oknu a mlčí.', '')], [8, 6]);
   const pag = paginateLines(noted, 54);
   const st = scriptStats(noted, getScenes(noted), 'letter', pag);
   eq('statistics: words, and the speech goes on past a note', [st.words, st.characters.map((c) => [c.name, c.cues, c.words])], [scriptWords(plain), [['PETR', 1, 2]]]);
