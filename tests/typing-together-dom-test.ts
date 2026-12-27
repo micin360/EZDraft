@@ -394,6 +394,19 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     eq(`an edit from before the connection was lost, klienti ${ids.join('/')}, ${same ? 'the same place' : 'another place'}: all of both in the note, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length, a.told.length], [own, true, 0, 0, 0]);
   }
 }
+for (const ids of [[1, 2], [2, 1]] as const) {
+  // … and where the user writes now: a conflict – what they wrote before is in the note all the same.
+  const { clock, a, b } = pair(ids, 300);
+  [a, b][ids[0] - 1].waiting = [];
+  b.field.set(b.p, `${NOTE} Zavírá se v deset.`);
+  b.push();
+  write(clock, a, ' a za barem', 100);
+  clock.at(4500, () => void (a.caret = a.text.length));
+  write(clock, a, ' Vrchní spí.', 170, 4600);
+  clock.at(5400, () => [a, b].forEach((d) => d.waiting && d.online()));
+  clock.run();
+  eq(`an edit from before the connection was lost, klienti ${ids.join('/')}, a conflict: all of both is there`, [b.text === a.text, [' a za barem', 'Zavírá se v deset.', ' Vrchní spí.'].filter((w) => !texts(a).some((t) => t.includes(w)))], [true, []]);
+}
 // ---- An old edit of a third device comes over the collaborator's one the user has read, a letter not sent yet
 for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   const { clock, a, b, more } = pair([ids[0], ids[1]], 100);

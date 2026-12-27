@@ -993,13 +993,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, over, own, v, back: 0 };
     }
   };
-  /** Whether the place has an open record. */
-  const clashed = (p: ConflictPlace): boolean => {
-    if (!recorded().has(`${p.col}/${p.item}`)) return false;
-    for (const [id, raw] of doc.getMap<string>('conflicts').entries())
-      if (!doc.getMap('cgone').has(id) && !doc.getMap('cres').has(id) && samePlace(recordOf(raw)?.place, p)) return true;
-    return false;
-  };
   /**
    * The user's text stays in the place they are writing in: the item `into` with it, the collaborator's (`there`: an
    * item with it) as the other version of a record; what they changed elsewhere in the text is there too. null = the
@@ -1017,14 +1010,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const base = by && b.over && !closure([by]).set.has(b.over) ? fieldOf(where, baseOf(r, [b.over], by)?.value, f) : b.base;
     if (base === undefined) return null;
     const number = /^-?[\d.]*$/;
-    let m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
+    const m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
     // Nothing to decide either way: against the last version both know – only that one tells what each of them took
-    // back or out since the writing began. (Not once there was a conflict: a text left out for the record looks
-    // taken out there.)
-    if (clean && !clashed(b.place) && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
-    // … then what one of them took back or out is not decided silently: their text goes to a record too.
-    const merged = clean && m.other === undefined ? fieldOf(where, into, f) : undefined;
-    if (merged !== undefined && writtenOn(merged, m.text) !== 'whole' && (m.text === other || writtenOn(other, m.text) !== 'whole')) m = { text: m.text === other ? b.own : m.text, other };
+    // back or out since the writing began.
+    if (clean && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
     if (m.text === other) {
       // Theirs has all of the user's too: written on from there.
       const value = withField(where, into, f, there);
@@ -1313,8 +1302,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
           const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
           if (now === opposite && merge) continue;
-          // (An earlier form of it, in a version that got it from its writer before the later one.)
-          if (laterForm(where, fieldAt(p), { text: x, v: hk ? kv : ov }, { text: now, v: t.id })) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
@@ -1328,9 +1315,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const side = (id: string): Side | null => ((t) => (t === undefined ? null : { v: id, text: t }))(fieldOf(where, id === curId ? shown : r.others.get(id), b!.place.field));
       const foreign = b ? [curId, ...others].filter((id) => !isOwn(id) && side(id)) : [];
       // (Two collaborators changed it: merged as any other versions – one of them beside the user's text would lose the
-      // other. An earlier text of the same one, in another's version of the item, is none.)
-      const covers = (x: Side, y: Side) => y.text === x.text || y.text === b!.base || laterForm(where, b!.place.field, x, y);
-      const theirs = foreign.find((x) => foreign.every((y) => covers(side(x)!, side(y)!)));
+      // other.)
+      const theirs = foreign.find((x) => foreign.every((y) => [side(x)!.text, b!.base].includes(side(y)!.text)));
       // (Shown again a few times at most without another letter: two devices would go on for ever.)
       const kept = b && theirs && b.back < BACK_MAX ? stays(r, value, theirs === curId ? shown : r.others.get(theirs), theirs, !found.some((x) => samePlace(x.c.place, b.place))) : null;
       let mine: typeof b = null;
