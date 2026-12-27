@@ -42,6 +42,9 @@ async function open(items = fileMenu(), opts = {}, from = 'opener') {
   return op;
 }
 
+/** Listeners there before any menu (the press on a menu button is watched all the time, #763). */
+const base = { pointer: doc.count('pointerdown'), all: doc.count() };
+
 async function main() {
   // Opening
   {
@@ -50,7 +53,7 @@ async function main() {
     eq('items with a submenu: aria-haspopup + aria-expanded=false', [item('Exportovat').getAttribute('aria-haspopup'), item('Exportovat').getAttribute('aria-expanded')], ['menu', 'false']);
     eq('the opening event itself does not close it (listeners come a tick later)', menus().length, 1);
     key('Escape');
-    eq('Esc in the root: closed, focus back on the opener, every listener removed', [menus().length, active(), win.count('keydown'), doc.count('pointerdown'), doc.count('scroll')], [0, 'opener', 0, 0, 0]);
+    eq('Esc in the root: closed, focus back on the opener, every listener removed', [menus().length, active(), win.count('keydown'), doc.count('pointerdown') - base.pointer, doc.count('scroll')], [0, 'opener', 0, 0, 0]);
     op.remove();
   }
 
@@ -245,7 +248,7 @@ async function main() {
     eq('a second menu replaces the first', [menus().length, active()], [1, 'Jiné']);
     key('Escape');
     eq('Esc: back on the element focused before the first menu', active(), 'first');
-    eq('no listener left behind', [win.count(), doc.count()], [0, 0]);
+    eq('no listener left behind', [win.count(), doc.count() - base.all], [0, 0]);
     op.remove();
   }
 
