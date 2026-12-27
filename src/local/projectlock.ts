@@ -158,7 +158,9 @@ type Msg =
   /** `s`: the window is turning sharing of the local project on (D-203) – its file may not say so yet. */
   | { t: 'taken'; key: string; req: string; v?: number; s?: boolean }
   | { t: 'moved'; key: string; req: string; to: MovedTo }
-  | { t: 'dropped'; key: string; req: string };
+  | { t: 'dropped'; key: string; req: string }
+  /** Something the windows share has changed (#706): `key` = the kind of what the outbox sent, or 'backup'. */
+  | { t: 'news'; key: string; req: string };
 
 const isMsg = (m: unknown): m is Msg => {
   const o = m as Partial<Msg> | null;
@@ -167,7 +169,7 @@ const isMsg = (m: unknown): m is Msg => {
     const to = (o as { to?: Partial<MovedTo> }).to;
     return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string' && typeof to.from === 'string';
   }
-  return ['ask', 'ack', 'ready', 'refuse', 'taken', 'dropped', 'who', 'here'].includes(o.t as string);
+  return ['ask', 'ack', 'ready', 'refuse', 'taken', 'dropped', 'who', 'here', 'news'].includes(o.t as string);
 };
 
 export interface LockTimes {
@@ -198,6 +200,7 @@ export class ProjectLocks {
   private onMoved: ((key: string, to: MovedTo) => void) | null = null;
   private onDropped: ((key: string) => void) | null = null;
   private onLost: ((key: string) => void) | null = null;
+  private onNews: ((what: string) => void) | null = null;
   private genStore: LockGenStore | null = null;
   /**
    * The lock generation seen when this window last took a project's lock (kept after releasing it): a
@@ -249,6 +252,16 @@ export class ProjectLocks {
   /** What a window does when another one discarded a project's unsent changes (#78). */
   setDropped(fn: (key: string) => void) {
     this.onDropped = fn;
+  }
+
+  /** What a window does when another one sent something from the outbox or changed the backups (#706). */
+  setNews(fn: (what: string) => void) {
+    this.onNews = fn;
+  }
+
+  /** Tells the other windows so. */
+  news(what: string) {
+    if (this.supported) this.bus!.post({ t: 'news', key: what, req: this.id } satisfies Msg);
   }
 
   /** Where lock generations are kept, and what this window does when another one forced its lock away (#53). */
@@ -611,6 +624,10 @@ export class ProjectLocks {
     }
     if (m.t === 'dropped') {
       if (m.req !== this.id) this.onDropped?.(m.key);
+      return;
+    }
+    if (m.t === 'news') {
+      this.onNews?.(m.key);
       return;
     }
     if (m.t === 'taken') {

@@ -1073,5 +1073,30 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   [host.isDesktop, host.recent, host.openRecent] = was;
 }
 
+// #706: the changes of a backup were sent (or it was taken over) elsewhere: the card goes without coming back here
+{
+  hub.hide();
+  const b706 = (id: string): BackupInfo => ({ id, at: AT, title: id, kind: 'drive', locKey: `drive:${id}`, fileName: id, unsaved: true, guest: false, owner: null, elsewhere: false, here: false, recent: false });
+  let list = [b706('n1'), b706('n2')];
+  let reads = 0;
+  const was = host.backups;
+  host.backups = async () => (reads++, list);
+  await hub.show();
+  await settle();
+  const names = () => [...document.querySelectorAll('.hub-backup .hub-title')].map((x) => x.textContent);
+  const shown = names();
+  list = [b706('n2')];
+  reads = 0;
+  for (let i = 0; i < 4; i++) hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  eq('#706 told by another window: the card goes, read once', [shown, names(), reads], [['n1', 'n2'], ['n2'], 1]);
+  hub.hide();
+  hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  eq('#706 the page is not shown: nothing read', reads, 1);
+  host.backups = was;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

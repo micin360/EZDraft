@@ -2010,6 +2010,18 @@ export class ProjectsHub {
     else this.focusBackup(b.id, 'discard', ids);
   }
 
+  private newsTimer = 0;
+
+  /** The backups changed or their changes were sent, here or in another window (#706): read once for more of it. */
+  backupsChanged() {
+    if (this.newsTimer || !this.visible) return;
+    this.newsTimer = window.setTimeout(() => {
+      this.newsTimer = 0;
+      if (this.pressed) return this.backupsChanged(); // nothing moves under a press
+      if (document.visibilityState !== 'hidden') void this.refreshBackups(); // (hidden: on coming back)
+    }, 500);
+  }
+
   /**
    * The window is in front again: the backups only (no Drive / Firestore reads), redrawn only when they
    * changed, never while an action runs or a question is open in a card; the focus stays where it was (#67).

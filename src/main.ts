@@ -122,7 +122,7 @@ import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectk
 import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
+import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -2886,11 +2886,27 @@ syncQueue.subscribe((s) => {
 
 // Back in the app (maybe after making room or restoring the file on drive.google.com): a refused
 // delivery is tried again now (at most every 90 s, #185).
-window.addEventListener('focus', () => void syncQueue.retryRefused());
+window.addEventListener('focus', () => {
+  syncQueue.retryRefused();
+  syncQueue.recount();
+});
 window.addEventListener('focus', () => seasonView.focused());
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncQueue.retryRefused();
+  if (document.visibilityState !== 'visible') return;
+  syncQueue.retryRefused();
+  syncQueue.recount();
 });
+
+// What one window sent, or did with the backups after closed windows, the others say too (#706).
+projectLocks.setNews((what) => {
+  if (what === 'backup') return hub.backupsChanged();
+  syncQueue.recount();
+  if (what === 'drive-save') hub.backupsChanged();
+});
+syncQueue.onSent = (kind) => {
+  projectLocks.news(kind);
+  if (kind === 'drive-save') hub.backupsChanged();
+};
 
 const hub = new ProjectsHub({
   cloud,
@@ -3477,6 +3493,8 @@ const backups = new WindowBackups({
   // A project too big for localStorage (#652).
   big: bigBackups(),
   noCloud: !cloudConfig,
+  inFile: driveHas,
+  changed: () => projectLocks.news('backup'),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });

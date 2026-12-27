@@ -117,6 +117,9 @@ export interface QueueStatus {
   refused: { kind: QueueKind; key: string; short: string; detail: string; code: string } | null;
 }
 
+/** How long after another window sent something the status is put right (once for more of them, #706). */
+const RECOUNT_MS = 1_000;
+
 /** Targets of one service delivered at the same time (D-082) – each service has its own (#682: a silent one would keep them all). */
 const LANES = 4;
 
@@ -163,6 +166,9 @@ export class SyncQueue {
   /** The last failure of each service (#682: the other one's success says nothing about it). */
   private errors: Record<Service, string | null> = { drive: null, firebase: null };
   private listeners = new Set<(s: QueueStatus) => void>();
+  /** Told when a target's items were sent (main.ts tells the other windows, #706). */
+  onSent: ((kind: QueueKind, key: string) => void) | null = null;
+  private recounting = 0;
   private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, down: notUp(), pendingOf: { drive: 0, firebase: 0 }, flushing: false, lastError: null, refused: null };
 
   /**
@@ -396,6 +402,19 @@ export class SyncQueue {
     this.wakes++;
     this.dirty = true;
     this.schedule(0);
+  }
+
+  /**
+   * Another window sent something, or the user came back here (#706): what this window still says is waiting may be gone.
+   * The device's queue is read once, only while something is said; the server is never asked and nothing is sent.
+   */
+  recount() {
+    const s = this.status;
+    if (this.recounting || !(s.pending || s.versions || s.refused || this.downBy.size)) return;
+    this.recounting = window.setTimeout(() => {
+      this.recounting = 0;
+      void this.refreshCount();
+    }, RECOUNT_MS);
   }
 
   /** A scheduled pass in `ms` – the earliest one asked for wins. */
@@ -652,6 +671,7 @@ export class SyncQueue {
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
       this.errors[service] = null;
       connectivity.report(true, this, service);
+      this.onSent?.(items[0].kind, items[0].key);
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) {
@@ -714,7 +734,9 @@ export class SyncQueue {
   private async refreshCount() {
     try {
       const acc = currentAccount();
-      const mine = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc));
+      const all = await db.sync_queue.toArray();
+      this.forget(new Set(all.map((i) => `${i.kind}\u0000${i.key}`)));
+      const mine = all.filter((i) => itemForAccount(i, acc));
       this.status.versions = mine.filter((i) => i.kind === 'drive-version').length;
       this.status.pending = mine.length - this.status.versions;
       const firebase = mine.filter((i) => serviceOf(i.kind) === 'firebase').length;
@@ -730,6 +752,15 @@ export class SyncQueue {
     this.status.waiting = Math.min(this.status.waiting, this.status.pending);
     await this.nameWaiting();
     this.emit();
+  }
+
+  /** Targets with nothing queued any more (another window sent it, #706): what was known about them is over. */
+  private forget(queued: Set<string>) {
+    const gone = (t: string) => !queued.has(t) && !this.active.has(t);
+    for (const m of [this.waitingBy, this.refusedBy, this.retryAt, this.backoffs]) for (const t of [...m.keys()]) if (gone(t)) m.delete(t);
+    for (const t of [...this.downBy]) if (gone(t)) this.notDown(t);
+    this.status.refused = this.firstRefused();
+    this.status.waiting = this.countWaiting();
   }
 
   private countWaiting(): number {

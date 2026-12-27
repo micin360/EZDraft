@@ -57,7 +57,7 @@ import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/p
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, follows, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
-import { laterBranchLink, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { laterBranchLink, merge3, mergeNotice, sameContent, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, closeOverwritten, copySentence, fileCopyConflict, overwrittenConflict, OVERWRITTEN_WHERE, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -1194,6 +1194,35 @@ export async function driveAcc(fileId: string, uid: string, record = true): Prom
     mine = !now || now === uid;
   });
   return { uid, legacy: mine };
+}
+
+/** Backups found not to be in their file: `<uid>:<file>:<its time>` -> the version they were compared with. */
+const notInFile = new Map<string, string>();
+
+/**
+ * The project's content is in its Drive file by what this device knows (#706) – nothing is asked: nothing of the file waits
+ * here, and it is the version last sent or read, or one of those that version was made from. `at`: of the backup it is
+ * from (an answer "no" holds until another version comes).
+ */
+export async function driveHas(uid: string, fileId: string, project: unknown, at: number): Promise<boolean> {
+  if (currentAccount() !== uid) return false;
+  const queued = await db.sync_queue.where('key').equals(fileId).and((i) => i.kind === 'drive-save').count();
+  if (queued || marked(await db.docs.get(driveCacheKey(uid, fileId)))) return false;
+  const base = await versionOf(await db.docs.get(driveBaseKey(uid, fileId)));
+  const key = `${uid}:${fileId}:${at}`;
+  if (!base || notInFile.get(key) === base.h) return false;
+  const mine = parse(JSON.stringify(project));
+  const same = (c: string | null) => {
+    try {
+      return !!c && sameContent(mine, parse(c));
+    } catch {
+      return false; // unreadable
+    }
+  };
+  if (same(base.content)) return true;
+  for (const v of await readHistory(uid, fileId)) if (base.anc.includes(v.h) && same(await v.content())) return true;
+  notInFile.set(key, base.h);
+  return false;
 }
 
 /** The account's device copy / base of a file (earlier versions' row only as its taken-over fallback). */

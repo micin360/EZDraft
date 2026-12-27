@@ -259,6 +259,13 @@ export interface BackupOptions {
    * its backup nor drops its mark – the version with the cloud restores it; `cloudLast` says it was the last one.
    */
   noCloud?: boolean;
+  /**
+   * A Drive project's content is in its file by what the device knows (#706): sent meanwhile by whichever window.
+   * Missing = never asked.
+   */
+  inFile?: (uid: string, fileId: string, project: unknown, at: number) => Promise<boolean>;
+  /** The abandoned backups changed here (one taken over, discarded, its changes sent): the other windows' lists may be read again. */
+  changed?: () => void;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
 }
@@ -1100,6 +1107,7 @@ export class WindowBackups {
         if (!end()) return;
         this.unopenedIds.delete(id);
         this.adopt(id, release, raw);
+        this.o.changed?.();
       },
       abandon: () => {
         if (end()) release();
@@ -1360,6 +1368,8 @@ export class WindowBackups {
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
     await this.leaving;
+    await this.noteSent();
+    await this.leaving;
     // One left while it was being opened (D-242) isn't open here, though its lock may still be held for a moment.
     const own = this.slot ? parseBackup(this.get(slotKey(this.slot)))?.loc : undefined;
     const leftHere = (i: BackupInfo) => this.leftIds.has(i.id) && i.here && i.locKey !== locKeyOf(own);
@@ -1370,6 +1380,29 @@ export class WindowBackups {
       .map((e) => (leftHere(e.info) ? { ...e, info: { ...e.info, here: false } } : e))
       .map((e) => (again(e) ? { ...e.info, unopened: true as const, ...(this.leftIds.has(e.info.id) ? { left: true as const } : {}) } : e.info))
       .filter((i) => (!i.locKey || i.unsaved || i.recent || i.unopened) && !this.foreign(i));
+  }
+
+  /**
+   * Drive projects whose changes reached their file after their window was gone (#706): their backups say so from now on, for
+   * every window. Only the mark changes, under the backup's lock, and only on what was judged.
+   */
+  private async noteSent(): Promise<void> {
+    const { inFile, account } = this.o;
+    const uid = account?.();
+    if (!inFile || !uid) return;
+    let n = 0;
+    for (const { info, raw, data } of await this.abandoned()) {
+      if (info.kind !== 'drive' || !info.unsaved || info.id === LEGACY_ID || data.uid !== uid) continue;
+      const fileId = data.loc!.fileId as string;
+      const { project } = await this.full(info.id, data);
+      if (!project || !(await inFile(uid, fileId, project, info.at).catch(() => false))) continue;
+      const release = await this.hold(lockName.backup(info.id), { ifAvailable: true });
+      if (!release) continue;
+      const key = slotKey(info.id);
+      if (this.get(key) === raw && this.put(key, JSON.stringify({ ...data, pending: false, dirty: false }))) n++;
+      release();
+    }
+    if (n) this.o.changed?.();
   }
 
   /** `read` with the content of a big project from the database (#652). */
@@ -1408,6 +1441,7 @@ export class WindowBackups {
       if (info.locKey && (await this.openFiles(this.all(), id)).open.has(info.locKey)) return 'elsewhere';
       this.forget(slotKey(id));
       this.unpend(id);
+      this.o.changed?.();
       return 'done';
     } finally {
       release();

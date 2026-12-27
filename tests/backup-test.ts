@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, project: unknown, at: number) => Promise<boolean>; changed?: () => void; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -53,6 +53,8 @@ function device(entries: Record<string, string> = {}) {
       now: () => time.now ?? Date.now(),
       ...(opts.account ? { account: opts.account } : {}),
       ...(opts.keepAside ? { keepAside: opts.keepAside } : {}),
+      ...(opts.inFile ? { inFile: opts.inFile } : {}),
+      ...(opts.changed ? { changed: opts.changed } : {}),
     });
     return { b, session, name };
   };
@@ -1490,6 +1492,58 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const [old, one, fresh] = [mk(LEGACY_ID, 1), mk('one', 1), mk('two', 2)];
   const all = [old, one, fresh];
   eq('#584 starší kopie jen z vlastních klíčů oken', all.map((e) => supersededGuest(e.data, e.info.at, all)), [false, true, false]);
+}
+// #706: the changes of a window that is gone were sent meanwhile – every window's list says so.
+{
+  const at = (id: string, d: BackupData) => ({ [slotKey(id)]: JSON.stringify(d) });
+  const unsent = { pending: true, uid: 'u1' };
+  const d = device({
+    ...at('sent1', bk('Odeslaný', drive('f1'), unsent)),
+    ...at('wait1', bk('Čekající', drive('f2'), unsent)),
+    ...at('else1', bk('Cizí', drive('f1'), { ...unsent, uid: 'u2' })),
+    ...at('loc1', bk('Místní', local('m.aidraft.json'), { pending: true })),
+  });
+  const before = { ...Object.fromEntries(['sent1', 'wait1', 'else1', 'loc1'].map((id) => [id, d.ls.getItem(slotKey(id))])) };
+  const asked: string[] = [];
+  let news = 0;
+  const opts = { account: () => 'u1', changed: () => void news++, inFile: async (uid: string, fileId: string, p: unknown) => (asked.push(`${uid} ${fileId} ${(p as { meta: { title: string } }).meta.title}`), fileId === 'f1') };
+  const [x, y] = [d.win('x706', undefined, opts), d.win('y706', undefined, { ...opts, inFile: async () => false })];
+  await x.b.start(false);
+  await y.b.start(false);
+  const ids = async (w: typeof x) => (await w.b.list()).map((i) => i.id).sort();
+  eq('#706 (a window that can’t tell: all of them listed)', await ids(y), ['else1', 'loc1', 'sent1', 'wait1']);
+  eq('#706 the changes reached the file: the card goes', await ids(x), ['else1', 'loc1', 'wait1']);
+  eq('#706 … in every other window too', [await ids(y), news], [['else1', 'loc1', 'wait1'], 1]);
+  eq('#706 … asked only for this account’s Drive projects', [...new Set(asked)].sort(), ['u1 f1 Odeslaný', 'u1 f2 Čekající']);
+  const was = JSON.parse(before.sent1!) as BackupData;
+  eq('#706 … the backup stays, only its mark changed; the others byte for byte', [JSON.parse(d.ls.getItem(slotKey('sent1'))!), ['wait1', 'else1', 'loc1'].every((id) => d.ls.getItem(slotKey(id)) === before[id])], [{ ...was, pending: false, dirty: false }, true]);
+
+  // Written meanwhile by whoever took it over: never touched
+  const newer = JSON.stringify(bk('Novější', drive('f3'), unsent));
+  const d2 = device(at('race1', bk('Souběh', drive('f3'), unsent)));
+  const z = d2.win('z706', undefined, { account: () => 'u1', inFile: async () => (d2.ls.setItem(slotKey('race1'), newer), true) });
+  await z.b.start(false);
+  await z.b.list();
+  eq('#706 changed while it was judged: left as it is', d2.ls.getItem(slotKey('race1')), newer);
+  // Held by a running window: not asked
+  const d3 = device(at('live1', bk('Živý', drive('f4'), unsent)));
+  void d3.locks.client('other').request(lockName.backup('live1'), {}, () => new Promise(() => undefined));
+  let judged = 0;
+  const v = d3.win('v706', undefined, { account: () => 'u1', inFile: async () => (judged++, true) });
+  await v.b.start(false);
+  eq('#706 a running window’s backup is its own', [await ids(v), judged], [[], 0]);
+
+  // Taken over or discarded: the other windows are told
+  let told = 0;
+  const d4 = device({ ...at('take1', bk('Převzatý')), ...at('drop1', bk('Zahozený')) });
+  const w = d4.win('w706', undefined, { changed: () => void told++ });
+  await w.b.start(false);
+  const t = await w.b.take('take1');
+  const opened = told;
+  t!.adopt();
+  const adopted = told;
+  await w.b.discard('drop1');
+  eq('#706 taken over / discarded: told', [opened, adopted, told], [0, 1, 2]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

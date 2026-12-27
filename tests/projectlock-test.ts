@@ -31,7 +31,7 @@ const { db, getDoc, putDoc } = await import('../src/local/db');
 (await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectLocks, TAKEN } = await import('../src/local/projectlock');
-const { ProjectStore, StaleOpen } = await import('../src/store');
+const { driveHas, ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
 type LockTimes = import('../src/local/projectlock').LockTimes;
@@ -341,7 +341,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   const broken = raw('la12', {}, { request: () => new Promise(() => undefined), query: () => Promise.reject(new Error('x')) });
   eq('LA10: no answer to anything / the question fails -> not held', await Promise.all([dumb.acquire('kLA10', 20), broken.acquire('kLA10', 20)]), [false, false]);
   let lateCb: ((l: unknown) => unknown) | null = null;
-  const old = raw('la13', {}, { request: (_n, _o, cb) => new Promise(() => (lateCb = cb)), query: async () => ({ held: [{ name: lockName.edit('kLA11'), clientId: 'other', mode: 'exclusive' }] }) });
+  const old = raw('la13', {}, { request: async (n, _o, cb) => (n === lockName.edit('kLA11') ? new Promise(() => (lateCb = cb)) : cb({})), query: async () => ({ held: [{ name: lockName.edit('kLA11'), clientId: 'other', mode: 'exclusive' }] }) });
   const refused = await old.acquire('kLA11', 20);
   eq('LA11: answered "no", the lock comes after all -> let go at once', [refused, lateCb!({}) === undefined, old.holds('kLA11')], [false, true, false]);
 }
@@ -1032,6 +1032,45 @@ onDrive('dA', proj('Začátek.'));
   await drained(); // the delivery has ended: what it would show or save here would be done by now
   const d = drive.get('dP1')!.content;
   eq('P1: delivered while taking over – merged on Drive, not shown or saved in the window not loaded yet', [err, V.store.lockState, V.merges, V.store.pending, has(d, 'U uložilo.'), has(d, 'vzdálená P1')], [null, 'taking', 0, false, true, true]);
+}
+
+// ==================================================================== NW (#706): what one window sent, the others learn
+{
+  const [n1, n2] = ['nw1', 'nw2'].map((id) => new ProjectLocks(hub.client(id), bus.client(id)));
+  const heard: string[] = [];
+  n1.setNews((w) => void heard.push(`1 ${w}`));
+  n2.setNews((w) => void heard.push(`2 ${w}`));
+  n1.news('drive-save');
+  await until('the news arrives', () => heard.length > 0);
+  await wait(20);
+  eq('NW1: news reaches the other windows, not the one that tells it', heard, ['2 drive-save']);
+
+  // Is a project's content in its Drive file? By what the device knows, nothing asked.
+  onDrive('dNW', proj('Na Disku.'));
+  const w = win('nw3');
+  await openIn(w, 'dNW');
+  typeIn(w, 'Před pádem.');
+  await w.store.save();
+  const mine = JSON.parse(JSON.stringify(w.shown)) as Project;
+  eq('NW2: its save still waits -> not in the file', await driveHas('uT', 'dNW', mine, 1), false);
+  eq('NW3: (delivered)', await deliver(w, 'dNW'), null);
+  const other = { ...mine, blocks: [...mine.blocks, { id: 'x1', type: 'action', text: 'Jen v záloze.' }] };
+  eq('NW4: sent -> in the file; other content / another account / an unknown file -> not', [await driveHas('uT', 'dNW', mine, 1), await driveHas('uT', 'dNW', other, 2), await driveHas('uX', 'dNW', mine, 1), await driveHas('uT', 'dNW?', mine, 1)], [true, false, false, false]);
+  // Written on since: the version is one of those the file's was made from – or not (another line's, never said to be in it)
+  const { pushHistory } = await import('../src/local/drivehistory');
+  const { contentId } = await import('../src/local/drivelineage');
+  const [c1, c2, c3] = [mine, other, proj('Z jiné řady.')].map((p) => JSON.stringify(p));
+  const [h1, h2, h3] = await Promise.all([c1, c2, c3].map(contentId));
+  await db.transaction('rw', db.docs, () => pushHistory('uT', 'dNW5', [{ h: h1, seen: {}, anc: [], content: c1 }, { h: h3, seen: {}, anc: [], content: c3 }]));
+  await db.docs.put({ key: 'base:drive:uT:dNW5', content: c2, version: '3', info: { h: h2, seen: {}, anc: [h1] }, updatedAt: 1 });
+  eq('NW5: a version the file’s was made from -> in it; another one kept here -> not', [await driveHas('uT', 'dNW5', mine, 1), await driveHas('uT', 'dNW5', JSON.parse(c3), 2)], [true, false]);
+  // A "no" holds until another version comes
+  await db.docs.put({ key: 'base:drive:uT:dNW5', content: c3, version: '4', info: { h: h3, seen: {}, anc: [h2, h1] }, updatedAt: 2 });
+  eq('NW6: asked again once the file’s version is another one', await driveHas('uT', 'dNW5', JSON.parse(c3), 2), true);
+  // A save not queued yet (the copy says so)
+  const { valueHash } = await import('../src/conflicts');
+  await db.docs.put({ key: 'cache:drive:uT:dNW5', content: c1, info: { unq: valueHash(c1) }, updatedAt: 3 });
+  eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', JSON.parse(c3), 3), false);
 }
 
 // ==================================================================== NL: no Web Locks (as before)
