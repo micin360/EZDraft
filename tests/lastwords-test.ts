@@ -2223,6 +2223,8 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
         const { N, r } = await next(`${id}${i}`, same ? session : i ? session : undefined);
         said.push(r.note);
         if (i === 1) N.backups.untold(N.opener.placeKey, null); // seen
+        N.writer.cancel();
+        await N.writer.write(); // (the backup is this window's now)
         await over(N, `${id}${i}`);
       }
       eq(`#759 its row isn’t there (${old ? 'an earlier version, ' : ''}${same ? 'the same tab' : 'a new one'}): said until it is seen`, said.map((s) => /Záloha změn, které se před ukončením ještě neuložily, chybí/.test(s ?? '')), [true, true, false]);
