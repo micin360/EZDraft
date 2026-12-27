@@ -351,6 +351,16 @@ eq('Enter over a selection of two paragraphs: the mark of the second', [texts(),
 undo();
 eq('… Zpět', where(), 'b@13:Petr');
 
+await load([B('a', 'Jana a Petr'), B('b', 'se Petr')]);
+mark('a', 'Petr');
+ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Petr' } : b)), true);
+select('b', 0);
+input('deleteContentBackward');
+refresh();
+eq('a place from before what was typed, the same words joined there: the mark stays at its own', [texts(), where()], [['Petrse Petr'], 'a@0:Petr']);
+undo();
+eq('… Zpět', where(), 'a@0:Petr');
+
 // ---- marks made since, marks in doubt
 await load([B('a', THREE)]);
 select('a', 21);

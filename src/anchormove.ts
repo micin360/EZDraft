@@ -103,10 +103,11 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
   const changed = putMarks(p, (key, m) => {
     if (!move.was.has(m.blockId)) return null;
     const to = through(m, move.was, move.pieces, move.now, on);
-    // (Whole in its paragraph: its text did not move, the mark is not touched – not when it is taken back either.)
+    // Whole in its paragraph: its text did not move – a step taken back or made again does not touch the mark. (The first
+    // time only its place is made exact: a citation's may be from before what was typed, and the same words joined there now.)
     const stays = to?.blockId === m.blockId && to.quote === m.quote;
     log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays });
-    if (stays) return null;
+    if (stays) return on ? null : to;
     if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);
     return to;
   });
