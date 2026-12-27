@@ -6,13 +6,13 @@ import './dom-setup';
 import type { Block, ElementType, PageSize, Project } from '../src/types';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { printProject, DEFAULT_PRINT } = await import('../src/print');
-const { lockPages, pagesOf } = await import('../src/pagelock');
+const { lockPages, pageLabel, pagesOf } = await import('../src/pagelock');
 const { linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
 const { dualWidth } = await import('../src/dual');
 const { scriptText } = await import('../src/scripttext');
 const { titlePageEls } = await import('../src/titlepage');
 const { finishPages } = await import('../src/printpages');
-const { flatMarks } = await import('../src/textmarks');
+const { flatMarks, groupMarks } = await import('../src/textmarks');
 const { newProject, emptyMeta } = await import('../src/types');
 
 let fails = 0;
@@ -89,6 +89,8 @@ function wrongWith(p: Project): string {
   return JSON.stringify(got) === JSON.stringify(pagesOfWords(p)) ? '' : 'a word on another page than in the editor';
 }
 
+const shape = (p: ReturnType<typeof pagesOf>) => [p.pageCount, p.lastUsed, [...p.breaks].map(([i, b]) => [i, b.page, b.pad]), [...p.splits].map(([i, l]) => [i, l.map((s) => [s.offset, s.page, s.pad, s.contd ?? ''])]), Array.from({ length: p.pageCount }, (_, i) => pageLabel(p, i + 1))];
+
 // ---- a dual dialogue taller than a page
 const pair = (l: number, r: number): Block[] => bl([['scene', 'INT. BYT - DEN'], ['action', 'Sedí.'], ['character', 'ANNA'], ['dialogue', lines(l)], ['character', 'BOB', 1], ['dialogue', lines(r)], ['action', words(3)]]);
 for (const size of ['a4', 'letter'] as const)
@@ -134,6 +136,7 @@ for (const [name, rows] of [
   ['a cue as long as a page', () => [['character', lines(54)], ['dialogue', words(300)]]],
   ['a cue in a pair', () => [['action', 'x'], ['character', words(300)], ['dialogue', words(90)], ['character', words(3), 1], ['dialogue', words(300)]]],
   ['both cues in a pair', () => [['character', words(300)], ['character', words(200), 1], ['dialogue', words(300)]]],
+  ['a caption under a picture', () => [['image', words(150)], ['action', words(100)], ['action', words(100)]]],
   ['a caption', () => [['action', words(3)], ['image', words(900)], ['action', words(4)]]],
   ['a short text under a heading of nearly a page', () => [['scene', lines(53)], ['action', lines(3)]]],
   ['a paragraph', () => [['action', words(900)]]],
@@ -142,8 +145,11 @@ for (const [name, rows] of [
   for (const size of ['a4', 'letter'] as const) {
     const p = project(bl(rows()), size);
     eq(`${name} taller than a page (${size}): nothing is lost, no page is overfull`, wrongWith(p), '');
-    p.pageLock = lockPages(p.blocks, pagesOf(p, p.blocks));
+    const free = pagesOf(p, p.blocks);
+    p.pageLock = lockPages(p.blocks, free);
+    const locked = pagesOf(p, p.blocks);
     eq('… with locked pages', wrongWith(p), '');
+    eq('… locking changes no page', shape(locked), shape(free));
   }
 {
   const p = project(bl([['character', words(400)], ['dialogue', words(900)]]), 'letter');
@@ -173,6 +179,8 @@ for (const [name, rows] of [
     const p = project(script(6), k % 2 ? 'a4' : 'letter', k % 3 ? {} : { pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } });
     const x = wrongWith(p);
     if (x) bad.push(`${k}: ${x}`);
+    const free = pagesOf(p, p.blocks);
+    if (JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, free) }, p.blocks))) !== JSON.stringify(shape(free))) bad.push(`${k}: locking changes the pages`);
   }
   eq('60 random scripts with tall elements: printed whole, no page overfull', bad, []);
   let done = 0;
@@ -189,7 +197,7 @@ for (const [name, rows] of [
     return project(blocks, 'letter', { textMarks: flatMarks(by, blocks) });
   };
   const notesOn = (page: HTMLElement) => [...page.querySelectorAll('.pfoot-note')].map((x) => x.textContent ?? '');
-  const footLines = (page: HTMLElement) => notesOn(page).reduce((k, t) => k + 1 + textLines(`xxx ${t.replace(/^(\d+|→)/, '')}`, 60), 0);
+  const footLines = (page: HTMLElement) => (page.querySelector('.pfoot.low') ? [] : notesOn(page)).reduce((k, t) => k + 1 + textLines(`xxx ${t.replace(/^(\d+|→)/, '')}`, 60), 0);
   const fits = (pages: HTMLElement[]) => pages.every((x) => pageLines(x) + footLines(x) <= 54);
   const usual = print(make(bl([['action', 'Petr sedí.'], ['action', 'Jana.']]), [[0, 'Krátká.'], [0, 'Druhá.']]));
   eq('footnotes that fit: on their page, nothing after the script', [notesOn(usual[0]), printRoot.querySelectorAll('.print-fnotes').length], [['1Krátká.', '2Druhá.'], 0]);
@@ -209,12 +217,26 @@ for (const [name, rows] of [
     eq(`footnotes longer than a page in ${name}: each whole on its page or after the script`, long.map((t, k) => Number(drawn.includes(`${k + 1}${t}`)) + Number(after.some(([no, x]) => no === k + 1 && x === t))), [1, 1, 1, 1, 1]);
     eq('… the page says which are after the script', drawn.filter((x) => x.startsWith('→')), [`→Celé znění na konci: ${after.map(([no]) => no).join(', ')}`]);
     eq('… some of each, the short one on its page', [drawn.length > 2, after.length > 0, drawn.includes('6Krátká.')], [true, true, true]);
+    const text = scriptText({ meta: emptyMeta(), blocks: p.blocks, size: 'letter', rules: pageRules(p), labels: new Map(), marks: groupMarks(p.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
+    eq('… the plain text says the same', [wordsOf(text).length, text.includes(`Celé znění na konci: ${after.map(([no]) => no).join(', ')}`), text.includes(`celé znění (${after.length})`)], [p.blocks.flatMap((b) => wordsOf(b.text)).length + 500, true, true]);
     eq('… the text all there, no page overfull', [printedWords(pages).length, fits(pages)], [p.blocks.flatMap((b) => wordsOf(b.text)).length, true]);
   }
   // An element taller than a page: its notes are on the page of their mark, or after the script – never over the text.
   const tall = make(bl([['action', words(900)], ['action', words(3)]]), [[0, 'První poznámka.']]);
   const pages = print(tall);
   eq('a footnote on a page full of text: after the script', [fits(pages), printRoot.querySelector('.print-fnotes .pn-text')?.textContent, printRoot.querySelector('.print-fnotes .pn-head')?.textContent], [true, 'První poznámka.', 'Poznámka pod čarou 1 · strana 1']);
+  eq('… the page says so in its margin', pages.map((x) => x.querySelector('.pfoot.low')?.textContent ?? ''), ['→Celé znění na konci: 1', '']);
+  const free = pagesOf(tall, tall.blocks);
+  eq('… locking its pages changes none', shape(pagesOf({ ...tall, pageLock: lockPages(tall.blocks, free) }, tall.blocks)), shape(free));
+  // The mark on the second page of the element: the plain text has its footnote there, as the PDF.
+  const later = make(bl([['action', words(500)]]), []);
+  const end = later.blocks[0].text.length - 1;
+  later.textMarks = flatMarks(new Map([[later.blocks[0].id, [fn(end, 'z', 'U konce.')]]]), later.blocks);
+  const t = scriptText({ meta: emptyMeta(), blocks: later.blocks, size: 'letter', rules: pageRules(later), labels: new Map(), marks: groupMarks(later.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
+  eq('a footnote at the end of a long element: on that page, in the PDF and in the text', [print(later).map((x) => notesOn(x).length), t.indexOf('U konce.') > t.indexOf(' 2.'), t.includes('celé znění')], [[0, 1], true, false]);
+  // The editor draws no footnotes: the columns are as tall as their text.
+  const two = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['character', 'BOB', 1], ['dialogue', lines(2)]]), [[1, 'Pozn.']]);
+  eq('a pair with a footnote: the columns are as tall as drawn', pagesOf(two, two.blocks).duals?.[0].cols.map((c) => c.lines), [4, 3]);
 }
 
 // ---- the title page

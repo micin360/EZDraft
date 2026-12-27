@@ -214,7 +214,18 @@ eq('Enter of a software keyboard (no key): nothing either', text(), 'Je tu ryba 
   press('Enter');
   performance.now = now;
   eq('one more Enter much later is the writer’s', editor.getBlocks().length, 3);
+  await start();
+  await fix('button');
+  performance.now = () => now() + 30000;
+  press('Enter');
+  performance.now = now;
+  eq('… the first one too, long after the fix', editor.getBlocks().length, 3);
 }
+await start();
+await fix();
+press('Unidentified');
+insert('', 'insertParagraph');
+eq('Enter of a software keyboard with a key without a name: nothing', text(), 'Je tu ryba v textu. | Jde domů.');
 await start();
 await fix('button');
 for (let i = 0; i < 3; i++) press(' ', { repeat: true });
@@ -249,6 +260,26 @@ await settle();
 press('F7');
 spell.start(1);
 eq('F7 goes to the next one written meanwhile', [where(), status()], ['panel', 'Chyba 1 z 1']);
+
+// ---- one click too many: the button is switched off, the panel around it gets the focus
+await start();
+await fix('button');
+panel.focus();
+eq('a click more on the switched off button: the focus back in the script', where(), 'script a@10');
+type('!');
+eq('… writing goes on there', text(), 'Je tu ryba! v textu. | Jde domů.');
+
+// ---- the right-click menu in the script, the panel open at the same word (the menu leaves the focus nowhere)
+for (const more of [true, false]) {
+  await start('Je tu chiba v textu.', more ? 'Jde zpatky.' : 'Jde domů.');
+  const items = (await spell.menuFor({ index: 0, offset: 7 }))!;
+  (document.activeElement as HTMLElement).blur();
+  items.find((i) => i.label.startsWith('Ignorovat'))!.action!();
+  await settle();
+  eq(`the menu's „Ignorovat“, ${more ? 'another one left' : 'none left'}: writing goes on in the script`, where(), 'script a@11');
+  press('Enter');
+  eq('… its Enter is the script’s', editor.getBlocks().length, 3);
+}
 
 // ---- a word not known yet turns out to be wrong
 await start();
@@ -295,6 +326,18 @@ button('Ignorovat').click();
 await settle();
 document.dispatchEvent(new Event('selectionchange'));
 eq('„Jen piš dál“, a word above the writing left as it is: back to the writing, still locked', [where(), editor.writeLocked, ended], ['script b@5', true, 0]);
+wrong.add('chibadole');
+editor.setWriteLock(false);
+await start('Píšu.', 'Je tu chibadole.');
+editor.selectRange('a', 5, 5);
+document.dispatchEvent(new Event('selectionchange'));
+editor.setWriteLock(true);
+spell.start(1);
+button('Ignorovat').focus();
+button('Ignorovat').click();
+await settle();
+document.dispatchEvent(new Event('selectionchange'));
+eq('… a word below it: the same, the lock does not move', [where(), root.querySelector('.kw-from')?.getAttribute('data-id'), ended], ['script a@5', 'a', 0]);
 editor.setWriteLock(false);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

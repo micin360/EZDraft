@@ -9,7 +9,7 @@
  */
 import type { Block, ElementType, PageGeometry, PageLock, PageSize, TitleMeta } from './types';
 import { inLabelRange, pageLabel, pagesOf } from './pagelock';
-import { FOOTNOTE_INDENT, geometryOf, lineStarts, lineWidth, MORE_TEXT, spaceBefore, type PageRules, STANDARD_RULES } from './paginate';
+import { fitFootnotes, FOOTNOTE_INDENT, geometryOf, lineStarts, lineWidth, MORE_TEXT, spaceBefore, type PageRules, STANDARD_RULES } from './paginate';
 import { elementStyle } from './scriptformats';
 import type { Span } from './textmarks';
 import { FOUNTAIN_IMAGE, hasTitlePage } from './fountain';
@@ -162,21 +162,21 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     });
     columns = null;
   };
-  // Footnotes (#359, D-177): numbered through the script, at the bottom of their page (the pagination keeps a
-  // block with footnotes on one page and leaves room for them); continuous text – after their element.
+  // Footnotes (#359, D-177): numbered through the script, at the bottom of the page their mark is on – those with no
+  // room there after the script, as printed (#745); continuous text – after their element.
   let fnNo = 0;
-  const notesAt = new Map<number, string[][]>();
+  const notesAt = new Map<number, { n: number; text: string }[]>();
   /** Continuous text: the footnotes of the element just written (put after it – after a dual dialogue's columns). */
   let after: string[][] = [];
   const putAfter = () => {
     for (const f of after) put(1, f, 1);
     after = [];
   };
-  const footnotes = (b: Block): string[][] =>
+  const footnotes = (b: Block): { n: number; at: number; text: string }[] =>
     (input.marks?.get(b.id) ?? [])
       .filter((m) => m.k === 'footnote' && m.n)
       .sort((x, y) => x.e - y.e)
-      .map((m) => footnoteText(++fnNo, m.n!.text, width));
+      .map((m) => ({ n: ++fnNo, at: m.s, text: m.n!.text }));
   input.blocks.forEach((b, i) => {
     // After the whole speech (and the whole dual dialogue): never between its cue and its lines.
     if (!columns && b.type !== 'dialogue' && b.type !== 'parenthetical' && b.type !== 'note') putAfter();
@@ -188,11 +188,13 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     }
     const fns = footnotes(b);
     if (fns.length) {
-      if (pag) {
-        const p = pag.blockPage[i];
-        if (!notesAt.has(p)) notesAt.set(p, []);
-        notesAt.get(p)!.push(...fns);
-      } else after.push(...fns);
+      if (pag)
+        for (const f of fns) {
+          const p = (pag.splits.get(i) ?? []).filter((s) => s.offset <= f.at).pop()?.page ?? pag.blockPage[i];
+          if (!notesAt.has(p)) notesAt.set(p, []);
+          notesAt.get(p)!.push(f);
+        }
+      else after.push(...fns.map((f) => footnoteText(f.n, f.text, width)));
     }
     if (d) {
       const side = i < d.mid ? 0 : 1;
@@ -251,6 +253,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     out.push(...titleText(input.meta, width).map((l) => (l ? gutter + l : l)));
   }
   const count = pag ? pag.pageCount : 1;
+  const rest: { n: number; text: string; page: string }[] = [];
   for (let n = 1; n <= count; n++) {
     if (pag && !inLabelRange(opts.range, pag, n)) continue;
     const lines = pages.get(n) ?? [];
@@ -259,7 +262,17 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     if (pag && (n > 1 || pageLabel(pag, n) !== '1')) out.push(gutter + `${pageLabel(pag, n)}.`.padStart(width), '');
     out.push(...lines);
     // The footnotes of the page under its text: the rule, each note after one line (as reserved).
-    (notesAt.get(n) ?? []).forEach((f, k) => out.push(gutter + (k ? '' : FOOTNOTE_RULE), ...f.map((l) => gutter + l)));
+    const notes = notesAt.get(n);
+    if (!pag || !notes) continue;
+    const fit = fitFootnotes(notes, pag.linesPerPage - lines.length, rules);
+    fit.left.forEach((f, k) => out.push(gutter + (k ? '' : FOOTNOTE_RULE), ...footnoteText(f.n, f.text, width).map((l) => gutter + l)));
+    if (fit.say) out.push(gutter + (fit.left.length ? '' : FOOTNOTE_RULE), gutter + fit.say);
+    for (const f of fit.out) rest.push({ ...f, page: pageLabel(pag, n) });
+  }
+  if (rest.length) {
+    pageBreak();
+    out.push(gutter + `Poznámky pod čarou – celé znění (${rest.length})`);
+    for (const f of rest) out.push('', gutter + `Strana ${f.page}`, ...footnoteText(f.n, f.text, width).map((l) => gutter + l));
   }
   return out.map((l) => l.replace(/\s+$/, '')).join(EOL) + EOL;
 }

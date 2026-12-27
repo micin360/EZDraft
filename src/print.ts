@@ -27,7 +27,7 @@ import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader } from './revpalette';
 import { inLabelRange, pageLabel, pagesOf } from './pagelock';
 import { type PageRange } from './exportopts';
-import { footnoteLines, lineWidth, MORE_TEXT, pageRules, spaceBefore, textLines, type DualPlace, type Pagination } from './paginate';
+import { fitFootnotes, lineWidth, MORE_TEXT, pageRules, spaceBefore, textLines, type DualPlace, type PageRules, type Pagination } from './paginate';
 import { dualWidth } from './dual';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -265,29 +265,16 @@ interface Footnote {
   el: HTMLElement;
 }
 
-/**
- * Footnotes that don't fit under the text of their page (#745: a note – or an element – as long as a page) leave
- * it; a line there says where they are. Returns those that left, [] = all fit.
- */
-function crowdedNotes(box: HTMLElement, notes: readonly Footnote[], room: number, lines: (text: string) => number): Footnote[] {
-  const sum = (l: readonly Footnote[]) => l.reduce((n, f) => n + lines(f.text), 0);
-  if (sum(notes) <= room) return [];
-  const say = (l: readonly Footnote[]) => `Celé znění na konci: ${l.map((f) => f.n).join(', ')}`;
-  // The longest go first, until the rest and the line about them fit.
-  const out: Footnote[] = [];
-  const left = [...notes];
-  while (left.length && sum(left) + (out.length ? lines(say(out)) : 0) > room) {
-    const longest = left.reduce((a, b) => (lines(b.text) > lines(a.text) ? b : a));
-    left.splice(left.indexOf(longest), 1);
-    out.push(longest);
-    out.sort((a, b) => a.n - b.n);
-  }
+/** Footnotes that don't fit under the text of their page leave it (#745); a line there says where they are. Returns them. */
+function crowdedNotes(box: HTMLElement, notes: readonly Footnote[], room: number, rules: PageRules): Footnote[] {
+  const { out, say, low } = fitFootnotes(notes, room, rules);
+  if (!out.length) return out;
   for (const f of out) f.el.remove();
-  if (sum(left) + lines(say(out)) <= room) {
-    const note = div('pfoot-note');
-    note.append(div('pfoot-n', '→'), div('pfoot-t', say(out)));
-    box.appendChild(note);
-  } else box.remove();
+  const note = div('pfoot-note');
+  note.append(div('pfoot-n', '→'), div('pfoot-t', say));
+  box.appendChild(note);
+  // On a page full of text: in the bottom margin.
+  if (low) box.classList.add('low');
   return out;
 }
 
@@ -504,7 +491,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     pages.forEach((page, i) => {
       if (!shown(page, i)) return;
       if (page.notes)
-        for (const f of crowdedNotes(page.notes, page.foot, pag.linesPerPage - usedLines(page.use), (t) => footnoteLines(t, rules))) crowded.push({ n: f.n, text: f.text, page: pageLabel(pag, i + 1) });
+        for (const f of crowdedNotes(page.notes, page.foot, pag.linesPerPage - usedLines(page.use), rules)) crowded.push({ n: f.n, text: f.text, page: pageLabel(pag, i + 1) });
       if (page.rev) {
         // The page's latest revision in its header, in its colour (#345, D-169).
         const head = revisionHeader(rs, page.rev, formatDay);

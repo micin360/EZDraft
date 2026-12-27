@@ -21,8 +21,8 @@ export function pageLetters(n: number): string {
   return s;
 }
 
-/** Whether element `i` is inside a dual dialogue (#350, D-170) – after its left cue: no page is anchored there. */
-const inPair = (pairs: readonly DualPair[], i: number) => pairs.some((d) => i > d.start && i < d.end);
+/** Whether the place `o` in element `i` is inside a dual dialogue (#350, D-170) – after the start of its left cue: no page is anchored there. */
+const inPair = (pairs: readonly DualPair[], i: number, o: number) => pairs.some((d) => (i > d.start || (i === d.start && o > 0)) && i < d.end);
 
 /**
  * The anchors of the pages of a pagination: where each page starts (page 1 = the first element). A page that
@@ -33,9 +33,9 @@ export function lockPages(blocks: Block[], pag: Pagination): PageLock | undefine
   const pairs = pag.duals ?? [];
   const at = new Map<number, PageAnchor>();
   at.set(1, { b: blocks[0].id, o: 0, p: 1 });
-  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page) && !inPair(pairs, i)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
+  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page) && !inPair(pairs, i, 0)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
   for (const [i, list] of pag.splits)
-    for (const s of list) if (blocks[i] && !at.has(s.page) && !inPair(pairs, i)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
+    for (const s of list) if (blocks[i] && !at.has(s.page) && !inPair(pairs, i, s.offset)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
   return { pages: [...at.values()].sort((a, b) => a.p - b.p) };
 }
 
@@ -152,7 +152,8 @@ function snap(text: string, o: number): number {
   if (o >= text.length) return -1;
   let k = o;
   while (k > 0 && !/\s/.test(text[k - 1])) k--;
-  return k;
+  // (A word longer than any line is cut between lines anyway: a page may start inside it, #745.)
+  return o - k > 61 ? o : k;
 }
 
 /**
@@ -166,9 +167,9 @@ export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
   const all: Pos[] = [];
   for (const a of lock.pages) {
     const i = index.get(a.b);
-    if (i === undefined || inPair(pairs, i)) continue;
+    if (i === undefined) continue;
     const o = snap(blocks[i].text, a.o);
-    if (o >= 0) all.push({ i, o, p: a.p });
+    if (o >= 0 && !inPair(pairs, i, o)) all.push({ i, o, p: a.p });
   }
   // Longest strictly increasing subsequence by (i, o), O(n log n): tails[k] = the index in `all` of the smallest
   // end of a run of length k + 1; prev = the run's link back.
@@ -285,7 +286,15 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       if (end && i === end.i && end.o === 0) break;
       // A piece cut at the next page's anchor: without the spaces before it (they'd wrap to a line of their own).
       const text = blocks[i].text.slice(from, to);
-      seg.push({ ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text });
+      const b: Block = { ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text };
+      // An element broken over pages keeps no room for its footnotes, as when it is not locked (paginate.ts `flow`).
+      if (from > 0 || to < blocks[i].text.length) b.id = `${b.id}~`;
+      // A caption going on on the next page: the picture is on the page before (#745).
+      if (from > 0 && b.type === 'image') {
+        b.type = 'shot';
+        delete b.img;
+      }
+      seg.push(b);
       parts.push({ gi: i, off: from });
     }
     if (end && continues(blocks, end, LPP, rules)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });

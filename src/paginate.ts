@@ -106,6 +106,27 @@ export function footnoteLines(text: string, rules: PageRules = STANDARD_RULES): 
   return 1 + wrap('x'.repeat(FOOTNOTE_INDENT - 1) + ' ' + text.replace(/\s+/g, ' ').trim(), rules.width);
 }
 
+/**
+ * The footnotes of a page that fit in the `room` lines under its text (#745, D-261). When not all do, the longest go
+ * first – after the script, whole (`out`) – until the rest and a line saying so (`say`) fit; `low` = not even that
+ * line does: the page is full of text.
+ */
+export function fitFootnotes<T extends { n: number; text: string }>(notes: readonly T[], room: number, rules: PageRules = STANDARD_RULES): { left: T[]; out: T[]; say: string; low: boolean } {
+  const lines = (text: string) => footnoteLines(text, rules);
+  const sum = (l: readonly T[]) => l.reduce((n, f) => n + lines(f.text), 0);
+  const left = [...notes];
+  const out: T[] = [];
+  let say = '';
+  while (left.length && sum(left) + (say ? lines(say) : 0) > room) {
+    const longest = left.reduce((a, b) => (lines(b.text) > lines(a.text) ? b : a));
+    left.splice(left.indexOf(longest), 1);
+    out.push(longest);
+    out.sort((a, b) => a.n - b.n);
+    say = `Celé znění na konci: ${out.map((f) => f.n).join(', ')}`;
+  }
+  return { left, out, say, low: out.length > 0 && lines(say) > room };
+}
+
 /** The lines the footnotes of each element take at the bottom of its page (#359, D-177). */
 export function footnoteReserve(marks: Project['textMarks'], rules: PageRules = STANDARD_RULES): Map<string, number> {
   const out = new Map<string, number>();
@@ -906,6 +927,9 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       used -= LPP;
       page++;
     }
+    // The room of the pair's footnotes (on its cues) is not drawn in the columns: the editor would move the right
+    // one up by it.
+    for (const x of cols) x.stat.lines -= h[x.cue] - wrap(blocks[x.cue].text, widthOf(x.cue));
     duals.push({ ...pr, cols: [cols[0].stat, cols[1].stat] });
     return pr.end;
   }
