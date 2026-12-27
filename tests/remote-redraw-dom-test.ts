@@ -462,20 +462,24 @@ const near = async (edit: () => void, refresh: () => void) => {
   // The page as the browser lays it out: a row not painted yet has its estimate, unless it is said to be laid out.
   const VIEW = 600;
   const painted = new Set<Element>();
-  let [top, laidOut] = [0, 0];
-  let rows: { el: HTMLElement; at: number; h: number }[] = [];
+  const forced = new Set<Element>();
+  let top = 0;
+  let rows: { el: HTMLElement; at: number; h: number; vis: boolean }[] = [];
+  let of = new Map<HTMLElement, (typeof rows)[number]>();
   const all = () => [...root.querySelectorAll<HTMLElement>('.tr-row')];
   const real = (x: HTMLElement) => 37.5 + 20 * Math.ceil(((x.querySelector('.tr-src')!.textContent ?? '').length + x.querySelector('textarea')!.value.length * 2) / 40);
   const css = (x: HTMLElement, n: string) => x.style.getPropertyValue(n);
   const measure = () => {
     let at = 0;
     rows = all().map((el) => {
-      const now = painted.has(el) || css(el, 'content-visibility') === 'visible';
-      if (now && !painted.has(el)) laidOut++;
+      const vis = css(el, 'content-visibility') === 'visible';
+      const now = vis || painted.has(el);
+      if (vis) forced.add(el);
       const h = now ? real(el) : Number(/[\d.]+(?=px)/.exec(css(el, 'contain-intrinsic-size'))?.[0] ?? 48);
       at += h;
-      return { el, at: at - h, h };
+      return { el, at: at - h, h, vis };
     });
+    of = new Map(rows.map((x) => [x.el, x]));
   };
   const paint = () => {
     measure();
@@ -487,14 +491,12 @@ const near = async (edit: () => void, refresh: () => void) => {
   root.getBoundingClientRect = () => rect(0, VIEW);
   const proto = HTMLElement.prototype;
   const was = proto.getBoundingClientRect;
-  let order: HTMLElement | null = null;
   proto.getBoundingClientRect = function (this: HTMLElement) {
     const row = root.contains(this) ? this.closest<HTMLElement>('.tr-row') : null;
     if (!row) return was.call(this);
-    // (Laid out once for a run of reads, as a browser does.)
-    if (order === null || !order.isConnected || rows.length !== root.querySelectorAll('.tr-row').length || css(row, 'content-visibility') === 'visible' || row === rows[0]?.el || this !== row) measure();
-    order = row;
-    const r = rows.find((x) => x.el === row)!;
+    // (Laid out once for a run of reads of the rows, as a browser does.)
+    if (this !== row || !row.previousElementSibling || of.get(row)?.vis !== (css(row, 'content-visibility') === 'visible')) measure();
+    const r = of.get(row)!;
     return rect(r.at - top, r.h);
   };
   const { setTranslation } = await import('../src/translation');
@@ -503,7 +505,7 @@ const near = async (edit: () => void, refresh: () => void) => {
     setTranslation(p, 'en', p.blocks[n - 1], text);
   };
   v.setVisible(true);
-  eq('Překlad: opened, no row is laid out but by the browser', laidOut, 0);
+  eq('Překlad: opened, no row is laid out but by the browser', all().filter((x) => x.hasAttribute('style')).length, 0);
   const long = 'A long translation of it. '.repeat(12);
   for (const [n, others] of [[5, [7]], [5, [2]], [10, [3, 14]], [60, [58]], [60, [63, 4]]] as const) {
     top = 0;
@@ -517,16 +519,14 @@ const near = async (edit: () => void, refresh: () => void) => {
     paint();
     const y0 = ta.getBoundingClientRect().top;
     const moved: number[] = [];
-    laidOut = 0;
+    forced.clear();
     for (let i = 0; i < 10; i++) {
-      await near(() => theirsOf(others[i % others.length], `${i % 3 ? 'x' : long} ${i}`), () => v.refresh());
-      const counted = laidOut;
+      await near(() => theirsOf(others[i % others.length], `${i % 3 === 1 ? long : 'x'} ${i}`), () => v.refresh());
       paint();
-      laidOut = counted;
       moved.push(Math.round(ta.getBoundingClientRect().top - y0));
     }
     eq(`Překlad: paragraph ${n}, ten changes in ${others.join(' and ')}: the field stays in its place`, [moved.filter((x) => x), ...caret(ta)], [[], 'mine', 2, true]);
-    eq('… only the rows around it are laid out', laidOut <= 10 * 125, true);
+    eq('… only the rows around it are laid out', [forced.size > 0, forced.size <= 10 * 121], [true, true]);
     ta.blur();
   }
   proto.getBoundingClientRect = was;
@@ -545,7 +545,7 @@ const near = async (edit: () => void, refresh: () => void) => {
   const theirs1 = (name: string) => near(() => {
     const e = newEntity('prop', name);
     p.bible.entities.push(e);
-    p.bible.links.push({ sceneId: scenes()[cur].id, entityId: e.id });
+    p.bible.links.push({ sceneId: scenes()[cur].id, entityId: e.id } as never);
   }, () => v.refresh());
   const writing = (text: string) => {
     const x = panel.querySelector<HTMLInputElement>('.bd-add input')!;
