@@ -796,9 +796,9 @@ export class CollabSession {
     return this.queued && !this.unstored.length && !this.unqueued;
   }
 
-  /** Edits are on their way into the queue. */
+  /** Edits are on their way into the queue, or it had no room for one that is nowhere else on the device yet. */
   get storingEdits(): boolean {
-    return this.unstored.length > 0;
+    return this.unstored.length > 0 || (this.unqueued > 0 && this.savedAt !== this.updates && this.tailThere !== this.updates);
   }
 
   /**

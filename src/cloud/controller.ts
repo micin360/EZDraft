@@ -1350,8 +1350,8 @@ export class CloudController {
    * The window closes (#787): waits until what the user changed in the colleague's project shown is on the device.
    * 'stored' = it is, or nothing was changed; 'unstored' = it could not be (or a newer app writes the project now and
    * what was not sent has no copy);
-   * 'apart' = written while it was not joined, only the window's backup has it; null = no colleague's project to be
-   * joined is shown. `typed`: the last keys wait in the editor.
+   * 'apart' = written while it was not joined, or it won't be joined any more: only the window's backup has it; null = no
+   * colleague's project is shown (or it was saved as an own file). `typed`: the last keys wait in the editor.
    */
   async guestAtClose(typed: boolean): Promise<SharedAtClose | null> {
     await this.stopping; // (just left: its last edits are being stored)
@@ -1366,14 +1366,18 @@ export class CloudController {
       return this.session === s ? (ok ? 'stored' : 'unstored') : this.guestAtClose(typed); // (ended meanwhile)
     }
     const pid = this.rejoinPid;
-    if (!pid) return null;
+    if (!pid && !this.copyOwner) return null;
     if (typed) this.host.refresh?.();
+    if (!pid) return 'apart';
     return this.changedApart(pid) ? 'apart' : 'stored';
   }
 
-  /** Something written in the colleague's project shown isn't on the device yet. `backedUp`: the window's backup holds what is shown. */
+  /** Something written in the colleague's project shown isn't on the device yet. `backedUp`: the window's backup holds what is shown, or nothing in it is unsaved. */
   guestWaits(typed: boolean, backedUp: () => boolean): boolean {
-    if (!this.guestJoined || !this.loaded) return !!this.rejoinPid && (typed || (!backedUp() && this.changedApart(this.rejoinPid)));
+    if (!this.guestJoined || !this.loaded) {
+      const pid = this.rejoinPid;
+      return (!!pid || !!this.copyOwner) && (typed || (!backedUp() && (!pid || this.changedApart(pid))));
+    }
     return this.canSend && (typed || !!this.dataTimer || !!this.session?.storingEdits);
   }
 

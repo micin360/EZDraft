@@ -31,7 +31,7 @@ const { BackupWriter, OpenAttempts, ProjectOpener, UNJOINED, unjoinedCopyNote } 
 const { WindowBackups } = await import('../src/local/backup');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
-const { forgetTails } = await import('../src/cloud/tails');
+const { forgetTails, readTails } = await import('../src/cloud/tails');
 const { keepGuestCopy } = await import('../src/local/guestcopy');
 const { unsavedQuestion, WindowClosing } = await import('../src/closing');
 const { syncQueue } = await import('../src/local/syncqueue');
@@ -425,7 +425,7 @@ for (const big of [false, true]) {
         placed: () => W.store.placed(),
         save: async () => !W.store.pending || W.store.saveCurrent(),
         unsaved: () => unsavedQuestion({ dirty: () => W.w.dirty, shared: () => W.cloud.guestAtClose(W.w.typed), backup: () => W.writer.settle() }),
-        busy: () => W.store.placing || W.store.pending || W.cloud.guestWaits(W.w.typed, () => W.writer.settled),
+        busy: () => W.store.placing || W.store.pending || W.cloud.guestWaits(W.w.typed, () => !W.w.dirty || W.writer.settled),
         backup: () => W.writer.settle(),
         closing: () => W.backups.closing(),
         refused() {},
@@ -474,7 +474,12 @@ for (const big of [false, true]) {
   const fullQueue = () => void Object.assign(syncQueue, { enqueueAll: async () => false, enqueue: async () => false });
   const copyFails = (W: Win) => void ((W.priv.session as unknown as { persist(): Promise<boolean> }).persist = async () => false);
   const tailFails = (W: Win) => void ((W.priv.session as unknown as { storeNow(): void }).storeNow = () => undefined);
-  const backupFails = (W: Win) => void (W.writer.settle = async () => false);
+  /** No room for the window's backup; the returned function makes some. */
+  const backupFails = (W: Win) => {
+    const b = W.backups as unknown as Record<string, unknown>;
+    Object.assign(b, { write: async () => 'quota', writeNow: () => ({ r: 'off' }) });
+    return () => void (delete b.write, delete b.writeNow);
+  };
 
   for (const online of [true, false]) {
     const pid = online ? 'pCloseOn' : 'pCloseOff';
@@ -508,11 +513,59 @@ for (const big of [false, true]) {
     const pid = copy ? 'pCloseCopy' : 'pCloseTail';
     const { W, tab } = await join(pid);
     fullQueue();
-    if (!copy) copyFails(W);
+    if (copy) tailFails(W);
+    else copyFails(W);
     word(W, 'nevešlo se');
     eq(`#787 no room in the queue, ${copy ? 'the copy on the device has it' : 'nor in the copy, but beside it'}: not asked`, await cross(W), [true, []]);
+    // (Read before the session ends: a window that is closed ends nothing.)
+    const states = copy ? [(await getDoc(`y:u1:${pid}`))!.state!] : [server.get(pid)!, ...(await readTails('u1', pid)).map((x) => x.state)];
+    const E = new SyncEngine();
+    for (const s of states) Y.applyUpdate(E.doc, s);
+    eq('#787 … it is on the device then', texts(E.read(shared(false))), ['jejich', 'nevešlo se']);
     queueBack();
-    eq('#787 … the next window has the word once, no copy', await next(W, pid, tab), [['jejich', 'nevešlo se'], []]);
+    eq('#787 … the next window has the word once, no copy, and sends it', [...(await next(W, pid, tab)), (await outbox(pid)) > 0 || sentTo.includes(pid)], [['jejich', 'nevešlo se'], [], true]);
+  }
+  {
+    // Beside the copy only asked of the database (no room in localStorage): not certain, asked
+    const { W } = await join('pCloseAsked');
+    fullQueue();
+    copyFails(W);
+    const set = localStorage.setItem;
+    localStorage.setItem = (k: string, v: string) => {
+      if (k.includes('ytail:')) throw new Error('plné');
+      set.call(localStorage, k, v);
+    };
+    word(W, 'snad');
+    const got = await cross(W);
+    localStorage.setItem = set;
+    eq('#787 the last words only asked of the database: not certain, asked', [got[0], got[1].length], [false, 1]);
+    queueBack();
+    await W.end();
+  }
+  {
+    // Written on while the backup is being written, no room in the queue: once more
+    const { W } = await join('pCloseLate');
+    fullQueue();
+    copyFails(W);
+    word(W, 'dřív');
+    const settle = W.writer.settle.bind(W.writer);
+    let late = true;
+    W.writer.settle = async () => {
+      const r = await settle();
+      if (late) {
+        late = false;
+        W.type('pozdě');
+        W.w.typed = false;
+        await wait(5);
+      }
+      return r;
+    };
+    const got = await cross(W);
+    const E = new SyncEngine();
+    for (const s of [server.get('pCloseLate')!, ...(await readTails('u1', 'pCloseLate')).map((x) => x.state)]) Y.applyUpdate(E.doc, s);
+    eq('#787 written while the backup was being written: on the device too', [got, texts(E.read(shared(false)))], [[true, []], ['jejich', 'dřív', 'pozdě']]);
+    queueBack();
+    await W.end();
   }
   {
     // … nowhere of these: only the window's backup, or nothing
@@ -525,13 +578,14 @@ for (const big of [false, true]) {
     eq('#787 no room for it but in the backup: asked, says so', [closed, asked.length, asked[0]?.includes(KEPT)], [false, 1, true]);
     const [shut, once] = await cross(W, true);
     eq('#787 … agreed: closed, asked once', [shut, once.length], [true, 1]);
-    const settle = W.writer.settle;
-    backupFails(W);
+    const room = backupFails(W);
+    word(W, 'ani tam');
     const lost = await cross(W);
     eq('#787 … nor in the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
-    W.writer.settle = settle;
+    room();
+    await W.writer.settle();
     queueBack();
-    eq('#787 … the words are in a copy, never sent, as said', await next(W, 'pCloseFull', tab), [['jejich'], [['jejich', 'nikam']]]);
+    eq('#787 … the words are in a copy, never sent, as said', await next(W, 'pCloseFull', tab), [['jejich'], [['jejich', 'nikam', 'ani tam']]]);
   }
   {
     // Nothing is sent from here any more
@@ -564,10 +618,10 @@ for (const big of [false, true]) {
     syncQueue.enqueueAll = async () => (await wait(40), false);
     copyFails(W);
     tailFails(W);
+    if (when === 'before') backupFails(W);
     word(W, 'konec relace');
     if (when === 'before') {
       void W.cloud.leaveForSwitch();
-      backupFails(W);
       const got = await cross(W);
       eq('#787 a session just left: what it could not store is known first', [got[0], got[1][0]?.includes(LOST)], [false, true]);
     } else {
@@ -604,15 +658,33 @@ for (const big of [false, true]) {
     W.signIn();
     await W.restore();
     W.w.dirty = true;
-    const settle = W.writer.settle;
-    backupFails(W);
+    const room = backupFails(W);
     eq('#787 not joined, nothing written: never asked', await cross(W), [true, []]);
     word(W, 'bez připojení');
     const lost = await cross(W);
     eq('#787 not joined, no room for the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
-    W.writer.settle = settle;
+    room();
     eq('#787 not joined, the backup has it: not asked', await cross(W), [true, []]);
     eq('#787 … it is in a copy once the project is joined', await next(W, pid, tab), [['jejich'], [['jejich', 'bez připojení']]]);
+  }
+  {
+    // Never to be joined again (no access, the sharing ended): the window's backup has it
+    const { W, tab } = await join('pCloseNever');
+    word(W, 'zbylo tu');
+    await W.cloud.leave();
+    eq('#787 not to be joined any more, the backup has it: not asked', await cross(W), [true, []]);
+    const room = backupFails(W);
+    word(W, 'a tohle');
+    const got = await cross(W);
+    eq('#787 … no room for the backup: asked, says it will be lost', [got[0], got[1].length, got[1][0]?.includes(LOST)], [false, 1, true]);
+    room();
+    await W.writer.settle();
+    await W.end();
+    const N = open('NeverN', tab);
+    N.signIn();
+    await N.restore();
+    eq('#787 … the next window shows it', texts(N.w.shown), ['jejich', 'zbylo tu', 'a tohle']);
+    await N.end();
   }
   {
     // An own project saved nowhere: as before
