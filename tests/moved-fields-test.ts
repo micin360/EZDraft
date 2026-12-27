@@ -118,8 +118,15 @@ const IDS = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
 /** In which order the messages of the two (m = the one who moves, o = the other one) come to the third. */
 const ORDERS = ['mmo', 'mom', 'omm'];
 
-/** One run; `real` = with the move. */
-const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number], ids: number[], ord: string, reads: number, restart: boolean, left: (typeof LEFT)[number], real: boolean) => {
+/**
+ * Nobody left can know it (D-200): its author is gone for good, and it came to the others only when the paragraph it was
+ * written into was gone – a shared document keeps nothing of that.
+ */
+const nobodyKnows = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number], ord: string, reads: number, got: boolean, left: (typeof LEFT)[number]) =>
+  left === 'without the other one' ? !got && (ord === 'mmo' || (ord === 'mom' && !(ch.mover && when === 'before'))) : left === 'without the one who moves' && !!mv.also && !!ch.mover && when === 'after' && reads === 3 && ord !== 'mmo';
+
+/** One run; `real` = with the move, `had` = the one who moves has the other one's edit already, only not read yet. */
+const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number], ids: number[], ord: string, reads: number, restart: boolean, had: boolean, left: (typeof LEFT)[number], real: boolean) => {
   const a = new App(ids[0]);
   a.e.seed(a.p);
   a.read();
@@ -130,26 +137,29 @@ const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number]
     return d;
   });
   let n = 0;
-  const move = () => mv.moves.map((f) => m.edit(real ? f : (p) => void (p.meta.logline = `${++n}`)));
+  const move = () => mv.moves.map((f) => m.edit(real ? f : (p) => void (p.meta.author = `${++n}`)));
   const write = () => (ch.mover ? [m.edit((p) => ch.mover!(scene(p)))] : []);
-  const mine = when === 'before' ? [...write(), ...move()] : [...move(), ...write()];
   const theirs = [o.edit((p) => ch.other(scene(p))), ...(mv.also ? [o.edit(real ? mv.also : (p) => void (p.meta.contact = 'x'))] : [])];
+  const his = Y.mergeUpdates(theirs);
+  // (Written before it came: what is written over a text that came is another question.)
+  const w = when === 'before' ? write() : [];
+  if (had) m.get(his);
+  const mine = when === 'before' ? [...w, ...move()] : [...move(), ...write()];
   // (Two messages of the one who moves at most: the first edit, the rest.)
   const two = mine.length > 1 ? [mine[0], Y.mergeUpdates(mine.slice(1))] : [mine[0], mine[0]];
-  const his = Y.mergeUpdates(theirs);
   let k = 0;
   [...ord].forEach((x, i) => {
     a.get(x === 'm' ? two[k++] : his);
     if (reads & 1 || i === 2) a.read();
   });
+  // (Restarted before the two meet.)
+  if (restart) [m, o] = [m.restart(ids[1] + 20), o.restart(ids[2] + 10)];
   // The other one gets the two messages, the one who moves the other's.
   for (const u of two) {
     o.get(u);
     if (reads & 2) o.read();
   }
-  if (restart) o = o.restart(ids[2] + 10);
   m.get(his);
-  if (restart) m = m.restart(ids[1] + 20);
   const there = left === 'all' ? [a, m, o] : left === 'without the other one' ? [a, m] : [a, o];
   const ends = converge(...there);
   const got = there.map((d) => state(d, ch.get));
@@ -165,11 +175,12 @@ for (const mv of MOVES)
       for (const ids of IDS)
         for (const ord of ORDERS)
           for (const reads of [0, 1, 2, 3])
-            for (const restart of [false, true])
+            for (const [restart, had] of [[false, false], [true, false], [false, true]])
               for (const left of LEFT) {
+                if (nobodyKnows(ch, mv, when, ord, reads, had, left)) continue;
                 runs++;
-                const say = `${when} the move, clients ${ids.join('/')}, ${ord}, read ${reads}${restart ? ', restarted' : ''}, ${left}`;
-                const [x, y] = [true, false].map((real) => run(ch, mv, when, ids, ord, reads, restart, left, real));
+                const say = `${when} the move, clients ${ids.join('/')}, ${ord}, read ${reads}${restart ? ', restarted' : ''}${had ? ', the other one’s there unread' : ''}, ${left}`;
+                const [x, y] = [true, false].map((real) => run(ch, mv, when, ids, ord, reads, restart, had, left, real));
                 const both = `${say}: ${JSON.stringify(x.got)} instead of ${JSON.stringify(y.got)}`;
                 if (!x.ends) bad.ends.push(say);
                 if (!x.same) bad.differ.push(say);
