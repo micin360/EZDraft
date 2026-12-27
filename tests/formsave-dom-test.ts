@@ -430,8 +430,7 @@ const title = () => {
       if (!s) return lng(true);
       return ask ? ask().then((ok) => ok && (now(s) || ('changed' as const))).then(lng) : lng(now(s));
     },
-    revName: () => '',
-    pages: () => 1,
+    pages: () => ({ pageCount: 1 }),
   });
   view.open();
   const f = (n: string) => dlg.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${n}"]`)!;

@@ -1,6 +1,7 @@
 import { cssZoomOf } from './contentzoom';
 import { typingTarget } from './focusreturn';
 import { inStep, redrawAround, syncActive } from './livefield';
+import { arrange, itemKey } from './sameparts';
 
 /**
  * A view drawn again under the focus (#696, D-246): a collaborator's change shows at once and the element with the
@@ -8,18 +9,10 @@ import { inStep, redrawAround, syncActive } from './livefield';
  * stay with it and a screen reader reads nothing again. All around it is the new drawing's.
  */
 
-/** What an item of a view is known by; a field or a button is looked for in its item. */
-const ITEMS = ['row', 'day', 'shot', 'note', 'ref', 'cat', 'id', 'block'] as const;
 /** What a control is known by; without any a button is known by its words. */
 const NAMES = ['key', 'field', 'id', 'scene', 'tab', 'filter', 'act', 'beside', 'focus', 'cmd'] as const;
 /** Classes saying how a control stands now, not which one it is. */
 const STATES = new Set(['selected', 'on', 'invalid', 'current']);
-
-const itemKey = (el: Element): string => {
-  const d = (el as HTMLElement).dataset ?? {};
-  const k = ITEMS.find((x) => d[x]);
-  return k ? `${el.tagName}|${k}|${d[k]}|${d.pane ?? ''}` : '';
-};
 
 /** The item `el` is in (never itself), at most `root`. */
 function itemOf(el: Element, root: Element): Element {
@@ -95,11 +88,14 @@ function follow(el: Element, twin: Element): void {
  * False = the field being written in has no place in the new drawing (its item is gone, the project is read-only
  * now): nothing is done, the view draws itself once the field is left. The handlers of a kept control are those of
  * its first drawing: they must look their item up by its id.
+ *
+ * `parts` (#725, sameparts.ts): what is drawn the same as before stays in the page too – only what differs is new.
  */
-export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => void): boolean {
+export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => void, parts?: string): boolean {
   const a = typingTarget();
   if (!a || a === root || !root.contains(a)) {
-    root.replaceChildren(...fresh.childNodes);
+    if (parts) arrange(root, [...fresh.childNodes], parts);
+    else root.replaceChildren(...fresh.childNodes);
     return true;
   }
   const group = a.closest('[data-together]');
@@ -107,7 +103,7 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
   const twin = twinOf(el, root, fresh);
   const off = !!twin && (twin as HTMLInputElement).disabled && !(el as HTMLInputElement).disabled;
   const fresher = !written(el) && !!el.closest('[data-fresh]');
-  if (twin && !off && !fresher && redrawAround(root, fresh, el, twin)) {
+  if (twin && !off && !fresher && redrawAround(root, fresh, el, twin, parts)) {
     syncActive(root);
     follow(el, twin);
     // (A choice the list didn't have before: it is the project's, not one made here.)

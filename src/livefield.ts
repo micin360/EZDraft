@@ -1,5 +1,6 @@
 import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
+import { arrange, takeAttributes } from './sameparts';
 import { inPair, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
 
@@ -287,9 +288,10 @@ const signOf = (el: Element): string => {
  * Everything in `root` drawn again as `fresh` has it, except `field`, which stays in the page untouched – its text,
  * caret and an open list or an unfinished composition with it (#572: a text being written never keeps what is
  * around it out of date). false = the new drawing has no such field: nothing done. `known` = the field of the new
- * drawing that stands for it, when the view knows it (src/redraw.ts).
+ * drawing that stands for it, when the view knows it (src/redraw.ts). `parts`: what is drawn the same stays too
+ * (src/sameparts.ts).
  */
-export function redrawAround(root: Element, fresh: Element, field: Element, known?: Element): boolean {
+export function redrawAround(root: Element, fresh: Element, field: Element, known?: Element, parts?: string): boolean {
   const sign = signOf(field);
   const same = (r: Element) => [...r.querySelectorAll(field.tagName)].filter((x) => signOf(x) === sign);
   const [was, now] = known ? [[field], [known]] : [same(root), same(fresh)];
@@ -309,14 +311,14 @@ export function redrawAround(root: Element, fresh: Element, field: Element, know
   keep.forEach((stay, i) => {
     const model = next[i];
     const beside = [...(model.parentNode?.childNodes ?? [])];
-    const at = beside.indexOf(model);
-    for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
-    stay.before(...beside.slice(0, at));
-    stay.after(...beside.slice(at + 1));
-    if (stay !== field) {
-      for (const n of stay.getAttributeNames()) if (!model.hasAttribute(n)) stay.removeAttribute(n);
-      for (const n of model.getAttributeNames()) if (stay.getAttribute(n) !== model.getAttribute(n)) stay.setAttribute(n, model.getAttribute(n)!);
+    if (parts) arrange(parent, beside, parts, { el: stay, model });
+    else {
+      const at = beside.indexOf(model);
+      for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
+      stay.before(...beside.slice(0, at));
+      stay.after(...beside.slice(at + 1));
     }
+    if (stay !== field) takeAttributes(stay, model);
     parent = stay;
   });
   return true;

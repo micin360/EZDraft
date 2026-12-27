@@ -5288,8 +5288,7 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
     const r = titleStep(next, size, closing);
     return typeof r === 'boolean' ? done(r) : r.then(done);
   },
-  revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
-  pages: () => state.pagination?.pageCount ?? 1,
+  pages: () => state.pagination ?? { pageCount: 1 },
 });
 
 function openTitleDialog(tab?: TitleTab) {
