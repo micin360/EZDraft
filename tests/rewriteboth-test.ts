@@ -244,7 +244,9 @@ for (const later of ['adds', 'splits', 'splits and joins']) for (const by of [0,
   d.text(`Prý ${d.now}`);
   b.text(TEXTS[1]);
   settle(devs);
-  return same(devs) && !devs[0].now.includes('Prý') && devs[0].now.startsWith(TEXTS[1]) && devs[0].open.some((x) => String(x.other).includes('Prý')) ? '' : show(devs);
+  // (Split: the text of the other one is in the second part, as the end of the one it was written over.)
+  const all = devs[0].p.blocks.map((x) => x.text).join('|');
+  return same(devs) && !all.includes('Prý') && all.includes(TEXTS[1]) && devs[0].open.some((x) => String(x.other).includes('Prý')) ? '' : show(devs);
 });
 // Taken back, again, back – sent all the time: the letters are the old ones still (D-200).
 each3('taken back twice, a word added × written over', (devs) => {

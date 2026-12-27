@@ -1312,7 +1312,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /**
    * `s` without a new text (#750): nothing there is of the text `e` threw away, nor known to `e` at all – it was written over
    * without knowing of `e`, and stays where it is. Letters taken back (Zpět) are the old ones. (A text split or taken back was
-   * not thrown away, and one no entry tells of is not known to be.) In the heading of a scene left out only „OMITTED“ stays, the heading is in the stash.
+   * not thrown away, and one no entry tells of is not known to be.) In the heading of a
+   * scene left out only „OMITTED“ stays, the heading is in the stash.
    */
   const withoutNew = (s: Shot, e: Entry): Shot => {
     if (s.over !== undefined || e.a !== 2 || e.u || !s.run.some((p) => p.s.trim())) return s;
