@@ -155,7 +155,7 @@ const type = (el: HTMLElement, s: string) => {
   // The browser split a paragraph in two with the same id.
   const twin = el('p8').cloneNode(true) as HTMLElement;
   el('p8').after(twin);
-  eq('repair: with two of one id, the first is found', ed.blockEl('p8') === twin, false);
+  eq('repair: with two of one id, the first is found', ed.blockEl('p8') === el('p8') && el('p8') !== twin, true);
   input();
   eq('repair: the second one gets an id of its own', [new Set(now()).size === now().length, now().filter((x) => x === 'p8').length, ed.blockEl(twin.dataset.id!) === twin], [true, 1, true]);
   // Only an id changed.
@@ -186,7 +186,7 @@ const type = (el: HTMLElement, s: string) => {
 // ---------------------------------------------------------------- the changed paragraphs only = all of them
 {
   let seed = 5;
-  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
   const start = long(30);
   const marks = [{ blockId: 'p1', start: 0, end: 5, kind: 'bold' as const }, { blockId: 'p4', start: 6, end: 12, kind: 'italic' as const }];
   const pair = [editor(start), editor(start)];
@@ -200,7 +200,9 @@ const type = (el: HTMLElement, s: string) => {
     const plain = (x: string) => x.replace(/data-id="([^"]*)"/g, (_, id: string) => ids.get(id) ?? '?');
     return JSON.stringify([ed.getBlocks().map((b) => ({ ...b, id: ids.get(b.id) })), [...ed.marksById()].map(([id, m]) => [ids.get(id), m]), plain(root.innerHTML)]);
   };
+  eq('repair: (setup) the editor has the switch', whole.all, false);
   let bad = '';
+  let undone = 0;
   for (let step = 0; step < 400 && !bad; step++) {
     const [op, i, j, at] = [rnd(12), rnd(1000), rnd(1000), rnd(8)];
     pair.forEach(({ ed, root }, n) => {
@@ -209,7 +211,13 @@ const type = (el: HTMLElement, s: string) => {
       const other = kids[j % kids.length] as HTMLElement;
       const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const t = w.nextNode() as Text | null;
-      if (op < 4 && t) t.data = t.data.slice(0, at) + 'ab'[at % 2] + t.data.slice(at);
+      if (op < 4 && t) {
+        // As the browser types: asked first (the editor starts a step of Zpět), then the letter.
+        getSelection()!.collapse(t, Math.min(at, t.data.length));
+        const e = new InputEvent('beforeinput', { inputType: 'insertText', data: 'ab'[at % 2], bubbles: true, cancelable: true });
+        root.dispatchEvent(e);
+        if (!e.defaultPrevented) t.data = t.data.slice(0, at) + 'ab'[at % 2] + t.data.slice(at);
+      }
       else if (op === 4) el.append(Object.assign(document.createElement('i'), { textContent: 'cizí' }));
       else if (op === 5) root.insertBefore(document.createTextNode('volný'), el);
       else if (op === 6 && el !== other) (el.append(...other.childNodes), other.remove()); // joined by the browser
@@ -218,7 +226,11 @@ const type = (el: HTMLElement, s: string) => {
       else if (op === 9) {
         const blocks = ed.getBlocks().map((b, k) => (k === i % kids.length ? { ...b, text: `${b.text} kolega` } : b));
         ed.applyExternal([...blocks, B(`x${step}`, 'action', 'od kolegy')], true, ed.getTextMarks(blocks));
-      } else if (op === 10) ed.undo();
+      } else if (op === 10) {
+        const was = JSON.stringify(ed.getBlocks());
+        ed.undo();
+        if (JSON.stringify(ed.getBlocks()) !== was) undone++;
+      }
       else if (op === 11) ed.applyPagination(paginate(ed.getBlocks(), 'a4'));
       if (n) whole.all = true;
       root.dispatchEvent(new Event('input'));
@@ -227,6 +239,7 @@ const type = (el: HTMLElement, s: string) => {
     if (pair[0].ed.getBlocks().some((b, k, l) => l.findIndex((x) => x.id === b.id) !== k)) bad = `step ${step}: an id twice`;
   }
   eq('repair: the changed paragraphs only leave the same script as all of them, over 400 changes', bad, '');
+  eq('repair: (setup) Zpět really took steps back among them', undone > 10, true);
 }
 
 // ---------------------------------------------------------------- dual dialogue: the row of speeches around the caret
@@ -254,7 +267,7 @@ const type = (el: HTMLElement, s: string) => {
   const words = ['dům', 'okno', 'chiba', 'Petr', 'PETROVI', 'don’t', 'vlak', 'zpatky', 'noc', 'Kuba'];
   const wrong = new Set(['chiba', 'zpatky', "don't"]);
   let seed = 11;
-  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
   const text = () => Array.from({ length: 1 + rnd(6) }, () => words[rnd(words.length)]).join(' ');
   const answered = new Set<string>();
   const asked: string[] = [];
