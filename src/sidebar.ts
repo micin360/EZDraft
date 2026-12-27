@@ -190,12 +190,13 @@ export class Sidebar {
 
   private draw() {
     this.stale = this.ev.onScreen?.() === false;
-    if (this.stale) return;
+    // A filter set goes when its value does, in a hidden panel too – never back with a later project.
+    if (this.stale && !this.charSel.value && !this.locSel.value && !this.workSel.value) return;
     const scenes = this.scenes;
     this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
     this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
     this.fillWork();
-    this.renderList();
+    if (!this.stale) this.renderList();
   }
 
   /** Re-renders the list (the card links under each scene changed; assignments, statuses). */

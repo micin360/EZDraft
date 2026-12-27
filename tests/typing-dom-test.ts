@@ -180,6 +180,52 @@ const type = (el: HTMLElement, s: string) => {
   eq('repair: an emptied script has a paragraph', [root.children.length, ed.getBlocks()[0].type], [1, 'action']);
 }
 
+// ---------------------------------------------------------------- the changed paragraphs only = all of them
+{
+  let seed = 5;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const start = long(30);
+  const marks = [{ blockId: 'p1', start: 0, end: 5, kind: 'bold' as const }, { blockId: 'p4', start: 6, end: 12, kind: 'italic' as const }];
+  const pair = [editor(start), editor(start)];
+  for (const { ed } of pair) ed.load(start, marks);
+  await settle();
+  /** The second editor looks through all its paragraphs on every key, as before #708. */
+  const whole = pair[1].ed as unknown as { all: boolean };
+  /** What an editor holds and shows; new ids by their order. */
+  const state = ({ ed, root }: (typeof pair)[number]) => {
+    const ids = new Map(ed.getBlocks().map((b, i) => [b.id, `#${i}`]));
+    const plain = (x: string) => x.replace(/data-id="([^"]*)"/g, (_, id: string) => ids.get(id) ?? '?');
+    return JSON.stringify([ed.getBlocks().map((b) => ({ ...b, id: ids.get(b.id) })), [...ed.marksById()].map(([id, m]) => [ids.get(id), m]), plain(root.innerHTML)]);
+  };
+  let bad = '';
+  for (let step = 0; step < 400 && !bad; step++) {
+    const [op, i, j, at] = [rnd(12), rnd(1000), rnd(1000), rnd(8)];
+    pair.forEach(({ ed, root }, n) => {
+      const kids = root.children;
+      const el = kids[i % kids.length] as HTMLElement;
+      const other = kids[j % kids.length] as HTMLElement;
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const t = w.nextNode() as Text | null;
+      if (op < 4 && t) t.data = t.data.slice(0, at) + 'ab'[at % 2] + t.data.slice(at);
+      else if (op === 4) el.append(Object.assign(document.createElement('i'), { textContent: 'cizí' }));
+      else if (op === 5) root.insertBefore(document.createTextNode('volný'), el);
+      else if (op === 6 && el !== other) (el.append(...other.childNodes), other.remove()); // joined by the browser
+      else if (op === 7) el.after(el.cloneNode(true)); // split by the browser: the same id twice
+      else if (op === 8 && t) (t.data += ' pryč', el.remove()); // changed and taken out right after
+      else if (op === 9) {
+        const blocks = ed.getBlocks().map((b, k) => (k === i % kids.length ? { ...b, text: `${b.text} kolega` } : b));
+        ed.applyExternal([...blocks, B(`x${step}`, 'action', 'od kolegy')], true, ed.getTextMarks(blocks));
+      } else if (op === 10) ed.undo();
+      else if (op === 11) ed.applyPagination(paginate(ed.getBlocks(), 'a4'));
+      if (n) whole.all = true;
+      root.dispatchEvent(new Event('input'));
+    });
+    if (state(pair[0]) !== state(pair[1])) bad = `step ${step}, change ${op}`;
+    if (pair[0].ed.getBlocks().some((b, k, l) => l.findIndex((x) => x.id === b.id) !== k)) bad = `step ${step}: an id twice`;
+  }
+  eq('repair: the changed paragraphs only leave the same script as all of them, over 400 changes', bad, '');
+}
+
 // ---------------------------------------------------------------- dual dialogue: the row of speeches around the caret
 {
   const c = (i: number, dual = false) => [B(`c${i}`, 'character', 'PETR', dual ? { dual: 1 } : {}), B(`n${i}`, 'note', 'pozn'), B(`d${i}`, 'dialogue', 'Ahoj.')];
@@ -302,6 +348,17 @@ const type = (el: HTMLElement, s: string) => {
   sb.shown();
   eq('shown panel: the scenes as they are now, the active one, the count', [heads().length, heads()[3], active(), host.querySelector('.sb-count')!.textContent], [4, 'INT. E - DEN', ['2'], '4']);
   eq('shown panel: shown again, nothing to draw', writes(host, () => sb.shown()), 0);
+  // A filter whose value went while the panel was hidden is gone, also when the value came back later.
+  const loc = host.querySelector<HTMLSelectElement>('.sb-loc')!;
+  loc.value = 'B';
+  loc.dispatchEvent(new Event('change'));
+  eq('filter: (setup) one scene', heads(), ['INT. B - DEN']);
+  on = false;
+  sb.update(S('a', 'c'), [], 0);
+  sb.update(S('a', 'b'), [], 0);
+  on = true;
+  sb.shown();
+  eq('filter: its value gone in a hidden panel, all scenes again', [loc.value, heads()], ['', ['INT. A - DEN', 'INT. B - DEN']]);
 }
 
 // ---------------------------------------------------------------- the app (main.ts can't run here)
