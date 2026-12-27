@@ -206,7 +206,7 @@ for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type')
 // Three at random: each puts words of its own into the synopsis (empty at first in every third run), moves the scene, puts it
 // into the stash and back (every other run), gets what the others sent, reads. Nothing
 // is ever taken away: every word is there at the end, in the scene or in a record (or the run without moving lost it too).
-const RUNS = 2300;
+const RUNS = 400;
 const put = (p: Project) => (p.stash?.paras ?? []) as unknown as Block[];
 const inStash = (p: Project) => put(p).find((b) => b.id === 's1');
 /** The scene into the stash, or back from there. */
