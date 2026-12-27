@@ -13,7 +13,7 @@ const { ProjectStore } = await import('../src/store');
 const { newProject, normalizeProject } = await import('../src/types');
 const D = await import('../src/cloud/drive');
 const T = await import('../src/cloud/drivetrash');
-const { RESTORE_WHY, RESTORED_MSG, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
+const { RESTORE_WHY, RESTORED_MSG, restoredAloneMsg, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -202,8 +202,65 @@ const press = async () => {
   await open(id);
   dir.trashed = file.trashed = true;
   await save(id);
+  said.length = 0;
   await press();
   eq('both, each by itself: the folder first, then the file – it stays in its folder (#749)', [drive.inTrash(file), dir.trashed, file.parents, patches(), view(), said.splice(0)], [false, false, [dir.id], [dir.id, id], null, [RESTORED_MSG]]);
+}
+// The folder stays, the file is there by itself: it comes out alone, where it is and why is said (#749)
+type Fresh = ReturnType<typeof fresh>;
+const refuse = (path: string, status: number) => (m: string, u: URL) => (m === 'PATCH' && u.pathname === `/drive/v3/files/${path}` ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: status === 404 ? 'notFound' : 'insufficientFilePermissions' }] } }), { status }) : undefined);
+for (const [why, set, asked] of [
+  ['more', (x: Fresh) => void project(`more${n}`, x.dir.id), false],
+  ['theirs', (x: Fresh) => void (x.dir.ownedByMe = false), false],
+  ['plain', (x: Fresh) => void (x.dir.appProperties = {}), false],
+  ['above', (x: Fresh) => void ((x.dir.trashed = false), (x.root.trashed = true)), false],
+  ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 403)), true],
+  ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 404)), true],
+] as const) {
+  const x = fresh();
+  await open(x.id);
+  x.file.trashed = x.dir.trashed = true;
+  set(x);
+  await save(x.id);
+  const was = retried;
+  await press();
+  drive.intercept = null;
+  eq(`the folder stays (${why}): the file alone, said where and why`, [x.file.trashed, x.file.parents, drive.inTrash(x.dir), patches(), view(), said.splice(0), retried - was], [false, ['root'], true, asked ? [x.dir.id, x.id] : [x.id], null, [restoredAloneMsg(why)], 1]);
+  await save(x.id);
+  eq('… it is saved there, nothing more said', [has(x.id), view(), said.splice(0)], [true, null, []]);
+}
+{
+  // A folder the app is not shown: the file comes out, moved by Drive
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${x.dir.id}` ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: 'notFound' }] } }), { status: 404 }) : undefined);
+  eq('a folder that can’t be seen: the file alone', [await D.restoreDriveProject(x.id), x.file.parents], ['alone-hidden', ['root']]);
+  // Out of the trash, but the user moved it into a folder meanwhile: nothing about My Drive
+  const y = fresh();
+  drive.add({ id: `mine${n}`, name: 'Moje', mimeType: FOLDER, parents: ['root'] });
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${y.id}` && !y.file.trashed && void (y.file.parents = [`mine${n}`]), undefined);
+  eq('moved to a folder meanwhile: only that it is out', await D.restoreDriveProject(y.id), 'ok');
+  // The folder's server failed: nothing is known, the file is not taken out of it
+  const z = fresh();
+  z.file.trashed = z.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(z.dir.id) ? new Response('{}', { status: 503 }) : undefined);
+  eq('no answer about the folder: the file is left with it', [await D.restoreDriveProject(z.id), patches(), z.file.trashed, z.file.parents], ['unsure', [z.dir.id], true, [z.dir.id]]);
+  drive.intercept = null;
+}
+for (const lag of [2, 99]) {
+  // Drive takes a moment to show the folder out: the file waits for it
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  const look = drive.view.bind(drive);
+  let shownIn = 0;
+  drive.view = (f) => (f === x.dir && !f.trashed && ++shownIn <= lag ? { ...look(f), trashed: true, explicitlyTrashed: true } : look(f));
+  drive.log.length = 0;
+  const r = await D.restoreDriveProject(x.id);
+  drive.view = look;
+  eq(`the folder is out ${lag === 2 ? 'a moment later' : 'nowhere to be seen'}: the file only after it`, [r, patches(), x.file.parents], lag === 2 ? ['ok', [x.dir.id, x.id], [x.dir.id]] : ['still', [x.dir.id], [x.dir.id]]);
 }
 {
   // The file says it is out, its folder is still there: not taken for done
@@ -284,15 +341,15 @@ for (const [name, set, state] of [
   await press();
 }
 {
-  // The file itself and a folder that is not the app's: the file comes out, the text goes on about the folder only
+  // The folder alone in the trash is not the app's to take out; then the file is another owner's
   const { file, dir, id } = fresh();
   await open(id);
-  file.trashed = dir.trashed = true;
+  dir.trashed = true;
   dir.ownedByMe = false;
   await save(id);
   const first = view();
   await press();
-  eq('only the folder is left there: said so', [first, view()], [seen(OWN, true), [`${RESTORE_WHY.above} ${trashText(DIR)}`, true, true, trashShort(DIR)]]);
+  eq('only the folder is there: said so', [first, view()], [seen(DIR, true), [`${RESTORE_WHY.above} ${trashText(DIR)}`, true, true, trashShort(DIR)]]);
   // Another owner's meanwhile: the button goes, its focus moves on
   file.ownedByMe = false;
   file.trashed = true;

@@ -111,5 +111,11 @@ export function takeTrashNews(what: string): boolean {
   return true;
 }
 
-/** How taking the file out of the trash ended; `unsure` = Drive did not say. */
-export type RestoreResult = 'ok' | 'gone' | 'other' | 'above' | 'still' | 'unsure';
+/**
+ * Why the project's folder stays in the trash while its file is taken out of it (#749): another account's; in the
+ * trash with a folder above it; not made by this app for a project; more in it than this project; Drive refused; it
+ * can't be seen by this app.
+ */
+export type FolderStays = 'theirs' | 'above' | 'plain' | 'more' | 'refused' | 'hidden';
+/** How taking the file out of the trash ended; `alone-…` = out, but moved by Drive to My Drive; `unsure` = Drive did not say. */
+export type RestoreResult = 'ok' | `alone-${FolderStays}` | 'gone' | 'other' | 'above' | 'still' | 'unsure';

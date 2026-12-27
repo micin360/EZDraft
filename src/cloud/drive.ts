@@ -14,7 +14,7 @@ import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 import { fromDrive } from '../neterror';
-import { noteTrash, onTrashChange, TRASH_FIELDS, trashTurn, type RestoreResult, type TrashFields } from './drivetrash';
+import { noteTrash, onTrashChange, TRASH_FIELDS, trashTurn, type FolderStays, type RestoreResult, type TrashFields } from './drivetrash';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -960,13 +960,15 @@ export async function trashDriveProject(fileId: string, agreed: string | null, m
   return !!folder;
 }
 
-/** How often, and how long apart, a file whose folder was just taken out is looked at again (Drive takes a moment). */
-const RESTORE_LOOKS = 4;
+/** How often, and how long apart, a file just taken out (or its folder) is looked at again (Drive takes a moment). */
+const RESTORE_WAITS = 3;
 const RESTORE_WAIT_MS = 1_000;
 
 /**
  * Takes the project's file out of the Drive trash (#731, D-260) – asked for by the user, the account's own file only.
- * In the trash with its folder: the project's own folder is taken out (`ownFolder`, never one above it or another's).
+ * In the trash with its folder: the project's own folder is taken out (`ownFolder`, never one above it or another's),
+ * always before the file: Drive moves a file taken out of a folder that is still there to the top of My Drive (#749).
+ * A folder that must or can't be taken out stays; the file, when it is there by itself, comes out alone ('alone-…').
  * Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
  * 'unsure' = no answer that says so (Drive may have done it).
  */
@@ -984,6 +986,8 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
   };
   const sent = new Set<string>();
   let refusal: unknown = null;
+  /** The folder left in the trash, and why. */
+  let stays: { dir: string; why: FolderStays } | null = null;
   try {
     return await restoring();
   } catch (e) {
@@ -993,7 +997,7 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
     throw e;
   }
   async function restoring(): Promise<RestoreResult> {
-    for (let i = 0; ; i++) {
+    for (let waits = 0; ; ) {
       const uid = currentAccount();
       const at = trashTurn();
       const f = await lookAt(id);
@@ -1008,18 +1012,43 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
       if (typeof f.trashed !== 'boolean' || (dir && typeof dir.trashed !== 'boolean')) return 'unsure';
       // What is seen on the way is noted too: the file out and only its folder left there is said so.
       if (f.trashed || !dir?.trashed) noteTrash(uid, id, f, at);
-      if (!f.trashed && !dir?.trashed) return 'ok';
+      if (!f.trashed && !dir?.trashed) {
+        // My Drive itself has no folder above it, or isn't shown. (Another folder by now: the user's doing, nothing to say.)
+        const top = !dir?.parents?.length;
+        return stays && parent !== stays.dir && top ? `alone-${stays.why}` : 'ok';
+      }
       if (f.ownedByMe !== true) return 'other';
-      if (i >= RESTORE_LOOKS) return 'still';
-      if (f.trashed && f.explicitlyTrashed !== false && !sent.has(id)) {
-        await takeOut(id);
-      } else if (parent && dir?.trashed && !sent.has(parent)) {
+      const itself = f.trashed && f.explicitlyTrashed !== false;
+      if (parent && dir?.trashed && !sent.has(parent) && stays?.dir !== parent) {
         // A folder above it, someone else's, the user's own, or one with another project: not this project's to touch.
-        if (dir.explicitlyTrashed === false || !(await ownFolder(id, f, dir))) return 'above';
-        await takeOut(parent);
-      } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
-      else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));
+        const why = await folderStays(f, dir);
+        same();
+        if (!why) {
+          try {
+            await takeOut(parent);
+            continue;
+          } catch (e) {
+            if (!itself || e !== refusal || !outOfReach(e)) throw e;
+          }
+        }
+        if (!itself) return 'above';
+        stays = { dir: parent, why: why ?? 'refused' };
+      }
+      // The file only once its folder is out, or is known to stay.
+      if (itself && !sent.has(id) && (!dir?.trashed || stays?.dir === parent)) {
+        if (parent && !dir) stays = { dir: parent, why: 'hidden' };
+        await takeOut(id);
+      } else if (f.trashed && !itself && !dir) return 'above'; // its folder can't be seen by this app
+      else if (waits++ < RESTORE_WAITS) await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));
+      else return stays && stays.dir === parent && !itself ? 'above' : 'still';
     }
+  }
+  /** Why the folder is to be left in the trash; null = it is the project's own and may be taken out. */
+  async function folderStays(f: Item, dir: Item): Promise<FolderStays | null> {
+    if (dir.ownedByMe !== true) return 'theirs';
+    if (dir.explicitlyTrashed === false) return 'above';
+    if (dir.appProperties?.aidraft !== 'projectFolder') return 'plain';
+    return (await ownFolder(id, f, dir)) ? null : 'more';
   }
 }
 
