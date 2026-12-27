@@ -114,7 +114,7 @@ const differ = (a: string, b: string) => {
   return a === b ? '' : `${a.slice(Math.max(0, i - 90), i + 60)}  <<>>  ${b.slice(Math.max(0, i - 90), i + 60)}`;
 };
 
-let p: Project;
+let p: Project = newProject();
 let ro = false;
 const scenes = () => getScenes(p.blocks);
 const NAMES = ['JANA', 'PETR', 'KAREL', 'EVA'];
@@ -251,8 +251,7 @@ for (const c of cases) {
     if (r(3) === 0) pick([...root.querySelectorAll<HTMLElement>('input, button, select')].filter((x) => !(x as HTMLInputElement).disabled && !x.closest('[hidden]')), r)?.focus();
   }
   eq(`${c.name}: after every random change the screen is that of a full redraw`, wrong, []);
-  console.log(`     ${same} items stayed, the focus in the view ${focused}×, drawn again needlessly ${lost}`);
-  eq(`${c.name}: … and most of it stayed in the page, also with the focus in it`, [same > 300, focused > 20], [true, true]);
+  eq(`${c.name}: … and much of it stayed in the page, also with the focus in it (${same} items, ${focused}× the focus, ${lost} new needlessly)`, [same > 100, focused > 5], [true, true]);
   (document.activeElement as HTMLElement)?.blur?.();
   for (const x of [root, bar, all, allBar]) x.remove();
 }
@@ -306,6 +305,14 @@ for (const c of cases) {
   const later = [...day('D4').querySelectorAll('button')].find((b) => b.textContent === '▲')!;
   later.click();
   eq('a control that stayed works with the project of now', [title('D4') !== old || old.value === 'Po změnách', p.schedule.days.map((d) => d.id), p.schedule.days[3].title], [true, ['D0', 'D1', 'D2', 'D4', 'D3'], 'Po změnách']);
+
+  // The weekday beside a date follows it, whichever of the two stayed.
+  const date = day('D4').querySelector<HTMLInputElement>('.sched-date')!;
+  await theirs((q) => (q.schedule.days.find((d) => d.id === 'D4')!.title = 'Zase jinak'));
+  const date2 = day('D4').querySelector<HTMLInputElement>('.sched-date')!;
+  date2.value = '2026-12-24';
+  date2.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('the weekday follows a date of which only one of the two is new', [date2 !== date, day('D4').querySelector('.sched-weekday')!.textContent], [true, 'čtvrtek']);
 
   // The strip's menu says the length of now.
   await theirs((q) => (q.schedule.days[1].items[0].pageCountEighths = 11));

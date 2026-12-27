@@ -389,15 +389,17 @@ export class Stripboard {
     date.disabled = ro;
     date.setAttribute('aria-label', `Datum dne ${i + 1}`);
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
+    // (The one beside it now: of the two only one may be new.)
+    const sayWeekday = () => date.parentElement?.querySelector('.sched-weekday')?.replaceChildren(weekday(date.value));
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'date', date.value);
       day.date = date.value;
-      wd.textContent = weekday(day.date);
+      sayWeekday();
       this.changed(false);
     });
     // Each field entered after a collaborator's change shows the day as it is now (#572).
-    followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
+    followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, sayWeekday);
     const title = h('input', 'bible-input sched-day-title');
     title.value = d.title;
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
@@ -435,7 +437,7 @@ export class Stripboard {
     followProject(fieldPlace(notes, 'sdays', d.id, 'notes'), () => this.dayNow(d.id)?.notes);
     keepWith(date, wd);
     // (`d` as shown is what a text written into it once it is deleted is compared with and named by.)
-    for (const x of [date, title, call, notes]) drawnFrom(x, d);
+    for (const x of [date, title, call, notes]) drawnFrom(x, [d.date, d.title, d.callTime, d.notes]);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
     pdf.addEventListener('click', () => this.host.exportPdf(d.id));

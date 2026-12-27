@@ -80,7 +80,7 @@ export function arrange(parent: Element, fresh: readonly Node[], parts: string, 
   const want = fresh.map(kept);
   const there = new Set(want);
   for (const x of [...parent.childNodes]) if (!there.has(x)) x.remove();
-  let at = parent.firstChild;
+  let at: Node | null = parent.firstChild;
   for (const w of want) {
     // (The one with the focus is never moved: what is still before it goes after it as its turn comes.)
     if (w === stay?.el) at = w;
