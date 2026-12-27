@@ -522,7 +522,7 @@ for (const [base, mine, theirs, both] of [
   ['staré piano a u okna', 'staré piano a a u okna', 'staré piano a bílé u okna', 'staré piano a a bílé u okna'],
   ['malý stůl', 'malý stůl velký stůl', 'malý stolek', null],
   ['u okna malý stůl', 'u okna malý stůl a u dveří malý stůl', 'u okna malý', null],
-  ['[[Malý dům]]', '[[Malý dům]] [[Velký dům]]', '[[Malý domek]]', null],
+  ['[[Malý dům]]', '[[Malý dům]] [[Velký dům]]', '[[Malý domek]]', '[[Malý domek]] [[Velký dům]]'],
   ['malý stůl', 'malý stůl velký stůl', 'malý stůl s lampou', null],
 ] as const) {
   const [x, y] = [mergeTyped(base, mine, theirs), mergeTyped(base, theirs, mine)];
