@@ -11,6 +11,11 @@ const { flatMarks } = await import('../src/textmarks');
 const { lis } = await import('../src/lis');
 const { inPair } = await import('../src/textdiff');
 
+// happy-dom sends selectionchange at once, a browser later: held back where the order matters.
+let quiet = false;
+window.addEventListener('selectionchange', (e) => quiet && e.stopImmediatePropagation(), true);
+document.addEventListener('selectionchange', (e) => quiet && e.stopImmediatePropagation(), true);
+
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
@@ -314,7 +319,9 @@ const script = (): Block[] => [
     seen.push(this.classList.contains('kw-from'));
   };
   caret = { top: 950, bottom: 970 };
+  quiet = true;
   ed.undo();
+  quiet = false;
   eq('„Jen piš dál“: Zpět above it – the paragraph is shown, then gone to', [seen, el('a1').textContent], [[true], 'Petr sedí.']);
   ed.setWriteLock(false);
 
