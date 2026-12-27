@@ -398,8 +398,12 @@ export class CollabSession {
         if (this.queued) {
           if (this.canWrite) {
             this.queuedCount++;
+            this.queuing++;
             others.tell('wrote', this.pid!, this.uid);
-            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => {
+              this.queuing--;
+              if (!ok) this.unqueued++;
+            });
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
@@ -539,6 +543,12 @@ export class CollabSession {
   /** How many edits this session has queued (sent meanwhile or not). */
   queuedCount = 0;
   private queueing: Promise<void> = Promise.resolve();
+  private queuing = 0;
+
+  /** Every edit made here is in the device's queue (#720): closed now, it is sent the next time. */
+  get stored(): boolean {
+    return this.queued && !this.queuing && !this.unqueued;
+  }
 
   private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has

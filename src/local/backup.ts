@@ -50,6 +50,8 @@ export interface BigStore {
   get(key: string): Promise<{ content: string; info: unknown } | null>;
   remove(key: string): Promise<void>;
   keys(): Promise<string[]>;
+  /** `put` asked for and committed at once, in this very step (the window is closing, #720); null = not possible now. */
+  putNow?(prefix: string, content: string, info: unknown, now: number): { key: string; stored: Promise<boolean> } | null;
 }
 export const BIG_PREFIX = 'wbak:';
 /** localStorage of a site holds 5 Mi characters in every browser: a longer value is never tried. */
@@ -65,8 +67,26 @@ const rowSlot = (row: string) => row.split('-')[1];
  */
 const newerRow = (rows: readonly string[], id: string, named: string): string | null =>
   rows.filter((r) => rowSlot(r) === id && rowAt(r) > rowAt(named)).sort((a, b) => rowAt(b) - rowAt(a))[0] ?? null;
+/** A row stored for this whole backup after it was written (each write drops the rows before it). */
+const laterRow = (rows: readonly string[], id: string, d: BackupData): string | null =>
+  rows.filter((r) => rowSlot(r) === id && rowAt(r) > (d.at ?? Infinity)).sort((a, b) => rowAt(b) - rowAt(a))[0] ?? null;
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
+
+/** How long a whole backup waits for the list of rows (ms). */
+const LATER_WAIT_MS = 1000;
+/** How many rows asked for and not known to be stored a backup names. */
+const NEXT_MAX = 4;
+/** The rows asked for of a stored backup (`next`, always written last), read without parsing a big one. */
+const nextOf = (raw: string | null): string[] => {
+  const m = /"next":(\["wbak:[a-z0-9-]+"(?:,"wbak:[a-z0-9-]+")*\])\}$/.exec(raw?.slice(-600) ?? '');
+  return m ? (JSON.parse(m[1]) as string[]) : [];
+};
+/** All rows a stored backup names. */
+const rowsOf = (raw: string | null): string[] => {
+  const row = rowOf(raw);
+  return row ? [row, ...nextOf(raw)] : nextOf(raw);
+};
 
 /** sessionStorage: the backup this tab's start could not open (#656) – tried again after a reload. '' = none. */
 export const UNOPENED_KEY = 'aidraft.unopened';
@@ -162,8 +182,17 @@ export interface BackupData {
   base?: string;
   /** Without `project` (#652): the row with its content; null = only where the project is. */
   big?: string | null;
+  /**
+   * Rows with newer content than this backup's own, the newest first, asked for while the window was closing (#720): the
+   * first one that is there is the backup's content, else its own. Always written last (`nextOf`).
+   */
+  next?: string[];
   /** The project's title, for a backup without `project`. */
   title?: string;
+  /** A colleague's project (#720): the last changes weren't in the device's queue of edits yet – only here. */
+  unsent?: boolean;
+  /** Read (never stored): the state before the last one – that one didn't get into the database (#720). */
+  older?: true;
   /** Read (never stored): there is no `project` – only its place is known / its row is gone / can't be read now. */
   missing?: 'place' | 'gone' | 'unread';
 }
@@ -361,9 +390,11 @@ export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
 /**
  * An older backup of a colleague's shared project (D-204) next to a newer one of the same project and account:
  * both were written while it was joined – its edits are in the account's shared copy and outbox on this device,
- * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.)
+ * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.) Not one closed
+ * before its edits were in the outbox, or while its content was being stored (#720): that is only there.
  */
 export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
+  if (d.unsent || d.next) return false;
   // The old single key: a window without locks may still write it.
   return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
 }
@@ -456,18 +487,19 @@ export class WindowBackups {
 
   /** Stores a backup; the row the previous one named goes. */
   private replace(k: string, v: string): boolean {
-    const old = rowOf(this.get(k));
+    const old = rowsOf(this.get(k));
     if (!this.put(k, v)) return false;
     this.last = v;
-    if (old && old !== rowOf(v)) this.dropRow(old);
+    const named = rowsOf(v);
+    for (const row of old) if (!named.includes(row)) this.dropRow(row);
     return true;
   }
 
   /** Removes a backup with its row. */
   private forget(k: string) {
-    const row = rowOf(this.get(k));
+    const rows = rowsOf(this.get(k));
     this.remove(k);
-    if (row) this.dropRow(row);
+    for (const row of rows) this.dropRow(row);
   }
 
   private dropRow(row: string) {
@@ -476,23 +508,60 @@ export class WindowBackups {
 
   /** The backup with its project read from its row (or a later one of it, `newerRow`); `missing` says why there is none. */
   private async full(id: string, d: BackupData): Promise<BackupData> {
+    const { next, ...base } = d;
+    if (!Array.isArray(next) || !next.length) return this.own(id, d);
+    // Asked for while the window was closing (#720): the newest one that got there; else what the backup held before.
+    let missed = false;
+    for (const key of next) {
+      if (typeof key !== 'string' || !key.startsWith(BIG_PREFIX)) continue;
+      try {
+        const r = await this.o.big?.get(key);
+        const own = r && this.stored(id, key, r);
+        if (own) return missed ? { ...own, older: true } : own;
+      } catch {
+        // Can't be read now: it waits, an older content never takes its place.
+        return { ...base, project: undefined, missing: 'unread' };
+      }
+      missed = true;
+    }
+    const before = await this.own(id, base);
+    return before.project ? { ...before, older: true } : before;
+  }
+
+  /** The backup in a row. Whose it is and where it belongs is what was stored with it, never what the older one says (D-204). */
+  private stored(id: string, key: string, r: { content: string; info?: unknown }): BackupData | null {
+    const project = parseBackup(`{"project":${r.content}}`)?.project;
+    const own = project && r.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: key } : null;
+    return own && !this.foreign(describe(id, own)) ? own : null;
+  }
+
+  private async own(id: string, d: BackupData): Promise<BackupData> {
+    // Whole, with no room left to name the row asked for (#720): one newer than the backup is that row.
+    if (d.project && (describe(id, d).unsaved || !locKeyOf(d.loc)) && this.o.big) {
+      // (A database that doesn't answer never holds up a backup that is here whole.)
+      const rows = await Promise.race([this.o.big.keys().catch(() => []), new Promise<string[]>((r) => setTimeout(r, LATER_WAIT_MS, []))]);
+      const later = laterRow(rows, id, d);
+      if (!later) return d;
+      try {
+        const r = await this.o.big.get(later);
+        return (r && this.stored(id, later, r)) || d;
+      } catch {
+        return { ...d, project: undefined, missing: 'unread' }; // it waits, as one named (`full`)
+      }
+    }
     if (d.project) return d;
     if (typeof d.big !== 'string') return { ...d, missing: 'place' };
     const big = this.o.big;
     try {
       if (!big) return { ...d, missing: 'unread' };
-      const parse = (content: string) => parseBackup(`{"project":${content}}`)?.project;
       const row = await big.get(d.big);
       if (row) {
-        const project = parse(row.content);
+        const project = parseBackup(`{"project":${row.content}}`)?.project;
         return project ? { ...d, project } : { ...d, missing: 'gone' };
       }
       const later = newerRow(await big.keys(), id, d.big);
-      const r = later && (await big.get(later));
-      const project = r && parse(r.content);
-      // Whose it is and where it belongs is what was stored with it, never what the older backup says (D-204).
-      const own = project && r.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later } : null;
-      return own && !this.foreign(describe(id, own)) ? own : { ...d, missing: 'gone' };
+      const r = later ? await big.get(later) : null;
+      return (r && this.stored(id, later!, r)) || { ...d, missing: 'gone' };
     } catch {
       return { ...d, missing: 'unread' };
     }
@@ -510,8 +579,15 @@ export class WindowBackups {
       const named = new Set<string>();
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
-        const row = k?.startsWith(LEGACY_KEY) ? rowOf(s.getItem(k)) : null;
-        if (!row) continue;
+        const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
+        for (const r of nextOf(raw)) named.add(r);
+        const row = rowOf(raw);
+        if (!row) {
+          const whole = raw && rows.some((r) => rowSlot(r) === idOf(k!)) ? parseBackup(raw) : null;
+          const after = whole?.project ? laterRow(rows, idOf(k!), whole) : null;
+          if (after) named.add(after);
+          continue;
+        }
         named.add(row);
         const later = rows.includes(row) ? null : newerRow(rows, idOf(k!), row);
         if (later) named.add(later);
@@ -865,13 +941,13 @@ export class WindowBackups {
     }
     if (!data || !this.singleOwn) return null;
     const full = await this.full(LEGACY_ID, data);
-    this.unread = full.missing === 'unread' ? (data.big ?? null) : null;
+    this.unread = full.missing === 'unread' ? rowsOf(this.get(LEGACY_KEY)).join() : null;
     return { info: describe(LEGACY_ID, full), data: full, own: true, adopt: () => undefined, abandon: () => undefined };
   }
 
   /** The single key holds what this window restored or wrote – else a colleague's project in it was never offered here (D-204). */
   private singleOwn = false;
-  /** The row of the single key's backup that could not be read at the start: never replaced before it is kept elsewhere. */
+  /** The rows of the single key's backup that could not be read at the start: never replaced before it is kept elsewhere. */
   private unread: string | null = null;
 
   /** What is told (#66); unreadable = nothing. */
@@ -1150,6 +1226,7 @@ export class WindowBackups {
    */
   private leave() {
     const epoch = ++this.epoch;
+    this.parting++;
     this.chain = this.chain.then(async () => {
       // Another backup taken over meanwhile: this window continues in that one.
       if (epoch !== this.epoch) return;
@@ -1157,7 +1234,7 @@ export class WindowBackups {
       const id = this.slot;
       if (await this.fresh(epoch)) release?.();
       else if (id && epoch === this.epoch) this.failed = true;
-    });
+    }).finally(() => void this.parting--);
     this.leaving = Promise.all([this.leaving, this.chain.catch(() => undefined)]);
   }
 
@@ -1233,6 +1310,7 @@ export class WindowBackups {
    */
   keepAndLeave(content: BackupData | null | Promise<BackupData>): Promise<WriteResult> {
     const epoch = ++this.epoch;
+    this.parting++;
     const run = this.chain.then(async (): Promise<WriteResult> => {
       // Another backup taken over meanwhile: this window writes into that one now.
       const data = await content;
@@ -1252,7 +1330,7 @@ export class WindowBackups {
         void this.cleanup();
       } else if (id && epoch === this.epoch) this.failed = true;
       return r;
-    });
+    }).finally(() => void this.parting--);
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -1269,9 +1347,10 @@ export class WindowBackups {
   write(data: BackupData): Promise<WriteResult> {
     // Queued before the window took over another backup (or left its own): never written there (#68).
     const epoch = this.epoch;
+    const n = ++this.order;
     const run = this.chain.then(async () => {
-      if (epoch !== this.epoch) return 'off' as const;
-      const r = await this.doWrite(data, epoch);
+      if (epoch !== this.epoch || n < this.nowOrder) return 'off' as const;
+      const r = await this.doWrite(data, epoch, n);
       if (r === 'ok') this.giveUpUnopened(data);
       return r;
     });
@@ -1279,8 +1358,98 @@ export class WindowBackups {
     return run;
   }
 
-  private async doWrite(data: BackupData, epoch: number): Promise<WriteResult> {
+  /** The writes asked for so far; `nowOrder`: the last one of `writeNow` – an older one never comes over it. */
+  private order = 0;
+  /** The window is about to leave its backup as it is and continue in another one: nothing is written into it. */
+  private parting = 0;
+  private nowOrder = 0;
+
+  /**
+   * Stores this window's backup in this very step (the tab is being hidden or closed, #720) – nothing after it may run.
+   * 'ok' = it is on the device. 'storing' = a big project's (#652): asked for and named by the backup already, `done`
+   * says whether it got there. 'off' = can't be told without waiting (`write` is for that).
+   */
+  writeNow(data: BackupData): { r: 'ok' } | { r: 'off' } | { r: 'storing'; done: Promise<boolean> } {
+    if (!this.o.storage || this.parting) return { r: 'off' };
+    let key = LEGACY_KEY;
+    if (this.supported) {
+      if (!this.slot) return { r: 'off' };
+      key = slotKey(this.slot);
+      const cur = this.get(key);
+      if (cur !== null && cur !== this.last) return { r: 'off' }; // someone else's: a new backup first
+    } else if (this.othersWork()) return { r: 'off' };
+    const written = () => {
+      this.nowOrder = ++this.order;
+      if (this.supported) return;
+      this.singleOwn = true;
+      this.unread = null;
+      if (this.failed) this.hint(LEGACY_ID);
+    };
+    const json = JSON.stringify(data);
+    if (json.length <= LOCAL_ROOM && this.replace(key, json)) {
+      written();
+      this.giveUpUnopened(data);
+      return { r: 'ok' };
+    }
+    const { project, ...place } = data;
+    const content = JSON.stringify(project);
+    const title = (parseTitle(content) || place.name || '').slice(0, 300);
+    const before = this.get(key);
+    const had = parseBackup(before);
+    const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock());
+    if (!put) return { r: 'off' };
+    const plain = JSON.stringify({ big: put.key, title, ...place });
+    // Work in it that may be nowhere else stays, whole or in its row, until the new content is stored: beside it only
+    // the rows asked for are named, the newest first (`full` reads them, #720).
+    const work = !!had && hasContent(had) && (describe('x', had).unsaved || !locKeyOf(had.loc));
+    let now = plain;
+    if (work) {
+      const { next: _n, ...rest } = had;
+      now = JSON.stringify({ ...rest, next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
+    }
+    if (!this.put(key, now)) {
+      if (!work) {
+        void put.stored.then(() => this.dropRow(put.key));
+        return { r: 'off' };
+      }
+      now = before!; // (no room even for the name)
+    }
+    this.last = now;
+    written();
+    const done = put.stored.then((ok) => {
+      const cur = this.get(key);
+      const mine = cur === now;
+      if (ok) {
+        // A later state took over: it knows what it needs.
+        if (!mine || !this.put(key, plain)) {
+          if (!rowsOf(cur).includes(put.key)) this.dropRow(put.key);
+          return false;
+        }
+        this.last = plain;
+        for (const row of rowsOf(now)) if (row !== put.key) this.dropRow(row);
+        return true;
+      }
+      // Not there: the backup says again what it said before.
+      if (mine && before !== null && this.put(key, before)) this.last = before;
+      else if (mine && before === null) {
+        this.remove(key);
+        this.last = null;
+      }
+      return false;
+    });
+    return { r: 'storing', done };
+  }
+
+  /** The single key holds another account's work that must be moved aside first (D-204). */
+  private othersWork(): BackupData | null {
+    const old = this.o.account || this.unread !== null ? parseBackup(this.get(LEGACY_KEY)) : null;
+    const unread = !!old && this.unread !== null && rowsOf(this.get(LEGACY_KEY)).join() === this.unread;
+    return old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old))))) ? old : null;
+  }
+
+  private async doWrite(data: BackupData, epoch: number, n = Infinity): Promise<WriteResult> {
     if (!this.o.storage) return 'off';
+    const current = () => epoch === this.epoch && n >= this.nowOrder;
     // Taken at once: the project may change while something is waited for.
     const json = JSON.stringify(data);
     const { project, ...place } = data;
@@ -1289,18 +1458,18 @@ export class WindowBackups {
     if (!this.supported) {
       // Work of another account in the single key that is nowhere else (D-204; also of this one, signed in only after
       // the start, when it could not be offered): moved among its copies, never replaced – with no room there this backup isn't written.
-      const old = this.o.account || this.unread ? parseBackup(this.get(LEGACY_KEY)) : null;
-      const unread = !!old && !!this.unread && old.big === this.unread;
-      if (old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old)))))) {
+      const old = this.othersWork();
+      if (old) {
         const whole = await this.full(LEGACY_ID, old);
         if (!whole.project && whole.missing !== 'gone') return 'quota';
         if (whole.project && !(await this.o.keepAside?.({ ...whole, owner: whole.owner ?? null }).catch(() => false))) return 'quota';
         this.unread = null;
-        if (epoch !== this.epoch) return 'off';
+        if (!current()) return 'off';
       }
-      const r = await this.store(LEGACY_KEY, json, place, content, () => epoch === this.epoch && !this.supported);
+      const r = await this.store(LEGACY_KEY, json, place, content, () => current() && !this.supported);
       if (r !== 'ok') return r;
       this.singleOwn = true;
+      this.unread = null; // (another window took the one not read away: this is the window's own)
       // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
       if (this.failed) this.hint(LEGACY_ID);
       return 'ok';
@@ -1317,7 +1486,7 @@ export class WindowBackups {
     const key = slotKey(this.slot!);
     // The window took over another backup meanwhile: this content belonged to the previous one (the next write
     // goes to the new key).
-    return this.store(key, json, place, content, () => slotKey(this.slot!) === key && epoch === this.epoch);
+    return this.store(key, json, place, content, () => slotKey(this.slot!) === key && current());
   }
 
   /**
@@ -1429,7 +1598,10 @@ export class WindowBackups {
       if (this.get(OPEN_PREFIX + info.id) === 'p') continue;
       const fileId = data.loc!.fileId as string;
       if (only !== undefined && fileId !== only) continue;
-      if (!(await inFile(uid, fileId, info.at, async () => (await this.full(info.id, data)).project).catch(() => false))) continue;
+      if (!(await inFile(uid, fileId, info.at, async () => {
+        const whole = await this.full(info.id, data);
+        return whole.older ? null : whole.project; // the last state is missing: never taken for sent
+      }).catch(() => false))) continue;
       const release = await this.hold(lockName.backup(info.id), { ifAvailable: true });
       if (!release) continue;
       const key = slotKey(info.id);

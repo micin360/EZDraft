@@ -1,0 +1,940 @@
+// #720 (D-256): what is typed in the last moment before the tab is hidden or closed, and without a pause. The real
+// listeners (src/lastwords.ts), BackupWriter, WindowBackups, ProjectStore, ProjectOpener and CollabSession over a DOM, one
+// fake IndexedDB, a fake localStorage and a fake Drive. A closed tab runs nothing after its events: what counts is what
+// the storage holds in the very step of the event, and what the next window opens from it.
+import './dom-setup';
+import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
+import { newProject, normalizeProject, type Block, type Project } from '../src/types';
+import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import { FakeStorage } from './fakes/storage';
+import type { Transport } from '../src/cloud/transport';
+import type { BackupData, BigStore } from '../src/local/backup';
+import type { DriveIO } from '../src/store';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
+globalThis.fetch = (() => Promise.reject(new Error('síť je v testu zakázaná'))) as typeof fetch;
+const { connectivity } = await import('../src/local/connectivity');
+const { db, driveBaseKey, putDoc, setCurrentAccount } = await import('../src/local/db');
+setCurrentAccount('uT');
+const { SyncQueue } = await import('../src/local/syncqueue');
+const { ProjectLocks } = await import('../src/local/projectlock');
+const { ProjectStore } = await import('../src/store');
+const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell } = await import('../src/opening');
+const { bigBackups } = await import('../src/local/bigbackup');
+const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
+const { CollabSession } = await import('../src/cloud/session');
+const { installLastWords } = await import('../src/lastwords');
+const { listDeviceCopies } = await import('../src/local/devicecopies');
+connectivity.report(false); // nothing is delivered on its own
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)?.slice(0, 600)}\n     exp ${JSON.stringify(b)?.slice(0, 600)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => unknown, ms = 5000) {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(5)) if (await cond()) return true;
+  return false;
+}
+
+const drive = new Map<string, string>();
+const io: DriveIO = {
+  version: async (id) => String(drive.get(id)!.length),
+  read: async (id) => drive.get(id)!,
+  upload: async () => ({ version: '1' }),
+  copy: async () => undefined,
+  open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
+};
+const proj = (title: string, ...lines: string[]): Project => {
+  const p = newProject();
+  p.meta.title = title;
+  p.blocks = lines.map((text, i) => ({ id: `b${i + 1}`, type: 'action', text }) as Block);
+  return normalizeProject(JSON.parse(JSON.stringify(p)));
+};
+const texts = (p: unknown) => ((p as Project | undefined)?.blocks ?? []).map((b) => (b.text.length > 200 ? 'velký' : b.text));
+
+const hub = new FakeLockHub();
+const bus = new FakeBusHub();
+const ls = new FakeStorage();
+let nId = 0;
+
+/** A window as main.ts builds it (that file starts the whole UI and can't be loaded here). */
+function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noLocks?: boolean; big?: BigStore; account?: string } = {}) {
+  const win = new EventTarget() as unknown as Window;
+  const doc = document.implementation.createHTMLDocument('');
+  let hidden = 'visible';
+  Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
+  const script = doc.body.appendChild(doc.createElement('div'));
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0 };
+  const store = new ProjectStore(
+    { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
+    io,
+    { locks: new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue: new SyncQueue() },
+  );
+  const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big ?? bigBackups(), ...(o.account ? { account: () => o.account! } : {}) });
+  const attempts = new OpenAttempts({ project: () => w.shown, store });
+  const timers = new Map<number, { fn: () => void; at: number }>();
+  let tid = 0;
+  const writer = new BackupWriter({
+    backups,
+    store,
+    project: () => (w.taken++, { ...w.shown }),
+    shown: () => w.shown,
+    dirty: () => w.dirty,
+    isGuest: () => !!o.guest,
+    guestPid: () => (o.guest ? 'pG' : null),
+    copyOwner: () => (o.guest ? 'uT' : null),
+    unsent: () => !!o.guest && !o.guest(),
+    noteFile() {},
+    quotaFull() {},
+    attempts,
+    now: () => w.at,
+    timers: { set: (fn, ms) => (timers.set(++tid, { fn, at: w.at + ms }), tid), clear: (t) => void timers.delete(t) },
+  });
+  const opener = new ProjectOpener({
+    store,
+    backups,
+    attempts,
+    writer,
+    load: (p) => {
+      writer.projectLoaded();
+      w.shown = p;
+      w.dirty = false;
+      writer.schedule();
+    },
+    afterOpen: () => writer.schedule(),
+    beforeSwitch: async () => true,
+    setDirty: (d) => void (w.dirty = d && store.loc.kind === 'memory'),
+    setPendingShared: (pid) => void (w.joins = pid),
+    notify() {},
+    addRecent() {},
+    errMsg: String,
+  });
+  installLastWords(win, doc, {
+    script,
+    settle: () => {
+      w.settled++;
+      if (w.fail === 'settle') throw new Error('test');
+    },
+    finishForms: (stay) => {
+      w.dialog?.();
+      w.dialog = null;
+      if (w.fail === 'forms') throw new Error('test');
+      if (!stay) w.title?.();
+    },
+    atRisk: () => store.pending || w.dirty,
+    backup: () => writer.writeNow() || !!o.guest?.(),
+    save: () => store.saveNow(),
+    unsaved: () => (w.dirty && !o.guest?.()) || !!(store.pending && store.error),
+    back: () => void w.back++,
+  });
+  const type = (text: string) => {
+    w.shown = { ...w.shown, blocks: [...w.shown.blocks, { id: `t${Math.random().toString(36).slice(2, 8)}`, type: 'action', text } as Block] };
+    if (!o.guest) store.changed();
+    writer.changed();
+    w.dirty = store.loc.kind === 'memory';
+  };
+  /** The browser's question on closing? */
+  const leave = () => {
+    const e = new Event('beforeunload', { cancelable: true });
+    win.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const gone = () => win.dispatchEvent(new Event('pagehide'));
+  const hide = (v = 'hidden') => {
+    hidden = v;
+    doc.dispatchEvent(new Event('visibilitychange'));
+  };
+  /** The window's clock moves: due timers run in turn. */
+  const go = async (ms: number) => {
+    for (const end = w.at + ms; ; ) {
+      const next = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) return void (w.at = end);
+      w.at = Math.max(w.at, next[1].at);
+      timers.delete(next[0]);
+      next[1].fn();
+      await wait(0);
+    }
+  };
+  const onDrive = async (file: string, p: Project) => {
+    await backups.start({ abandoned: false });
+    drive.set(file, JSON.stringify(p));
+    await opener.openDrive({ id: file, name: `${file}.aidraft.json` });
+    await go(3000);
+    await writer.write();
+  };
+  return { w, win, store, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
+}
+type Win = ReturnType<typeof open>;
+const rawOf = (x: Win) => JSON.parse(ls.getItem(slotKey(x.backups.id!)) ?? 'null') as BackupData | null;
+const queued = async (file: string) => (await db.sync_queue.where('key').equals(file).toArray()).filter((i) => i.kind === 'drive-save');
+const rows = async () => (await db.docs.where('key').startsWith('wbak:').primaryKeys()) as string[];
+/** The tab ended here: its save never got further (the device as it was), only what localStorage held in that step stays. */
+async function cut(x: Win, id: string, before: { ls: Record<string, string>; docs: unknown[] }) {
+  await x.store.flush();
+  x.store.set({ kind: 'memory' }, 'konec');
+  hub.crash(id);
+  await db.sync_queue.clear();
+  await db.docs.clear();
+  await db.docs.bulkPut(before.docs as never[]);
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  for (const [k, v] of Object.entries(before.ls)) ls.setItem(k, v);
+}
+const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.docs.toArray()) as unknown[] });
+
+// ==================================================================== closing the tab
+{
+  const A = open('A');
+  await A.onDrive('d1', proj('Disk', 'původní'));
+  eq('Drive: nothing changed – no question, nothing written', [A.leave(), A.store.pending], [false, false]);
+  const before = await device();
+  A.type('poslední slovo');
+  const ask = A.leave();
+  before.ls = ls.snapshot();
+  eq('Drive: closed right after typing – the text is on the device in that very step, no question', [ask, texts(rawOf(A)?.project), rawOf(A)?.pending], [false, ['původní', 'poslední slovo'], true]);
+  eq('Drive: … its own save began too', [await until(() => !A.store.pending), (await queued('d1')).length], [true, 1]);
+  A.gone();
+  await wait(20);
+  eq('Drive: … sent once, whatever events follow', (await queued('d1')).length, 1);
+  await cut(A, 'A', before);
+  const B = open('B');
+  const r = await B.opener.restoreLast();
+  const list = await B.backups.list();
+  eq('Drive: the save cut off – the next window says the backup has more and offers it (D-073)', [r.r, texts(B.w.shown), !!r.kept, list.map((b) => [b.title, b.unsaved]), texts((await B.backups.readFull(list[0]?.id))?.project)], [true, ['původní'], true, [['Disk', true]], ['původní', 'poslední slovo']]);
+  await B.opener.restoreBackup(list[0].id);
+  eq('Drive: … and opens it', texts(B.w.shown), ['původní', 'poslední slovo']);
+  hub.crash('B');
+}
+{
+  // The save got through: the project itself has the words, nothing is offered beside it
+  const A = open('A1');
+  await A.onDrive('d2', proj('Disk 2', 'původní'));
+  A.type('stihlo se');
+  A.leave();
+  await until(() => !A.store.pending);
+  A.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('A1');
+  const B = open('B1', {});
+  const r = await B.opener.restoreLast();
+  eq('Drive: the save finished – the next window shows the words', [r.r, texts(B.w.shown), r.kept], [true, ['původní', 'stihlo se'], undefined]);
+  eq('Drive: all on the device, only not sent – no question', [(await queued('d2')).length, B.leave()], [1, false]);
+  hub.crash('B1');
+}
+{
+  // A project saved at least once by this version: the backup goes on from exactly what it holds – put into it (#720)
+  const cutAfter = async (id: string, file: string, share?: Project['share']) => {
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k); // the backups of the windows before
+    await db.sync_queue.clear();
+    const A = open(id);
+    await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
+    A.type('uložené');
+    await A.store.flush();
+    // … and sent: Drive and the device's base have it
+    const sent = (await queued(file))[0].payload as string;
+    drive.set(file, sent);
+    await putDoc({ key: driveBaseKey('uT', file), content: sent, version: String(sent.length) });
+    await db.sync_queue.clear();
+    const before = await device();
+    A.type('poslední');
+    A.leave();
+    before.ls = ls.snapshot();
+    await cut(A, id, before);
+  };
+  await cutAfter('C1', 'c1');
+  const B = open('C2');
+  const r = await B.opener.restoreLast();
+  eq('Drive: the save cut off – the next window shows the words in the project itself, said', [r.r, texts(B.w.shown), B.store.locKey, r.kept, /nestihly uložit\. Doplnil/.test(r.note ?? '')], [true, ['původní', 'uložené', 'poslední'], 'drive:c1', undefined, true]);
+  const took = B.w.taken;
+  eq('… to be saved, or asked about; in the backup of this window at once', [B.store.pending, B.leave(), B.w.taken - took], [true, false, 1]);
+  await B.store.flush();
+  eq('… saved, nothing left on the start page', [texts(JSON.parse((await queued('c1'))[0].payload as string)), (await B.backups.list()).length], [['původní', 'uložené', 'poslední'], 0]);
+  B.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('C2');
+
+  // The project went on elsewhere meanwhile: never put over it, offered (D-073)
+  await cutAfter('C3', 'c3');
+  const other = JSON.parse(drive.get('c3')!) as Project;
+  drive.set('c3', JSON.stringify({ ...other, blocks: [...other.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: { ...other.rev!, version: other.rev!.version + 1, updatedAt: Date.now() + 5, id: 'jinyjinyji.1', anc: { ...other.rev!.anc, jinyjinyji: 1 } } }));
+  const D = open('C4');
+  const rd = await D.opener.restoreLast();
+  eq('Drive: changed elsewhere meanwhile – its version shown, the backup offered', [texts(D.w.shown), !!rd.kept, D.store.pending], [['původní', 'uložené', 'odjinud'], true, false]);
+  hub.crash('C4');
+
+  // Edited in another window: read-only here, the backup stays
+  await cutAfter('C5', 'c5');
+  const holder = new ProjectLocks(hub.client('C6'), bus.client('C6'), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
+  const E = open('C7');
+  await E.backups.start({ abandoned: false });
+  const taken = await E.backups.take((await E.backups.list())[0].id);
+  await holder.acquire('drive:c5', 300); // (the start wouldn't take it from here on)
+  const re = await E.opener.openBackup(taken!);
+  eq('Drive: read-only here – the backup stays, offered', [texts(E.w.shown), re.kept, E.store.readOnly], [['původní', 'uložené'], true, true]);
+  hub.crash('C6');
+  hub.crash('C7');
+
+  // An own shared project: its shared copy brings them, never twice
+  await cutAfter('C8', 'c8', { pid: 'pX' } as Project['share']);
+  const F = open('C9');
+  const rf = await F.opener.restoreLast();
+  eq('Drive: a shared one – its shared copy has them, the backup is offered', [texts(F.w.shown), !!rf.kept], [['původní', 'uložené'], true]);
+  hub.crash('C9');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+}
+{
+  // No room in localStorage nor in the database: asked
+  const A = open('A2', { big: { put: async () => null, get: async () => null, remove: async () => undefined, keys: async () => [], putNow: () => null } });
+  await A.onDrive('d3', proj('Plno', 'původní'));
+  ls.limit = 10;
+  A.type('nevejde se');
+  await A.writer.write(); // (one that didn't fit counts for nothing)
+  eq('no room for the backup: the browser asks', A.leave(), true);
+  await until(() => !A.store.pending);
+  eq('… the project saved meanwhile: no question any more', A.leave(), false);
+  ls.limit = null;
+  // A failed save is asked about, though the backup has it
+  A.type('dál');
+  A.store.error = 'chyba';
+  eq('a save that failed: asked as before', A.leave(), true);
+  hub.crash('A2');
+}
+{
+  // Another program's content in the window's key: not replaced, asked
+  const A = open('A3');
+  await A.onDrive('d4', proj('Cizí', 'původní'));
+  A.type('mé');
+  ls.setItem(slotKey(A.backups.id!), '{"cizi":1}');
+  eq('the window’s key written by someone else: left alone, asked', [A.leave(), ls.getItem(slotKey(A.backups.id!))], [true, '{"cizi":1}']);
+  ls.removeItem(slotKey(A.backups.id!));
+  hub.crash('A3');
+}
+{
+  // A project without a file on the web (a file opened there): asked as before, and its last words are kept
+  const A = open('A4');
+  await A.backups.start({ abandoned: false });
+  A.writer.projectLoaded();
+  A.w.shown = proj('Ze souboru', 'původní');
+  A.type('v souboru');
+  eq('a file opened on the web: the last words kept, asked (it is saved nowhere)', [A.leave(), texts(rawOf(A)?.project)], [true, ['původní', 'v souboru']]);
+  hub.crash('A4');
+}
+{
+  // Without Web Locks: the single key
+  const A = open('A5', { noLocks: true });
+  await A.onDrive('d5', proj('Bez zámků', 'původní'));
+  A.type('jeden klíč');
+  eq('without Web Locks: into the single key', [A.leave(), texts((JSON.parse(ls.getItem(LEGACY_KEY)!) as BackupData).project)], [false, ['původní', 'jeden klíč']]);
+  await until(() => !A.store.pending);
+  A.store.set({ kind: 'memory' }, 'konec');
+  ls.removeItem(LEGACY_KEY);
+  // Another account's unsaved work in it: never replaced, asked
+  const Z = open('A6', { noLocks: true, account: 'uT' });
+  await Z.onDrive('d6', proj('Bez zámků 2', 'původní'));
+  const theirs = JSON.stringify({ project: proj('Cizí účet', 'jejich'), loc: { kind: 'memory' }, name: 'Cizí', dirty: true, guestPid: null, owner: 'uZ', backupId: 'cizi', at: 1, pending: false });
+  ls.setItem(LEGACY_KEY, theirs);
+  Z.type('nesmí přes');
+  eq('without Web Locks: another account’s work in the single key stays, asked', [Z.leave(), ls.getItem(LEGACY_KEY) === theirs], [true, true]);
+  await Z.store.flush();
+  Z.store.set({ kind: 'memory' }, 'konec');
+  ls.removeItem(LEGACY_KEY);
+  // What it held could not be read at the start: neither it nor its rows are replaced
+  const key = 'wbak:zzz-v1-abc';
+  const waiting = JSON.stringify({ project: proj('Čeká', 'starší'), loc: { kind: 'memory' }, name: 'Čeká', dirty: true, guestPid: null, backupId: 'ceka', at: 1, pending: false, next: [key] });
+  ls.setItem(LEGACY_KEY, waiting);
+  const own = new FakeStorage();
+  own.setItem(WINDOW_HINT, LEGACY_ID);
+  const removed: string[] = [];
+  const Q = open('A7', { noLocks: true, session: own, big: { put: async () => null, get: async () => Promise.reject(new Error('test')), remove: async (k) => void removed.push(k), keys: async () => [key], putNow: () => null } });
+  const rq = await Q.opener.restoreLast();
+  Q.writer.projectLoaded();
+  Q.w.shown = proj('Jiný', 'nový');
+  Q.type('píše dál');
+  const asked = Q.leave();
+  await Q.writer.write();
+  eq('without Web Locks: a backup that could not be read stays with its rows, asked', [rq.r, asked, ls.getItem(LEGACY_KEY) === waiting, removed], [false, true, true, []]);
+  Q.writer.cancel();
+  // The same with a newer row it doesn't name
+  const { next: _n, ...bare } = JSON.parse(waiting) as BackupData;
+  const nameless = JSON.stringify(bare);
+  ls.setItem(LEGACY_KEY, nameless);
+  const own2 = new FakeStorage();
+  own2.setItem(WINDOW_HINT, LEGACY_ID);
+  const N = open('A8', { noLocks: true, session: own2, big: { put: async () => null, get: async () => Promise.reject(new Error('test')), remove: async (k) => void removed.push(k), keys: async () => [`wbak:${Date.now().toString(36)}-v1-abc`], putNow: () => null } });
+  const rn = await N.opener.restoreLast();
+  N.writer.projectLoaded();
+  N.w.shown = proj('Jiný', 'nový');
+  N.type('píše dál');
+  const askedN = N.leave();
+  await N.writer.write();
+  eq('… nor one whose newer row is not named', [rn.r, askedN, ls.getItem(LEGACY_KEY) === nameless, removed], [false, true, true, []]);
+  // Another window opened or discarded it meanwhile: from then on the key is this window's own
+  ls.removeItem(LEGACY_KEY);
+  await N.writer.write();
+  N.type('a ještě');
+  eq('… gone meanwhile: backed up again, the next words too', [N.writer.writeNow(), texts((JSON.parse(ls.getItem(LEGACY_KEY) ?? '{}') as BackupData).project)], [true, ['nový', 'píše dál', 'a ještě']]);
+  N.writer.cancel();
+  ls.removeItem(LEGACY_KEY);
+}
+{
+  // Clearing older backups of a colleague's project never takes one that may be the only place of its last words
+  const d = (x: object) => ({ project: newProject(), loc: { kind: 'memory' }, guestPid: 'pG', owner: 'uT', ...x }) as BackupData;
+  const list = [d({ at: 1 }), d({ at: 1, unsent: true }), d({ at: 1, next: ['wbak:a-b-c'] }), d({ at: 9 })].map((data, i) => ({ data, info: describe(`s${i}`, data) }));
+  eq('a colleague’s: the older backup goes, never one closed before its edits were stored', list.map((e) => supersededGuest(e.data, e.info.at, list)), [true, false, false, false]);
+}
+
+// ==================================================================== hiding it
+{
+  const A = open('H');
+  await A.onDrive('h1', proj('Skrytí', 'původní'));
+  A.type('před přepnutím');
+  A.hide();
+  eq('hidden: on the device at once', texts(rawOf(A)?.project), ['původní', 'před přepnutím']);
+  eq('hidden: saved without waiting 1.5 s', await until(async () => (await queued('h1')).length === 1, 700), true);
+  const taken = A.w.taken;
+  A.hide();
+  A.hide('visible');
+  eq('hidden again with nothing new, shown: nothing done', [A.w.taken, (await queued('h1')).length], [taken, 1]);
+  A.type('při návratu');
+  A.hide('visible');
+  eq('shown again: nothing hurried', A.w.taken, taken);
+  await A.store.flush();
+  await A.writer.write();
+  // Collaborators' changes keep their longer wait
+  A.store.changed(5000);
+  A.hide();
+  await wait(50);
+  eq('hidden: others’ changes are not sent sooner', A.store.pending, true);
+  A.gone();
+  await A.store.flush();
+  A.type('při zavření');
+  A.gone();
+  eq('closed without the question (a phone): on the device', texts(rawOf(A)?.project), ['původní', 'před přepnutím', 'při návratu', 'při zavření']);
+  await A.store.flush();
+  hub.crash('H');
+}
+
+// ==================================================================== a write under way never comes over it
+{
+  const A = open('O');
+  await A.onDrive('o1', proj('Pořadí', 'původní'));
+  A.type('starší');
+  const late = A.writer.write(); // queued with the content of this moment
+  A.type('novější');
+  eq('an older write waiting its turn', A.leave(), false);
+  await late;
+  eq('… doesn’t come over the newer one', texts(rawOf(A)?.project), ['původní', 'starší', 'novější']);
+  await A.store.flush();
+  hub.crash('O');
+}
+
+// ==================================================================== a project too big for localStorage (#652)
+{
+  const A = open('V');
+  await A.onDrive('v1', proj('Velký', 'x'.repeat(5.4 * 1024 * 1024)));
+  const id = A.backups.id!;
+  const before = await device();
+  A.type('velká slova');
+  const ask = A.leave();
+  before.ls = ls.snapshot();
+  eq('big: on its way into the database – asked; the backup names it already', [ask, typeof rawOf(A)?.big, rawOf(A)?.pending, before.ls[slotKey(id)].length < 1000], [true, 'string', true, true]);
+  const named = rawOf(A)!.big!;
+  A.gone();
+  eq('big: … asked for once', rawOf(A)?.big, named);
+  eq('big: … stored', [await until(async () => (await rows()).includes(named)), await until(async () => texts((await A.backups.readFull(id))?.project).length === 2)], [true, true]);
+  await until(() => A.writer.writeNow());
+  eq('big: stored, still only waiting to be saved: no question', A.leave(), false);
+  await A.store.flush();
+  await wait(30);
+  // Crash with the row stored: whole. Without it: what it held before, never nothing.
+  const kept = (await db.docs.get(named)) ?? null;
+  await cut(A, 'V', before);
+  if (kept) await db.docs.put(kept);
+  const B = open('V2');
+  const r = await B.opener.restoreLast();
+  const list = await B.backups.list();
+  eq('big: the next window offers it whole', [!!kept, r.r, !!r.kept, texts((await B.backups.readFull(list[0]?.id))?.project)], [true, true, true, ['velký', 'velká slova']]);
+  hub.crash('V2');
+  await db.docs.where('key').startsWith('wbak:').delete();
+}
+{
+  // The second state of the same project: until it is there, the first one stays – named, not cleared
+  const okBig = bigBackups();
+  let stored!: (ok: boolean) => void;
+  let hold = false;
+  const big: BigStore = {
+    ...okBig,
+    putNow: (p, c, i, n) => (hold ? { key: `${p}nikdy`, stored: new Promise((r) => (stored = r)) } : okBig.putNow!(p, c, i, n)),
+  };
+  const A = open('W', { big });
+  await A.onDrive('w1', proj('Velký 2', 'y'.repeat(5.4 * 1024 * 1024)));
+  const id = A.backups.id!;
+  A.type('první');
+  await A.writer.write();
+  const first = rawOf(A)!.big!;
+  A.type('druhá');
+  hold = true;
+  A.leave();
+  const now = rawOf(A)!;
+  eq('big: the state before stays, the new one named beside it', [now.big, now.next?.length, (await rows()).includes(first)], [first, 1, true]);
+  const kept = ls.getItem(slotKey(id))!;
+  const R = open('W2');
+  eq('big: the new one never got there – the one before is read', texts((await R.backups.readFull(id))?.project), ['velký', 'první']);
+  stored(false);
+  await wait(10);
+  eq('big: … and in the window itself the backup says so again', [rawOf(A)?.big, ls.getItem(slotKey(id)) === kept], [first, false]);
+  // Two in a row that never got there: the one surely stored stays named, not the one before
+  A.type('třetí');
+  A.leave();
+  const lost = stored;
+  const third = rawOf(A)!.next![0];
+  A.type('čtvrtá');
+  A.leave();
+  const both = rawOf(A)!;
+  const older = await R.backups.readFull(id);
+  eq('big: two not stored in a row – still the last one that is, and it is known to be older', [both.big, both.next?.length, both.next?.[1] === third, texts(older?.project), older?.older], [first, 2, true, ['velký', 'první'], true]);
+  // The former of the two got there after all: that one, known to be older; the latter: whole
+  const row = (await db.docs.get(first))!;
+  const got = async (key: string, text: string) => {
+    await db.docs.put({ ...row, key, content: JSON.stringify(proj('Velký 2', text)) });
+    const d = await R.backups.readFull(id);
+    return [texts(d?.project), !!d?.older];
+  };
+  eq('big: the newest one that got there is read', [await got(both.next![1], 'třetí'), await got(both.next![0], 'čtvrtá')], [[['třetí'], true], [['čtvrtá'], false]]);
+  const no: BigStore = { ...okBig, get: async (k) => (k === first ? okBig.get(k) : Promise.reject(new Error('test'))) };
+  const U = open('W5', { big: no });
+  const unread = await U.backups.readFull(id);
+  eq('big: can’t be read now – it waits, no older content instead', [unread?.missing, unread?.project], ['unread', undefined]);
+  const at = { ls: ls.snapshot(), docs: ((await db.docs.toArray()) as { key: string }[]).filter((d) => !both.next!.includes(d.key)) as unknown[] };
+  // The clearing of rows nobody names leaves it, however old
+  const later = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('W3'), newId: () => 'w3', big: okBig, now: () => Date.now() + 3 * 3600_000 });
+  await db.docs.put({ ...row, key: `wbak:${(1e12).toString(36)}-${id}-nikdo` });
+  await (later as unknown as { sweep(): Promise<void> }).sweep();
+  const left = await rows();
+  eq('big: a row nobody names is cleared', left.some((k) => k.endsWith('nikdo')), false);
+  eq('big: … not cleared by another window, nor those asked for', [first, ...both.next!].filter((k) => !left.includes(k)), []);
+  await db.docs.bulkDelete(both.next!);
+  lost(false);
+  stored(false);
+  await wait(10);
+  eq('big: … kept named whatever fails', [rawOf(A)?.big, (await rows()).includes(first)], [first, true]);
+  hold = false;
+  const commits = { n: 0 };
+  const proto = IDBTransaction.prototype;
+  const real = proto.commit;
+  proto.commit = function (this: IDBTransaction) {
+    commits.n++;
+    return real.call(this);
+  };
+  A.type('pátá');
+  A.leave();
+  const committed = commits.n;
+  proto.commit = real;
+  eq('big: committed in that very step', committed > 0, true);
+  await until(() => rawOf(A)?.big !== first);
+  await wait(20);
+  eq('big: stored – one row, the older one gone', [(await rows()).length, (await rows())[0] === rawOf(A)?.big, rawOf(A)?.next], [1, true, undefined]);
+  // The tab ended before any of the two was stored: what is opened says that the last changes are missing
+  await cut(A, 'W', at);
+  const N = open('W4');
+  const r = await N.opener.restoreLast();
+  eq('big: the older state is offered and said to lack the last changes', [r.r, !!r.kept, /poslední změny v záloze chybí/.test(r.note ?? '')], [true, true, true]);
+  N.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('W4');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.docs.where('key').startsWith('wbak:').delete();
+}
+
+{
+  // Grown over the room of localStorage while its small backup holds unsaved work: replaced once the new one is there
+  const okBig = bigBackups();
+  let stored!: (ok: boolean) => void;
+  const big: BigStore = { ...okBig, putNow: (p) => ({ key: `${p}pozdeji`, stored: new Promise((r) => (stored = r)) }) };
+  const A = open('Y', { big });
+  await A.onDrive('y1', proj('Roste', 'x'.repeat(5 * 1024 * 1024 - 40_000)));
+  A.type('malé');
+  await A.writer.write();
+  A.type('z'.repeat(60_000));
+  const ask = A.leave();
+  eq('grown big: asked, the whole backup before stays until the new one is stored', [ask, texts(rawOf(A)?.project)], [true, ['velký', 'malé']]);
+  stored(false);
+  await wait(10);
+  eq('… not stored: it stays', texts(rawOf(A)?.project), ['velký', 'malé']);
+  A.type('ještě');
+  A.leave();
+  stored(true);
+  await wait(10);
+  eq('… stored: named instead', [rawOf(A)?.project, rawOf(A)?.big?.endsWith('pozdeji')], [undefined, true]);
+  await A.store.flush();
+  A.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('Y');
+  // The new one stored, the window ended before it could say so: read all the same; not stored: the older one, known
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  const E = open('Y2');
+  await E.onDrive('y2', proj('Roste 2', 'x'.repeat(5 * 1024 * 1024 - 40_000)));
+  E.type('malé');
+  await E.writer.write();
+  E.type('z'.repeat(60_000));
+  E.leave();
+  const id = E.backups.id!;
+  const there = rawOf(E)!;
+  const raw = ls.getItem(slotKey(id))!;
+  await until(() => !rawOf(E)?.project);
+  ls.setItem(slotKey(id), raw);
+  const whole = await E.backups.readFull(id);
+  await db.docs.bulkDelete(there.next!);
+  const less = await E.backups.readFull(id);
+  eq('… cut off in between: the newer one if it is there, else the older one and it is known', [texts(there.project), texts(whole?.project), whole?.older, texts(less?.project), less?.older], [['velký', 'malé'], ['velký', 'malé', 'velký'], undefined, ['velký', 'malé'], true]);
+  // No room even for the row's name: found by its time, and never cleared
+  const { next: _n, ...bare } = there;
+  ls.setItem(slotKey(id), JSON.stringify(bare));
+  const nameless = there.next![0];
+  await db.docs.put({ key: nameless, content: JSON.stringify(proj('Roste 2', 'novější')), info: { loc: there.loc, name: there.name, pending: true, at: Date.now() }, updatedAt: Date.now() });
+  const found = await E.backups.readFull(id);
+  const late = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('Y3'), newId: () => 'y3', big: bigBackups(), now: () => Date.now() + 3 * 3600_000 });
+  await (late as unknown as { sweep(): Promise<void> }).sweep();
+  eq('… not even named: read and kept', [texts(found?.project), (await rows()).includes(nameless)], [['novější'], true]);
+  const refusing = open('Y4', { big: { ...bigBackups(), get: async () => Promise.reject(new Error('test')) } });
+  eq('… there and not readable now: it waits, no older content instead', (await refusing.backups.readFull(id))?.missing, 'unread');
+  const stuck = open('Y5', { big: { ...bigBackups(), keys: () => new Promise<string[]>(() => undefined) } });
+  eq('… a database that doesn’t answer: the whole backup is opened all the same', texts((await stuck.backups.readFull(id))?.project), ['velký', 'malé']);
+  await db.docs.delete(nameless);
+  await E.store.flush();
+  E.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('Y2');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.docs.where('key').startsWith('wbak:').delete();
+}
+{
+  // The window is leaving its backup as it is: nothing is written into it any more
+  const A = open('L');
+  await A.onDrive('l1', proj('Odchod', 'původní'));
+  const left = slotKey(A.backups.id!);
+  const was = ls.getItem(left);
+  let go!: () => void;
+  const parting = A.backups.keepAndLeave(new Promise<void>((r) => (go = r)).then(() => JSON.parse(was!) as BackupData));
+  A.type('už jinam');
+  const during = [A.writer.writeNow(), ls.getItem(left) === was];
+  go();
+  await parting;
+  eq('leaving its backup: not written over, not said to be stored; then in the new one', [during, A.writer.writeNow(), texts(rawOf(A)?.project), slotKey(A.backups.id!) !== left], [[false, true], true, ['původní', 'už jinam'], true]);
+  await A.store.flush();
+  hub.crash('L');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+}
+
+// ==================================================================== a colleague's shared project
+{
+  const offline = { queued: true, async start() {}, send() {}, presence() {}, async stop() {} } as unknown as Transport;
+  const me = { uid: 'uT', name: 'Já', photo: null, color: '#000' };
+  const ev = { remote() {}, peers() {}, status() {} } as unknown as ConstructorParameters<typeof CollabSession>[3];
+  const s = new CollabSession(offline, 'editor', me, ev, 'pG');
+  await s.loadPersisted();
+  s.markReady();
+  const G = open('G', { guest: () => s.stored });
+  await G.backups.start({ abandoned: false });
+  G.writer.projectLoaded();
+  G.w.shown = proj('Kolegův', 'jejich');
+  s.pushBlocks(G.w.shown.blocks);
+  await until(() => s.stored);
+  G.type('moje slova');
+  s.pushBlocks(G.w.shown.blocks);
+  const during = [s.stored, G.leave(), texts(rawOf(G)?.project), rawOf(G)?.owner];
+  eq('a colleague’s: not in the device’s queue yet – asked, and in the backup of its account', during, [false, true, ['jejich', 'moje slova'], 'uT']);
+  const cutThere = ls.snapshot();
+  eq('… the backup says that they may be only there', rawOf(G)?.unsent, true);
+  eq('… in the queue a moment later: only waits to be sent, no question', [await until(() => s.stored), G.leave()], [true, false]);
+  await G.go(1500);
+  eq('… and the backup no longer says so', [rawOf(G)?.unsent, texts(rawOf(G)?.project)], [undefined, ['jejich', 'moje slova']]);
+  // The next time it is opened from what the device has
+  const again = new CollabSession(offline, 'editor', me, ev, 'pG');
+  await s.persistNow();
+  await again.loadPersisted();
+  again.markReady();
+  eq('… and there after opening it again', texts(again.read(proj('Kolegův'))), ['jejich', 'moje slova']);
+  await s.stop();
+  await again.stop();
+  // The queue had no room for an edit: not on the device
+  const full = new CollabSession(offline, 'editor', me, ev, 'pF');
+  await full.loadPersisted();
+  full.markReady();
+  const refuse = () => {
+    throw new Error('plno');
+  };
+  db.sync_queue.hook('creating', refuse);
+  full.pushBlocks(proj('x', 'nevešlo se').blocks);
+  await wait(100);
+  eq('a colleague’s: the queue refused the edit – never said to be stored', full.stored, false);
+  db.sync_queue.hook('creating').unsubscribe(refuse);
+  await full.stop();
+  // Closed in that moment, and ended there: the words are kept as a copy too, and said
+  hub.crash('G');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v);
+  const G2 = open('G2', { account: 'uT' });
+  const rg = await G2.opener.restoreLast();
+  const copies = await listDeviceCopies('uT');
+  const content = copies[0] && JSON.parse((await db.docs.get(copies[0].key))!.content!);
+  eq('a colleague’s, cut off before the queue: shown, kept as a copy, said', [texts(G2.w.shown), copies.length, texts(content), /jako kopii/.test(rg.note ?? ''), rg.stay, rg.tell === rg.note], [['jejich', 'moje slova'], 1, ['jejich', 'moje slova'], true, true, true]);
+  eq('… and joined again', G2.w.joins, 'pG');
+  const again2 = async (id: string) => {
+    hub.crash(id === 'G3' ? 'G2' : 'G3');
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v);
+    const x = open(id, { account: 'uT' });
+    return { x, r: await x.opener.restoreLast() };
+  };
+  await again2('G3');
+  eq('… the same backup restored again: no second copy', (await listDeviceCopies('uT')).length, 1);
+  await db.docs.bulkDelete(((await db.docs.toCollection().primaryKeys()) as string[]).filter((k) => /copy/.test(k)));
+  db.docs.hook('creating', refuse);
+  const G4 = await again2('G4');
+  db.docs.hook('creating').unsubscribe(refuse);
+  eq('… no room for the copy: opened unsaved, not joined, said', [texts(G4.x.w.shown), G4.x.w.joins, G4.x.w.dirty, /není místo/.test(G4.r.note ?? ''), G4.r.stay, G4.r.tell], [['jejich', 'moje slova'], null, true, true, true, undefined]);
+  eq('what stays said over the shared version', [sharedTell({ older: true }, 'X'), sharedTell({ copied: true, older: true }, 'X')?.includes('jako kopii. Úplně'), sharedTell({ detached: 'foreign', older: true }, 'X'), sharedTell({}, 'X')], ['Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.', true, null, null]);
+  hub.crash('G4');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  // An own shared project is a file (Drive) as well: its words are in both, nothing is asked once the backup has them
+  const own = new CollabSession(offline, 'owner', me, ev, 'pO');
+  await own.loadPersisted();
+  own.markReady();
+  const O = open('OS');
+  await O.onDrive('os1', { ...proj('Můj sdílený', 'původní'), share: { pid: 'pO' } } as Project);
+  O.type('sdílená slova');
+  own.pushBlocks(O.w.shown.blocks);
+  eq('an own shared project: on the device in that step, no question', [O.leave(), texts(rawOf(O)?.project)], [false, ['původní', 'sdílená slova']]);
+  await until(() => own.stored);
+  eq('… and waits to be sent', (await db.sync_queue.where('key').equals('pO').count()) > 0, true);
+  await O.store.flush();
+  await own.stop();
+  hub.crash('OS');
+}
+
+// ==================================================================== texts saved when left
+{
+  const A = open('F');
+  await A.onDrive('f1', proj('Pole', 'původní'));
+  const field = A.doc.body.appendChild(A.doc.createElement('input'));
+  let left = 0;
+  field.addEventListener('blur', () => {
+    if (!left++) A.type('z pole');
+  });
+  field.focus();
+  eq('a field saved when it is left: written, the focus stays', [A.leave(), texts(rawOf(A)?.project), A.doc.activeElement === field], [false, ['původní', 'z pole'], true]);
+  field.blur();
+  A.w.dialog = () => A.type('poznámka pod čarou');
+  eq('a footnote’s bubble: closed and kept', [A.leave(), texts(rawOf(A)?.project)], [false, ['původní', 'z pole', 'poznámka pod čarou']]);
+  A.w.title = () => A.type('titulní strana');
+  A.leave();
+  A.hide();
+  A.hide('visible');
+  const asked = texts(rawOf(A)?.project).length;
+  A.gone();
+  eq('the title page’s dialog: only once the tab is really going', [asked, texts(rawOf(A)?.project).slice(-1)], [3, ['titulní strana']]);
+  // The script itself is read from the page: never left
+  const line = A.script.appendChild(A.doc.createElement('textarea'));
+  let blurred = false;
+  line.addEventListener('blur', () => (blurred = true));
+  line.focus();
+  A.leave();
+  eq('the script is not left', blurred, false);
+  A.w.title = null;
+  await A.store.flush();
+  // Hidden, and closed without the question: the field is written as well
+  let n = 0;
+  field.addEventListener('blur', () => A.type(`pole ${++n}`));
+  field.focus();
+  A.hide();
+  const hid = texts(rawOf(A)?.project).slice(-1);
+  A.hide('visible');
+  await A.store.flush();
+  A.gone();
+  eq('a field: also when hidden, and when closed without the question', [hid, texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === field], [['pole 1'], ['pole 2'], true]);
+  field.blur();
+  // A text edited in place (no input): the same
+  const rich = A.doc.body.appendChild(A.doc.createElement('div'));
+  rich.setAttribute('contenteditable', 'true');
+  rich.tabIndex = 0;
+  rich.addEventListener('blur', () => A.type('na místě'));
+  rich.focus();
+  A.leave();
+  eq('a text edited in place: written, the focus stays', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich], [['na místě'], true]);
+  rich.remove();
+  // One step failing never takes the backup with it
+  for (const step of ['settle', 'forms']) {
+    A.w.fail = step;
+    A.type(`přes chybu ${step}`);
+    const asked = A.leave();
+    eq(`${step} failed: written all the same, asked`, [asked, texts(rawOf(A)?.project).slice(-1)], [true, [`přes chybu ${step}`]]);
+  }
+  A.w.fail = '';
+  await A.store.flush();
+  const settled = A.w.settled;
+  eq('nothing written, nothing asked; what waits is put into the project each time', [A.leave(), A.w.settled - settled], [false, 1]);
+  // A dialog confirmed by its button: asked while the user's text is in it
+  const dlg = A.doc.body.appendChild(A.doc.createElement('dialog'));
+  dlg.className = 'prompt-dialog';
+  dlg.setAttribute('open', '');
+  dlg.innerHTML = '<form method="dialog"><input type="search"><input type="text" value="předvyplněno"><textarea></textarea></form>';
+  const write = (sel: string, v: string) => {
+    const f = dlg.querySelector<HTMLInputElement>(sel)!;
+    f.value = v;
+    f.dispatchEvent(new Event('input', { bubbles: true }));
+    return A.leave();
+  };
+  eq('a dialog’s form: only the user’s own text is asked about', [A.leave(), write('[type=search]', 'hledám'), write('textarea', 'moje poznámka'), write('textarea', '  '), write('[type=text]', 'jméno')], [false, false, true, false, true]);
+  dlg.className = 'work-dialog';
+  const self = A.leave();
+  dlg.className = 'prompt-dialog';
+  eq('… a dialog that saves its fields itself: no question', [self, A.leave()], [false, true]);
+  dlg.removeAttribute('open');
+  const shut = A.leave();
+  dlg.dispatchEvent(new Event('close'));
+  dlg.setAttribute('open', '');
+  eq('… closed: no question, nor when opened again', [shut, A.leave()], [false, false]);
+  const kept = new Event('pageshow');
+  A.win.dispatchEvent(kept);
+  const plain = A.w.back;
+  A.win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  eq('the page brought back as it was: told', [plain, A.w.back], [0, 1]);
+  hub.crash('F');
+}
+
+{
+  // The caret of a text edited in place (the page's own document: only that one has a selection here)
+  const win = new EventTarget() as unknown as Window;
+  let settled = 0;
+  installLastWords(win, document, { script: document.createElement('div'), settle: () => void settled++, finishForms() {}, atRisk: () => false, backup: () => true, save() {}, unsaved: () => false });
+  const rich = document.body.appendChild(document.createElement('div'));
+  rich.setAttribute('contenteditable', 'true');
+  rich.tabIndex = 0;
+  rich.textContent = 'text';
+  const sel = document.getSelection()!;
+  rich.addEventListener('blur', () => sel.removeAllRanges());
+  rich.focus();
+  sel.setBaseAndExtent(rich.firstChild!, 3, rich.firstChild!, 2);
+  win.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  eq('a text edited in place: the caret and what is selected stay', [settled, document.activeElement === rich, sel.anchorOffset, sel.focusOffset], [1, true, 3, 2]);
+  rich.remove();
+}
+
+// ==================================================================== writing without a pause
+{
+  const A = open('P');
+  await A.onDrive('p1', proj('Plynule', 'původní'));
+  const taken = A.w.taken;
+  const start = A.w.at;
+  let first = 0;
+  let n = 0;
+  // A key every 200 ms, the app's backup asked for after each one, as while typing
+  for (; A.w.at - start < 12_000; n++) {
+    A.type(`s${n}`);
+    A.writer.schedule();
+    A.store.changed();
+    await A.go(200);
+    if (!first && rawOf(A)?.pending) first = A.w.at - start;
+  }
+  eq('writing on: backed up within 5 s', [first > 0 && first <= BACKUP_LIMIT_MS + 200, texts(rawOf(A)?.project).length > 25], [true, true]);
+  eq('… again and again, not under every key', A.w.taken - taken, 2);
+  eq('… nothing goes to Drive for that', [A.store.pending, (await queued('p1')).length], [true, 0]);
+  await A.go(1500);
+  eq('a pause: written as before, the limit waits for the next change', [texts(rawOf(A)?.project).length, A.timers.size], [n + 1, 0]);
+  await A.store.flush();
+  // Between two keys, not right under one – unless they come without a gap
+  await A.go(60_000);
+  const t0 = A.w.taken;
+  A.writer.changed();
+  await A.go(BACKUP_LIMIT_MS - 10);
+  A.writer.changed();
+  await A.go(20);
+  const under = A.w.taken - t0;
+  await A.go(60);
+  eq('not right after a key', [under, A.w.taken - t0], [0, 1]);
+  A.writer.cancel();
+  const t1 = A.w.taken;
+  for (let i = 0; i < 200; i++) {
+    A.writer.changed();
+    await A.go(33);
+  }
+  eq('a key held down: written all the same', A.w.taken - t1, 1);
+  await A.store.flush();
+  hub.crash('P');
+}
+{
+  // Storing takes long (a big project): less often, never without a limit
+  const slow = async (cost: number) => {
+    const w = { at: 0, writes: [] as number[] };
+    const timers = new Map<number, { fn: () => void; at: number }>();
+    let id = 0;
+    const store = { readOnly: false, lockReadOnly: false, newer: null, pending: true, loc: { kind: 'drive', fileId: 'x', folderId: null }, name: 'x', driveAccount: 'uT' };
+    const wr = new BackupWriter({
+      backups: { write: async () => (w.writes.push(w.at), (w.at += cost), 'ok' as const) },
+      store: store as never,
+      project: newProject, shown: newProject, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {},
+      attempts: { midSwitch: () => false, generation: 1 },
+      now: () => w.at,
+      timers: { set: (fn, ms) => (timers.set(++id, { fn, at: w.at + ms }), id), clear: (t) => void timers.delete(t) },
+    });
+    await wr.write();
+    for (let i = 0; i < 400; i++) {
+      wr.changed();
+      w.at += 100;
+      for (const [k, t] of [...timers]) if (t.at <= w.at) (timers.delete(k), t.fn(), await wait(0));
+    }
+    return Math.round((w.writes[2] - w.writes[1]) / 1000);
+  };
+  eq('the limit by the cost of storing: 5 s, longer for a big one, 20 s at most', [await slow(10), await slow(200), await slow(3000), BACKUP_LIMIT_MAX_MS], [5, 10, 23, 20_000]);
+}
+
+{
+  // Nothing is written while the window can't vouch for what it shows: asked
+  const w = { mid: false, ro: false, n: 0 };
+  const store = { readOnly: false, get lockReadOnly() { return w.ro; }, newer: null, pending: true, loc: { kind: 'drive', fileId: 'x', folderId: null }, name: 'x', driveAccount: 'uT' };
+  const wr = new BackupWriter({
+    backups: { write: async () => 'ok' as const, writeNow: () => (w.n++, { r: 'ok' as const }) },
+    store: store as never,
+    project: newProject, shown: newProject, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {},
+    attempts: { midSwitch: () => w.mid, generation: 1 },
+    timers: { set: () => 0, clear() {} },
+  });
+  wr.changed();
+  w.mid = true;
+  const mid = wr.writeNow();
+  w.mid = false;
+  w.ro = true;
+  const ro = wr.writeNow();
+  w.ro = false;
+  const letGo = wr.hold();
+  const held = wr.writeNow();
+  letGo();
+  eq('another project being opened, edited in another window, the backup being restored: not written', [mid, ro, held, w.n], [false, false, false, 0]);
+  eq('… then written, once', [wr.writeNow(), wr.writeNow(), w.n], [true, true, 1]);
+}
+{
+  // Whether the backup goes on from the version the project has
+  const rev = (id: string | undefined, anc?: Record<string, number>, version = 3) => ({ rev: { version, updatedAt: 5, ...(id ? { id } : {}), ...(anc ? { anc } : {}) } }) as unknown as Project;
+  eq('goes on: the same save, one that comes from it, without ids the same version; else not', [
+    goesOn(rev('aaaaaaaaaa.2'), rev('aaaaaaaaaa.2')),
+    goesOn(rev('aaaaaaaaaa.2'), rev('bbbbbbbbbb.1', { aaaaaaaaaa: 2, bbbbbbbbbb: 1 })),
+    goesOn(rev('bbbbbbbbbb.1', { aaaaaaaaaa: 2, bbbbbbbbbb: 1 }), rev('aaaaaaaaaa.2')),
+    goesOn(rev(undefined), rev(undefined)),
+    goesOn(rev(undefined), rev(undefined, undefined, 4)),
+    goesOn(rev(undefined), rev('aaaaaaaaaa.2')),
+  ], [true, true, false, true, false, false]);
+}
+
+// main.ts (not loadable here): what it gives the listeners
+{
+  const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  const at = src.slice(src.indexOf('installLastWords(window, document, {'));
+  const has = (s: string) => at.slice(0, 1600).includes(s);
+  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
+  eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
+  eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
