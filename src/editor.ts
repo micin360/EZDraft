@@ -176,6 +176,9 @@ const textOf = (el: Element): string => el.textContent ?? '';
  */
 const SPLIT_CLASS = 'pg-split';
 
+/** What a paragraph is on the page. */
+type Held = Pick<Block, 'id' | 'type' | 'text'>;
+
 /** What an element keeps beside its text: a scene's synopsis and colour, a cue's dual dialogue mark (#350). */
 interface BlockMeta {
   synopsis?: string;
@@ -228,6 +231,8 @@ export class ScriptEditor {
   private ids: Set<string> | null = null;
   private byId: Map<string, HTMLElement> | null = null;
   private touched = new Set<HTMLElement>();
+  /** What a paragraph holds, read from the page once until it changes there (#715); see `held`. */
+  private kept = new WeakMap<HTMLElement, Held>();
   private all = true;
   /** Spans of formatted text were drawn (else an element without formatting needs no look). */
   private drawn = false;
@@ -282,9 +287,8 @@ export class ScriptEditor {
 
   getBlocks(): Block[] {
     return this.els().map((el) => {
-      if (!el.dataset.id) el.dataset.id = uid();
-      const id = el.dataset.id;
-      const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
+      const { id, type, text } = this.held(el);
+      const b: Block = { id, type, text };
       const m = this.meta.get(id);
       if (m?.synopsis) b.synopsis = m.synopsis;
       if (m?.color) b.color = m.color;
@@ -1902,10 +1906,22 @@ export class ScriptEditor {
     if (r.length) this.note(r);
   }
 
+  /** The id, type and text of a paragraph (after `els` or `look`, which take in what changed on the page). */
+  private held(el: HTMLElement): Held {
+    let h = this.kept.get(el);
+    if (!h) {
+      if (!el.dataset.id) el.dataset.id = uid();
+      this.kept.set(el, (h = { id: el.dataset.id, type: this.typeOf(el), text: textOf(el) }));
+    }
+    return h;
+  }
+
   private note(records: readonly MutationRecord[]) {
     for (const r of records) {
       if (r.target === this.root) {
         if (r.type !== 'childList') continue; // its own attributes
+        // (Outside the page nothing is watched: a paragraph taken out and put back is read again.)
+        for (const list of [r.removedNodes, r.addedNodes]) list.forEach((n) => this.kept.delete(n as HTMLElement));
         this.listed = null;
         this.ids = null;
         this.byId = null;
@@ -1919,7 +1935,10 @@ export class ScriptEditor {
         this.all = true;
       }
       const el = this.blockOf(r.target);
-      if (el) this.touched.add(el);
+      if (el) {
+        this.touched.add(el);
+        this.kept.delete(el);
+      }
     }
   }
 

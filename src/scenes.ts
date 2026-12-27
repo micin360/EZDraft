@@ -283,7 +283,19 @@ export function deleteScene(blocks: Block[], index: number): Block[] {
 
 /** Words of the script – without its working notes (#341, D-165: no part of the script). */
 // Nor captions of pictures (#359, D-177).
-export const scriptWords = (blocks: readonly Block[]): number => blocks.reduce((n, b) => (b.type === 'note' || b.type === 'image' ? n : n + countWords(b.text)), 0);
+export const scriptWords = (blocks: readonly Block[]): number => blocks.reduce((n, b) => (b.type === 'note' || b.type === 'image' ? n : n + wordsOf(b.text)), 0);
+
+/** The words of the paragraphs counted lately (#715): the script is counted after every pause, one of them changed. */
+const counted = new Map<string, number>();
+const COUNTED_MAX = 20_000;
+function wordsOf(text: string): number {
+  let n = counted.get(text);
+  if (n === undefined) {
+    if (counted.size >= COUNTED_MAX) counted.clear();
+    counted.set(text, (n = countWords(text)));
+  }
+  return n;
+}
 
 export function countWords(s: string): number {
   const m = s.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
