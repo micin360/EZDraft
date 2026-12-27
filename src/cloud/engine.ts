@@ -2093,7 +2093,7 @@ export class SyncEngine {
         for (const key of [...this.map('pord').keys()]) {
           const at = key.indexOf(':');
           const rec = `${key.slice(0, at)}/${key.slice(at + 1)}`;
-          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1)) && !this.concurrent?.awaited(key.slice(0, at), key.slice(at + 1))) {
+          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
             this.map('pord').delete(key);
             this.shadowKV.delete(`pord/${key}`);
           }
