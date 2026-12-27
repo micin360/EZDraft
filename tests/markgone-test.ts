@@ -243,7 +243,7 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   {
     // Any order: one deletes the mark and takes it back, the others move its text, each state comes to anybody any time.
     const bad: string[] = [];
-    for (let seed = 1; seed <= 150; seed++) {
+    for (let seed = 1; seed <= 600; seed++) {
       let s = seed * 7919;
       const rnd = (n: number) => ((s = (s * 1103515245 + 12345) % 2147483648), Math.floor((s / 2147483648) * n));
       const all = start(ids);

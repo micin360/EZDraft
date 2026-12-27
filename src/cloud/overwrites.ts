@@ -1234,7 +1234,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const path: string[] = [];
     // (Whatever the way to it: a merge may have been written over a move that was deleted for that very deletion.)
     const all = closure([id]).set;
-    if ([...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && all.has(x) && !isCleared(where, x))) return { back: true, gone: null, path };
+    if ([...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && all.has(x) && !onlyMerge(x) && !isCleared(where, x))) return { back: true, gone: null, path };
     let v: string | null = id;
     let by = false;
     for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
