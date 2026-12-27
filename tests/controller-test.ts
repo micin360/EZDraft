@@ -3870,8 +3870,31 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('#761 left before it was shown: not the same one yet', [ctrl.pendingShared, ctrl.shows('pG761c'), await said(() => ctrl.reconnect())], ['pG761c', false, [false]]);
   // Saved as an own file since: the shared one is another project
   fileLoc = 'drive:vlastni761';
-  eq('#761 made an own file since: another project', ctrl.shows('pG761c'), false);
+  const own = ctrl.shows('pG761c');
+  ctrl.setCopyOwner(null); // (as Uložit jako does)
   fileLoc = null;
+  eq('#761 made an own file since: another project, also when the file is gone', [own, ctrl.shows('pG761c')], [false, false]);
+  // Written while the shared project was waited for: asked before it replaces what is shown; refused, that stays and is joined again
+  const hs = host as unknown as { mayReplace?: () => Promise<boolean> };
+  let asks = 0;
+  let answer = false;
+  hs.mayReplace = async () => (asks++, answer);
+  const mine = ownerOf('pG761own');
+  await seedShared('pG761own', 'owner');
+  await switchTo(mine);
+  const refused = await said(() => ctrl.openCloud('pG761b'));
+  await wait(300);
+  eq('#761 refused after the wait: nothing loaded, the own shared project joined again', [refused, asks, local.share?.pid, (priv.info as { pid: string } | null)?.pid], [[], 1, 'pG761own', 'pG761own']);
+  await switchTo(projectB());
+  answer = true;
+  eq('#761 agreed: loaded', [await said(() => ctrl.openCloud('pG761b')), asks], [[false], 2]);
+  eq('#761 the same one again: not asked', [await said(() => ctrl.openCloud('pG761b')), asks], [[true], 2]);
+  await switchTo(projectB());
+  answer = false;
+  const n = keptUnsaved.length;
+  await gone.sharedGone('pG761b', 'u1', false, '', false, () => true);
+  eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, local.meta.title], [3, 0, 'Projekt B']);
+  delete hs.mayReplace;
   await switchTo(projectB());
   fileLoc = locBefore;
 }

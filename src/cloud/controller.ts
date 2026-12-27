@@ -86,6 +86,10 @@ export interface CloudHost {
   loadShared(p: Project, title: string, same: boolean): void;
   /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
   openShared?(pid: string): Promise<void>;
+  /** Another project is about to replace the one shown, after a wait: what was written meanwhile is asked about. False = it stays. */
+  mayReplace?(): Promise<boolean>;
+  /** What was written and not sent went with the colleague's project just closed: a sentence about it, or ''. */
+  lostWith?(): string;
   /**
    * Merge collaborators' changes into the open document. `live`: a change of the session shown (the
    * script's Zpět / Znovu stay, #248); otherwise another history of the document is shown (cleared).
@@ -426,6 +430,11 @@ export class CloudController {
     this.sessionLoads = this.loads;
   }
 
+  /** May the project `pid` replace what is shown? (Written while it was waited for, #761.) */
+  private async mayShow(pid: string): Promise<boolean> {
+    return this.shows(pid) || !this.host.mayReplace || (await this.host.mayReplace());
+  }
+
   /** The current session belongs to the open project (no other project was loaded since). */
   private belongs(): boolean {
     return this.sessionLoads === this.loads;
@@ -746,6 +755,7 @@ export class CloudController {
   /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
   setCopyOwner(uid: string | null) {
     this.guestOwner = uid;
+    if (!uid) this.shownPid = null; // (an own file now)
   }
 
   /**
@@ -790,7 +800,7 @@ export class CloudController {
     const where = await kept.catch(() => false as const);
     if (where === 'file') return null; // the user agreed to it: nothing to tell
     if (where) return () => this.host.sharedClosed?.(!!joined);
-    return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
+    return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.' + (this.host.lostWith?.() ?? ''));
   }
 
   /** The alternate shown instead of `id`, put away by a colleague's switch at once (#619); null = none. */
@@ -1696,6 +1706,8 @@ export class CloudController {
           copied = r === 'copied';
           this.unsentHere += s.queuedCount; // what the file brought into the shared copy waits too (counted again in a moment)
         } else {
+          if (!(await this.mayShow(pid))) throw new OpenCancelledError();
+          if (!live()) return this.stale(s);
           // The shared project is the open one now (also if showing it failed: the error is reported).
           try {
             this.loadSharedOwn(s.read(newProject()), info.title);
@@ -1774,6 +1786,8 @@ export class CloudController {
           // show the latest state, never the older `server` read.
           this.applyRemote(s.read(file));
         } else {
+          if (!(await this.mayShow(pid))) throw new OpenCancelledError();
+          if (!live()) return this.stale(s);
           try {
             this.loadSharedOwn(s.read(newProject()), info.title);
           } finally {
@@ -1831,11 +1845,11 @@ export class CloudController {
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
-      // Declined in the question (D-191): nothing to tell – the colleague's project open before is joined again
-      // (its content is still shown), unless something else was loaded meanwhile.
+      // Declined in the question (D-191, #761): nothing to tell – the project open before is joined to its sharing
+      // again (its content is still shown), unless something else was loaded meanwhile.
       else if (e instanceof OpenCancelledError) {
-        if (wasGuest && this.loads === loads && this.requests === req) {
-          this.pendingShared = wasGuest;
+        if (this.loads === loads && this.requests === req) {
+          if (wasGuest) this.pendingShared = wasGuest;
           void this.reconnect();
         }
       } else {
@@ -2175,6 +2189,7 @@ export class CloudController {
       }
     }
     let shown = false;
+    if (kept && !showing && still() && !(await this.mayShow(pid))) kept = null; // (it stays stored)
     if (kept && still()) {
       try {
         this.host.keepUnsaved(kept, name, showing, this.shows(pid));

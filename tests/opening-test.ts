@@ -2909,7 +2909,7 @@ eq('no network request was made', network, 0);
   // A backup from the Projects page; its changes that go on in the file just opened are the same project
   const id = await crashedWith('S761c', 'd7612', 'neuloženo');
   const r = await done(() => A.opener.restoreBackup(id));
-  eq('#761 a backup: asked once, its changes put back into the project just opened are no other project', [r[0], r[1][0], r[1].slice(1).every((x) => x)], [[false], false, true]);
+  eq('#761 a backup: asked once, its changes put back into the project just opened are no other project', r, [[false], [false, true]]);
   // Refused: nothing is loaded
   A.w.switchOk = false;
   eq('#761 refused: nothing loaded', [await done(() => A.opener.openDrive({ id: 'd7613', name: 'P3.aidraft.json' })), await done(() => A.opener.newProject(proj('Nový', 'nový'), 'Nový', 'local')), texts(A.w.shown)[0]], [[[false], []], [[false], []], 'obsah 2']);

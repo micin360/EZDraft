@@ -19,6 +19,8 @@ const { ChatApp } = await import('../src/chatapp');
 const { WorkApp } = await import('../src/workapp');
 const { ScriptNotes } = await import('../src/scriptnotes');
 const { SceneBreakdown } = await import('../src/breakdown');
+const { BeatBoard } = await import('../src/beatboard');
+const { newBeat } = await import('../src/story');
 const { clearDrafts, renderThread, unsentDraft } = await import('../src/thread');
 const { promptText } = await import('../src/promptdialog');
 const { pickSource } = await import('../src/citeview');
@@ -37,11 +39,15 @@ const eq = (name: string, a: unknown, b: unknown) => {
 setAuthor('Anna');
 document.body.innerHTML = '<button id="btn-chat"></button><span id="chat-count" hidden></span><button id="btn-notify"></button><span id="notify-count" hidden></span><div id="paper"></div><div id="notes"></div><div id="bd"></div><div id="thread"></div><textarea id="other"></textarea>';
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
-const film = () =>
-  newProject([
+const film = () => {
+  const p = newProject([
     { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
     { id: 'a1', type: 'action', text: 'Petr čeká.' },
   ]);
+  p.notes.push({ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: '', text: 'Kdo je Petr?', author: 'Anna', created: '', draft: '', resolved: false, replies: [] });
+  newBeat(p.beatBoard, 'lane1', 1, { title: 'Karta' }).id = 'k1';
+  return p;
+};
 let project = film();
 const nothing = () => undefined;
 const chat = new ChatApp({ project: () => project, readOnly: () => null, user: () => null, guest: () => false, peers: () => [], changed() {}, recordSide() {}, notice() {}, prompt: async () => null, ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }), openNote() {}, openCard() {}, openTasks() {}, startSprint() {}, numbers: () => ({ pages: 1, scenes: 1, words: 10 }) });
@@ -317,8 +323,9 @@ for (const [name, said, open, end] of kinds) {
     project = film(); // (the same content: a new object, as every load makes)
     projectReplaced(same, { clearDrafts, forms, views: [chat, bd, work.view, null] });
     chat.chat.refresh();
-    bd.refresh(true);
+    bd.refresh();
     work.view.refresh();
+    notes.refresh();
     await settle();
   };
   const ALL = ['bible', 'discard', 'leave'];
@@ -338,6 +345,14 @@ for (const [name, said, open, end] of kinds) {
     eq('… agreed: one question, then the rest', await opening(false, [true]), [true, [q, SWITCH, ...ALL]]);
     await loaded(false);
     eq('… the text went with its project', unsent(), []);
+    if (/breakdown/.test(name)) eq('… also from its field, which writes into the next project now', (() => {
+      const now = $<HTMLInputElement>('#bd .bd-add input');
+      const was = now.value;
+      write(now, 'Jiná');
+      const seen = [was, now === f, unsent()];
+      write(now, '');
+      return seen;
+    })(), ['', false, [said]]);
     eq('… the next project opens without a question', await opening(false, []), [true, ALL]);
     await end(f.isConnected ? f : await open());
     await settle();
@@ -358,6 +373,44 @@ for (const [name, said, open, end] of kinds) {
   await loaded(false);
   eq('the field of a new task: kept, then emptied', [kept, task().value, work.view.dlg.open], ['Zavolat', '', true]);
   await shut(work.view.dlg);
+
+  // The real threads of a note and of a card: written on after the same project was loaded, sent into the one shown now
+  notes.open(true);
+  [...$('#notes').querySelectorAll<HTMLButtonElement>('[data-id="n1"] button')].find((b) => /Diskuse/.test(b.textContent!))!.click();
+  const reply = () => $<HTMLTextAreaElement>('#notes .thread-input');
+  write(reply(), 'Odpověď');
+  await loaded(true);
+  const [text, before] = [reply().value, project.notes[0].replies.length];
+  $<HTMLButtonElement>('#notes .thread-send').click();
+  eq('a reply to a note: stays, and goes into the project shown now', [text, before, project.notes[0].replies.map((c) => c.text), unsent()], ['Odpověď', 0, ['Odpověď'], []]);
+  write(reply(), 'Další');
+  await loaded(false);
+  eq('… another project: its field is empty', reply().value, '');
+  notes.open(false);
+
+  const host = document.body.appendChild(document.createElement('div'));
+  const board = new BeatBoard(host, { change() {}, openScene() {}, exportTeam() {}, toggleSplit() {}, createScene: () => null } as never, document.body.appendChild(document.createElement('div')));
+  board.load(project.beatBoard);
+  board.setVisible(true);
+  await settle();
+  const card = () => host.querySelector<HTMLTextAreaElement>('.thread-input');
+  (board as unknown as { select(s: unknown): void }).select({ kind: 'beat', id: 'k1' });
+  write(card()!, 'Ke kartičce');
+  const old = card();
+  await loaded(true);
+  board.load(project.beatBoard, true);
+  eq('a comment to a card: the card stays chosen, the text and the caret too', [card() !== old, card()?.value, document.activeElement === card(), card()?.selectionStart], [true, 'Ke kartičce', true, 2]);
+  host.querySelector<HTMLButtonElement>('.thread-send')!.click();
+  eq('… sent into the project shown now', project.beatBoard.beats[0].comments.map((c) => c.text), ['Ke kartičce']);
+  write(card()!, 'Další');
+  await loaded(true);
+  project.beatBoard.beats.length = 0;
+  board.load(project.beatBoard, true);
+  eq('… its card is not there any more: nothing chosen, the text still known (for the conflicts)', [card(), unsent()], [null, ['neodeslaný komentář']]);
+  await loaded(false);
+  board.load(project.beatBoard);
+  eq('… another project: nothing chosen, nothing written', [card(), unsent()], [null, []]);
+  host.remove();
 }
 
 // main.ts can't run here: it gives the closing and the web the one rule, and leaves fields only in `finish`
@@ -383,8 +436,8 @@ for (const [name, said, open, end] of kinds) {
   ], [1, true, true, true]);
   eq('main.ts: a colleague’s project closed without a question (signed out elsewhere) says what was lost with it', [
     main.includes("lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
-    main.includes("Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}."),
-  ], [true, true]);
+    (main.match(/lostSentence\(\)/g) ?? []).length,
+  ], [true, 2]);
   eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 

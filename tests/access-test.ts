@@ -155,7 +155,7 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
 }
 
 // ---------------------------------------------------------------- opening without access
-function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }, gate = true, peekFails = false) {
+function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }, gate = true, peekFails = false, reads = false) {
   const log: string[] = [];
   let loc: unknown = { kind: 'memory' };
   const store = {
@@ -178,6 +178,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     },
     openLocal: async (p: string) => {
       log.push(`read:${p}`);
+      if (reads) return JSON.stringify(newProject());
       throw 'forbidden path: ' + p;
     },
     claimLock: async () => true,
@@ -191,8 +192,9 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     attempts,
     backups: {} as never,
     writer: { hold: () => () => undefined, continueFrom: () => log.push('continue') } as never,
-    load: (p: typeof project) => {
+    load: (p: typeof project, same = false) => {
       project = p;
+      if (same) log.push('load:same');
       log.push(`load:${p.blocks[0]?.text ?? ''}`);
     },
     afterOpen: () => log.push('afterOpen'),
@@ -222,11 +224,11 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
 
 {
   // #761: the file open here opened again is the same project
-  const { o, log } = opener({ kind: 'same' });
+  const { o, log } = opener({ kind: 'same' }, true, false, true);
   (o as unknown as { h: { store: { set(l: unknown): void } } }).h.store.set({ kind: 'local', dir: 'D:/S/P', file: 'P.aidraft.json' });
   await o.openPath('D:/S/P/P.aidraft.json').catch(() => undefined);
   await o.openPath('D:/S/P/Q.aidraft.json').catch(() => undefined);
-  eq('#761 openPath: the file open already is left as the same project, another one is asked about', log.filter((l) => l.startsWith('beforeSwitch')), ['beforeSwitch:same', 'beforeSwitch']);
+  eq('#761 openPath: the file open already is left as the same project, another one is asked about', log.filter((l) => /^beforeSwitch|:same$/.test(l)), ['beforeSwitch:same', 'load:same', 'beforeSwitch']);
 }
 
 const backup = (pending: boolean) => {

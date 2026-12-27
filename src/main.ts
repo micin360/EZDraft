@@ -2523,6 +2523,7 @@ const store: ProjectStore = new ProjectStore({
   // A merge with Drive could not be shown (D-096): what is shown is an unsaved project now; the merged
   // version goes to Drive (nothing of the other device is overwritten).
   mergeFailed: (fileId, differs) => {
+    failedMerge = state.project;
     state.dirty = true;
     writer.changed();
     updateTitle();
@@ -2771,6 +2772,8 @@ const cloud = new CloudController({
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
   openShared: (pid) => openShared(pid),
+  mayReplace: () => mayLose({ unsent: () => unsentTexts().filter((t) => !leaving.includes(t)), ask }),
+  lostWith: () => lostSentence(),
   loadShared: (p, title, same) => {
     const tell = copiedTell;
     const waits = restoredNote !== null;
@@ -2855,7 +2858,7 @@ const cloud = new CloudController({
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
-      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostTexts.length ? ` Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}.` : ''}`,
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostSentence()}`,
     ),
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
@@ -3187,7 +3190,8 @@ async function openShared(pid: string): Promise<void> {
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
-  await cloud.openCloud(pid);
+  leaving = unsentTexts();
+  await cloud.openCloud(pid).finally(() => (leaving = []));
   if (cloud.isGuest) afterOpen();
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
@@ -3203,6 +3207,8 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   return true;
 }
 
+/** The project whose merge could not be shown: only over it is its file the same project again (#761). */
+let failedMerge: Project | null = null;
 /** A merge with Drive could not be shown (D-096): what to do with the window's version is asked. */
 const mergeFailed = new MergeFailed({
   ask,
@@ -3221,7 +3227,7 @@ const mergeFailed = new MergeFailed({
     }
   },
   saveAs: () => cmdSaveAs('local'),
-  reopen: (id, name) => opener.openDrive({ id, name: `${name}.aidraft.json` }, true),
+  reopen: (id, name) => opener.openDrive({ id, name: `${name}.aidraft.json` }, state.project === failedMerge),
 });
 
 /**
@@ -3322,6 +3328,9 @@ const switching = { unsent: unsentTexts, ask };
 /** What the user agreed to lose by signing out, and what the project closed by another sign-in or sign-out took with it. */
 let agreedLoss: string[] = [];
 let lostTexts: string[] = [];
+const lostSentence = () => (lostTexts.length ? ` Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}.` : '');
+/** What the user agreed to lose by the shared project being opened (it is waited for, more may be written meanwhile). */
+let leaving: string[] = [];
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -3875,7 +3884,7 @@ function loadProject(p: Project, same = false) {
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
   knownScenes = editor.blockIds();
-  beatBoard.load(p.beatBoard);
+  beatBoard.load(p.beatBoard, same);
   shotView.load();
   researchView.load();
   translationView.load();
