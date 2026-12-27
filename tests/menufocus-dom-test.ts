@@ -83,6 +83,7 @@ const items: MenuItem[] = [
   { label: 'Uložit jako', submenu: [{ label: 'Soubor', action: () => ran.push(['soubor', ...at()]) }] },
   { label: 'Jinam', action: () => note.focus() },
   { label: 'Okno', action: () => openDialog() },
+  { label: 'S tlačítkem', action: () => showContextMenu(0, 0, [{ label: 'Druh' }], { opener: colors }) },
   { label: 'Druhá nabídka', action: () => void Promise.resolve().then(() => showContextMenu(0, 0, [{ label: 'Šablona' }])) },
 ];
 const wire = (b: HTMLElement, opts: MenuOptions = {}) => b.addEventListener('click', () => showContextMenu(0, 0, items, { opener: b, ...opts }));
@@ -182,6 +183,10 @@ await mouse(item('Druhá nabídka'));
 eq('a command that opens another menu: the focus in it', document.activeElement === item('Šablona'), true);
 key('Escape');
 eq('… Esc: the script', at(), PLACE);
+await mouse(file);
+await mouse(item('S tlačítkem'));
+key('Escape');
+eq('… also one that has a button of its own: the script', at(), PLACE);
 write();
 file.click();
 await settle();

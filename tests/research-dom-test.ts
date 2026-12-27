@@ -459,6 +459,26 @@ eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');
   root2.remove();
 }
 
+// #763: a note's title written in, then an import (Zotero, a file) shows the sources: the caret never in a source's title.
+{
+  const draw = () => (view as unknown as { render(): void }).render();
+  ro = false;
+  view.tab = 'refs';
+  draw();
+  root.querySelector<HTMLElement>('.rs-item')?.click();
+  const source = !!field('title');
+  view.tab = 'notes';
+  draw();
+  root.querySelector<HTMLElement>('.rs-item')?.click();
+  field('title')?.focus();
+  const wrote = (document.activeElement as HTMLElement).dataset.field;
+  draw();
+  const same = (document.activeElement as HTMLElement).dataset.field;
+  view.tab = 'refs';
+  draw();
+  eq('#763 the tab changed under a title written in: not into the title of a source (drawn again in place: it stays)', [source, wrote, same, (document.activeElement as HTMLElement | null)?.dataset?.field ?? null], [true, 'title', 'title', null]);
+}
+
 await settle(5);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

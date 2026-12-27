@@ -106,9 +106,9 @@ export class ChatView {
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
     el.append(head, this.lock, this.list, this.empty, form);
     el.addEventListener('keydown', (e) => this.onKey(e));
-    // Written elsewhere meanwhile, then back to the chat: closing it returns there (#763).
-    el.addEventListener('pointerdown', () => {
-      if (!el.contains(document.activeElement) && writtenIn(document.activeElement)) this.returnTo = captureFocus(document, false);
+    // Written elsewhere meanwhile, then back to the chat or its button: closing it returns there (#763).
+    document.addEventListener('pointerdown', () => {
+      if (this.isOpen && !el.contains(document.activeElement) && writtenIn(document.activeElement)) this.returnTo = captureFocus(document, false);
     }, true);
     document.body.append(el);
   }

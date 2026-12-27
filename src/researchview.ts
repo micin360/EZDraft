@@ -77,7 +77,7 @@ import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberN
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
-import { typingTarget, writtenIn } from './focusreturn';
+import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { wrote } from './writingplace';
 import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
@@ -263,6 +263,7 @@ export class ResearchView {
   /** Whether it was drawn read-only. */
   private drawnRo = false;
   tab: 'notes' | 'refs' = 'notes';
+  private drawnTab = this.tab;
   private selNote: string | null = null;
   private selRef: string | null = null;
   private query = '';
@@ -1058,8 +1059,6 @@ export class ResearchView {
     if (this.host.readOnly()) return void this.host.say(NOW_READONLY);
     let summary = '';
     this.edit((p) => (summary = importSummaryText(applyImport(p, parsed, mode))));
-    // (A note's field written in would hand its caret to the same field of a source, #763.)
-    if (this.tab !== 'refs' && writtenIn(document.activeElement)) document.activeElement.blur();
     this.tab = 'refs';
     this.render();
     this.host.say(`${summary} Celý import vrátíte jedním Zpět (Ctrl+Z).`);
@@ -1186,7 +1185,10 @@ export class ResearchView {
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const fEd = editorOf(f);
     const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : fEd ? [fEd.selectionStart, fEd.selectionEnd] : null;
-    const back = f ? { id: f.dataset.id, field: f.dataset.field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
+    // (Notes and sources have fields of the same name: a caret in one never goes into the other's, #763.)
+    const field = this.drawnTab === this.tab ? f?.dataset.field : undefined;
+    this.drawnTab = this.tab;
+    const back = f ? { id: f.dataset.id, field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
     if (this.selNote2 && (!noteById(p, this.selNote2) || this.selNote2 === this.selNote || this.tab !== 'notes')) this.selNote2 = this.tab === 'notes' ? null : this.selNote2;
 
     // Bar
