@@ -27,13 +27,13 @@ export function snapshot(v: unknown): unknown {
   return out;
 }
 
-/** At least so much text (characters) is in it. */
+/** Its JSON has at least so many characters (about, rather fewer). */
 export function atLeast(v: unknown, size: number): boolean {
   let left = size;
   const walk = (x: unknown): boolean => {
-    if (typeof x === 'string') left -= x.length;
-    else if (Array.isArray(x)) return x.some(walk);
-    else if (isObj(x)) return Object.keys(x).some((k) => walk(x[k]));
+    if (Array.isArray(x)) return x.some(walk);
+    if (isObj(x)) return keysOf(x).some((k) => ((left -= k.length + 3), walk(x[k])));
+    left -= typeof x === 'string' ? x.length + 3 : 2;
     return left <= 0;
   };
   return walk(v);

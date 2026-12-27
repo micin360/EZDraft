@@ -2098,7 +2098,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     }
     eq('#759 no room for a spare row: asked for once', asks, 1);
     await over(T, 'ZT');
-    // A closing of 8 MB: not longer than reading the project as text three times
+    // A closing of a big project with thousands of paragraphs
     await wipe();
     const z = await begin('ZU', 'zu');
     z.W.w.shown = { ...z.W.w.shown, blocks: [...z.W.w.shown.blocks, ...Array.from({ length: 5000 }, (_, i) => ({ id: `m${i}`, type: 'action', text: `odstavec ${i} `.repeat(10) }) as Block)] };
@@ -2135,6 +2135,30 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const odd = await W.backups.readFull(id);
     eq('#759 the changes go into their row only', [texts(whole?.project).at(-1), whole?.older, gone?.missing, texts(another?.project), another?.older, (odd?.project as { blocks?: unknown }).blocks, odd?.older], ['SLOVO', undefined, 'gone', ['jiné'], true, 7, true]);
     await kill(W, P, 'ZF');
+  }
+
+  // Written and taken back: nothing is missing, whether the row got there or not
+  for (const saved of [false, true]) {
+    await wipe();
+    const id = saved ? 'ZVb' : 'ZVa';
+    const { W, P, session } = await begin(id, id.toLowerCase());
+    if (saved) {
+      W.type('zapsané');
+      await W.writer.write();
+      await W.backups.settled();
+    }
+    const was = W.w.shown;
+    W.type('a zase smazané');
+    W.w.shown = was;
+    W.store.changed();
+    W.writer.changed();
+    const ask = W.leave();
+    const raw = rawOf(W)!;
+    await kill(W, P, id);
+    const N = open(`${id}n`, { sudden: true, session });
+    const r = await N.opener.restoreLast();
+    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, raw.patch, raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, [1, {}], 1, null, false, saved ? 'zapsané' : 'velký']);
+    await over(N, `${id}n`);
   }
 
   // Another account, another project: never told from a row of the one before
@@ -2179,6 +2203,8 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const D = open('ZI');
     await D.onDrive('zi', proj('Velký zi', 'původní', BIG));
     await D.backups.settled();
+    D.backups.untold('m', 'chybí');
+    eq('#759 the desktop app: no message kept', [D.backups.stillUntold('m'), ls.getItem('aidraft.untold')], [null, null]);
     eq('#759 the desktop app: only its place, as before', [rawOf(D)?.big, rawOf(D)?.from, (await rows()).length], [null, undefined, 0]);
     D.store.set({ kind: 'memory' }, 'konec');
     hub.crash('ZI');
@@ -2191,6 +2217,18 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await until(() => rawOf(Q)?.from);
     const first = rawOf(Q)?.from;
     eq('#759 ready soon after opening', typeof first, 'string');
+    // Something held the writes back: as soon as it is over
+    const off = Q.writer.hold();
+    Q.writer.projectLoaded();
+    Q.type('x');
+    await Q.store.flush();
+    (Q.backups as unknown as { sure: unknown }).sure = null;
+    await Q.go(450);
+    const held = rawOf(Q)?.from;
+    off();
+    await Q.go(250);
+    eq('#759 … held back meanwhile: right after it', [held === first, await until(() => !!rawOf(Q)?.from && rawOf(Q)?.from !== first)], [true, true]);
+    await Q.backups.settled();
     // Much more in it since: a new one, so that the next changes fit
     Q.type('p'.repeat(400_000));
     await Q.store.flush();

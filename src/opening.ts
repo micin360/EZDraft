@@ -1013,15 +1013,15 @@ export class ProjectOpener {
    * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242);
    * `unjoined`: what to tell if the colleague's project can't be joined to its sharing.
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; unjoined?: string; go?: true }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; lacks?: true; tell?: string; unjoined?: string; go?: true }> {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
       // Said once the Projects page is left; the page loaded again before that says it then (#759).
       if (res.r === true && res.tell === undefined && res.unjoined === undefined) {
-        const had = res.stay ? null : (this.h.backups.stillUntold?.(this.placeKey) ?? null);
+        const had = res.lacks ? null : (this.h.backups.stillUntold?.(this.placeKey) ?? null);
         if (had) Object.assign(res, { note: res.note ? `${had} ${res.note}` : had, stay: true });
-        else if (res.note && res.stay) this.h.backups.untold?.(this.placeKey, res.note);
+        else if (res.note && res.lacks) this.h.backups.untold?.(this.placeKey, res.note);
       }
       return this.startNow?.go ? { ...res, go: true } : res;
     } finally {
@@ -1043,7 +1043,7 @@ export class ProjectOpener {
     return n ? { ...n, text: `${text} ${n.text}`, stay: true } : { text, stay: true };
   }
 
-  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; unjoined?: string }> {
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; /** The last changes are missing. */ lacks?: true; tell?: string; unjoined?: string }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -1142,11 +1142,11 @@ export class ProjectOpener {
         });
         const n = await this.bringBack(o.file, still);
         if (!still()) return { r: 'stale', note: null };
-        if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true } : {}) };
+        if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true, lacks: true } : {}) };
       }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.lost || o.older ? { lacks: true as const } : {}), ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
     } finally {
       off();
       release();

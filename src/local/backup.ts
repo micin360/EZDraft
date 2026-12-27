@@ -358,16 +358,6 @@ export function parseBackup(raw: string | null): BackupData | null {
   }
 }
 
-/** The title in a project's JSON (the content of a big one). */
-function parseTitle(content: string): string {
-  try {
-    const t = (JSON.parse(content) as { meta?: { title?: unknown } }).meta?.title;
-    return typeof t === 'string' ? t.trim() : '';
-  } catch {
-    return '';
-  }
-}
-
 /** The project's title for a backup that doesn't hold it whole. */
 const titleOf = (project: unknown, name?: string): string => {
   const t = (project as { meta?: { title?: unknown } } | null | undefined)?.meta?.title;
@@ -1097,6 +1087,7 @@ export class WindowBackups {
 
   /** Changes of this project are missing (#759): kept until it is seen (`text` null) – the page may be loaded again before. */
   untold(place: string, text: string | null) {
+    if (!this.o.sudden) return;
     const { [place]: had, ...rest } = this.map<string>(UNTOLD_KEY);
     // No room there: at least this tab remembers it.
     const tab = (v: string) => {
@@ -1121,6 +1112,7 @@ export class WindowBackups {
     }
   }
   stillUntold(place: string): string | null {
+    if (!this.o.sudden) return null;
     const t = this.map<unknown>(UNTOLD_KEY)[place];
     return typeof t === 'string' ? t : this.tabUntold(place);
   }
@@ -1593,12 +1585,13 @@ export class WindowBackups {
     // The last row surely stored and what changed since (#759): nothing depends on the new row getting there.
     const sure = this.sureFor(key, data);
     if (sure) {
-      const patch = changeOf(sure.snap, project);
-      const now = JSON.stringify({ big: sure.row, title, ...(patch ? { patch } : {}), ...place, ...next });
+      // (Nothing changed: said so – without it the row would be taken for an older state.)
+      const patch = changeOf(sure.snap, project) ?? ([1, {}] satisfies Change);
+      const now = JSON.stringify({ big: sure.row, title, patch, ...place, ...next });
       if (now.length <= LOCAL_ROOM && this.replace(key, now)) {
         written();
         this.giveUpUnopened(data);
-        void put?.stored.then((ok) => ok && took(now, patch ? applyChange(sure.snap, patch) : sure.snap));
+        void put?.stored.then((ok) => ok && took(now, applyChange(sure.snap, patch)));
         return { r: 'ok' };
       }
     }
@@ -1686,6 +1679,7 @@ export class WindowBackups {
     const { project, ...place } = data;
     const long = !!this.o.big && json.length > LOCAL_ROOM;
     const content = long ? JSON.stringify(project) : null;
+    const title = titleOf(project, place.name);
     this.spare = null;
     const known = this.o.sudden && long ? this.sureFor(this.supported ? slotKey(this.slot ?? '') : LEGACY_KEY, data) : null;
     // A saved project's row serves until too much has changed since.
@@ -1702,7 +1696,7 @@ export class WindowBackups {
         this.unread = null;
         if (!current()) return 'off';
       }
-      const r = await this.store(LEGACY_KEY, json, place, content, () => current() && !this.supported, snap, enough);
+      const r = await this.store(LEGACY_KEY, json, place, content, title, () => current() && !this.supported, snap, enough);
       if (r !== 'ok') return r;
       this.singleOwn = true;
       this.unread = null; // (another window took the one not read away: this is the window's own)
@@ -1722,7 +1716,7 @@ export class WindowBackups {
     const key = slotKey(this.slot!);
     // The window took over another backup meanwhile: this content belonged to the previous one (the next write
     // goes to the new key).
-    return this.store(key, json, place, content, () => slotKey(this.slot!) === key && current(), snap, enough);
+    return this.store(key, json, place, content, title, () => slotKey(this.slot!) === key && current(), snap, enough);
   }
 
   /**
@@ -1731,7 +1725,7 @@ export class WindowBackups {
    * is this window's own yet (asked after every wait). `snap`: the content as taken; `enough`: the row named beside
    * the place still serves (#759).
    */
-  private async store(key: string, json: string, place: Omit<BackupData, 'project'>, content: string | null, still: () => boolean, snap?: unknown, enough = false): Promise<WriteResult> {
+  private async store(key: string, json: string, place: Omit<BackupData, 'project'>, content: string | null, title: string, still: () => boolean, snap?: unknown, enough = false): Promise<WriteResult> {
     if (content === null) {
       if (this.replace(key, json)) return 'ok';
       await this.cleanup();
@@ -1741,7 +1735,6 @@ export class WindowBackups {
     // Read back from what was taken (never the project as it is by now).
     const read = content === null ? (JSON.parse(json) as BackupData).project : undefined;
     const project = content ?? JSON.stringify(read);
-    const title = content === null ? titleOf(read, place.name) : (parseTitle(project) || place.name || '').slice(0, 300);
     const own = { ...place, project: undefined };
     const from = () => (this.sureFor(key, own)?.row ?? null);
     const stub = (big: string | null) => JSON.stringify({ big, ...(big === null && from() ? { from: from()! } : {}), title, ...place });

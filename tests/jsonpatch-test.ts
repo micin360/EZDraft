@@ -9,7 +9,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 /** Through JSON, as it is stored. */
 const there = (a: unknown, b: unknown) => {
-  const from = JSON.stringify(a);
+  const from = JSON.stringify(a) ?? 'null';
   const c = changeOf(snapshot(a), b);
   const out = c ? applyChange(JSON.parse(from), JSON.parse(JSON.stringify(c)) as Change) : JSON.parse(from);
   return JSON.stringify(out);
@@ -36,6 +36,7 @@ for (const [name, a, b] of cases) eq(`${name}`, [there(a, b), there(b, a)], [JSO
 let seed = 7;
 const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
 const make = (deep: number): unknown => {
+  if (rnd(25) === 0) return [undefined, NaN, -0][rnd(3)];
   const k = rnd(deep > 0 ? 9 : 5);
   if (k < 2) return ['a', 'bb', 'ccc', ''][rnd(4)];
   if (k < 5) return [0, 1.5, true, false, null][rnd(5)];
@@ -60,7 +61,7 @@ let wrong = '';
 for (let i = 0; i < 4000 && !wrong; i++) {
   const a = make(4);
   const b = alter(a, 3);
-  if (there(a, b) !== JSON.stringify(b)) wrong = `${JSON.stringify(a)} -> ${JSON.stringify(b)}: ${there(a, b)}`;
+  if (there(a, b) !== (JSON.stringify(b) ?? 'null')) wrong = `${JSON.stringify(a)} -> ${JSON.stringify(b)}: ${there(a, b)}`;
 }
 eq('4000 random pairs', wrong, '');
 
@@ -73,6 +74,11 @@ eq('4000 random pairs', wrong, '');
   live.blocks[0].text = 'tři';
   const out = applyChange(snap, c) as typeof live;
   eq('… nor do the changes, nor what they are put into', [out.blocks[0].text, snap.blocks[0].text], ['dvě', 'jedna']);
+  live.blocks.push({ id: 'n', text: 'nový' });
+  const added = changeOf(snap, live);
+  const said = JSON.stringify(added);
+  live.blocks[1].text = 'později';
+  eq('… nor an item added', JSON.stringify(added), said);
 }
 {
   const many = Array.from({ length: 3000 }, (_, i) => ({ id: `b${i}`, text: 'odstavec '.repeat(10) + i }));
@@ -89,7 +95,8 @@ eq('4000 random pairs', wrong, '');
     }
   };
   eq('not of this state: refused', [refuse([1], [2, 1, 1, []]), refuse([1], [2, 0, 0, [[3, 1]]]), refuse('x', [1, {}]), refuse({}, [2, 0, 0, []]), refuse([1], [7])], [true, true, true, true, true]);
-  eq('enough text', [atLeast({ a: ['xx', 'yy'] }, 4), atLeast({ a: ['xx', 'yy'] }, 5), atLeast(null, 1)], [true, false, false]);
+  // {"a":["xx","yy"]} = 17 characters
+  eq('about as long as its JSON, never more', [atLeast({ a: ['xx', 'yy'] }, 14), atLeast({ a: ['xx', 'yy'], b: undefined }, 15), atLeast(null, 4), atLeast(Array(1000).fill({ on: 1 }), 5000)], [true, false, false, true]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
