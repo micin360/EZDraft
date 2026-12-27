@@ -188,7 +188,12 @@ export class FakeDrive {
         // (a null value clears its key); never parents or content here.
         const ch = JSON.parse(body || '{}') as { name?: unknown; description?: unknown; trashed?: unknown; appProperties?: Record<string, string | null>; parents?: unknown; addParents?: unknown };
         if (ch.parents !== undefined || url.searchParams.has('addParents') || url.searchParams.has('removeParents')) return err(400, 'forbiddenInTest', 'parents are never changed');
-        if (typeof ch.trashed === 'boolean') f.trashed = ch.trashed;
+        if (typeof ch.trashed === 'boolean') {
+          // Taken out of a folder that is in the trash itself: the real Drive moves it to the top of My Drive (#749).
+          const under = f.parents.map((id) => this.files.get(id)).find((d) => d && this.inTrash(d));
+          if (f.trashed && !ch.trashed && under) f.parents = ['root'];
+          f.trashed = ch.trashed;
+        }
         if (typeof ch.name === 'string') f.name = ch.name;
         if (typeof ch.description === 'string') f.description = ch.description;
         if (ch.appProperties && typeof ch.appProperties === 'object')

@@ -67,7 +67,8 @@ class Clock {
   run() {
     const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000 || performance.now() - from > 20_000) throw new Error('the devices never settle');
+      // (The time is only for a loop whose steps grow: a slow runner needs almost 20 s for the longest note.)
+      if (k > 20_000 || performance.now() - from > 180_000) throw new Error('the devices never settle');
       this.list.sort((a, b) => a.t - b.t || a.n - b.n);
       const x = this.list.shift()!;
       this.now = x.t;

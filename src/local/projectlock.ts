@@ -431,10 +431,16 @@ export class ProjectLocks {
 
   /** Another window holds the edit lock of the project. */
   async heldElsewhere(key: string): Promise<boolean> {
+    // Unknown: the safe answer (nothing is delivered or written).
+    return (await this.askElsewhere(key)) !== false;
+  }
+
+  /** The same, null = it could not be learned (for a message that says so, #749). */
+  async askElsewhere(key: string): Promise<boolean | null> {
     if (!this.api || this.held.has(key)) return false;
     const by = await this.holder(key);
-    // This window's own is only on its way in or out. Unknown: the safe answer (nothing is delivered or written).
-    return by === 'other' || by === 'unknown';
+    // This window's own is only on its way in or out.
+    return by === 'unknown' ? null : by === 'other';
   }
 
   /**
