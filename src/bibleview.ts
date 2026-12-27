@@ -27,7 +27,7 @@ const AVATAR_ICON =
 import type { LostEdit } from './goneedit';
 import { notify } from './fileio';
 import { chooseAction } from './promptdialog';
-import { askDelete, goesOn, holdsHere } from './askdelete';
+import { askDelete, goesOn, holdsHere, OTHER_PROJECT } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
 import { citePieces, citeTip, plainCiteText } from './textrefs';
@@ -468,6 +468,8 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
+    // Written in a project no longer open (#775: a copy has the same entries): shown on, never written into this one.
+    if (d && o && this.draftOf !== this.host.project() && this.isDirty()) return void notify(OTHER_PROJECT);
     if (this.keepGoneDraft(true)) return void (this.left.go() || this.render()); // the focus to its neighbour (#620)
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).

@@ -1933,6 +1933,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   resolve: (id, how) => resolveFromPanel(id, how),
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
   bulk: (ids, action) => bulkFromPanel(ids, action),
+  notice: (t) => showNotice(t, 0),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
   // Copies and image versions kept on this device (#115, #35) – the signed-in account's.
   device: {
@@ -4514,6 +4515,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
     }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
+    else if (r.kind === 'stale') here(); // (another project since: said)
   } catch (e) {
     void notify(`Projekt se nepodařilo uložit.\n${accessErr(e)}`);
   }
@@ -4525,6 +4527,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
   }
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   try {
     // Own copy of a colleague's shared project: the session left and its sharing dropped only once the
     // folder is chosen (cancelling keeps the colleague's project live, G4 #229) – before the copy is made
@@ -4563,7 +4566,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       }
     }
   } catch (e) {
-    if (e instanceof StaleOpen) return;
+    if (e instanceof StaleOpen) return void here();
     void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
   }
 }
@@ -4585,8 +4588,9 @@ async function cmdRename() {
 
 async function renameProject(name: string) {
   const old = store.name;
+  const shown = sameProjectStill();
+  const still = holdsHere((t) => showNotice(t, 0));
   try {
-    const still = sameProjectStill();
     await store.flush();
     if (!still()) return;
     const fromKey = versionProj();
@@ -4603,15 +4607,16 @@ async function renameProject(name: string) {
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
-    if (still() && toKey) {
+    const same = shown();
+    if (same && toKey) {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, still() ? toKey : null);
+    moveConsent(fromKey, same ? toKey : null);
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (!still()) return;
+    if (!same) return;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
     void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.

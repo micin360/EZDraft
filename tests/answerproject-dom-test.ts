@@ -299,6 +299,33 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
     }, { at: w });
   }
 
+  // „Uložit změny?“ of an entry of the Bible: written in the project it was asked for.
+  await place('an entry of the Bible being written, saved on leaving it', async () => {
+    const jana = newEntity('character', 'JANA');
+    p.bible.entities.push(jana);
+    const root = div();
+    const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => ro });
+    v.setVisible(true);
+    await v.focus(jana.id);
+    await settle();
+    (v as unknown as { draft: { description: string } }).draft.description = 'rozepsané';
+    return {
+      act: async () => {
+        const leave = v.confirmLeave();
+        await settle();
+        during();
+        await confirmDialog('dialog.choose-dialog', 'button[value="save"]');
+        await leave;
+      },
+      state: () => p.bible.entities.map((e) => e.description),
+      load: (same, was) => {
+        if (same) v.loadedAgain(was);
+        v.refresh();
+      },
+      done: () => root.remove(),
+    };
+  }, { ro: null });
+
   // Sources from a file; then what to do with those already there.
   const { addRef } = await import('../src/research');
   for (const again of [false, true]) {
@@ -541,6 +568,25 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
 
   const { SeasonView, rememberEpisode } = await import('../src/seasonview');
   const { newSeason } = await import('../src/season');
+  for (const kind of ['episode', 'season'] as const)
+    for (const wait of ['question', 'file'] as const)
+      await place(`the file of the ${kind} looked for (${wait})`, () => {
+        let opened = 0;
+        const sid = `h${kind}${wait}${Math.random()}`;
+        p = newSeason('Hotel', 1);
+        const eid = p.beatBoard.acts[0].id;
+        p.season!.id = sid;
+        const ep = newProject();
+        ep.episode = { sid, eid } as never;
+        const file = kind === 'episode' ? ep : clone(p);
+        if (kind === 'season') p = ep;
+        const v = new SeasonView({
+          project: () => p, shown: () => p, locKey: () => 'local:tady', refused: () => ro, readKey: async () => '', openKey: async () => (opened++, false),
+          pickFile: async () => (wait === 'file' && answered(), { content: JSON.stringify(file), key: `local:${sid}` }), createNear: async () => ({ error: '' }), apply: () => {}, showBeat: () => {}, author: () => '', say,
+          confirm: async () => (wait === 'question' && answered(), true),
+        });
+        return { act: () => (kind === 'episode' ? v.openEpisode(eid, null) : v.openSeason(null)), state: () => opened, text: () => v.el.textContent, done: () => v.el.remove() };
+      }, { ro: null });
   let made = 0;
   await place('an episode whose script can\'t be read', async () => {
     made = 0;
@@ -617,18 +663,20 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   const fn = (from: string) => main.slice(main.indexOf(from), main.indexOf('\n}', main.indexOf(from)));
   const lock = fn('async function toggleSceneLock()');
   eq('main.ts: the numbers unlocked through unlock.ts, nothing after a refusal', [lock.includes('if (!(await unlockScenes(unlockHost))) return;'), fn('async function unlockPagesNow()').includes('await unlockPages(unlockHost, '), /await ask\(/.test(lock)], [true, true, false]);
-  const waits: [string, string][] = [
-    ['the page layout', fn('function pageLayoutStep(')],
-    ['the title page', fn('function titleStep(')],
-    ['a fix of the script check', main.slice(main.indexOf('  fix: async (f) => {'), main.indexOf('    let side: StepSide | undefined;'))],
-    ['a version from a file', fn('async function importVersionFile()')],
-    ['a copy of a locked project', fn('async function workOnCopy()')],
-    ['a damaged file replaced', fn('async function askReplaceDamaged(')],
+  const waits: [string, string, RegExp][] = [
+    ['the page layout', fn('function pageLayoutStep('), /ok && here\(\) && /],
+    ['the title page', fn('function titleStep('), /ok && here\(\) && /],
+    ['a fix of the script check', main.slice(main.indexOf('  fix: async (f) => {'), main.indexOf('    let side: StepSide | undefined;')), /mode = pick;[\s\S]*?if \(!still\(\)\) return \{ error: OTHER_PROJECT \};[\s\S]*?applyFix/],
+    ['a version from a file', fn('async function importVersionFile()'), /if \(!f\) return '';\s+if \(!still\(\)\) return OTHER_PROJECT;/],
+    ['a copy of a locked project', fn('async function workOnCopy()'), /Přesto pokračovat[\s\S]*?if \(!here\(\)\) return;[\s\S]*?JSON\.parse/],
+    ['a damaged file replaced', fn('async function askReplaceDamaged('), /cancel: 'Zrušit' \}\) && here\(\)\) await cmdSaveAs[\s\S]*?if \(!yes \|\| !here\(\)\) return;[\s\S]*?else if \(r\.kind === 'stale'\) here\(\);/],
+    ['the project renamed', fn('async function renameProject('), /flush\(\);\s+if \(!still\(\)\) return;[\s\S]*?if \(!still\(\)\) return;\s+await store\.rename/],
+    ['saved as', fn('async function cmdSaveAs('), /if \(e instanceof StaleOpen\) return void here\(\);/],
   ];
-  for (const [name, src] of waits) {
+  for (const [name, src, after] of waits) {
     const taken = src.search(/holdsHere\(|sameProjectStill\(\)|\bholds\(\)/);
     const wait1 = src.search(/await (ask|chooseAction|openScript|mayLose)\(|askLocked\(q\)|pick = await/);
-    eq(`main.ts: ${name} – the project taken before the wait`, taken >= 0 && taken < wait1, true);
+    eq(`main.ts: ${name} – the project taken before the wait, asked about after it`, [taken >= 0 && (wait1 < 0 || taken < wait1), after.test(src)], [true, true]);
   }
 }
 
