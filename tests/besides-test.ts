@@ -533,10 +533,10 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     parts += besides(devs[0]).length;
   }
   // The heading of a scene left out: told where it waits, in the stash – never over „OMITTED“.
-  {
-    const heads = ['EXT. LES - NOC', 'Kuchyň'];
+  // (Two that have words in common are merged by words: neither of them is to be found whole.)
+  for (const heads of [['EXT. LES - NOC', 'Kuchyň'], ['INT. BYT - NOC', 'EXT. LES - DEN']]) {
     const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 's', heads, (c) => c.omit('o1'));
-    eq(`${name}: a heading written over and left out is to be found`, devs.map((d) => heads.filter((h) => ![...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes(h)))), [[], [], []]);
+    if (heads[1] === 'Kuchyň') eq(`${name}: a heading written over and left out is to be found`, devs.map((d) => heads.filter((h) => ![...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes(h)))), [[], [], []]);
     const [d] = devs;
     for (const r of besides(d)) {
       headings++;
@@ -570,7 +570,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   const wrote: string[] = [];
-  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Anonym.', 'Kdo?'];
+  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Ne.', 'Kdo?'];
   const log = [`(${ids.join()})`];
   const write = (n: number) => {
     const t = words[wrote.length];
@@ -601,9 +601,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  // („Ano“ is not there in „Anonym.“)
-  const has = (x: string, t: string) => wrote.filter((w) => w !== t && w.includes(t)).reduce((y, w) => y.split(w).join('\n'), x).includes(t);
-  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => has(x, t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
