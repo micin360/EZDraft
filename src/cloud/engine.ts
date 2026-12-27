@@ -1790,6 +1790,7 @@ export class SyncEngine {
         const seen = new Map((this.shadowFmt.get(id)?.s ?? []).flatMap((x) => (x.k === 'footnote' && x.n ? [[x.n.id, x.n.text] as const] : [])));
         // (Also one a cleared text cannot show, #631.)
         const unseen = notesOfText(m.get('text'), (index ??= noteIndex(this.doc))).filter((n) => n.text && seen.get(n.id) !== n.text && !ctx.now?.().has(n.id));
+        const apart = paras.apartAt(m, id);
         const g = paras.gone(m, id);
         if (g && to) joins.push([g, to]);
         if (unseen.length) paras.droppedNotes(id, unseen);
@@ -1802,6 +1803,12 @@ export class SyncEngine {
         const [c, d] = [String(m.get('color') ?? ''), m.get('dual') === 1 ? '1' : ''];
         if (color !== undefined && c !== color) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'color', c);
         if (dual !== undefined && d !== dual) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'dual', d);
+        // (… and the ones waiting to be merged with it, #769.)
+        const [, seenSynopsis] = this.shadowMeta.get(id)?.split('\u0000') ?? [];
+        for (const { key, others } of apart) for (const v of new Set(others.values())) {
+          if (key === 'synopsis' && v !== synopsis && v !== seenSynopsis) paras.dropped(m, id, String(m.get('type') ?? ''), scene, v, 'synopsis');
+          if (key === 'color' && v !== c && v !== color) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'color', v);
+        }
       }
       for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
       arr.delete(i, 1);

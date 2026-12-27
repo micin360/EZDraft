@@ -123,6 +123,18 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n('put away, written by two'), a, x);
     eq(n('… both are there'), missing(a, 'synopsis', ['Dnes', 'venku']), []);
   }
+  // Put away (deleted) before what two others wrote is merged here: also the one not shown is told.
+  for (const [how, f] of [['put away', stash], ['deleted', (p: Project) => void p.blocks.splice(p.blocks.findIndex((x) => x.id === 's1'), 1)]] as const) {
+    const [a, x, y] = devices(ids);
+    x.edit((p) => ((scene(p).synopsis = 'Ráno je tma venku'), (scene(p).color = '#ff0000')));
+    y.edit((p) => ((scene(p).synopsis = 'Dnes Ráno je tma'), (scene(p).color = '#0000ff')));
+    a.get(all(x));
+    a.get(all(y));
+    a.edit(f);
+    ends(n(`${how}, two others’ texts unread`), a, x, y);
+    const said = JSON.stringify([open(a), a.p.stash]);
+    eq(n(`… ${how}: all of it is told`), ['Dnes', 'venku', 'ff0000', '0000ff'].filter((w) => !said.includes(w)), []);
+  }
   // Put away and the first synopsis written there, another one's where the scene was.
   {
     const [, x, y] = devices(ids, (b) => void delete b.synopsis);
