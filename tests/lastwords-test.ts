@@ -75,7 +75,7 @@ const ls = new FakeStorage();
 let nId = 0;
 
 /** A window as main.ts builds it (that file starts the whole UI and can't be loaded here). */
-function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noLocks?: boolean; big?: BigStore; account?: string } = {}) {
+function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noLocks?: boolean; big?: BigStore; account?: string; sent?: boolean } = {}) {
   const win = new EventTarget() as unknown as Window;
   const doc = document.implementation.createHTMLDocument('');
   let hidden = 'visible';
@@ -87,7 +87,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     io,
     { locks: new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue: new SyncQueue() },
   );
-  const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big ?? bigBackups(), ...(o.account ? { account: () => o.account! } : {}) });
+  const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big ?? bigBackups(), ...(o.account ? { account: () => o.account! } : {}), ...(o.sent ? { inFile: async () => true } : {}) });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   const timers = new Map<number, { fn: () => void; at: number }>();
   let tid = 0;
@@ -1178,6 +1178,12 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await end(S, 'QM2');
   }
   {
+    // The changes got there after the window was gone: nothing is missing, nothing said
+    await cutAfter('QM0', 'qm0');
+    const Z = await ready('QM9', { account: 'uT', sent: true });
+    await card(Z, 'qm0');
+    eq('#739 its changes were sent meanwhile: nothing said, nothing put back', [texts(Z.w.shown), Z.w.notes.length, (await Z.backups.list()).length], [FILE, 0, 0]);
+    await end(Z, 'QM9');
     // A shared one: its shared copy has them, never twice
     await cutAfter('QM3', 'qm3', { pid: 'pX' } as Project['share']);
     const S = await ready('QM4');
