@@ -314,6 +314,30 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   x.rest();
   eq('the collaborator\'s version gets there and the user writes on at once: said all the same, the record as it was', [x.open(), x.t.said], [[FIRST], [CLASH_MSG, CLASH_THEIRS_MSG]]);
 }
+{
+  const x = after();
+  x.remote(`${text(' a za barem')} Tma.`);
+  x.rest(6_000);
+  x.remote(`${text(' i okno')} Tma.`, [`${text(' i okno')} Tma.`, `${text(' u baru')} Tma.`]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => (c.other === text(' i okno') ? ({ id: c.id, state: 'gone' } as never) : c));
+  x.s.look();
+  x.rest();
+  eq('written elsewhere by the other one, then a late version and the record of the user\'s text gone: told again', x.open().some((c) => c.includes(text(' a za barem'))), true);
+}
+// The very same two texts in two records: every window takes out the same one, whatever order it has them in.
+for (const turned of [false, true]) {
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.s.before();
+  const two = [
+    { id: 'mc-aaa', state: 'open', kind: 'value', place: PLACE, kept: text(' a za barem'), other: text(' i okno'), at: '2026-01-05T08:00:00Z' },
+    { id: 'mc-bbb', state: 'open', kind: 'value', place: PLACE, kept: text(' i okno'), other: text(' a za barem'), at: '2026-01-05T08:00:00Z' },
+  ];
+  x.p.mergeConflicts = (turned ? two.reverse() : two) as never;
+  x.s.look();
+  x.rest();
+  eq(`the same two texts in two records${turned ? ', the other way round' : ''}: the first one by its id stays`, x.p.mergeConflicts!.filter((c) => c.state === 'open').map((c) => c.id), ['mc-aaa']);
+}
 // Changed otherwise than by typing (a step back) once it is over: another writing as well.
 for (const wait of [0, 6_000]) {
   const x = after();

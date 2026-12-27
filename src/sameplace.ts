@@ -137,7 +137,7 @@ export class SamePlace {
     this.mine(w, value);
   }
   /** The last writing there with a text of the user's: this one, or one before it. */
-  private last(w: Writing): { base?: string; texts: readonly Text[] } | undefined {
+  private last(w: Writing): Writing | Round | undefined {
     return w.texts.length ? w : [...w.rounds].reverse().find((r) => r.texts.length);
   }
   private mine(w: Writing, value: string): void {
@@ -233,7 +233,11 @@ export class SamePlace {
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);
-      if (writer && !w.texts.length) w.base = writer.base;
+      if (writer && !w.texts.length) {
+        w.base = writer.base;
+        // (Its text was in the place when that writing was over, and is not now: told, if nowhere.)
+        for (const r of w.rounds) if (r === writer) for (const t of r.texts) t.told ||= !this.inside(w, t.last, w.shown ?? '');
+      }
       [w.had, w.fresh, w.at, w.done] = [true, true, now, undefined];
       // (Saved at once – a form, a field left: nothing more is coming.)
       if (own) this.wait(key);
@@ -315,7 +319,8 @@ export class SamePlace {
       told.push(pairs[pairs.length - 1]);
     }
     // (Those right already first: another one put right may become the very same record.)
-    pairs.sort((a, b) => Number(b.same) - Number(a.same));
+    // (Of the same two texts every device keeps the same one: each another one, and none would be left.)
+    pairs.sort((a, b) => Number(b.same) - Number(a.same) || ((a.c?.id ?? '~') < (b.c?.id ?? '~') ? -1 : 1));
     const done: string[] = [];
     for (const [i, x] of pairs.entries()) {
       const id = JSON.stringify([x.kept, x.other].sort());
