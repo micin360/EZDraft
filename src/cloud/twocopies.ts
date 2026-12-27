@@ -21,6 +21,8 @@ export interface Edits {
   at: number[];
   /** The text now: the place of each character in `start`, -1 = written in since. */
   now: (Letter & { p: number })[];
+  /** How long the text it was put there with may have been (more than `start`: something after it is deleted, its formatting or text). */
+  most: number;
 }
 
 const items = (yt: Y.Text): Y.Item[] => {
@@ -49,7 +51,6 @@ export function editsSince(yt: Y.Text, start: string): Edits | null {
     if (str === null && !it.deleted) continue; // (formatting)
     for (let i = 0; i < it.length; i++, n++) {
       if (str !== null && (n >= start.length || str[i] !== start[n])) return null;
-      if (n >= start.length) break; // (deleted: its formatting, or more of the text)
       if (str !== null) place.set(it.id.clock + i, n);
     }
   }
@@ -62,7 +63,7 @@ export function editsSince(yt: Y.Text, start: string): Edits | null {
     if (x.p <= last) return null;
     at[(last = x.p)] = i;
   }
-  return { at, now };
+  return { at, now, most: n };
 }
 
 /** The characters of `yt`, also the deleted ones, by what they are copies of: whether each is there. */

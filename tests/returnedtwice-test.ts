@@ -268,6 +268,76 @@ for (const clients of [[1, 2], [2, 1]]) {
   }
 }
 
+// … edited there to the very text the paragraph had long ago, the other one deletes the one word the two texts differ in
+for (const clients of [[1, 2], [2, 1]]) {
+  for (const how of ['moved', 'in the stash'] as const) {
+    for (const old of ['Klid v lese.', 'Klid v parku.']) {
+      const all = people(clients, ['k1'], (x) => {
+        x.write('k1', () => old);
+        if (how === 'moved') {
+          const k = x.p.blocks.find((y) => y.id === 'k1')!;
+          x.p.blocks = [...x.p.blocks.filter((y) => y !== k), k];
+          x.push();
+        } else {
+          x.p.blocks = ok(takeSelection(x.p, x.p.blocks, { id: 'k1', offset: 0 }, { id: 'k1', offset: old.length }, '', 1, () => 'i0'));
+          x.push();
+          x.read();
+          x.p.blocks = ok(returnItem(x.p, x.p.blocks, 'i0', { id: 'a', offset: 'Ticho.'.length }, nid));
+          x.push();
+        }
+        x.write('k1', () => 'Klid v domě.');
+        x.read();
+      });
+      const [a, b] = all;
+      a.p.stash!.paras.find((y) => y.id === 'k1')!.text = 'Klid v lese.';
+      a.push();
+      back(a);
+      back(b);
+      b.write('k1', (t) => t.replace('domě', ''));
+      const end = settle(all);
+      eq(`edited in the stash, before it went there it was ${old} once, ${how} (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort()], ['', ['Klid v .', 'Klid v lese.']]);
+      // Not edited there: one of another length long ago makes no record.
+      if (old.length === 'Klid v domě.'.length) continue;
+      const other = people(clients, ['k1'], (x) => {
+        x.write('k1', () => old);
+        const k = x.p.blocks.find((y) => y.id === 'k1')!;
+        x.p.blocks = [...x.p.blocks.filter((y) => y !== k), k];
+        x.push();
+        x.write('k1', () => 'Klid v domě.');
+        x.read();
+      });
+      for (const x of other) back(x);
+      other[1].write('k1', (t) => t.replace('domě', ''));
+      eq(`another text of another length long ago (${clients}): no record`, [settle(other), other[0].text('k1'), records(other[0].p)], ['', 'Klid v .', []]);
+    }
+  }
+}
+
+// … the other one was longer, all of it from that word on deleted; not edited there, but another text as long once: told too
+for (const clients of [[1, 2], [2, 1]]) {
+  for (const now of ['Klid v domě dnes.', 'Klid v domě.']) {
+    const all = people(clients, ['k1'], (x) => {
+      x.write('k1', () => 'Klid v lese.');
+      const k = x.p.blocks.find((y) => y.id === 'k1')!;
+      x.p.blocks = [...x.p.blocks.filter((y) => y !== k), k];
+      x.push();
+      x.write('k1', () => now);
+      x.read();
+    });
+    const [a, b] = all;
+    const edited = now !== 'Klid v domě.';
+    if (edited) {
+      a.p.stash!.paras.find((y) => y.id === 'k1')!.text = 'Klid v lese.';
+      a.push();
+    }
+    back(a);
+    back(b);
+    b.write('k1', (t) => t.slice(0, 7));
+    const end = settle(all);
+    eq(`${now} deleted from its word on (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])]], ['', ['Klid v ', edited ? 'Klid v lese.' : now]]);
+  }
+}
+
 // ---- formatted when it was returned: the bold word deleted by one, no longer bold for the other one who has not written
 for (const clients of [[1, 2], [2, 1]]) {
   const bold: Span[] = [{ s: 5, e: 11, k: 'bold' }];
