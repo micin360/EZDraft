@@ -321,7 +321,7 @@ for (const [name, set, state] of [
   $('trash-restore').click();
   await settle();
   $('trash-restore').click();
-  await wait(300);
+  await wait(200); // (an unanswered request ends after 300 ms here)
   const during = [$('trash-restore').getAttribute('aria-disabled'), $('trash-restore').textContent, document.activeElement?.id, heard()];
   go();
   for (let i = 0; i < 400 && !$('trash-banner').hidden; i++) await wait(5);
@@ -409,6 +409,7 @@ for (const [name, set, state] of [
   // A large upload overtaken by the question where the file is: that it went to the trash is still said
   const { file, id } = fresh();
   const early = T.trashTurn();
+  theirs = 0;
   file.trashed = true;
   file.ownedByMe = false;
   await D.driveFileState(id);
