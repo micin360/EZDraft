@@ -49,8 +49,7 @@ interface Tokens {
 }
 
 /** The stored tokens, only when they are the signed-in account's. */
-function accountTokens(): Tokens | null {
-  const t = loadTokens();
+function accountTokens(t = loadTokens()): Tokens | null {
   const acc = currentAccount();
   return t && acc && t.uid === acc ? t : null;
 }
@@ -85,6 +84,17 @@ export function onSignedInElsewhere(cb: () => void) {
   });
 }
 
+/**
+ * Calls `cb` when another window gave the signed-in account access to Drive, or it lost it there (#706). New tokens alone (the
+ * hourly refresh) change nothing; signing out is told by Firebase.
+ */
+export function onDriveAccessElsewhere(cb: () => void) {
+  const access = (stored: string | null) => grantsDrive(accountTokens(parseTokens(stored)));
+  window.addEventListener('storage', (e) => {
+    if (e.key === TOKENS_KEY && wasSignedIn() && access(e.oldValue) !== access(e.newValue)) cb();
+  });
+}
+
 function remember(on: boolean) {
   try {
     if (on) localStorage.setItem(SIGNED_IN_KEY, '1');
@@ -94,10 +104,18 @@ function remember(on: boolean) {
   }
 }
 
+function parseTokens(stored: string | null): Tokens | null {
+  try {
+    const t = JSON.parse(stored ?? 'null') as Tokens | null;
+    return t && t.access ? t : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadTokens(): Tokens | null {
   try {
-    const t = JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null') as Tokens | null;
-    return t && t.access ? t : null;
+    return parseTokens(localStorage.getItem(TOKENS_KEY));
   } catch {
     return null;
   }
@@ -112,11 +130,10 @@ function saveTokens(t: Tokens | null) {
   }
 }
 
+const grantsDrive = (t: Tokens | null): boolean => !!t && (!!t.refresh || t.exp > Date.now() + 60_000);
+
 /** Drive can be used without asking the user again. */
-export function hasDriveAccess(): boolean {
-  const t = accountTokens();
-  return !!t && (!!t.refresh || t.exp > Date.now() + 60_000);
-}
+export const hasDriveAccess = (): boolean => grantsDrive(accountTokens());
 
 /**
  * A valid Drive access token (refreshed when needed). `forceRefresh` with `rejected` (the token Drive

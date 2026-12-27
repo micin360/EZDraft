@@ -36,6 +36,7 @@ import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from '
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
+import { showText } from './domwrite';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
@@ -122,7 +123,7 @@ import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectk
 import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
+import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -360,6 +361,7 @@ new FormatBar({
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
+  onScreen: () => !$('#sidebar').hidden && !document.body.classList.contains('sidebar-hidden'),
   workMenus: (id) => workApp?.sceneMenus(id) ?? [],
   workChips: (id) => workApp?.sceneChips(id) ?? null,
   workWords: (id) => workApp?.sceneWords(id) ?? '',
@@ -1612,7 +1614,7 @@ function openShots(sceneId: string) {
  * Scenes the script had at the last local edit (#271): a scene deleted by an edit takes its shots along in
  * the same step of Zpět when the project says so (D-144); otherwise they stay „bez scény“.
  */
-let knownScenes: Set<string> | null = null;
+let knownScenes: ReadonlySet<string> | null = null;
 function scenesEdited() {
   const now = editor.blockIds();
   const before = knownScenes;
@@ -2824,8 +2826,16 @@ syncQueue.subscribe((s) => {
     el.dataset.sig = sig;
     el.textContent = text;
     el.dataset.state = refused ? 'error' : '';
+    // Everything else in the bar gives way to its buttons (#706, cloud.css).
+    $('#global-bar').classList.toggle('sync-refused', !!refused);
+    if (refused) {
+      const said = document.createElement('span');
+      said.className = 'sync-text';
+      said.textContent = text;
+      el.replaceChildren(said);
+    }
     // The reason after „⚠ Neodesláno“ and its buttons (left out on a narrow window – the Hub explains it):
-    // last, so a bar too narrow for it cuts the reason, never the buttons (#218).
+    // last, so a bar too narrow for it cuts the reason, never the buttons (#218, #706).
     let why: HTMLElement | null = null;
     if (refused) {
       why = document.createElement('span');
@@ -2886,11 +2896,29 @@ syncQueue.subscribe((s) => {
 
 // Back in the app (maybe after making room or restoring the file on drive.google.com): a refused
 // delivery is tried again now (at most every 90 s, #185).
-window.addEventListener('focus', () => void syncQueue.retryRefused());
+window.addEventListener('focus', () => {
+  syncQueue.retryRefused();
+  syncQueue.recount();
+});
 window.addEventListener('focus', () => seasonView.focused());
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncQueue.retryRefused();
+  if (document.visibilityState !== 'visible') return;
+  syncQueue.retryRefused();
+  syncQueue.recount();
 });
+
+// What one window sent, or did with the backups after closed windows, the others say too (#706).
+projectLocks.setNews((what) => {
+  if (what === 'backup') return hub.backupsChanged();
+  syncQueue.recount(what);
+  if (what.startsWith('drive-save:')) hub.backupsChanged();
+});
+syncQueue.onSent = (kind, key) => {
+  projectLocks.news(`${kind}:${key}`);
+  if (kind !== 'drive-save') return;
+  // Judged now, whether or not the Projects page is shown: many saves later it could no longer be told.
+  void backups.noteSent(key).finally(() => hub.backupsChanged());
+};
 
 const hub = new ProjectsHub({
   cloud,
@@ -3159,10 +3187,10 @@ function updateTitle() {
   const name = projectName();
   const unsaved = state.dirty && store.loc.kind === 'memory' && !cloud.isGuest;
   void setWindowTitle(`${unsaved ? '• ' : ''}${name} – AIDraft`);
-  $('#doc-name').textContent = name + (unsaved ? ' •' : '');
+  showText($('#doc-name'), name + (unsaved ? ' •' : ''));
   $('#doc-name').title = store.where;
   const st = $('#save-status');
-  st.textContent = cloud.isGuest ? '' : store.statusText();
+  showText(st, cloud.isGuest ? '' : store.statusText());
   st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
   st.hidden = !st.textContent;
   // „⚠ Neuloženo“ in the status bar: said once, until the project is saved (each retry fails the same, #598).
@@ -3364,10 +3392,10 @@ function refresh() {
   chatApp?.refresh();
 
   const words = scriptWords(blocks);
-  $('#st-pages').textContent = String(pag.pageCount);
+  showText($('#st-pages'), String(pag.pageCount));
   const target = state.project.pageLayout?.target;
   const tEl = $('#st-target');
-  tEl.textContent = statusTargetText(pag.pageCount, target);
+  showText(tEl, statusTargetText(pag.pageCount, target));
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
@@ -3375,12 +3403,12 @@ function refresh() {
   pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
-  $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  showText($('#st-words'), words.toLocaleString('cs-CZ'));
   sprintView.report(sprintNumbers(blocks, pag, words));
   chatApp?.measure(sprintNumbers(blocks, pag, words));
   tableRead.repaint();
-  $('#st-scenes').textContent = String(state.scenes.length);
-  $('#st-time').textContent = formatRuntime(state.minutes);
+  showText($('#st-scenes'), String(state.scenes.length));
+  showText($('#st-time'), formatRuntime(state.minutes));
   scriptNotes.refresh();
   findBar.refresh();
   scriptCheck.refresh();
@@ -3421,7 +3449,7 @@ let elButtons: ElementBar | null = null;
 let dualUi: DualView | null = null;
 
 function updateTypeIndicator(type: ElementType) {
-  $('#st-type').textContent = ELEMENT_LABELS[type];
+  showText($('#st-type'), ELEMENT_LABELS[type]);
   elButtons?.setCurrent(type);
   dualUi?.update();
 }
@@ -3448,7 +3476,7 @@ function updateWorkspaceStatus() {
   requestAnimationFrame(() => {
     wsStatusQueued = false;
     const el = $('#st-workspace');
-    if (!el.hidden) el.textContent = state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes);
+    if (!el.hidden) showText(el, state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes));
   });
 }
 
@@ -3477,6 +3505,8 @@ const backups = new WindowBackups({
   // A project too big for localStorage (#652).
   big: bigBackups(),
   noCloud: !cloudConfig,
+  inFile: driveHas,
+  changed: () => projectLocks.news('backup'),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -5222,6 +5252,7 @@ function applyScenePanel(layout: Layout) {
   const key = scenePanelSetting(layout);
   if (!key) return;
   document.body.classList.toggle('sidebar-hidden', scenePanelNarrow || getSetting(key) === 'closed');
+  sidebar.shown();
 }
 
 /** The panel button and Ctrl+\: only where the workspace has the scene panel; remembered per workspace. */
@@ -5231,6 +5262,7 @@ function toggleScenePanel() {
   const open = document.body.classList.toggle('sidebar-hidden') === false;
   scenePanelNarrow = false;
   setSetting(key, open ? 'open' : 'closed');
+  sidebar.shown();
 }
 
 function setSplit(on: boolean) {

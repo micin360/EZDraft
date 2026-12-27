@@ -1,7 +1,7 @@
 // #645: exact words of the messages – edits waiting for another project, no connection in Czech wherever an error is
 // shown, the window that handed editing over.
 import './offline-setup';
-import { readProjectFile } from './css-util';
+import { readProjectFile, readStyle, stripComments } from './css-util';
 import { canRetry, downText, takenText, waitingText } from '../src/statuswords';
 import type { WaitWhy } from '../src/local/syncqueue';
 import { fromDrive, inBrackets, netErrText, webErrText } from '../src/neterror';
@@ -22,6 +22,28 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 // ---- 0. a refused delivery: „Zkusit znovu“, or the Hub (a damaged file has no code) (#693)
 eq('refused: tried again by a button once there is room or the file is fixed', ['device-full', 'drive-full', 'drive-gone', 'drive-large', ''].map(canRetry), [true, true, true, true, false]);
+
+// ---- 0b. its buttons are never cut (#706): everything else in the bar gives way. (Measured in a browser: the PR.)
+{
+  const css = stripComments(['layout.css', 'cloud.css', 'narrow.css'].map(readStyle).join('\n'));
+  const rule = (sel: string) => {
+    const at = css.indexOf(`\n${sel} {`);
+    return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at)).replace(/\s+/g, ' ').trim();
+  };
+  eq('#706 the buttons keep their size …', [rule('.sync-refused .sync-fix'), rule('.sync-refused #sync-status:not([hidden])'), rule('.sync-refused .bar-start > .btn')], ['flex: none;', 'display: contents;', 'flex: none;']);
+  const cut = 'min-width: 0; overflow: hidden; text-overflow: ellipsis;';
+  eq('#706 … only the words and the reason are cut, the reason has only the room left', [rule('.sync-refused .sync-text'), rule('.sync-refused .sync-why')], [`flex: 0 2 auto; ${cut}`, `flex: 1 1 0; width: 0; ${cut}`]);
+  eq('#706 the workspaces show icons meanwhile', rule(".sync-refused .ws-switch .btn:not([aria-pressed='true'])"), 'padding: 0; min-width: var(--ctl-h);');
+  const main = readProjectFile('src/main.ts');
+  eq('#706 the bar is told, the words are a part of their own', [main.includes("$('#global-bar').classList.toggle('sync-refused', !!refused);"), main.includes("said.className = 'sync-text';")], [true, true]);
+}
+// What the windows tell each other (#706): sent -> the others count again and read the backups
+{
+  const main = readProjectFile('src/main.ts');
+  eq('#706 main.ts: the news of the windows goes both ways', [/projectLocks\.setNews\(\(what\) => \{\n {2}if \(what === 'backup'\) return hub\.backupsChanged\(\);\n {2}syncQueue\.recount\(what\);\n {2}if \(what\.startsWith\('drive-save:'\)\) hub\.backupsChanged\(\);/.test(main), /syncQueue\.onSent = \(kind, key\) => \{\n {2}projectLocks\.news\(`\$\{kind\}:\$\{key\}`\);\n {2}if \(kind !== 'drive-save'\) return;\n[^\n]*\n {2}void backups\.noteSent\(key\)\.finally\(\(\) => hub\.backupsChanged\(\)\);/.test(main), main.includes("changed: () => projectLocks.news('backup'),"), main.includes('inFile: driveHas,'), main.split('syncQueue.recount();').length - 1], [true, true, true, true, 2]);
+}
+
+eq('#706 „Obnovit“ takes the backup as the user saw it', readProjectFile('src/opening.ts').includes('(await this.h.backups.list(false)).find((b) => b.id === id)'), true);
 
 // ---- 1. edits waiting
 const at = (key: string, title: string | null = null, why: WaitWhy = 'project', n = 1) => ({ kind: 'yjs' as const, key, title, why, n });
