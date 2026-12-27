@@ -298,8 +298,9 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     eq(n('a banner of an awaited day: it ends'), converge(a, b), true);
     eq(n('a banner of an awaited day: all is there, no record'), [a, b].map((z) => said(z, (p) => [day(p)?.notes, (day(p)?.items[0] as { label?: string }).label])), Array(2).fill('[["Dnes Ráno prší je tma","Oběd ve 13:15"],[]]'));
   }
-  {
-    // Deleted here when a part of the other text came, gone already and never shown: the deletion knows nothing of it.
+  for (const late of [false, true]) {
+    // Deleted here when a part of the other text came (or just before it), gone already and never shown: the deletion knows
+    // nothing of it, and the card is back with its place.
     const [a, b, c] = devices(...ids);
     b.edit((p) => void (card(p)!.text = 'Ráno prší je tma'));
     const one = c.edit((p) => void (card(p)!.text = 'Dnes Ráno je tma'));
@@ -309,14 +310,19 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     a.get(all(c));
     a.read();
     b.get(gone(a));
-    b.get(one);
+    if (!late) b.get(one);
     b.read();
-    b.edit((p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+    b.edit((p) => {
+      p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1');
+      delete p.beatBoard.canvas.pos!.k1;
+    });
     b.read();
+    if (late) b.get(one);
+    if (late) b.read();
     b.get(two);
     b.read();
-    eq(n('deleted after a part never shown here: it ends'), converge(a, b), true);
-    eq(n('deleted after a part never shown here: the other text is there'), [a, b].map((z) => ['Dnes', 'venku'].every((w) => card(z.p)?.text.includes(w))), [true, true]);
+    eq(n(`deleted ${late ? 'before' : 'after'} a part never shown here: it ends`), converge(a, b), true);
+    eq(n(`deleted ${late ? 'before' : 'after'} a part never shown here: the other text is there, with its place`), [a, b].map((z) => [['Dnes', 'venku'].every((w) => card(z.p)?.text.includes(w)), z.p.beatBoard.canvas.pos?.k1?.x]), Array(2).fill([true, 40]));
   }
   {
     // An awaited item deleted here with its parts: back with them.
@@ -379,6 +385,25 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     b.read();
     eq(n('an awaited colour and type: it ends'), converge(a, b), true);
     eq(n('an awaited colour and type: the same on both'), line(a.p), line(b.p));
+  }
+  {
+    // A scene moved when a part of the other synopsis came, gone already, then written on: no record of the own text.
+    const [a, b, c] = devices(...ids);
+    b.edit((p) => void (scene(p)!.synopsis = 'Ráno prší je tma'));
+    const one = c.edit((p) => void (scene(p)!.synopsis = 'Dnes Ráno je tma'));
+    c.edit((p) => void (scene(p)!.synopsis = 'Dnes Ráno je tma venku'));
+    a.get(all(b));
+    a.read();
+    a.get(all(c));
+    a.read();
+    b.get(gone(a));
+    b.get(one);
+    b.read();
+    b.edit((p) => void p.blocks.reverse());
+    b.read();
+    b.edit((p) => void (scene(p)!.synopsis += '!'));
+    b.read();
+    eq(n('a scene moved with an awaited synopsis, written on: no record'), said(b, (p) => scene(p)?.synopsis), '["Ráno prší je tma!",[]]');
   }
   {
     // A scene moved while its synopsis is awaited.
