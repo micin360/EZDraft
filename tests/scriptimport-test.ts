@@ -738,8 +738,22 @@ const STYLES = enc(
   eq('#690 in doubt one title: a studio above it, two lines in large letters, a small word within, capitals under', [
     of([500, 'Studio Alfa uvádí'], [470, 'MŮJ FILM', 24]), of([500, 'Cesta do hlubin', 24], [472, 'Študákovy duše', 24]), of([500, 'PÁN', 36], [476, 'A', 18], [440, 'PRSTENU', 36]), of([500, 'Studio uvádí'], [476, 'MŮJ FILM']), of([500, 'Studio uvádí'], [460, 'Můj film', 24]), of([500, 'CESTA DO', 24], [476, 'PRAVĚKU', 20]),
   ].map((x) => x[1]), ['', '', '', '', '', '']);
+  const team = (...l: [number, string][]) => { const m = front([500, 'Dům'], [420, 'Napsali'], ...l); return [m.author, m.source ?? '']; };
+  eq('#697 authors on lines of their own', [team([408, 'Jan Novák'], [396, 'Eva Malá']), team([408, 'Jan Novák'], [396, 'Eva Malá'], [384, 'Podle románu Hory'])], [['Jan Novák\nEva Malá', ''], ['Jan Novák\nEva Malá', 'Podle románu Hory']]);
+  eq('#697 … a name further below is no author', team([408, 'Jan Novák'], [396, 'Eva Malá'], [348, 'Karel Čapek'])[0], 'Jan Novák\nEva Malá');
+  const typed = (gap: boolean) => layoutToScript([...['Dům', 'Napsali', 'Jan Novák', 'Eva Malá'].map((text, i) => ({ text, indent: 25, blank: i === 1 || (gap && i === 3) })), { text: 'INT. DŮM - DEN', indent: 0, blank: true }, { text: 'Prší.', indent: 0, blank: true }]).meta.author;
+  eq('#697 … in a plain text by its empty lines', [typed(false), typed(true)], ['Jan Novák\nEva Malá', 'Jan Novák']);
   const spaced = front([500, 'Můj film'], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
   eq('#690 … every line apart', [spaced.title, spaced.subtitle], ['Můj film Příběh z hor', undefined]);
+}
+{
+  // #697: scene numbers of a Fountain heading without a pattern that slows down on a long line.
+  const head = (t: string) => parseFountain(`${t}\n`).blocks[0].text;
+  eq('#697 the number of a heading', ['INT. A #12#', 'INT. A   #1-A#  ', '.DŮM #2#', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1# #2#', 'INT. A ##', 'INT. A#'].map(head), ['INT. A', 'INT. A', 'DŮM', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1#', 'INT. A', 'INT. A#']);
+  const t = cpuMs();
+  parseFountain(`INT. A${' '.repeat(199_000)}B\n\n.A${' '.repeat(190_000)}#\n`);
+  parseFountain(`INT. A${' #'.repeat(90_000)} B\n`);
+  eq('#697 … a line of very many spaces quickly', cpuMs() - t < 1000, true);
 }
 await rejects('zip: not a zip', () => readDocx(enc('hello world, not a zip at all')), 'není dokument Wordu', ZipError);
 await rejects('zip: no document.xml', () => readDocx(zip([{ name: 'a.txt', data: enc('x') }])), 'chybí jeho text', Error);

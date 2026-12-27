@@ -53,7 +53,8 @@ eq('its label says the pages stay the same', /alternativy odstavců/i.test(box.c
 
 const runs: ExportOptions[] = [];
 localStorage.removeItem(EXPORT_LAST_KEY);
-const dialog = createExportDialog({ projectSize: () => 'a4', pageCount: () => 10, run: (o) => runs.push(o) });
+let fdxSays = 'Počet stran je pevný.';
+const dialog = createExportDialog({ projectSize: () => 'a4', pageCount: () => 10, fdxNote: () => fdxSays, run: (o) => runs.push(o) });
 const submit = () => {
   const btn = form.querySelector<HTMLButtonElement>('button[value="print"]')!;
   const ev = new Event('submit', { cancelable: true }) as Event & { submitter?: HTMLElement };
@@ -66,6 +67,22 @@ const pick = (f: string) => {
   form.querySelector<HTMLInputElement>(`input[name="format"][value="${f}"]`)!.dispatchEvent(new Event('change', { bubbles: true }));
 };
 
+// #697: what Final Draft cannot do is said before the export, for its format only.
+{
+  const note = document.querySelector<HTMLElement>('.export-fdx-note')!;
+  const close = () => (document.getElementById('dlg-print') as HTMLDialogElement).close();
+  const seen: unknown[] = [];
+  for (const f of ['fdx', 'pdf', 'fountain'] as const) {
+    dialog.open(f);
+    seen.push([note.hidden, note.textContent]);
+    close();
+  }
+  fdxSays = '';
+  dialog.open('fdx');
+  seen.push(note.hidden);
+  close();
+  eq('#697 the note on Final Draft', seen, [[false, 'Počet stran je pevný.'], [true, ''], [true, ''], true]);
+}
 dialog.open('pdf');
 eq('PDF: shown, unchecked at first', [row!.hidden, box.checked], [false, false]);
 pick('fountain');

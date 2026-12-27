@@ -14,10 +14,11 @@ import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
-import { composingIn, followProject, inStep, movedCaret, syncActive } from './livefield';
+import { composingIn, followProject, inStep, keepWith, movedCaret, syncActive } from './livefield';
 import { savedList, savedOver, tellOver } from './formsave';
 import { placeValue } from './conflicts';
-import { focusView, LeftBehind } from './leftbehind';
+import { afterClick, focusView, LeftBehind } from './leftbehind';
+import { holdScroll, redrawKeeping } from './redraw';
 import { initialsOf, iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
@@ -81,6 +82,13 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 const initials = (s: string) => initialsOf(s) || '?';
 
 /** Editable copy of an entity – changes reach the project only after „Uložit“. */
+/** A picture told from the others without its whole data. */
+const thumbKey = (src: string) => {
+  let n = 0;
+  for (let i = 0; i < src.length; i += 1 + (src.length >> 12)) n = (n * 31 + src.charCodeAt(i)) | 0;
+  return `${src.length}-${n}`;
+};
+
 interface Draft {
   id: string;
   name: string;
@@ -161,6 +169,10 @@ export class BibleView {
   /** Whether the detail was drawn read-only. */
   private drawnRo = false;
   private saveBar: { bar: HTMLElement } | null = null;
+  /** A change from elsewhere waits for the click in progress. */
+  private pending = false;
+  /** It is being drawn: what has the focus stays as it is (#696, D-246). */
+  private arriving = false;
   visible = false;
 
   /** The open entry deleted by a collaborator under the caret (#620). */
@@ -276,6 +288,34 @@ export class BibleView {
   /** Script / data changed elsewhere – refresh without disturbing what is being typed. */
   refresh() {
     if (!this.visible) return;
+    this.pending = true;
+    // Never under the button being pressed or an open menu.
+    afterClick(() => {
+      if (!this.pending || !this.visible) return;
+      this.pending = false;
+      this.arriving = true;
+      try {
+        this.arrive();
+      } finally {
+        this.arriving = false;
+      }
+    });
+  }
+
+  /** `nodes` into `box`; from elsewhere: around what has the focus. */
+  private put(box: HTMLElement, nodes: Node[]) {
+    if (!this.arriving) return void box.replaceChildren(...nodes);
+    const fresh = h('div');
+    fresh.append(...nodes);
+    if (redrawKeeping(box, fresh, () => focusView(this.root, 'Bible'))) return;
+    // The field can't be written in any more (the entry is the season's, read-only): it goes on by the draft drawn now –
+    // left in the page it would write into the one before.
+    this.noteField(document.activeElement as HTMLElement);
+    box.replaceChildren(...fresh.childNodes);
+    this.backToField();
+  }
+
+  private arrive() {
     // Under the question about the edits (#655) nothing is drawn: they stay as they are, drawn after the answer.
     if (this.asking && this.draft === this.asking && this.draftOf === this.host.project()) return;
     this.followKind();
@@ -284,18 +324,25 @@ export class BibleView {
     this.renderCategories();
     this.renderSuggestions();
     if (drawn) return;
+    const scroll = holdScroll(this.listEl, '', '.bible-item');
     this.renderList();
+    scroll();
     // Read-only began or ended: the field with the focus follows too, the caret stays in it (#655).
     const a = document.activeElement;
     if (this.drawnRo !== this.host.readOnly() && a instanceof HTMLElement && a.dataset.field && this.detailEl.contains(a)) {
       this.noteField(a);
+      this.arriving = false; // (what works with the field is another one now: all is drawn again)
       this.renderDetail();
       this.backToField();
-    } else if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
-    else {
+      return;
+    }
+    // A picture being dragged, an entry that is gone (its text stays until it is left), a project closed meanwhile: later.
+    const inside = this.detailEl.contains(typingTarget());
+    const shown = this.bible.entities.some((e) => e.id === this.selected && e.kind === this.tab) && this.draftOf === this.host.project();
+    if (this.detailEl.querySelector('[data-sorting="1"]') || (inside && !shown)) {
       syncActive(this.detailEl);
       this.showMerged();
-    }
+    } else this.renderDetail();
   }
 
   /** The entry being edited was given another kind (a collaborator, the breakdown): its tab follows, the edits stay (#655). */
@@ -563,9 +610,11 @@ export class BibleView {
 
   private renderTabs() {
     const counts = Object.fromEntries(BIBLE_KINDS.map((k) => [k, this.bible.entities.filter((e) => e.kind === k).length]));
-    this.tabsEl.replaceChildren(
-      ...BIBLE_KINDS.map((k) => {
+    this.put(
+      this.tabsEl,
+      BIBLE_KINDS.map((k) => {
         const b = btn('bible-tab', `${BIBLE_LABELS[k].plural} (${counts[k]})`);
+        b.dataset.key = k;
         b.setAttribute('role', 'tab');
         b.setAttribute('aria-selected', String(this.tab === k));
         b.style.setProperty('--kind', KIND_COLOR[k]);
@@ -595,20 +644,25 @@ export class BibleView {
     const own = h('optgroup');
     own.label = 'Kategorie v Bibli';
     own.append(...all.map((c) => new Option(c, c, false, c === this.category)));
-    this.catSel.replaceChildren(new Option('Všechny kategorie', ''), ...(bd.length > 1 ? [group] : []), own);
+    const next = h('select');
+    next.append(new Option('Všechny kategorie', ''), ...(bd.length > 1 ? [group] : []), own);
+    // (The same choices: an open list is left alone.)
+    if (next.innerHTML === this.catSel.innerHTML) this.catSel.value = this.category;
+    else {
+      this.catSel.replaceChildren(...next.childNodes);
+      this.catSel.value = this.category;
+    }
   }
 
   private renderSuggestions() {
-    const el = this.suggestEl;
-    el.replaceChildren();
-    if (this.tab === 'prop' || this.host.readOnly()) {
-      el.hidden = true;
-      return;
-    }
+    const el = h('div');
     const kind = this.tab;
-    const unknown = unknownInScript(this.host.scenes(), this.bible, kind);
-    el.hidden = !unknown.length;
-    if (!unknown.length) return;
+    const unknown = kind === 'prop' || this.host.readOnly() ? [] : unknownInScript(this.host.scenes(), this.bible, kind);
+    const show = () => {
+      this.put(this.suggestEl, [...el.childNodes]);
+      this.suggestEl.hidden = !unknown.length;
+    };
+    if (kind === 'prop' || !unknown.length) return show();
     el.append(h('span', 'bible-suggest-text', kind === 'character' ? `Ve scénáři jsou postavy, které v Bibli nejsou (${unknown.length}):` : `Ve scénáři jsou lokace, které v Bibli nejsou (${unknown.length}):`));
     for (const n of unknown.slice(0, 12)) {
       const c = btn('bible-chip add', `+ ${n}`, `Přidat ${n} do Bible`);
@@ -637,6 +691,7 @@ export class BibleView {
       void notify(`Přidáno do Bible: ${r.created}, propojení se scénami: ${r.linked}.`);
     });
     el.append(all);
+    show();
   }
 
   private filtered(): BibleEntity[] {
@@ -652,7 +707,7 @@ export class BibleView {
     const list = this.filtered();
     const scenes = this.host.scenes();
     if (!list.length) {
-      this.listEl.replaceChildren(
+      this.put(this.listEl, [
         h(
           'p',
           'bible-empty',
@@ -662,11 +717,12 @@ export class BibleView {
               ? 'Zatím žádné produkční položky (rekvizity, kostýmy, vozidla …). Přidejte je tlačítkem nahoře, nebo je označte ve scénáři v režimu rozpisu (Rozpis scény).'
               : `Zatím prázdné. Přidejte ${this.tab === 'character' ? 'postavu' : 'lokaci'} tlačítkem nahoře, nebo je převezměte ze scénáře.`,
         ),
-      );
+      ]);
       return;
     }
-    this.listEl.replaceChildren(
-      ...list.map((e) => {
+    this.put(
+      this.listEl,
+      list.map((e) => {
         const n = scenesOf(e, this.bible, scenes).length;
         const item = btn('bible-item' + (e.id === this.selected ? ' selected' : ''), '');
         item.dataset.id = e.id;
@@ -720,16 +776,20 @@ export class BibleView {
       this.renderSuggestions();
       this.renderList();
     }
-    const d = this.detailEl;
+    // Drawn beside the page, put into it at the end.
+    const d = h('div');
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;
     if (!e) {
       this.keepGoneDraft();
       this.draft = this.orig = null;
-      d.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
+      this.detailEl.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
       return;
     }
     const ro = (this.drawnRo = this.host.readOnly());
+    // Drawn around the field with the focus: it stays, with what works with it.
+    const at = this.arriving ? typingTarget() : null;
+    const held = [...this.shown].map(([f, x]) => ({ f, x })).find(({ x }) => x.el === at && this.detailEl.contains(at));
     if (this.draft?.id !== e.id) this.keepGoneDraft();
     // (Not edited, of a project closed meanwhile: the entry of this one.)
     // (Read-only now: edits not saved stay to be copied, never dropped quietly – #655.)
@@ -742,7 +802,11 @@ export class BibleView {
       // The entity changed meanwhile (a merge of duplicates, a colleague – #522): the fields not edited here
       // show it as it is now; the edited ones stay (in place – an image being read keeps its draft).
       this.orig ??= toDraft(e, this.bible);
-      this.takeIn();
+      // (An edited field written in stays: what came into it is put together there – `showMerged` below.)
+      // (The rate typed and put back doesn't show theirs while the focus is there: what was seen stays its beginning,
+      // or theirs would be written over silently; once the field shows theirs, it takes it over by itself.)
+      const own = held && (held.f === 'dayRate' || !sameField(this.draft, this.orig, held.f) || composingIn(held.x.el)) ? held.f : null;
+      this.takeIn(DRAFT_FIELDS.filter((f) => f !== own));
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
@@ -849,6 +913,9 @@ export class BibleView {
         row.append(add);
       }
       row.append(cf.row);
+      // They write into this very field: with it they stay, without it they are drawn again.
+      row.dataset.fresh = '';
+      keepWith(desc, row);
       d.append(row);
     }
 
@@ -883,6 +950,7 @@ export class BibleView {
 
     // Images (first = avatar) – also part of the draft
     const gal = h('div', 'bible-gallery');
+    gal.dataset.fresh = ''; // (its buttons and its sorting know the pictures by their place)
     dr.images.forEach((src, i) => {
       const t = h('figure', 'bible-thumb img' + (i === 0 ? ' main' : ''));
       const img = h('img');
@@ -893,6 +961,7 @@ export class BibleView {
       if (!sro) {
         t.title = 'Přetažením změníte pořadí';
         const av = btn('bible-thumb-btn avatar-btn', '', i === 0 ? 'Avatar' : 'Použít jako avatar');
+        av.dataset.key = `avatar-${thumbKey(src)}`; // (found again by its picture, never by its place)
         av.innerHTML = AVATAR_ICON;
         av.title = i === 0 ? 'Avatar (první obrázek)' : 'Použít jako avatar';
         av.setAttribute('aria-pressed', String(i === 0));
@@ -902,6 +971,7 @@ export class BibleView {
           this.renderDetail();
         });
         const del = btn('bible-thumb-btn del', '×', 'Odebrat obrázek');
+        del.dataset.key = `del-${thumbKey(src)}`;
         del.addEventListener('click', () => {
           dr.images.splice(i, 1);
           this.renderDetail();
@@ -963,6 +1033,7 @@ export class BibleView {
     for (const { scene, linked, detected } of sc) {
       const row = h('div', 'bible-scene');
       const open = btn('bible-scene-open', `${scene.label}. ${scene.heading}`);
+      open.dataset.key = `scene-${scene.id}`;
       open.addEventListener('click', () => this.host.openScene(scene.id));
       open.title = 'Otevřít ve scénáři (pravé tlačítko = ukázat v jiném okně)';
       open.addEventListener('contextmenu', (ev) => {
@@ -972,6 +1043,7 @@ export class BibleView {
       row.append(open, h('span', 'muted small', linked ? (detected ? 'přiřazeno · ve scénáři' : 'přiřazeno') : 've scénáři'));
       if (!linked && !ro) {
         const l = btn('btn small-btn', 'Propojit');
+        l.dataset.key = `link-${scene.id}`;
         l.addEventListener('click', () => {
           link(this.bible, scene.id, e.id);
           this.host.change();
@@ -989,6 +1061,7 @@ export class BibleView {
     if (!notes.length) rl.append(h('p', 'muted small', 'Žádná poznámka rešerše na ni neodkazuje. Propojíte ji v pracovišti Rešerše (Alt+9).'));
     for (const n of notes) {
       const open = btn('bible-scene-open', noteName(n));
+      open.dataset.key = `note-${n.id}`;
       open.title = 'Otevřít poznámku v Rešerši';
       open.addEventListener('click', () => this.host.openResearchNote?.(n.id));
       rl.append(open);
@@ -1022,5 +1095,18 @@ export class BibleView {
       });
       d.append(del);
     }
+    const scroll = holdScroll(this.detailEl, '', '.bible-field');
+    this.put(this.detailEl, [...d.childNodes]);
+    if (held?.x.el.isConnected) {
+      this.shown.set(held.f, held.x);
+      this.showMerged();
+    }
+    scroll();
+    // (Around a button of the save bar its own bar stayed.)
+    const bar = this.detailEl.querySelector<HTMLElement>('.bible-savebar');
+    this.saveBar = bar && { bar };
+    this.updateSaveBar();
+    // (Nothing to save any more, the focus on its „Uložit“.)
+    if (this.arriving && bar?.hidden && bar.contains(document.activeElement)) focusView(this.root, 'Bible');
   }
 }

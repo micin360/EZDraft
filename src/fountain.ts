@@ -29,7 +29,11 @@ const KNOWN_KEYS = new Set([...Object.keys(TITLE_KEYS), 'copyright', 'notes', 'r
 const hasLetter = (s: string) => /\p{L}/u.test(s);
 const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 const stripEmphasis = (s: string) => s.replace(/(\*{1,3}|_)(.+?)\1/g, '$2');
-const stripSceneNumber = (s: string) => s.replace(/\s*#[^#]*#\s*$/, '');
+/** „INT. DŮM - DEN #12#“ (trimmed) without the number (no pattern: a line of many spaces stays quick, #697). */
+const stripSceneNumber = (s: string) => {
+  const k = s.endsWith('#') && s.length > 1 ? s.lastIndexOf('#', s.length - 2) : -1;
+  return k < 0 ? s : s.slice(0, k).trimEnd();
+};
 
 /** Whether a line is a field of a title page („Title: …“). */
 export const isTitleField = (l: string): boolean => {

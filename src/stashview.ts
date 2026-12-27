@@ -15,6 +15,7 @@ import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
 import { afterClick, focusView, onceLeft } from './leftbehind';
 import { fieldPlace, followProject, syncActive } from './livefield';
+import { holdScroll, redrawKeeping, twinOf } from './redraw';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
@@ -117,6 +118,8 @@ export class StashView {
   /** The panel is to be drawn again, but a field in it is being written in, or an item dragged. */
   private pending = false;
   private dragging = false;
+  /** The change being told is the typing in the item's document. */
+  private own = false;
 
   constructor(
     private panel: HTMLElement,
@@ -184,8 +187,9 @@ export class StashView {
     // A title just left (its `change` renames the item): once the focus is where it goes (#636).
     if (onceLeft(this.panel, () => this.refresh())) return;
     this.pending = true;
-    if (this.written(active)) return syncActive(this.panel);
-    // A button with the focus is no reason to wait (#653: the deleted item stayed under its „Smazat“).
+    // The typing in the document shows itself, the rest follows once it is left.
+    if (this.own && this.written(active)) return syncActive(this.panel);
+    // The focus is no reason to wait (#653, #696): what has it stays in the page.
     afterClick(() => this.drawPending());
   }
 
@@ -196,7 +200,7 @@ export class StashView {
   }
 
   private drawPending() {
-    if (this.pending && this.isOpen && !this.dragging && !this.written(typingTarget())) this.render();
+    if (this.pending && this.isOpen && !this.dragging) this.render(true);
   }
 
   /** The headings of omitted scenes marked in the script. */
@@ -340,7 +344,13 @@ export class StashView {
     const mine = docBlocks(d.editor);
     const changed = saveItemDoc(p, d.id, d.base, mine);
     this.syncDoc(mine);
-    if (changed) this.host.changed();
+    if (!changed) return;
+    this.own = true;
+    try {
+      this.host.changed();
+    } finally {
+      this.own = false;
+    }
   }
 
   /** The document shows the item as the project has it (a collaborator's change); its base is that. */
@@ -391,7 +401,8 @@ export class StashView {
 
   // ------------------------------------------------------------------ drawing
 
-  private render() {
+  /** `around` = a collaborator's change: what has the focus stays in the page (redraw.ts). */
+  private render(around = false) {
     const p = this.host.project();
     const ro = this.host.readOnly();
     const focus = document.activeElement as HTMLElement | null;
@@ -402,6 +413,9 @@ export class StashView {
     const openId = this.doc?.id ?? null;
     // The open document is kept as it is (its editor and caret) – moved into the new list.
     const docRoot = this.doc?.root ?? null;
+    // (Drawn around, it stays where it is until the new list is in the page: another element stands for it.)
+    const stand = around && docRoot && this.panel.contains(docRoot) ? h('div', docRoot.className) : null;
+    if (stand) stand.dataset.together = '';
 
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Odkladiště'), h('span', 'spacer'));
@@ -426,13 +440,34 @@ export class StashView {
     filter.value = this.query;
     filter.addEventListener('input', () => {
       this.query = filter.value;
-      this.renderList(list, p, ro, openId, docRoot);
+      // (The field may stay while the list is drawn again.)
+      const now = this.panel.querySelector<HTMLElement>('.stash-list');
+      if (now) this.renderList(now, this.host.project(), this.host.readOnly(), this.doc?.id ?? null, this.doc?.root ?? null);
     });
     bar.append(take, filter);
 
     const list = h('ul', 'stash-list');
-    this.renderList(list, p, ro, openId, docRoot);
+    this.renderList(list, p, ro, openId, stand ?? docRoot);
     const help = h('p', 'stash-help', 'Položku vrátíte do scénáře tlačítkem (na místo kurzoru) nebo ji přetáhněte do textu. Vypustit scénu jde z menu scény v panelu scén nebo z palety (Ctrl+K).');
+    if (around) {
+      const fresh = h('div');
+      fresh.append(head, bar, list, help);
+      const a = typingTarget();
+      const inside = !!a && a !== this.panel && this.panel.contains(a);
+      const twin = inside ? (twinOf(a, this.panel, fresh) as HTMLButtonElement | null) : null;
+      // (A button that is gone: below, the focus to its neighbour.)
+      if (!inside || this.written(a) || (twin && !twin.disabled)) {
+        const hold = holdScroll(this.panel, '.stash-list', '.stash-item');
+        if (!redrawKeeping(this.panel, fresh)) {
+          this.pending = true; // (its item is gone, read-only now: once it is left)
+          return;
+        }
+        if (stand?.isConnected && docRoot) stand.replaceWith(docRoot);
+        hold();
+        return;
+      }
+      if (stand && docRoot) stand.replaceWith(docRoot);
+    }
     this.panel.replaceChildren(head, bar, list, help);
     list.scrollTop = scroll;
     if (keepFilter) {
@@ -568,6 +603,7 @@ export class StashView {
   private newDocRoot(): HTMLElement {
     const root = h('div', 'stash-doc script screenplay');
     root.contentEditable = 'true';
+    root.dataset.together = ''; // kept whole when the panel is drawn around it (redraw.ts)
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.setAttribute('aria-label', 'Text položky odkladiště');

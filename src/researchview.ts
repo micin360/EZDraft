@@ -79,7 +79,8 @@ import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
-import { clashed, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
+import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
+import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -256,6 +257,10 @@ export class ResearchView {
   readonly history = new ResearchHistory();
   private visible = false;
   private pending = false;
+  /** An edit made here is being told: typing alone never draws the workspace. */
+  private own = false;
+  /** Whether it was drawn read-only. */
+  private drawnRo = false;
   tab: 'notes' | 'refs' = 'notes';
   private selNote: string | null = null;
   private selRef: string | null = null;
@@ -691,7 +696,7 @@ export class ResearchView {
     return this.visible;
   }
 
-  /** Data changed elsewhere (sync, Zpět in the editor). Typing in a field is never interrupted. */
+  /** Data changed elsewhere (sync, Zpět in the editor): shown at once, what has the focus stays as it is (#696, D-246). */
   refresh() {
     // The focus between two fields (a title's `change` finishes its rename): decided once it arrives (#636).
     if (this.visible && leavingField(this.root)) {
@@ -701,15 +706,16 @@ export class ResearchView {
     this.checkReadme();
     if (!this.visible) return;
     if (this.left.mark()) return;
-    // Typing (or the palette open over the field, #535): drawn once the field is left.
+    this.pending = true;
+    // Typed here, or read-only switched under a field: drawn once the field is left.
     const a = typingTarget();
-    if (a && this.root.contains(a) && a.matches(FIELD)) {
-      this.pending = true;
+    if (a && this.root.contains(a) && a.matches(FIELD) && (this.own || this.drawnRo !== this.host.readOnly())) {
       syncActive(this.root);
       this.syncTexts();
       return;
     }
-    this.render();
+    // Never under the button being pressed or an open menu.
+    afterClick(() => this.pending && this.visible && this.render(!this.own));
   }
 
   /**
@@ -766,7 +772,13 @@ export class ResearchView {
   }
   /** Saved after an edit made here (it draws the view again too, #620). */
   private changed() {
-    this.left.quietly(() => this.host.change());
+    const was = this.own;
+    this.own = true;
+    try {
+      this.left.quietly(() => this.host.change());
+    } finally {
+      this.own = was;
+    }
   }
   private step(r: 'ok' | 'skipped' | 'none') {
     if (r === 'none') return;
@@ -1155,17 +1167,19 @@ export class ResearchView {
 
   // ------------------------------------------------------------------ render
 
-  private render() {
+  /** `around` = a change from elsewhere: what has the focus stays, all around it is drawn again (when it can't be, later). */
+  private render(around = false) {
+    const a = around ? typingTarget() : null;
+    const at = a instanceof HTMLElement && this.root.contains(a) ? a : null;
     // A title field about to be redrawn (Ctrl+Enter in it, a click elsewhere): its rename is finished first.
-    if (this.renaming) this.finishRename();
+    if (this.renaming && !(at?.dataset.field === 'title' && at.closest<HTMLElement>('[data-note]')?.dataset.note === this.renaming.id)) this.finishRename();
     this.pending = false;
-    this.closeSuggest();
-    const ro = this.host.readOnly();
+    // (The names offered in the text being written stay with it.)
+    if (!this.sugg?.ta.el.contains(at)) this.closeSuggest();
+    const ro = (this.drawnRo = this.host.readOnly());
     const p = this.host.project();
     const r = researchOf(p);
-    const scroll = this.root.querySelector('.rs-main')?.scrollTop ?? 0;
-    const listScroll = this.root.querySelector('.rs-list')?.scrollTop ?? 0;
-    const scroll2 = this.root.querySelector('.rs-main2')?.scrollTop ?? 0;
+    const scroll = [['.rs-main', '[data-note], [data-ref]'], ['.rs-list', '.rs-item'], ['.rs-main2', '[data-note]']].map(([box, items]) => holdScroll(this.root, box, items));
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const fEd = editorOf(f);
     const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : fEd ? [fEd.selectionStart, fEd.selectionEnd] : null;
@@ -1268,7 +1282,8 @@ export class ResearchView {
     search.title = `Hledat (${RESEARCH_KEYS.find})`;
     search.addEventListener('input', () => {
       this.query = search.value;
-      this.renderList(list);
+      // (The list drawn now: the field may have stayed when all around it was drawn again.)
+      this.renderList(this.root.querySelector<HTMLElement>('.rs-list') ?? list);
     });
     const list = h('div', 'rs-list');
     list.setAttribute('role', 'list');
@@ -1315,10 +1330,28 @@ export class ResearchView {
       layout.append(main2);
       layout.classList.add('rs-split');
     }
+    const fresh = h('div');
+    fresh.append(...(this.bar ? [layout] : [tools, layout]));
+    const home = () => focusView(this.root, 'Rešerše');
+    if (around) {
+      this.pending = !redrawKeeping(this.root, fresh, home);
+      // The text being written has all that is around it now: its links lead where they lead now.
+      const w = at?.closest('.rs-text-field')?.isConnected && at.closest<HTMLElement>('[data-note]');
+      const links = w && w.querySelector<HTMLElement>('.rs-textlinks');
+      if (w && links) this.paintTextLinks(links, w.dataset.note!);
+      this.syncTexts();
+    } else this.root.replaceChildren(...fresh.childNodes);
     if (this.bar) {
-      this.bar.replaceChildren(...Array.from(tools.childNodes));
-      this.root.replaceChildren(layout);
-      this.fitBar(null);
+      if (around) {
+        redrawBar(this.bar, tools, home);
+        // The tool with the focus stayed itself.
+        const b = typingTarget();
+        if (b instanceof HTMLElement && this.bar.contains(b)) {
+          for (const o of this.overflow) if (!o.el.isConnected) o.el = b;
+          if (!more.isConnected) this.moreBtn = b as HTMLButtonElement;
+        }
+      } else this.bar.replaceChildren(...Array.from(tools.childNodes));
+      this.fitBar(around ? document.activeElement : null);
       // The context bar's width (the window) and the slot's own (shown again after another workspace) change.
       if (!this.fitObserver && typeof ResizeObserver !== 'undefined') {
         this.fitObserver = new ResizeObserver(() => this.fitBar(document.activeElement));
@@ -1326,12 +1359,10 @@ export class ResearchView {
         const ctx = this.bar.closest<HTMLElement>('.bar-ctx');
         if (ctx) this.fitObserver.observe(ctx);
       }
-    } else this.root.replaceChildren(tools, layout);
+    }
     this.root.classList.toggle('read-only', ro);
-    main.scrollTop = scroll;
-    list.scrollTop = listScroll;
-    if (main2) main2.scrollTop = scroll2;
-    if (back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
+    for (const put of scroll) put();
+    if (!around && back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const esc = (x: string) => CSS.escape(x);
       const scope = (back.pane ? this.root.querySelector<HTMLElement>(`[data-pane="${esc(back.pane)}"]`) : null) ?? this.root;
       const el =
@@ -1385,11 +1416,12 @@ export class ResearchView {
         b.addEventListener('contextmenu', (e) => {
           e.preventDefault();
           const ro = this.host.readOnly();
+          const x = noteById(this.host.project(), n.id) ?? n; // as it is now
           const items: MenuItem[] = [
             { label: 'Otevřít', action: () => (this.show(n.id), this.render()) },
             { label: 'Otevřít vedle', hint: RESEARCH_KEYS.beside, action: () => this.openBeside(n.id) },
           ];
-          if (n.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: n.title, text: n.text, kind: n.kind, fm: n.fm }) });
+          if (x.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: x.title, text: x.text, kind: x.kind, fm: x.fm }) });
           else items.push({ label: 'Uložit jako šablonu', disabled: ro, action: () => this.saveTemplate(n.id) });
           showContextMenu(e.clientX, e.clientY, items, { opener: b });
         });
@@ -1508,7 +1540,10 @@ export class ResearchView {
     if (n.tpl) {
       const use = btn('btn small-btn rs-use-tpl', 'Nová poznámka z této šablony');
       use.disabled = ro;
-      use.addEventListener('click', () => this.addFrom({ title: n.title, text: n.text, kind: n.kind, fm: n.fm }));
+      use.addEventListener('click', () => {
+        const x = noteNow() ?? n;
+        this.addFrom({ title: x.title, text: x.text, kind: x.kind, fm: x.fm });
+      });
       const tip = h('div', 'rs-tpl-note');
       tip.append(h('span', 'muted small', 'Šablona projektu – vidí ji všichni, kdo na projektu pracují. '), use);
       meta.append(tip);
@@ -1568,6 +1603,10 @@ export class ResearchView {
     this.wireText(text, id);
     const textField = h('div', 'rs-field wide rs-text-field');
     textField.append(h('span', 'rs-label', 'Text'), ...(ro ? [] : [tools]), text.el);
+    // The text with its toolbar (and the names offered in it) and its links below are one: drawn again only together.
+    textField.dataset.key = 'text';
+    textField.dataset.together = '';
+    keepWith(textField, links2);
     wrap.append(textField);
     this.paintTextLinks(links2, id);
     wrap.append(this.field('Odkazy v textu', links2, true));
@@ -1606,6 +1645,7 @@ export class ResearchView {
       const cite = h('p', 'rs-preview');
       cite.append(h('span', 'muted small', 'Citace: '), document.createTextNode(citeOf(p, ref, n.page)));
       const open = btn('btn small-btn', 'Otevřít zdroj');
+      open.dataset.key = `ref-${ref.id}`;
       open.addEventListener('click', () => this.focusRef(ref.id));
       cite.append(' ', open);
       srcBox.append(cite);
@@ -1622,10 +1662,12 @@ export class ResearchView {
       if (label === null) continue;
       const chip = h('span', `rs-chip rs-chip-${l.k}`);
       const go = btn('rs-chip-go', `${l.k === 'ent' ? '◉ ' : l.k === 'scene' ? '▤ ' : '✎ '}${label}`, `Otevřít: ${label}`);
+      go.dataset.key = `go-${l.k}-${l.id}`;
       go.addEventListener('click', () => this.follow(l));
       chip.append(go);
       if (!ro) {
         const x = btn('rs-chip-x', '×', `Zrušit propojení s „${label}“`);
+        x.dataset.key = `x-${l.k}-${l.id}`;
         x.addEventListener('click', () => {
           this.edit((q) => removeLink(q, id, l));
           this.render();
@@ -2039,7 +2081,8 @@ export class ResearchView {
     wrap.append(grid);
 
     const prev = h('div', 'rs-preview-box');
-    prev.setAttribute('aria-live', 'polite');
+    // (A live part only once it is in the page: drawn again it isn't read again – #696.)
+    setTimeout(() => prev.setAttribute('aria-live', 'polite'), 500);
     wrap.append(this.field(`Náhled (${CITE_STYLES.find((s) => s.id === style)?.label})`, prev, true));
     this.paintPreview(wrap, id, prev);
 
@@ -2070,6 +2113,7 @@ export class ResearchView {
       for (const bid of tu.beats) {
         const beat = p.beatBoard.beats.find((x) => x.id === bid);
         const b = btn('btn small-btn rs-use', `Kartička: ${iso(beat?.title.trim() || 'Bez názvu')}`);
+        b.dataset.key = `beat-${bid}`;
         b.disabled = !this.host.openBeat;
         b.addEventListener('click', () => this.host.openBeat?.(bid));
         tl.append(b);
@@ -2077,6 +2121,7 @@ export class ResearchView {
       for (const eid of tu.entities) {
         const e = p.bible.entities.find((x) => x.id === eid);
         const b = btn('btn small-btn rs-use', `Bible: ${iso(e?.name.trim() || 'Bez názvu')}`);
+        b.dataset.key = `ent-${eid}`;
         b.addEventListener('click', () => this.host.openEntity(eid));
         tl.append(b);
       }
@@ -2086,6 +2131,7 @@ export class ResearchView {
       const nl = h('div', 'rs-uses');
       for (const n of use.notes) {
         const b = btn('btn small-btn', noteName(n));
+        b.dataset.key = `note-${n.id}`;
         b.addEventListener('click', () => this.focusNote(n.id));
         nl.append(b);
       }
