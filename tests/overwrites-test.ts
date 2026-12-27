@@ -1008,8 +1008,13 @@ for (const [ca, cb] of [
       } else if (!how.includes('not read')) change(b.e, () => {}); // (read, then pushed as the app does: nothing changed)
       if (how.includes('restarted')) d = restart(b, cb + 20);
       for (const u of parts) {
+        // (Before each read the app sends what the project here has: nothing changed in it.)
+        const q = how.includes('not read') || how === 'written on' ? null : clone(d.e.read(base()));
         Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
-        if (!how.includes('not read')) change(d.e, () => {});
+        if (!q) continue;
+        d.e.pushBlocks(q.blocks);
+        d.e.pushData(q);
+        d.e.read(base());
       }
       d.e.read(base());
       ends(n(`${name} written over by one not here yet, ${how}`), converge(a.e, d.e));
@@ -1085,6 +1090,21 @@ for (const [ca, cb] of [
       b.e.read(base());
       ends(n(`${name} cleared, ${how}`), converge(a.e, b.e));
       eq(n(`${name} cleared, ${how}: it stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', []]));
+    }
+    if (name === 'a synopsis') {
+      // Cleared, the other text comes and before it is read a new one is begun: no word of the cleared one.
+      const { a, b, c } = start();
+      change(b.e, (p) => set(p, 'Ráno prší'));
+      change(c.e, (p) => set(p, 'Dnes je Ráno'));
+      change(b.e, (p) => set(p, ''));
+      const p = clone(b.e.read(base()));
+      Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(c.e.doc), REMOTE_ORIGIN);
+      set(p, 'V');
+      b.e.pushBlocks(p.blocks);
+      b.e.pushData(p);
+      b.e.read(base());
+      ends(n(`${name} cleared and begun anew`), converge(a.e, b.e));
+      eq(n(`${name} cleared and begun anew: nothing of the cleared one`), state(a.e, b.e).map((x) => /prší/.test(JSON.stringify(x))), [false, false]);
     }
     if (name === 'a synopsis') for (const read of [true, false]) {
       // Three wrote at once; what is gone comes before the third one's text.

@@ -565,9 +565,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    */
   const renewedBy = new Map<string, string>();
   /**
-   * `c:<place>|<client>` = "<version> [<version>…]" (the last ones): the user cleared a field of the script or a metadata field (a setting) that had
-   * that version (and all it held). Without it a version gone with nothing in its place was written over by one still to
-   * come (#748).
+   * `c:<place>|<client>` = "<version> [<version>…]": the last versions of a field of the script or a metadata field (a
+   * setting) the user cleared, and all they held. Without it a version gone with nothing in its place was written over by
+   * one still to come (#748).
    */
   const isField = (where: Where) => where.col === 'blocks' || (where.col === 'f' && (where.item !== 'meta' || where.metaField !== undefined));
   const isCleared = (where: Where, id: string): boolean => {
@@ -2031,7 +2031,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     awaited: (col, key) => {
       const it = doc.getMap(col)._map.get(key);
-      return !!it?.deleted && isAway(col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true }, idKey(verId(it)));
+      const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };
+      return !!it?.deleted && isField(where) && !isCleared(where, idKey(verId(it))); // (also gone before the document was opened)
     },
     cleared: (col, key, seen, there) => {
       const out = new Map<string, string>();
@@ -2254,7 +2255,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const covered = new Set(held);
         for (const id of byPlace(type, key, cand.keys())) {
           const v = cand.get(id);
-          if (v !== undefined && !covered.has(id)) others.set(id, v);
+          if (v !== undefined && !covered.has(id) && !(isField(where) && isCleared(where, id))) others.set(id, v);
         }
         if (others.size > 1) {
           // One held by another of them is no edit of its own.
