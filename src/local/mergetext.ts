@@ -20,10 +20,20 @@ interface Hunk {
   side: 0 | 1;
 }
 
+/**
+ * The end of a part of a longer text (#756, `Part`): the same tokens follow after both lists. `reached` = something here
+ * depends on what follows – the result holds for the part only, a longer one has to be taken.
+ */
+interface Edge {
+  reached: boolean;
+}
+
 /** Edits base -> other as hunks (Myers diff on code points; very different texts = one hunk). */
-export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500): Hunk[] {
+export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500, edge?: Edge): Hunk[] {
   let p = 0;
   while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  // (One list used up: its first token after the part may be the other's next one.)
+  if (edge && a.length !== b.length && p === Math.min(a.length, b.length)) edge.reached = true;
   let q = 0;
   while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
   const A = a.slice(p, a.length - q);
@@ -78,7 +88,7 @@ export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, m
       last.t.push(...h.t);
     } else out.push({ s: h.s, e: h.e, t: [...h.t], side });
   }
-  return slideRight(a, overSpace ? joinOverSpace(a, out) : out);
+  return slideRight(a, overSpace ? joinOverSpace(a, out) : out, edge);
 }
 
 /**
@@ -90,11 +100,191 @@ function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
   const out: Hunk[] = [];
   for (const h of hs) {
     const last = out[out.length - 1];
-    if (last && a.slice(last.e, h.s).every((t) => /^\s+$/.test(t))) {
+    if (last && a.slice(last.e, h.s).every(blank)) {
       last.t.push(...a.slice(last.e, h.s), ...h.t);
       last.e = h.e;
     } else out.push(h);
   }
+  return out;
+}
+
+// ------------------------------------------------------------------ only the part of a long text that changed (#756)
+
+/**
+ * A part of three long texts taken alone: what is before it (`from` characters) and after it is the same in all of them
+ * and cannot change the result – it is cut only where a sentence (or a line) really ends, and `edge` tells when something
+ * in the part would depend on what follows.
+ */
+interface Part {
+  /** The whole base. */
+  base: string;
+  from: number;
+  /** The part starts a line. */
+  line: boolean;
+  /** Only when something follows the part. */
+  edge?: Edge;
+  /** Something the cuts do not allow: the whole texts have to be taken. */
+  misfit: boolean;
+  /** Whether a sentence of the part is one of those before it or after it too (then it is not there once). */
+  elsewhere(key: string): boolean;
+  /** Whether a text put together from the part's begins and ends as they do. */
+  fits(t: string): boolean;
+}
+
+const isSpace = (t: string, i: number): boolean => blank(t[i]);
+/** Where the white space before `i` starts (`i` = there is none). */
+function spaceBefore(t: string, i: number): number {
+  while (i > 0 && isSpace(t, i - 1)) i--;
+  return i;
+}
+function wordBefore(t: string, i: number): number {
+  while (i > 0 && !isSpace(t, i - 1)) i--;
+  return i;
+}
+/** Whether a sentence ends with t[s, e) – a run without white space, with white space around it. */
+function endsWithin(t: string, s: number, e: number): boolean {
+  if (e <= s || !(END.test(t[e - 1]) || CLOSE.test(t[e - 1]))) return false;
+  const x = tokens(t.slice(s, e));
+  return endsBefore([...x, ' '], x.length, 0);
+}
+/** Whether a link or a citation may go over the cut at `i`, judged by one side of it (whatever stands on the other). */
+const openBefore = (t: string, i: number): boolean => {
+  if (!wholeMarks) return false;
+  const k = Math.max(t.lastIndexOf('[', i - 1), t.lastIndexOf(']', i - 1));
+  return k >= 0 && t[k] === '[' && (t[k - 1] === '[' || t[k + 1] === '@');
+};
+const closedAfter = (t: string, i: number): boolean => {
+  if (!wholeMarks) return false;
+  const close = t.indexOf(']', i);
+  const open = t.indexOf('[', i);
+  return close >= 0 && (open < 0 || close < open);
+};
+
+/** The same for a cut: never at a bracket, which may be a piece of a link or a citation. */
+const cutsAt = (t: string, s: number, e: number): boolean => endsWithin(t, s, e) && !(wholeMarks && /[[\]]/.test(t.slice(s, e)));
+
+/** The last place in the first `p` characters where a sentence or a line starts (0 = none). */
+function cutBefore(t: string, p: number): number {
+  for (let i = p - 1; i > 0; i--) {
+    if (isSpace(t, i) || !isSpace(t, i - 1)) continue;
+    const w = spaceBefore(t, i);
+    if (!w) return 0;
+    if ((t.slice(w, i).includes('\n') || cutsAt(t, wordBefore(t, w), w)) && !openBefore(t, i)) return i;
+    i = w;
+  }
+  return 0;
+}
+
+/**
+ * The first place from `from` on where a sentence or a line starts, the end before it whole in the common text (from `q`
+ * on), and where that end starts; the text's length = none.
+ */
+function cutAfter(t: string, q: number, from: number): { at: number; end: number } {
+  let word = -1;
+  for (let i = q; i < t.length; i++) {
+    if (!isSpace(t, i)) continue;
+    let e = i + 1;
+    while (e < t.length && isSpace(t, e)) e++;
+    if (e >= t.length) break;
+    if (e >= from) {
+      const nl = t.slice(i, e).indexOf('\n');
+      const end = nl >= 0 ? i + nl : word > 0 && cutsAt(t, word, i) ? word - 1 : -1;
+      if (end >= 0 && !closedAfter(t, e)) return { at: e, end };
+    }
+    word = e;
+    i = e - 1;
+  }
+  return { at: t.length, end: t.length };
+}
+
+/** Whether `key` (a sentence) is a sentence of t[from, to): it starts and ends there as one. No markers, links or citations in `t`. */
+function sentenceOf(t: string, key: string, from: number, to: number): boolean {
+  for (let i = t.indexOf(key, from); i >= 0 && i + key.length <= to; i = t.indexOf(key, i + 1)) {
+    const e = i + key.length;
+    const w = spaceBefore(t, i);
+    if ((i > 0 && w === i) || (e < t.length && !isSpace(t, e))) continue;
+    if (w > 0 && !t.slice(w, i).includes('\n') && !endsWithin(t, wordBefore(t, w), w)) continue;
+    let n = e;
+    while (n < t.length && isSpace(t, n)) n++;
+    if (n === t.length || t.slice(e, n).includes('\n') || endsWithin(t, wordBefore(t, e), e)) return true;
+  }
+  return false;
+}
+/** The sentences of a text with links or citations (`sentenceOf` does not judge those). */
+const sentenceKeys = (t: string) => remember('keys', [t], null, () => new Set(sentencesOf(tokens(t)).map((x) => x.key)));
+
+/**
+ * `f` on the part of the texts around their changes, else on the whole of them: the result is the same (`head` and
+ * `tail` = what was left out). For texts without conflict markers.
+ */
+function onPart<T>(base: string, local: string, remote: string, f: (base: string, local: string, remote: string, part?: Part) => T): { out: T; head: string; tail: string } {
+  const n = Math.min(base.length, local.length, remote.length);
+  let p = 0;
+  while (p < n && base.charCodeAt(p) === local.charCodeAt(p) && base.charCodeAt(p) === remote.charCodeAt(p)) p++;
+  const from = cutBefore(base, p);
+  let q = 0;
+  while (q < n - from && base.charCodeAt(base.length - 1 - q) === local.charCodeAt(local.length - 1 - q) && base.charCodeAt(base.length - 1 - q) === remote.charCodeAt(remote.length - 1 - q)) q++;
+  const marks = wholeMarks && (base.includes('[[') || base.includes('[@'));
+  // (A longer part when something depended on what follows, in the end all of it.)
+  for (let step = 0, least = 0; ; step++) {
+    const { at, end } = step < 4 ? cutAfter(base, base.length - q, least) : { at: base.length, end: base.length };
+    const rest = base.length - at;
+    if (!from && !rest) break;
+    const ending = base.slice(end, at);
+    const part: Part = {
+      base,
+      from,
+      line: !from || base.slice(spaceBefore(base, from), from).includes('\n'),
+      edge: rest ? { reached: false } : undefined,
+      misfit: false,
+      elsewhere: (key) =>
+        marks
+          ? sentenceKeys(base.slice(0, from)).has(key) || sentenceKeys(base.slice(at)).has(key)
+          : sentenceOf(base, key, 0, from) || sentenceOf(base, key, at, base.length),
+      fits: (t) => t !== '' && !isSpace(t, 0) && t.endsWith(ending) && !hasMark(t),
+    };
+    const out = f(base.slice(from, at), local.slice(from, local.length - rest), remote.slice(from, remote.length - rest), part);
+    if (part.misfit) break;
+    if (part.edge?.reached) {
+      least = at + 300 * 4 ** step;
+      continue;
+    }
+    work.parts++;
+    return { out, head: base.slice(0, from), tail: base.slice(at) };
+  }
+  return { out: f(base, local, remote), head: '', tail: '' };
+}
+
+/** The last results: one received change asks for the same merge again and again (#756). */
+interface Kept {
+  name: string;
+  texts: string[];
+  asked: { kind: 'check' | 'seen'; kept: string; other: string; answer: unknown }[];
+  out: unknown;
+}
+const KEPT_MAX = 24;
+const recent: Kept[] = [];
+type Answers = { check?: ConflictCheck; seen?: (kept: string, other: string) => boolean };
+
+/** `make()`, or its result when the same was asked lately – and `fns` still give it the same answers. */
+function remember<T>(name: string, texts: string[], fns: Answers | null, make: (ask: (kind: 'check' | 'seen', kept: string, other: string) => unknown) => T): T {
+  if (wholeMarks) name += '+marks';
+  const i = recent.findIndex((x) => x.name === name && x.texts.every((t, k) => t === texts[k]) && x.asked.every((a) => fns?.[a.kind]?.(a.kept, a.other) === a.answer));
+  if (i >= 0) {
+    const [x] = recent.splice(i, 1);
+    recent.push(x);
+    return x.out as T;
+  }
+  const asked: Kept['asked'] = [];
+  const out = make((kind, kept, other) => {
+    const was = asked.find((a) => a.kind === kind && a.kept === kept && a.other === other);
+    if (was) return was.answer;
+    const answer = fns?.[kind]?.(kept, other);
+    asked.push({ kind, kept, other, answer });
+    return answer;
+  });
+  recent.push({ name, texts, asked, out });
+  if (recent.length > KEPT_MAX) recent.shift();
   return out;
 }
 
@@ -103,7 +293,7 @@ function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
  * space that is already there) is moved as far right as it goes – so the same edit made on both
  * sides is always at the same place, whichever way each diff happened to align it.
  */
-function slideRight(a: string[], hs: Hunk[]): Hunk[] {
+function slideRight(a: string[], hs: Hunk[], edge?: Edge): Hunk[] {
   for (let i = 0; i < hs.length; i++) {
     const h = hs[i];
     const limit = i + 1 < hs.length ? hs[i + 1].s : a.length;
@@ -118,7 +308,9 @@ function slideRight(a: string[], hs: Hunk[]): Hunk[] {
         h.s++;
         h.e++;
       }
-    }
+    } else continue;
+    // (As far right as the part goes: perhaps further in the whole text.)
+    if (edge && h.e === a.length) edge.reached = true;
   }
   return hs;
 }
@@ -129,6 +321,8 @@ function slideRight(a: string[], hs: Hunk[]): Hunk[] {
  * sides – characters can be matched in many equally short ways.
  */
 export function tokens(t: string): string[] {
+  work.split++;
+  work.chars += t.length;
   // A conflict marker is one token: never split, never merged into. So are, in fields where they mean
   // something (`MarkedOptions.marks`, #286, D-194), a citation `[@…|id]` and a research note's link `[[Název]]`
   // (D-176) – a merge keeps or drops them whole, never half of one.
@@ -143,6 +337,8 @@ export function tokens(t: string): string[] {
   return out;
 }
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
+/** How many texts were split into tokens and how long they were together, merges done on a part (the tests count the work, not the time). */
+export const work = { split: 0, chars: 0, parts: 0 };
 /** Marks are whole pieces in this merge (set by mergeMarked for its call only – synchronous). */
 let wholeMarks = false;
 /** Runs `f` with citations and links as whole pieces (as a merge of such a field does). */
@@ -162,7 +358,7 @@ export function withWholeMarks<T>(f: () => T): T {
  */
 function wholePieces(t: string): [number, number][] {
   const out: [number, number][] = [];
-  for (const m of t.matchAll(markerTokenRe())) out.push([m.index!, m.index! + m[0].length]);
+  if (hasMark(t)) for (const m of t.matchAll(markerTokenRe())) out.push([m.index!, m.index! + m[0].length]);
   if (!wholeMarks || (!t.includes('[@') && !t.includes('[['))) return out;
   const free = (s: number, e: number) => !out.some(([a, b]) => s < b && e > a) && !t.slice(s, e).includes('\u0000');
   const more: [number, number][] = [];
@@ -181,33 +377,47 @@ function isSubsequence(a: string[], b: string[]): boolean {
 
 /** A token that carries content (a word, a number, a marker) – what an alignment is anchored on. */
 const ANCHOR = /[\p{L}\p{N}]/u;
+const isAnchor = (t: string): boolean => {
+  const c = t.charCodeAt(0);
+  return (c > 96 && c < 123) || (c > 64 && c < 91) || ANCHOR.test(t);
+};
+/** Only white space (the first character says it for most tokens). */
+const blank = (t: string): boolean => {
+  const c = t.charCodeAt(0);
+  return !(c > 32 && c < 160) && /^\s+$/.test(t);
+};
 
 /**
  * For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). Words are
  * aligned first and punctuation / white space only between them (#32): a full stop or a space matched
  * on its own could pull a sentence apart and repeat what both sides typed.
  */
-export function matchMap(a: string[], b: string[], overSpace = true): Int32Array {
+export function matchMap(a: string[], b: string[], overSpace = true, edge?: Edge): Int32Array {
   const ai: number[] = [];
   const bi: number[] = [];
   a.forEach((t, i) => {
-    if (ANCHOR.test(t)) ai.push(i);
+    if (isAnchor(t)) ai.push(i);
   });
   b.forEach((t, i) => {
-    if (ANCHOR.test(t)) bi.push(i);
+    if (isAnchor(t)) bi.push(i);
   });
-  if (!ai.length || !bi.length || (ai.length === a.length && bi.length === b.length)) return plainMatch(a, b, overSpace);
+  const allWords = ai.length === a.length && bi.length === b.length;
+  // (Words on one side only, or nothing but words: with those after the part it would go the other way below.)
+  if (edge && (!ai.length !== !bi.length || (allWords && a.length))) edge.reached = true;
+  if (!ai.length || !bi.length || allWords) return plainMatch(a, b, overSpace, edge);
   const mw = plainMatch(
     ai.map((i) => a[i]),
     bi.map((i) => b[i]),
     false,
+    edge,
   );
   const m = new Int32Array(a.length).fill(-1);
   let pa = 0;
   let pb = 0;
-  const gap = (ea: number, eb: number) => {
+  const gap = (ea: number, eb: number, last?: Edge) => {
+    if (last && ea > pa !== eb > pb) last.reached = true;
     if (ea > pa && eb > pb) {
-      const g = plainMatch(a.slice(pa, ea), b.slice(pb, eb), overSpace);
+      const g = plainMatch(a.slice(pa, ea), b.slice(pb, eb), overSpace, last);
       g.forEach((j, k) => {
         if (j >= 0) m[pa + k] = pb + j;
       });
@@ -222,7 +432,7 @@ export function matchMap(a: string[], b: string[], overSpace = true): Int32Array
     pa = ia + 1;
     pb = ib + 1;
   });
-  gap(a.length, b.length);
+  gap(a.length, b.length, edge);
   return m;
 }
 
@@ -231,7 +441,8 @@ export function matchMap(a: string[], b: string[], overSpace = true): Int32Array
  * each) stays matched as a whole and words are aligned only between such sentences – an unchanged
  * sentence is never pulled apart to match its words with a neighbouring edited one.
  */
-function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()): Int32Array {
+function sentenceMatch(a: string[], b: string[], both: Set<string>, part?: Part): Int32Array {
+  const edge = part?.edge;
   const sa = sentencesOf(a);
   const sb = sentencesOf(b);
   // A sentence both sides typed the same (`both`, not in `a`) never takes words of `a` (#142): its words
@@ -248,8 +459,8 @@ function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()):
   const na = once(sa);
   const nb = once(sb);
   const inB = new Map(sb.filter((x) => nb.get(x.key) === 1).map((x) => [x.key, x]));
-  const pairs = sa.filter((x) => na.get(x.key) === 1 && inB.has(x.key)).map((x) => [x, inB.get(x.key)!] as const);
-  if (!pairs.length) return matchMap(a, b);
+  const pairs = sa.filter((x) => na.get(x.key) === 1 && inB.has(x.key) && !part?.elsewhere(x.key)).map((x) => [x, inB.get(x.key)!] as const);
+  if (!pairs.length) return matchMap(a, b, true, edge);
   // The longest run of them in the same order on both sides (patience sorting).
   const tails: number[] = [];
   const prev: number[] = [];
@@ -269,8 +480,9 @@ function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()):
   const m = new Int32Array(a.length).fill(-1);
   let pa = 0;
   let pb = 0;
-  const gap = (ea: number, eb: number) => {
-    if (ea > pa && eb > pb) matchMap(a.slice(pa, ea), b.slice(pb, eb)).forEach((j, k) => {
+  const gap = (ea: number, eb: number, last?: Edge) => {
+    if (last && ea > pa !== eb > pb) last.reached = true;
+    if (ea > pa && eb > pb) matchMap(a.slice(pa, ea), b.slice(pb, eb), true, last).forEach((j, k) => {
       if (j >= 0) m[pa + k] = pb + j;
     });
   };
@@ -280,7 +492,7 @@ function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()):
     pa = x.e;
     pb = y.e;
   }
-  gap(a.length, b.length);
+  gap(a.length, b.length, edge);
   return m;
 }
 
@@ -290,8 +502,8 @@ function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()):
  */
 function sentenceIn(text: string, k: string): boolean {
   for (let i = text.indexOf(k); i >= 0; i = text.indexOf(k, i + 1)) {
-    const before = text.slice(0, i);
-    if (!before.trim() || /\n[^\S\n]*$/.test(before) || /[.!?…"”’»)\]“]\s+$/u.test(before)) return true;
+    const w = spaceBefore(text, i);
+    if (!w || text.slice(w, i).includes('\n') || (w < i && '.!?…"”’»)]“'.includes(text[w - 1]))) return true;
   }
   return false;
 }
@@ -308,11 +520,11 @@ function sentencesOf(t: string[]): Seg[] {
   const out: Seg[] = [];
   let i = 0;
   while (i < t.length) {
-    while (i < t.length && /^\s+$/.test(t[i])) i++;
+    while (i < t.length && blank(t[i])) i++;
     let j = i;
     let e = -1;
     for (; j < t.length; j++) {
-      if (/\n/.test(t[j])) break;
+      if (t[j].includes('\n')) break;
       const x = sentenceEnd(t, j);
       if (x >= 0) {
         e = x;
@@ -325,20 +537,20 @@ function sentencesOf(t: string[]): Seg[] {
       continue;
     }
     let c = e;
-    while (c > i && /^\s+$/.test(t[c - 1])) c--;
+    while (c > i && blank(t[c - 1])) c--;
     const seg = t.slice(i, c);
-    if (seg.some((x) => ANCHOR.test(x)) && !seg.some(isMarker)) out.push({ s: i, e: c, key: seg.join('') });
+    if (seg.some(isAnchor) && !seg.some(isMarker)) out.push({ s: i, e: c, key: seg.join('') });
     i = e;
   }
   return out;
 }
 
 /** `matchMap` on all tokens alike (Myers diff). */
-function plainMatch(a: string[], b: string[], overSpace = true): Int32Array {
+function plainMatch(a: string[], b: string[], overSpace = true, edge?: Edge): Int32Array {
   const m = new Int32Array(a.length).fill(-1);
   let delta = 0;
   let i = 0;
-  for (const h of hunks(a, b, 0, overSpace)) {
+  for (const h of hunks(a, b, 0, overSpace, undefined, edge)) {
     for (; i < h.s; i++) m[i] = i + delta;
     i = h.e;
     delta += h.t.length - (h.e - h.s);
@@ -499,7 +711,7 @@ function withMarkers(b: string, x: string, y: string): string {
 }
 
 /** diff3 regions of a text: agreed pieces and real conflicts. */
-function pieces(base: string, local: string, remote: string): Piece[] {
+function pieces(base: string, local: string, remote: string, part?: Part): Piece[] {
   if (local === remote || remote === base) return [{ s: local }];
   if (local === base) return [{ s: remote }];
   const B = tokens(base);
@@ -513,9 +725,9 @@ function pieces(base: string, local: string, remote: string): Piece[] {
     return n;
   };
   const kr = keysOf(R);
-  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !sentenceIn(base, k)).map(([k]) => k));
-  const mL = sentenceMatch(B, L, both);
-  const mR = sentenceMatch(B, R, both);
+  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !part?.elsewhere(k) && !sentenceIn(part?.base ?? base, k)).map(([k]) => k));
+  const mL = sentenceMatch(B, L, both, part);
+  const mR = sentenceMatch(B, R, both, part);
   // Regions (base / local / remote text) and the agreed tokens between them.
   type Region = { b: string; l: string; r: string };
   const seq: (string | Region)[] = [];
@@ -636,8 +848,9 @@ function resolveEdges(b: string, l: string, r: string): (string | { l: string; r
 
 // ------------------------------------------------------------------ sentences
 
-const END = /^[.!?…]$/;
-const CLOSE = /^["”’»)\]“]$/;
+const one = (chars: string) => ({ test: (t: string): boolean => chars.includes(t) && t.length === 1 });
+const END = one('.!?…');
+const CLOSE = one('"”’»)]“');
 /** Words after which a full stop does not end a sentence (abbreviations, titles). */
 const ABBR = new Set(
   'např tj tzv atd apod resp mj cca dr mgr ing bc phdr mudr judr prof doc č str sv tzn popř viz vč aj ap kap obr tab mr mrs ms st'.split(' '),
@@ -658,12 +871,12 @@ function sentenceEnd(t: string[], i: number): number {
   let j = i + 1;
   while (j < t.length && (END.test(t[j]) || CLOSE.test(t[j]))) j++;
   // White space, the end, or a marker (it starts with its space) after it.
-  return j >= t.length || /^\s+$/.test(t[j]) || isMarker(t[j]) ? j : -1;
+  return j >= t.length || blank(t[j]) || isMarker(t[j]) ? j : -1;
 }
 
 // ------------------------------------------------------------------ versions in markers (#32)
 
-const HAS_MARK = /⟦|\{\{/;
+const hasMark = (t: string): boolean => t.includes('⟦') || t.includes('{{');
 /** A version compared as in `sameVersion` (NFC, white space). */
 const vnorm = (x: string) => x.normalize('NFC').replace(/\s+/g, ' ').trim();
 /** Code point order (never locale order: the same on every device). */
@@ -753,7 +966,7 @@ function replaceUnits(t: string[], rep: Map<Unit, string>): string {
  *    is not an edit, so the other side's edit wins and a side's own old version never comes back.
  */
 export function alignVersions(base: string, local: string, remote: string): [string, string] {
-  if (local === remote || !(HAS_MARK.test(local) || HAS_MARK.test(remote))) return [local, remote];
+  if (local === remote || !(hasMark(local) || hasMark(remote))) return [local, remote];
   const tl = tokens(local);
   const tr = tokens(remote);
   const ul = markedUnits(tl);
@@ -781,7 +994,7 @@ export function alignVersions(base: string, local: string, remote: string): [str
     if (f !== formOf(tl, c)) repL.set(c, f);
     if (f !== formOf(tr, u)) repR.set(u, f);
   }
-  if (HAS_MARK.test(base)) {
+  if (hasMark(base)) {
     const tb = tokens(base);
     const ub = markedUnits(tb);
     for (const [us, t, used, rep] of [
@@ -809,19 +1022,28 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
   const was = wholeMarks;
   wholeMarks = !!opts.marks;
   try {
-    return mergeMarkedIn(base, local, remote, check, opts);
+    // (`check` and `seen` only answer: asked once about the same versions, and again when a remembered result is used.)
+    const m = remember(`marked${+!!check}${+!!opts.seen}${+!!opts.narrow}`, [base, local, remote], { check, seen: opts.seen }, (ask) => {
+      const inPart = (b: string, l: string, r: string, part?: Part) =>
+        mergeMarkedIn(b, l, r, check && ((k, o) => ask('check', k, o) as 'skip' | 'report'), { ...opts, seen: opts.seen && ((k, o) => ask('seen', k, o) as boolean) }, part);
+      // Markers are looked for in the whole texts (a version may be anywhere in them).
+      if (hasMark(base) || hasMark(local) || hasMark(remote)) return inPart(base, local, remote);
+      const { out, head, tail } = onPart(base, local, remote, inPart);
+      return { text: head + out.text + tail, found: out.found };
+    });
+    return { text: m.text, found: m.found.map((f) => ({ ...f })) };
   } finally {
     wholeMarks = was;
   }
 }
 
-function mergeMarkedIn(base: string, local: string, remote: string, check: ConflictCheck | undefined, opts: MarkedOptions): { text: string; found: TextConflict[] } {
+function mergeMarkedIn(base: string, local: string, remote: string, check: ConflictCheck | undefined, opts: MarkedOptions, part?: Part): { text: string; found: TextConflict[] } {
   [local, remote] = alignVersions(base, local, remote);
   // A side that already has every edit of the other (merging a merge again with the old base, #134):
   // that side as it is – never a sentence or a marker twice.
-  if (holds(base, local, remote)) return { text: local, found: [] };
-  if (holds(base, remote, local)) return { text: remote, found: [] };
-  if (!HAS_MARK.test(base)) {
+  if (holds(base, local, remote, part)) return { text: local, found: [] };
+  if (holds(base, remote, local, part)) return { text: remote, found: [] };
+  if (!hasMark(base)) {
     // ... or has it as a marker's version (the other side's sentence kept in a marker): the local side
     // as it is.
     if (choices(local, base, remote).some((v) => holds(base, v, remote))) return { text: local, found: [] };
@@ -837,12 +1059,12 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
     for (const u of markedUnits(tt)) for (const v of u.versions) out.add(vnorm(v));
     return out;
   };
-  const dropped = HAS_MARK.test(base) ? versionsOf(base) : new Set<string>();
+  const dropped = hasMark(base) ? versionsOf(base) : new Set<string>();
   if (dropped.size) {
     const kept = versionsOf(local);
     for (const v of [...dropped]) if (kept.has(v) || stripMarkers(local).includes(v)) dropped.delete(v);
   }
-  const ps = pieces(base, local, remote);
+  const ps = pieces(base, local, remote, part);
   if (ps.every((p) => 's' in p)) return { text: ps.map((p) => (p as { s: string }).s).join(''), found: [] };
   // Atoms: agreed tokens and conflicts; sentence groups are found in agreed text only (the same on
   // both devices, so the groups and their ids are too).
@@ -912,6 +1134,7 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
           break;
         }
       }
+      if (part?.edge && e === atoms.length) part.edge.reached = true;
       const last = gs[gs.length - 1];
       if (last && !last[2] && s <= last[1]) last[1] = Math.max(last[1], e);
       else gs.push([s, e, false]);
@@ -932,7 +1155,7 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
   const narrow = new Set<number>();
   // A narrow marker already there (written by a newer app) is kept as it is also when new ones may not
   // be written (one side older): never moved after the next sentence and reported again.
-  const hasMarks = (a: Atom) => !('t' in a) && (HAS_MARK.test(a.l) || HAS_MARK.test(a.r));
+  const hasMarks = (a: Atom) => !('t' in a) && (hasMark(a.l) || hasMark(a.r));
   if (opts.narrow || atoms.some(hasMarks)) {
     const wide = groupsOf(narrow);
     const known = wide.map(([s, e]) => {
@@ -949,6 +1172,7 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
       const g = wide.findIndex(([s, e]) => s <= ci && ci < e);
       if (g >= 0 && known[g]) return;
       const next = tok(ci + 1);
+      if (part?.edge && ci + 1 === atoms.length) part.edge.reached = true;
       if (!opts.narrow && !hasMarks(a)) return;
       if (next !== null && isMarker(next)) return;
       const ul = unit(a.l, next);
@@ -991,7 +1215,8 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
   function startsLine(ci: number, nl: boolean): boolean {
     let p = ci;
     while (p - 1 >= 0 && tok(p - 1) !== null && isMarker(tok(p - 1)!)) p--;
-    if (p === 0 || nl) return true;
+    if (nl) return true;
+    if (p === 0) return !part || part.line;
     const t = tok(p - 1);
     return t !== null && /\n/.test(t);
   }
@@ -1049,7 +1274,7 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
     // The kept sentence (trailing space outside), then its markers.
     const m = /\s*$/.exec(core)!;
     const marks = others.map((o) => ' ' + formatMarker(o)).join('');
-    text += core.slice(0, m.index) + (core.slice(0, m.index).trim() || text.trim() ? marks : marks.trimStart()) + core.slice(m.index);
+    text += core.slice(0, m.index) + (core.slice(0, m.index).trim() || text.trim() || part?.from ? marks : marks.trimStart()) + core.slice(m.index);
     pos = e;
   }
   text += side(pos, atoms.length, 'l');
@@ -1061,11 +1286,13 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
  * keeps the local version whole (no marker) and returns both versions (as merged elsewhere).
  */
 export function mergeShort(base: string, local: string, remote: string): { text: string; conflict?: { kept: string; other: string } } {
-  const ps = pieces(base, local, remote);
-  const side = (w: 'l' | 'r') => ps.map((p) => ('s' in p ? p.s : p[w])).join('');
-  const kept = side('l');
-  if (ps.every((p) => 's' in p)) return { text: kept };
-  return { text: kept, conflict: { kept, other: side('r') } };
+  const m = remember('short', [base, local, remote], null, () => {
+    const inPart = (b: string, l: string, r: string, part?: Part) => pieces(b, l, r, part);
+    const { out: ps, head, tail } = hasMark(base) || hasMark(local) || hasMark(remote) ? { out: pieces(base, local, remote), head: '', tail: '' } : onPart(base, local, remote, inPart);
+    const side = (w: 'l' | 'r') => head + ps.map((p) => ('s' in p ? p.s : p[w])).join('') + tail;
+    return { kept: side('l'), other: ps.every((p) => 's' in p) ? null : side('r') };
+  });
+  return m.other === null ? { text: m.kept } : { text: m.kept, conflict: { kept: m.kept, other: m.other } };
 }
 
 /**
@@ -1119,9 +1346,8 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
   const one = textDiff(was, now);
   if (one.oldEnd === one.p) return 'whole';
   let words = 0;
-  for (const x of hunks(tokens(was), tokens(now), 0, false)) {
-    const gone = tokens(was).slice(x.s, x.e).join('');
-    const d = textDiff(gone, x.t.join(''));
+  for (const { gone, put } of wordEdits(was, now)) {
+    const d = textDiff(gone, put);
     const cut = gone.slice(d.p, d.oldEnd);
     if (!cut.trim()) continue;
     if (/\s/.test(cut.trim())) return null;
@@ -1132,24 +1358,32 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
 
 /** How many letters are not the same in two texts, their words matched (#695). */
 export function lettersApart(a: string, b: string): number {
-  const t = tokens(a);
-  return hunks(t, tokens(b), 0, false).reduce((n, h) => {
-    const d = textDiff(t.slice(h.s, h.e).join(''), h.t.join(''));
+  return wordEdits(a, b).reduce((n, h) => {
+    const d = textDiff(h.gone, h.put);
     return n + d.oldEnd - d.p + d.newEnd - d.p;
   }, 0);
+}
+
+/** What was changed from `a` to `b`, by whole words. */
+function wordEdits(a: string, b: string): { gone: string; put: string }[] {
+  const inPart = (x: string, y: string, _: string, part?: Part) => {
+    const t = tokens(x);
+    return hunks(t, tokens(y), 0, false, undefined, part?.edge).map((h) => ({ gone: t.slice(h.s, h.e).join(''), put: h.t.join('') }));
+  };
+  return hasMark(a) || hasMark(b) ? inPart(a, b, b) : onPart(a, b, b, inPart).out;
 }
 
 /**
  * `l` already has every edit `r` made to `base` (#134): its own edits (r -> l) never touch r's
  * (r -> base) – something more than white space between them (as one place in `pieces`).
  */
-function holds(base: string, l: string, r: string): boolean {
+function holds(base: string, l: string, r: string, part?: Part): boolean {
   if (l === r) return true;
   if (r === base) return false;
   const tr = tokens(r);
-  const own = hunks(tr, tokens(base), 0, false);
-  const other = hunks(tr, tokens(l), 0, false);
-  const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !/^\s+$/.test(t));
+  const own = hunks(tr, tokens(base), 0, false, undefined, part?.edge);
+  const other = hunks(tr, tokens(l), 0, false, undefined, part?.edge);
+  const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !blank(t));
   // (A marker only added – a pure insertion – may sit right next to an edit: checked below.)
   const markerOnly = (h: Hunk) => h.s === h.e && h.t.some(isMarker) && h.t.every((t) => isMarker(t) || /^\s+$/.test(t));
   if (!other.every((h) => markerOnly(h) || own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)))) return false;
@@ -1157,7 +1391,13 @@ function holds(base: string, l: string, r: string): boolean {
   // by merging l's own edits alone (the base with them) with r as usual – it must give l, no conflict.
   const t = [...tr];
   for (const h of [...own, ...other].sort((x, y) => y.s - x.s)) t.splice(h.s, h.e - h.s, ...h.t);
-  const ps = pieces(base, t.join(''), r);
+  const alone = t.join('');
+  // (It has to begin and end as the texts of the part do.)
+  if (part && !part.fits(alone)) {
+    part.misfit = true;
+    return false;
+  }
+  const ps = pieces(base, alone, r, part);
   return ps.every((p) => 's' in p) && ps.map((p) => (p as { s: string }).s).join('') === l;
 }
 
@@ -1167,7 +1407,7 @@ function holds(base: string, l: string, r: string): boolean {
  * added), in all ways – a few: more than 16 = none.
  */
 function choices(t: string, base: string, other: string): string[] {
-  if (!HAS_MARK.test(t)) return [];
+  if (!hasMark(t)) return [];
   const tt = tokens(t);
   const had = new Set(tokens(stripMarkers(base)));
   const typed = new Set(tokens(stripMarkers(other)).filter((w) => ANCHOR.test(w) && !had.has(w)));
@@ -1184,7 +1424,7 @@ function choices(t: string, base: string, other: string): string[] {
  * to be somewhere in `own`, nor one the base had.
  */
 function withoutOwn(t: string, own: string, base: string): string {
-  if (!HAS_MARK.test(t)) return t;
+  if (!hasMark(t)) return t;
   const o = stripMarkers(own);
   const b = stripMarkers(base);
   const bn = vnorm(b);
