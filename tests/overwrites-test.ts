@@ -962,6 +962,83 @@ for (const [ca, cb] of [
     ends(n('a very long history'), converge(a.e, b.e));
     eq(n('a very long history: the word taken out stays out'), [a, b].map((d) => day1(d.e.read(base()))!.title), Array(2).fill('Kavárna má dva staré vchody a okno.'));
   }
+  // A text written over by one that has not come here yet: another device tells first that it is gone – what its whole
+  // state says after it was offline –, and the writer of the new one is away for good (#748).
+  for (const [name, get, set] of [
+    ['a synopsis', (p: Project) => p.blocks[0].synopsis ?? '', (p: Project, v: string) => void (p.blocks[0].synopsis = v || undefined)],
+    ['a metadata field', (p: Project) => p.meta.author, (p: Project, v: string) => void (p.meta.author = v)],
+  ] as const) {
+    const start = () => {
+      const { a, b } = pairDev(ca, cb);
+      change(a.e, (p) => set(p, 'Ráno'));
+      send(a.e, b.e);
+      b.e.read(base());
+      const c = dev(9);
+      send(a.e, c.e);
+      c.e.read(base());
+      return { a, b, c };
+    };
+    /** What is gone in a device, nothing of what is new. */
+    const gone = (e: SyncEngine) => Y.encodeStateAsUpdate(e.doc, Y.encodeStateVector(e.doc));
+    const state = (...es: SyncEngine[]) => es.map((e) => ((p) => [get(p), open(p).flatMap((c) => [c.kept, c.other]).sort()])(e.read(base())));
+    for (const how of ['read', 'not read', 'restarted', 'written on', 'one place'] as const) {
+      const { a, b, c } = start();
+      let d = b;
+      change(b.e, (p) => set(p, 'Ráno prší'));
+      const text = how === 'one place' ? 'Ráno sněží' : 'Dnes je Ráno';
+      change(c.e, (p) => set(p, text));
+      const w = Y.encodeStateAsUpdate(c.e.doc);
+      send(b.e, a.e);
+      a.e.read(base());
+      Y.applyUpdate(a.e.doc, w, REMOTE_ORIGIN);
+      a.e.read(base());
+      const p = clone(b.e.read(base()));
+      Y.applyUpdate(b.e.doc, gone(a.e), REMOTE_ORIGIN);
+      if (how === 'written on') {
+        set(p, 'Ráno prší a hřmí');
+        b.e.pushBlocks(p.blocks);
+        b.e.pushData(p);
+      } else if (how !== 'not read') b.e.read(base());
+      if (how === 'restarted') d = restart(b, cb + 20);
+      Y.applyUpdate(d.e.doc, w, REMOTE_ORIGIN);
+      d.e.read(base());
+      ends(n(`${name} written over by one not here yet, ${how}`), converge(a.e, d.e));
+      const both = how === 'written on' ? 'Dnes je Ráno prší a hřmí' : 'Dnes je Ráno prší';
+      if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
+      else eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v, r]) => [v !== '', r]), Array(2).fill([true, ['Ráno prší', 'Ráno sněží']]));
+    }
+    {
+      // Really cleared: an edit made without knowing it is there alone.
+      const { a, b, c } = start();
+      change(b.e, (p) => set(p, 'Ráno prší'));
+      change(c.e, (p) => set(p, 'Dnes je Ráno'));
+      send(b.e, a.e);
+      change(a.e, (p) => set(p, ''));
+      send(a.e, b.e);
+      b.e.read(base());
+      Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(c.e.doc), REMOTE_ORIGIN);
+      b.e.read(base());
+      ends(n(`${name} cleared, another edit not knowing it`), converge(a.e, b.e));
+      eq(n(`${name} cleared, another edit not knowing it: the cleared one stays gone`), state(a.e, b.e), Array(2).fill(['Dnes je Ráno', []]));
+    }
+    {
+      // Cleared and written anew, more times at once, by two people: nothing comes back.
+      const { a, b } = start();
+      change(b.e, (p) => set(p, 'Ráno prší'));
+      send(b.e, a.e);
+      change(a.e, (p) => set(p, ''));
+      send(a.e, b.e);
+      b.e.read(base());
+      for (const t of ['Večer', '', 'Noc']) change(a.e, (p) => set(p, t));
+      send(a.e, b.e);
+      b.e.read(base());
+      ends(n(`${name} cleared and written anew`), converge(a.e, b.e));
+      eq(n(`${name} cleared and written anew: only the last one`), state(a.e, b.e), Array(2).fill(['Noc', []]));
+      change(b.e, (p) => set(p, ''));
+      ends(n(`${name} cleared again`), converge(a.e, b.e));
+      eq(n(`${name} cleared again: stays so`), state(a.e, b.e), Array(2).fill(['', []]));
+    }
+  }
   {
     // Another device (an older app) says a version of this one has an edit it has nothing of: not believed.
     const { a, b } = pairDev(ca, cb);
