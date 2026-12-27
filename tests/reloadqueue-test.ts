@@ -436,11 +436,13 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     writes.push(a[2].length);
     return all.apply(this, a);
   } as typeof all;
-  const before = syncQueue.status.pending;
+  const waiting = () => (syncQueue as unknown as { status: { pending: number } }).status.pending;
+  await syncQueue.refreshCount();
+  const before = waiting();
   const type = (t: string) => write(s, (p) => (p.blocks[1].text += t));
   for (const t of 'abcdef') type(t);
   await until(() => s.stored);
-  eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid), syncQueue.status.pending - before], [[1, 5], 6, 6]);
+  eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid), waiting() - before], [[1, 5], 6, 6]);
   // The window closed with edits not in the queue: written in that very step; nothing after it may run.
   writes.length = 0;
   for (const t of 'ghi') type(t);
@@ -454,7 +456,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   for (const t of 'jkl') type(t);
   s.storeNow();
   await until(async () => (await queued(pid)) === 12);
-  eq('… counted among those that wait', [await until(() => syncQueue.status.pending - before === 12), syncQueue.status.pending - before], [true, 12]);
+  eq('… counted among those that wait', [await until(() => waiting() - before === 12), waiting() - before], [true, 12]);
   (s as unknown as { unstored: unknown[]; closing: number }).unstored = [];
   (s as unknown as { closing: number }).closing = 0;
   const x = s as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
@@ -577,6 +579,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     await putDoc({ key: `anc:u1:${pid}:c${client}`, info: { id: `c${client}`, t: Date.now() }, updatedAt: Date.now() } as never);
     await copy(pid, Y.encodeStateAsUpdate(other.doc), 'z');
     const { s: a } = await opened(pid, new Server());
+    a.read(p0);
     eq('another window wrote the copy meanwhile, the same field: one shown, the other told once', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Druhé okno', 'Toto okno'], 1]);
     await gone(a);
     await db.sync_queue.clear();

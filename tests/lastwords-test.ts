@@ -781,7 +781,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     eq('#742 … an own shared project’s too', rawOf(O)?.held, 'pO|AA==|0');
     O.writer.cancel();
     hub.crash('Own742');
-    ls.removeItem(slotKey(O.backups.id));
+    ls.removeItem(slotKey(O.backups.id!));
   }
   // The queue had no room for an edit: not on the device
   const full = new CollabSession(offline, 'editor', me, ev, 'pF');
