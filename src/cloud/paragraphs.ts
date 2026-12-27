@@ -1649,8 +1649,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const block = engine.blocks.toArray().find((m) => m instanceof Y.Map && m.get('id') === item) as Y.Map<unknown> | undefined;
       const stashed = obj(doc.getMap<string>('sblk').get(item));
       const now = block ? String(block.get('text') ?? '') : stashed ? wellFormed(str(stashed.text)) : null;
-      const alts = [...doc.getMap<string>('alt').values()].map(obj).filter((a) => a?.b === item).map((a) => wellFormed(str(a!.text)));
-      if ([now, stashed?.text, ...alts].some((t) => str(t).includes(text)) || isTold([item], text)) continue;
+      const alts = [...doc.getMap<string>('alt').values()].map(obj).filter((a) => a?.b === item).map((a) => a!.text);
+      const heading = [...doc.getMap<string>('stash').values()].map(obj).find((x) => x?.omit === item)?.heading;
+      const told = [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
+        const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
+        return !!x && (x.other === text || ((x.place as { item?: unknown } | undefined)?.item === item && str(x.other).includes(text)));
+      });
+      if (told || [now, stashed?.text, heading, ...alts].some((t) => wellFormed(str(t)).includes(text))) continue;
       const id = besides(conflictId(['left', was]));
       if (doc.getMap('conflicts').has(id) || doc.getMap('cgone').has(id)) continue;
       // (A long one, or of a paragraph that is no more: as it was told.)
@@ -2330,11 +2335,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       engine.addRecords(new Map(fresh));
       wrote = true;
     };
-    const drop = (ids: readonly string[] = []) => {
+    /** `anew` = told in another record by this very step, as it is now: no text of these is missing. */
+    const drop = (ids: readonly string[] = [], anew = false) => {
       for (const id of ids) {
         // (Nor one another edit of the paragraph has told: a footnote that went on with it.)
         if (!conflicts.has(id) || needed.has(id) || shots().some(([k, o]) => k !== key && o.told?.includes(id))) continue;
-        unlisted.set(id, str(conflicts.get(id)));
+        if (!anew) unlisted.set(id, str(conflicts.get(id)));
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
         doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
@@ -2859,7 +2865,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
       const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, key, valueHash(text)])), rec]];
-      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)));
+      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)), true);
       set([...recs, ...notes]);
       anc.keepAt(key, { ...s, text, told: [...recs.map(([x]) => x), ...noted] });
       return wrote;
@@ -2867,11 +2873,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Deleted: it stays deleted, what was written here is in the list.
     const recs = own || (thrown && s.told && written.length) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
     if (!s.told && others) return wait();
+    const anew = recs.length > 0;
     if (e && !thrown) recs.push(...synopsis(), ...settings());
     recs.push(...notes);
     if (!recs.length) return end();
     const ids = recs.map(([id]) => idNow(id));
-    drop((s.told ?? []).filter((id) => !ids.includes(id)));
+    drop((s.told ?? []).filter((id) => !ids.includes(id)), anew);
     set(recs);
     anc.keepAt(key, { ...s, text, told: ids });
     return wrote;
