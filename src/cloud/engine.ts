@@ -1326,11 +1326,21 @@ export class SyncEngine {
         this.orphans = false;
       }
       const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks, ctx) : { joins: [], added: new Set<string>() };
-      const byId = new Map<string, Y.Map<unknown>>();
-      for (const m of arr.toArray()) {
-        const id = blockId(m);
-        if (id) byId.set(id, m as Y.Map<unknown>);
-      }
+      // Looked up only when a paragraph changed here (#715: this runs with every key).
+      let byId: Map<string, Y.Map<unknown>> | null = null;
+      const inDoc = (id: string) => {
+        if (!byId) {
+          byId = new Map();
+          for (const m of arr.toArray()) {
+            const x = blockId(m);
+            if (x) byId.set(x, m as Y.Map<unknown>);
+          }
+        }
+        return byId.get(id);
+      };
+      /** The paragraphs with a dual mark: always looked at (one left on an element that is no cue is removed). */
+      const dual = new Set<string>();
+      for (const m of arr.toArray()) if (m instanceof Y.Map && m.has('dual')) dual.add(blockId(m));
       const clashes: (() => void)[] = [];
       const newAlts = paras ? this.newAlts(alts) : null;
       /** Alternates put away again under the id they had (Zpět). */
@@ -1338,7 +1348,8 @@ export class SyncEngine {
       let scene = '';
       for (const b of dom) {
         if (b.type === 'scene') scene = b.text;
-        const m = byId.get(b.id);
+        if (!dual.has(b.id) && !newAlts?.has(b.id) && this.asShadow(b, marks)) continue;
+        const m = inDoc(b.id);
         if (!m) {
           // Written into a paragraph a collaborator deleted, not read yet (#577): never dropped without a word.
           const had = this.shadowText.get(b.id);
@@ -1450,7 +1461,7 @@ export class SyncEngine {
           if (yt instanceof Y.Text) {
             // A text cleared or written over whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
             const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
-            if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
+            if (cut) paras!.split(m, b.id, cut.at, inDoc(cut.id)?.get('text'));
             const wrapped = bracketed(shadow, b.text);
             const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
@@ -1504,7 +1515,7 @@ export class SyncEngine {
           this.swapAlts(sw, returned);
         }
       }
-      for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
+      for (const [g, id] of joins) paras!.joined(g, inDoc(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
       if (fresh.length) this.writeScriptImages(fresh, undefined, true);
       if (tr.changed.size) {
@@ -1527,6 +1538,14 @@ export class SyncEngine {
     }
     for (const id of now.keys()) this.awayNotes.delete(id);
     this.shadowNotes = now;
+  }
+
+  /** The paragraph is here exactly as at the last sync – its text, meta and formatting: there is nothing to push (#715). */
+  private asShadow(b: Block, marks?: ReadonlyMap<string, readonly Span[]>): boolean {
+    if (this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b)) return false;
+    if (!marks) return true;
+    const was = this.shadowFmt.get(b.id);
+    return !!was && was.t === b.text && sameSpans(was.s, marks.get(b.id));
   }
 
   /** The characters of the shared text the project here has not read yet (`shadow` = what it has). */

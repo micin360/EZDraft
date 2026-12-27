@@ -243,6 +243,10 @@ const versionClock = {
 
 /** Edits tracked when a new step started (#519), before the refresh: their marks / anchors still to send. */
 let trackedEarly = false;
+/** What was typed and waits for the refresh goes into the revision marks and the locked pages' anchors now. */
+function trackTyped() {
+  if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
+}
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -259,9 +263,7 @@ const editor = new ScriptEditor($('#script'), {
   knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
-  beforeStep: () => {
-    if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
-  },
+  beforeStep: () => trackTyped(),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -2420,7 +2422,11 @@ const access: AccessGate | null =
 const projectLocks = new ProjectLocks(lockApiFrom(window), lockBusFrom());
 
 const store: ProjectStore = new ProjectStore({
-  project: () => currentProject(),
+  // Saved right after a key (Ctrl+S, the window closed): with the marks and anchors of it, as they belong to the text (#715).
+  project: () => {
+    trackTyped();
+    return currentProject();
+  },
   changed: () => {
     updateTitle();
     // Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073).
@@ -2702,6 +2708,8 @@ const cloud = new CloudController({
     if (state.localEdit) revisions.track(editor.getBlocks(), !state.noRevision);
     return state.project;
   },
+  // With every key (#715): the script was read for the push already, never gone through again for the revisions.
+  alts: () => state.project.alts,
   loadShared: (p, title) => {
     const tell = copiedTell;
     const waits = restoredNote !== null;
@@ -5336,6 +5344,8 @@ function setSplit(on: boolean) {
 }
 
 // Title page, intro pages, header and footer (#344, D-168): the dialog is titlepageview.ts; saving is one step of Zpět / Znovu.
+/** The pages on the paper chosen in the dialog, of the script as last paged. */
+let otherPaper: { of: Pagination | null; size: PageSize; pages: Pagination } | null = null;
 const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   project: () => state.project,
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
@@ -5347,8 +5357,13 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
     const r = titleStep(next, size, closing);
     return typeof r === 'boolean' ? done(r) : r.then(done);
   },
-  revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
-  pages: () => state.pagination?.pageCount ?? 1,
+  pages: (size) => {
+    const p = state.project;
+    if (state.pagination && size === p.pageSize) return state.pagination;
+    // Another paper chosen in the dialog: paged once, not at every key.
+    if (!otherPaper || otherPaper.of !== state.pagination || otherPaper.size !== size) otherPaper = { of: state.pagination, size, pages: pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size) };
+    return otherPaper.pages;
+  },
 });
 
 function openTitleDialog(tab?: TitleTab) {

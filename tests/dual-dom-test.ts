@@ -114,6 +114,81 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
   ed2Root.remove();
 }
 
+// ---- #715: an element that becomes a note is measured without what it had as an action – the shift after a pair,
+// the page it started, the page break inside it
+{
+  const root3 = document.createElement('div');
+  root3.contentEditable = 'true';
+  root3.className = 'script';
+  document.body.append(root3);
+  const ed3 = new ScriptEditor(root3, { change: () => {}, caret: () => {} });
+  const e3 = (id: string) => root3.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const at3 = (id: string) => getSelection()!.collapse(e3(id).firstChild!, 0);
+  /** As the browser draws it: 30 px of text and what the marks add. */
+  const drawn = (el: HTMLElement) => {
+    el.getBoundingClientRect = () => ({ height: 30 + (el.dataset.dualAfter !== undefined ? 1000 : 0) + (el.dataset.break ? 2000 : 0) + (el.querySelector('.pg-split') ? 4000 : 0) }) as DOMRect;
+  };
+  const shift = (id: string, name: string) => e3(id).style.getPropertyValue(name);
+  const L = '(var(--line) * 4 + (var(--mb) + var(--gap) + var(--mt)) * 0)';
+  const R = '(var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0)';
+  const draw = (lpp = 54) => ed3.applyPagination(paginateLines(ed3.getBlocks(), lpp));
+  const speech = (n: number, text: string, dual = false): Block[] => [
+    { id: `c${n}`, type: 'character', text: 'ANNA', ...(dual ? { dual: 1 as const } : {}) },
+    { id: `d${n}`, type: 'dialogue', text },
+  ];
+
+  ed3.load([...speech(1, 'Ahoj.\nJak se máš?\nDobře.'), ...speech(2, 'Čau.', true), { id: 'n', type: 'action', text: 'Ticho.' }, { id: 'z', type: 'action', text: 'Odejdou.' }]);
+  await settle();
+  drawn(e3('n'));
+  draw();
+  eq('#715 (setup) the action after a pair is moved down', e3('n').dataset.dualAfter, '');
+  at3('n');
+  ed3.setTypeAtCaret('note');
+  draw();
+  eq('#715 an action after a pair becomes a note: in the right column, measured without the shift it had', [e3('n').dataset.dual, e3('n').dataset.dualAfter, shift('z', '--dual-after')], ['r', undefined, `max(0px, (${L}) - (${R} + 30px))`]);
+  const first = root3.innerHTML;
+  draw();
+  eq('#715 … and drawn again it is the same', root3.innerHTML === first, true);
+
+  // The action starts a page, or a page break is inside it: as a note it joins the speech before it.
+  for (const [what, before, text] of [
+    ['at a page\'s start', 8, 'Ticho.'],
+    ['with a page break inside', 4, Array.from({ length: 12 }, (_, i) => `Řádek ${i + 1}.`).join('\n')],
+  ] as const) for (const who of ['here', 'by a colleague'] as const) {
+    ed3.load([{ id: 'x', type: 'action', text: Array(before).fill('X').join('\n') }, ...speech(1, 'Ahoj.'), { id: 'n', type: 'action', text }, ...speech(2, 'Čau.', true), { id: 'z', type: 'action', text: 'Odejdou.' }]);
+    await settle();
+    drawn(e3('n'));
+    draw(12);
+    eq(`#715 (setup) an action ${what}`, [!!e3('n').dataset.break, !!e3('n').querySelector('.pg-split')], what.startsWith('at') ? [true, false] : [false, true]);
+    if (who === 'here') {
+      at3('n');
+      ed3.setTypeAtCaret('note');
+    } else ed3.applyExternal(ed3.getBlocks().map((b) => (b.id === 'n' ? { ...b, type: 'note' } : b)), true, []);
+    draw(12);
+    eq(`#715 an action ${what} becomes (${who}) a note of the left column: measured without the page's marks`, [e3('n').dataset.dual, shift('c2', '--dual-up')], ['l', `calc(-1 * (${R} + 30px))`]);
+  }
+  // The name of the right column becomes a note (the next one is dual too): its shift up goes. Two notes count together.
+  ed3.load([...speech(1, 'Ahoj.'), ...speech(2, 'Čau.', true), { id: 'n2', type: 'note', text: 'Pozn.' }, ...speech(3, 'Nazdar.', true)]);
+  await settle();
+  drawn(e3('n2'));
+  draw();
+  eq('#715 (setup) the name of the right column is moved up', e3('c2').dataset.dualUp, '');
+  const c2 = e3('c2');
+  c2.getBoundingClientRect = () => ({ height: 20 + (c2.dataset.dualUp !== undefined ? 1000 : 0) }) as DOMRect;
+  at3('c2');
+  ed3.setTypeAtCaret('note');
+  draw();
+  eq('#715 the name of the right column becomes a note: no shift, both notes measured', [c2.dataset.dualUp, shift('c3', '--dual-up').includes('+ 50px')], [undefined, true]);
+  // An element that starts a page no more has no mark of it.
+  const breaks = () => root3.querySelectorAll('[data-break]').length;
+  ed3.load([{ id: 'x', type: 'action', text: Array(8).fill('X').join('\n') }, ...speech(1, 'Ahoj.'), { id: 'n', type: 'action', text: 'Ticho.' }]);
+  draw(12);
+  const had = breaks();
+  draw();
+  eq('#715 a page longer: the page mark goes', [had, breaks()], [1, 0]);
+  root3.remove();
+}
+
 // ---- a page break inside a column (splitDual): the mark there, the twin without the page number
 {
   const L = Array.from({ length: 6 }, (_, i) => `L${i + 1}`).join('\n');

@@ -102,6 +102,15 @@ const fakeFirebase = {
   },
 };
 
+/** Vite's `?url` / `?raw` imports (the dictionaries): only their path, nothing is read (#715). */
+const assetPath = {
+  name: 'asset-path',
+  setup(b) {
+    b.onResolve({ filter: /\?(url|raw)\b/ }, (a) => ({ path: a.path, namespace: 'asset-path' }));
+    b.onLoad({ filter: /.*/, namespace: 'asset-path' }, (a) => ({ contents: `export default ${JSON.stringify(a.path)};` }));
+  },
+};
+
 const out = mkdtempSync(join(tmpdir(), 'ezdraft-tests-'));
 const bundleOf = (suite) => join(out, suite.replace(/\.ts$/, '.mjs'));
 const options = (fake) => ({
@@ -110,7 +119,7 @@ const options = (fake) => ({
   format: 'esm',
   target: 'node20',
   logLevel: 'silent',
-  plugins: fake ? [fakeFirebase] : [],
+  plugins: fake ? [assetPath, fakeFirebase] : [assetPath],
 });
 
 /**

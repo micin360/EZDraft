@@ -6,6 +6,7 @@
 import { settle } from './dom-setup';
 import { readProjectFile } from './css-util';
 import type { Block } from '../src/types';
+import { rndFrom } from './rnd';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // happy-dom has no `Option` constructor.
 (globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
@@ -130,8 +131,158 @@ const type = (el: HTMLElement, s: string) => {
   eq('key: three keys look only at the speeches beside theirs (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102', 'p103', 'p104'].includes(id)), []);
   for (const x of root.querySelectorAll<HTMLElement>('.el')) for (const k of ['dataset', 'childNodes']) delete (x as unknown as Record<string, unknown>)[k];
   eq('key: (setup) a look at another paragraph is seen', seen.includes('p102'), true);
+  // The whole script is asked for with every key in a shared project: only the paragraph typed in is read (#715).
+  ed.getBlocks();
+  const read: string[] = [];
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.push(x.dataset.id!), text.get!.call(x)) });
+  type(el('p101'), 'e');
+  const last = ed.getBlocks()[101].text;
+  ed.getBlocks();
+  eq('key: the script asked for reads only its paragraph', [[...new Set(read)], last.endsWith('domu.abcde')], [['p101'], true]);
+  type(el('p101'), 'f');
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) delete (x as unknown as Record<string, unknown>).textContent;
+  el('p101').textContent = el('p101').textContent!.replace(/ef$/, '');
+  root.dispatchEvent(new Event('input'));
   eq('key: the text is typed', ed.getBlocks()[101].text.endsWith('domu.abcd'), true);
   eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
+}
+
+// ---------------------------------------------------------------- a key in a shared project goes through the script once (#715)
+{
+  const { CloudController } = await import('../src/cloud/controller');
+  const { SyncEngine } = await import('../src/cloud/engine');
+  const { watchOverwrites } = await import('../src/cloud/overwrites');
+  const { groupMarks } = await import('../src/textmarks');
+  // The open project as main.ts gives it to the controller (main.ts can't run here: its own lines are taken).
+  const given = /\n(  project: \(\) => \{\n    if \(state\.localEdit\)[^]*?)\n  loadShared:/.exec(readProjectFile('src/main.ts').replace(/\r\n/g, '\n'))?.[1] ?? '';
+  for (const kind of ['plain', 'an alternate, formatting'] as const) {
+    const p = newProject(long(200));
+    if (kind !== 'plain') {
+      p.alts = [{ id: 'v1', b: 'p1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+      p.textMarks = [{ blockId: 'p6', start: 0, end: 5, kind: 'bold' }];
+    }
+    const state = { localEdit: false, noRevision: false, project: p };
+    const counts = { blocks: 0, tracked: 0 };
+    const engine = new SyncEngine();
+    watchOverwrites(engine, []);
+    engine.seed(p);
+    engine.pushData(p);
+    engine.read(p);
+    let localEdit = () => {};
+    const { ed, el, root } = editor(p.blocks, { change: () => ((state.localEdit = true), localEdit()) });
+    ed.load(p.blocks, p.textMarks);
+    const revisions = new Revisions({ editor: ed, paperWrap: div(), project: () => p, change() {} });
+    revisions.accept(ed.getBlocks());
+    revisions.setActive(true);
+    const track = revisions.track.bind(revisions);
+    revisions.track = (...a: Parameters<typeof track>) => (counts.tracked++, track(...a));
+    const host = { editor: ed, ...(new Function('state', 'revisions', 'editor', `return {\n${given}\n};`)(state, revisions, ed) as { project(): typeof p }) };
+    let altsGiven: unknown;
+    const session = {
+      pushBlocks: (...a: Parameters<typeof engine.pushBlocks>) => ((altsGiven = a[2]?.()), engine.pushBlocks(...a)),
+      pushData: engine.pushData.bind(engine),
+    };
+    const ctrl = Object.create(CloudController.prototype, { host: { value: host }, session: { value: session }, canSend: { value: true } }) as InstanceType<typeof CloudController>;
+    localEdit = () => ctrl.localEdit();
+    type(el('p1'), 'a'); // (the first key begins a step of Zpět)
+    const get = ed.getBlocks.bind(ed);
+    ed.getBlocks = () => (counts.blocks++, get());
+    const looked = new Set<string>();
+    const query = Element.prototype.querySelector;
+    for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'querySelector', { configurable: true, value: (s: string) => (looked.add(x.dataset.id!), query.call(x, s)) });
+    counts.blocks = counts.tracked = 0;
+    type(el('p1'), 'b');
+    eq(`shared key (${kind}): the script is gone through once, the revisions wait for the refresh`, counts, { blocks: 1, tracked: 0 });
+    eq(`shared key (${kind}): no other paragraph is looked into for its formatting`, [...looked].filter((id) => id !== 'p1' && id !== 'p6'), []);
+    const there = engine.read(newProject([]));
+    eq(`shared key (${kind}): what was typed is in the shared document`, [there.blocks[1].text.endsWith('domu.ab'), there.alts?.length ?? 0, there.textMarks ?? []], [true, p.alts?.length ?? 0, p.textMarks ?? []]);
+    eq(`shared key (${kind}): the formatting read for it is the editor's`, [...groupMarks(ed.getTextMarks())], [...ed.marksById()]);
+    eq(`shared key (${kind}): the alternates go with it`, altsGiven ?? null, p.alts ?? null);
+    // The rest of the project goes 150 ms later, with the revision marks of what was typed (#345).
+    ctrl.changed();
+    await new Promise((r) => setTimeout(r, 250));
+    eq(`shared key (${kind}): its revision marks are in the shared document soon after`, [Object.keys(p.revisions.marks), engine.read(newProject([])).revisions.marks], [['p1'], p.revisions.marks]);
+    // Saved before that (Ctrl+S right after a key): main.ts lets the store have the project with its marks too.
+    const main = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
+    const src = /\nfunction trackTyped\(\) \{[^]*?\n\}\n/.exec(main)?.[0] ?? '';
+    const trackTyped = new Function('state', 'revisions', 'editor', `let trackedEarly = false;${src}return () => ((trackedEarly = false), trackTyped(), trackedEarly);`)(state, revisions, ed) as () => boolean;
+    const marked = () => JSON.stringify(p.revisions.marks);
+    const before = marked();
+    type(el('p1'), 'c');
+    eq(`shared key (${kind}): saved right after it, its marks are there and the refresh knows to send them`, [marked() === before, trackTyped(), marked() === before], [true, true, false]);
+    state.localEdit = false;
+    type(el('p3'), 'c');
+    state.localEdit = false; // (a colleague's change, a project loaded)
+    const kept = marked();
+    eq(`shared key (${kind}): nothing typed here, nothing marked`, [trackTyped(), marked() === kept], [false, true]);
+    eq('app: the store gets the project with what was typed tracked', main.includes('new ProjectStore({\n  // Saved right after a key') && /new ProjectStore\(\{[^{]*project: \(\) => \{\n    trackTyped\(\);\n    return currentProject\(\);/.test(main), true);
+  }
+}
+
+// ---------------------------------------------------------------- the formatting asked for fits the page (#715: only the formatted are looked at)
+{
+  const { ed, el } = editor(long(20));
+  ed.load(long(20), [{ blockId: 'p1', start: 6, end: 11, kind: 'bold' }, { blockId: 'p6', start: 0, end: 5, kind: 'italic' }]);
+  await settle();
+  const first = el('p1').firstChild as Text;
+  first.data = `Ano. ${first.data}`; // changed on the page, the editor not told yet
+  el('p6').remove();
+  eq('formatting: moved with its text, that of a paragraph gone is gone', [...ed.marksById()], [['p1', [{ s: 11, e: 16, k: 'bold' }]]]);
+}
+
+// ---------------------------------------------------------------- a cue offered: the other paragraphs are not read again (#715)
+{
+  const { ed, root, el } = editor(long(100));
+  await settle();
+  ed.getBlocks();
+  const read = new Set<string>();
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.add(x.dataset.id!), text.get!.call(x)) });
+  type(el('p2'), 'A');
+  eq('cue: a letter in it reads only its paragraph', [...read], ['p2']);
+}
+
+// ---------------------------------------------------------------- one paragraph asked for (#695: with every key in a synopsis)
+{
+  const { ed, root, el } = editor(long(100));
+  await settle();
+  ed.setMeta('p0', { synopsis: 'O čem to je' });
+  type(el('p3'), '!');
+  eq('one paragraph: as in the whole script', [ed.getBlock('p0'), ed.getBlock('p3')], [ed.getBlocks()[0], ed.getBlocks()[3]]);
+  type(el('p3'), '?');
+  eq('one paragraph: what was typed is in it at once', ed.getBlock('p3')?.text, 'Ahoj, kdo je tam?!?');
+  const read = new Set<string>();
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.add(x.dataset.id!), text.get!.call(x)) });
+  type(el('p3'), '.');
+  read.clear();
+  ed.getBlock('p0');
+  eq('one paragraph: no other is read for it', [...read].filter((id) => id !== 'p0'), []);
+  eq('one paragraph: not there', ed.getBlock('nikde'), undefined);
+}
+
+// ---------------------------------------------------------------- a colleague's change: the caret stays where it stands (#715)
+{
+  const { ed, root, el } = editor(long(12));
+  await settle();
+  root.tabIndex = 0;
+  root.focus();
+  const sel = getSelection()!;
+  const put = (id: string, at: number) => sel.collapse(el(id).firstChild, at);
+  const caret = () => [(sel.focusNode?.parentElement?.closest('.el') as HTMLElement | null)?.dataset.id, sel.focusOffset, sel.isCollapsed];
+  const theirs = (f: (b: Block) => Block) => ed.applyExternal(ed.getBlocks().map(f), true, []);
+  put('p1', 7);
+  theirs((b) => (b.id === 'p6' ? { ...b, text: 'Kolega psal jinde.' } : b));
+  eq('colleague: writes elsewhere, the caret stays', [document.activeElement === root, caret(), el('p6').textContent], [true, ['p1', 7, true], 'Kolega psal jinde.']);
+  theirs((b) => (b.id === 'p1' ? { ...b, text: `Ano. ${b.text}` } : b));
+  eq('colleague: writes before the caret, it moves with its text', caret(), ['p1', 12, true]);
+  const blocks = ed.getBlocks();
+  ed.applyExternal([blocks[1], blocks[0], ...blocks.slice(2)], true, []);
+  eq('colleague: moves the paragraph with the caret, it stays in it', caret(), ['p1', 12, true]);
+  sel.setBaseAndExtent(el('p1').firstChild!, 2, el('p1').firstChild!, 5);
+  theirs((b) => (b.id === 'p6' ? { ...b, text: 'A znovu.' } : b));
+  eq('colleague: a selection ends as a caret at its end, as before', caret(), ['p1', 5, true]);
 }
 
 // ---------------------------------------------------------------- what the browser leaves behind is still put right
@@ -162,6 +313,7 @@ const type = (el: HTMLElement, s: string) => {
   el('p9').dataset.id = 'p10';
   input();
   eq('repair: an id changed to one that is there', [new Set(now()).size === now().length, now().includes('p10')], [true, true]);
+  eq('repair: … read as it is on the page', now(), Array.from(root.children, (x) => (x as HTMLElement).dataset.id));
   // An unknown type.
   el('p1').dataset.type = 'nesmysl';
   input();
@@ -178,6 +330,16 @@ const type = (el: HTMLElement, s: string) => {
   eq('at once: a paragraph taken out is gone from every list', [ed.blockIds().has('p3'), ed.blockEl('p3'), ed.blockOrder().has('p3'), now().includes('p3')], [false, null, false, false]);
   root.append(gone);
   eq('at once: …and put elsewhere it is there', [ed.blockIds().has('p3'), ed.blockEl('p3') === gone, ed.blockIdAt(now().length - 1)], [true, true, 'p3']);
+  // Changed while it was out of the page, where nothing is watched.
+  gone.remove();
+  ed.getBlocks();
+  gone.textContent = 'Jinde napsané';
+  gone.dataset.type = 'shot';
+  root.append(gone);
+  eq('at once: …changed meanwhile, it is read again', ed.getBlocks().filter((b) => b.id === 'p3').map((b) => [b.type, b.text]), [['shot', 'Jinde napsané']]);
+  const given = ed.getBlocks();
+  given[0].text = 'Změněno v kopii';
+  eq('the blocks given out are copies', ed.getBlocks()[0].text === 'Změněno v kopii', false);
   root.replaceChildren();
   input();
   eq('repair: an emptied script has a paragraph', [root.children.length, ed.getBlocks()[0].type], [1, 'action']);
@@ -185,8 +347,7 @@ const type = (el: HTMLElement, s: string) => {
 
 // ---------------------------------------------------------------- the changed paragraphs only = all of them
 {
-  let seed = 5;
-  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  const rnd = rndFrom(5);
   const start = long(30);
   const marks = [{ blockId: 'p1', start: 0, end: 5, kind: 'bold' as const }, { blockId: 'p4', start: 6, end: 12, kind: 'italic' as const }];
   const pair = [editor(start), editor(start)];
@@ -204,7 +365,7 @@ const type = (el: HTMLElement, s: string) => {
   let bad = '';
   let undone = 0;
   for (let step = 0; step < 400 && !bad; step++) {
-    const [op, i, j, at] = [rnd(12), rnd(1000), rnd(1000), rnd(8)];
+    const [op, i, j, at] = [rnd(13), rnd(1000), rnd(1000), rnd(8)];
     pair.forEach(({ ed, root }, n) => {
       const kids = root.children;
       const el = kids[i % kids.length] as HTMLElement;
@@ -232,10 +393,24 @@ const type = (el: HTMLElement, s: string) => {
         if (JSON.stringify(ed.getBlocks()) !== was) undone++;
       }
       else if (op === 11) ed.applyPagination(paginate(ed.getBlocks(), 'a4'));
+      else if (op === 12) {
+        // A colleague changes only the formatting of a paragraph.
+        const blocks = ed.getBlocks();
+        const b = blocks[i % blocks.length];
+        const others = ed.getTextMarks(blocks).filter((m) => m.blockId !== b.id);
+        ed.applyExternal(blocks, true, j % 2 && b.text ? [...others, { blockId: b.id, start: 0, end: Math.max(1, at % (b.text.length + 1)), kind: 'bold' }] : others);
+      }
       if (n) whole.all = true;
       root.dispatchEvent(new Event('input'));
     });
     if (state(pair[0]) !== state(pair[1])) bad = `step ${step}, change ${op}`;
+    // What the editor keeps of the paragraphs is what is on the page.
+    const page = [...pair[0].root.children].map((x) => [(x as HTMLElement).dataset.id, (x as HTMLElement).dataset.type, x.textContent]);
+    if (JSON.stringify(pair[0].ed.getBlocks().map((b) => [b.id, b.type, b.text])) !== JSON.stringify(page)) bad = `step ${step}, change ${op}: not as on the page`;
+    // The formatting drawn is the one it has: nowhere missing, nowhere left behind.
+    const by = pair[0].ed.marksById();
+    const drawn = [...pair[0].root.children].filter((x) => x.querySelector('.fm')).map((x) => (x as HTMLElement).dataset.id);
+    if (JSON.stringify(drawn) !== JSON.stringify(pair[0].ed.getBlocks().filter((b) => by.get(b.id)?.length).map((b) => b.id))) bad = `step ${step}, change ${op}: another formatting drawn`;
     if (pair[0].ed.getBlocks().some((b, k, l) => l.findIndex((x) => x.id === b.id) !== k)) bad = `step ${step}: an id twice`;
   }
   eq('repair: the changed paragraphs only leave the same script as all of them, over 400 changes', bad, '');
@@ -266,8 +441,7 @@ const type = (el: HTMLElement, s: string) => {
 {
   const words = ['dům', 'okno', 'chiba', 'Petr', 'PETROVI', 'don’t', 'vlak', 'zpatky', 'noc', 'Kuba'];
   const wrong = new Set(['chiba', 'zpatky', "don't"]);
-  let seed = 11;
-  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  const rnd = rndFrom(11);
   const text = () => Array.from({ length: 1 + rnd(6) }, () => words[rnd(words.length)]).join(' ');
   const answered = new Set<string>();
   const asked: string[] = [];

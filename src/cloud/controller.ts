@@ -76,7 +76,10 @@ import { getAuthor } from '../identity';
 export interface CloudHost {
   editor: ScriptEditor;
   paperWrap: HTMLElement;
+  /** The open project with what is typed tracked for the revisions (#345): goes through the whole script. */
   project(): Project;
+  /** Its alternates only, nothing tracked (asked for with every key, #715). Missing = `project()`'s. */
+  alts?(): Project['alts'];
   /** A colleague's shared project was opened (it has no location of its own yet). */
   loadShared(p: Project, title: string): void;
   /**
@@ -731,7 +734,7 @@ export class CloudController {
   private storeShown(): Promise<boolean> {
     const s = this.session;
     if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
-    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+    this.pushScript(s);
     s.pushData(this.host.project());
     return s.persistNow().catch(() => false);
   }
@@ -1137,7 +1140,12 @@ export class CloudController {
   /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
   localEdit() {
     if (!this.canSend) return;
-    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+    if (this.session) this.pushScript(this.session);
+  }
+
+  /** The script as it is in the editor goes into the shared document – read once (#715: this runs with every key). */
+  private pushScript(s: CollabSession) {
+    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => (this.host.alts ? this.host.alts() : this.host.project().alts));
   }
 
   /** Anything in the project changed. */
@@ -1153,7 +1161,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     if (!this.canSend) return;
-    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+    if (this.session) this.pushScript(this.session);
     this.session?.pushData(this.host.project());
   }
 
@@ -1253,7 +1261,7 @@ export class CloudController {
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
-          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+          this.pushScript(s);
           s.pushData(this.host.project());
         }
         // Incoming: read and shown also while the session is still being opened.
@@ -1418,7 +1426,7 @@ export class CloudController {
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.
     if (this.canSend) {
-      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+      this.pushScript(s);
       s.pushData(this.host.project());
       this.sayNotCarried(s);
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
@@ -2834,7 +2842,8 @@ export class CloudController {
     ].filter(Boolean);
     // Never `ask`: in the browser window.confirm stops the whole window, which then doesn't know of another account (D-225).
     if (parts.length) {
-      const text = `Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte.`;
+      const one = mine.length === 1;
+      const text = `Máte ${parts.join(' a ')}.\n\n${one ? 'Zůstane' : 'Zůstanou'} v tomto zařízení a ${one ? 'odešle' : 'odešlou'} se, až se tímto účtem znovu přihlásíte.`;
       const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
       if (!yes) return void other();
     }

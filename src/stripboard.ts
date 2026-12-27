@@ -3,8 +3,8 @@
  * Strips are dragged between the bank and the days and within a day; banners (lunch, company move,
  * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
  */
-import { BannerKind, pageGeometry, Project, ShootingDay, StripItem } from './types';
-import { pageRules } from './paginate';
+import { BannerKind, pageGeometry, Project, ShootingDay, StripItem, type PageGeometry } from './types';
+import { pageRules, type PageRules } from './paginate';
 import { scenePlotLine, type SceneInfo } from './scenes';
 import {
   addBanner,
@@ -29,6 +29,7 @@ import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { fieldPlace, followProject, keepWith } from './livefield';
 import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { drawnFrom } from './sameparts';
 import { tellOver } from './formsave';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
@@ -75,6 +76,9 @@ const TONE_LABELS: [string, string][] = [
   ['game', 'GAMEPLAY'],
   ['cine', 'CINEMATIC'],
 ];
+
+/** What only holds other things: of a day changed elsewhere just the control or the strip that changed is new (#725). */
+const PARTS = '.sched-body, .sched-bank, .sched-bank-head, .strip-list, .sched-days, .sched-day, .sched-day-head';
 
 export class Stripboard {
   private visible = false;
@@ -172,9 +176,9 @@ export class Stripboard {
     return new Map(this.host.scenes().map((s) => [s.id, s]));
   }
 
-  private factsOf(scene: SceneInfo, override?: number): SceneFacts {
+  private factsOf(scene: SceneInfo, geometry: PageGeometry | undefined, rules: PageRules): SceneFacts {
     const p = this.host.project();
-    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override, pageGeometry(p), pageRules(p));
+    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, undefined, geometry, rules);
   }
 
   /**
@@ -234,7 +238,9 @@ export class Stripboard {
     const byId = this.sceneById();
     const sched = this.schedule;
     this.facts.clear();
-    for (const s of scenes) this.facts.set(s.id, this.factsOf(s));
+    const p = this.host.project();
+    const [geometry, rules] = [pageGeometry(p), pageRules(p)];
+    for (const s of scenes) this.facts.set(s.id, this.factsOf(s, geometry, rules));
 
     const scroll = [holdScroll(this.root, '.sched-bank-list', '.strip'), holdScroll(this.root, '.sched-days', '.sched-day, .strip')];
 
@@ -316,7 +322,10 @@ export class Stripboard {
         for (const n of ['aria-label', 'title']) stand.setAttribute(n, e.input.getAttribute(n) ?? '');
         cell.replaceChildren(stand);
       }
-      this.pending = !redrawKeeping(this.root, fresh, home);
+      // (As it will be shown: a strip hidden by the search or marked is compared as such.)
+      this.filterBank();
+      this.markCurrent(fresh);
+      this.pending = !redrawKeeping(this.root, fresh, home, PARTS);
       this.bankEl = this.root.querySelector<HTMLElement>('.sched-bank-list')!;
       this.daysEl = this.root.querySelector<HTMLElement>('.sched-days')!;
     }
@@ -337,9 +346,9 @@ export class Stripboard {
     if (changed && strip && !strip.hidden) strip.scrollIntoView({ block: 'nearest' });
   }
 
-  private markCurrent(): HTMLElement | null {
+  private markCurrent(root: Element = this.root): HTMLElement | null {
     let found: HTMLElement | null = null;
-    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>('.strip'))) {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('.strip'))) {
       const on = !!this.current && el.dataset.scene === this.current;
       el.classList.toggle('strip-current', on);
       if (on) {
@@ -380,15 +389,19 @@ export class Stripboard {
     date.disabled = ro;
     date.setAttribute('aria-label', `Datum dne ${i + 1}`);
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
+    // (Also the one beside it now: of the two only one may be new.)
+    const sayWeekday = () => {
+      for (const x of [wd, date.parentElement?.querySelector('.sched-weekday')]) if (x) x.textContent = weekday(date.value);
+    };
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'date', date.value);
       day.date = date.value;
-      wd.textContent = weekday(day.date);
+      sayWeekday();
       this.changed(false);
     });
     // Each field entered after a collaborator's change shows the day as it is now (#572).
-    followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
+    followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, sayWeekday);
     const title = h('input', 'bible-input sched-day-title');
     title.value = d.title;
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
@@ -425,6 +438,8 @@ export class Stripboard {
     });
     followProject(fieldPlace(notes, 'sdays', d.id, 'notes'), () => this.dayNow(d.id)?.notes);
     keepWith(date, wd);
+    // (`d` as shown is what a text written into it once it is deleted is compared with and named by.)
+    for (const x of [date, title, call, notes]) drawnFrom(x, [d.date, d.title, d.callTime, d.notes]);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
     pdf.addEventListener('click', () => this.host.exportPdf(d.id));
@@ -500,6 +515,7 @@ export class Stripboard {
         removeDay(this.schedule, d.id);
         this.changed();
       });
+      drawnFrom(del, d);
       head.append(lunch, more, up, down, del);
     }
 
@@ -582,7 +598,8 @@ export class Stripboard {
     el.addEventListener('dblclick', () => this.host.openScene(s.id));
     el.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
-      this.stripMenu(ev.clientX, ev.clientY, s, item, pages, f);
+      // (As it is now: the strip may stay when what is in it is drawn again.)
+      this.stripMenu(ev.clientX, ev.clientY, s, item && (this.stripNow(item.id) ?? item), el.querySelector<HTMLElement>('.strip-pages') ?? pages, this.facts.get(s.id) ?? f);
     });
     return el;
   }
@@ -712,6 +729,7 @@ export class Stripboard {
       });
       el.append(x);
     }
+    drawnFrom(label, it);
     return el;
   }
 
@@ -738,8 +756,11 @@ function formatDate(iso: string): string {
   return isNaN(+d) ? iso : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
 }
 
+/** (Made once: a new one for every day drawn costs more than the day.) */
+const WEEKDAY = new Intl.DateTimeFormat('cs-CZ', { weekday: 'long' });
+
 function weekday(iso: string): string {
   if (!iso) return '';
   const d = new Date(iso + 'T12:00:00');
-  return isNaN(+d) ? '' : d.toLocaleDateString('cs-CZ', { weekday: 'long' });
+  return isNaN(+d) ? '' : WEEKDAY.format(d);
 }

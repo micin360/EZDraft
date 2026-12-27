@@ -1,6 +1,7 @@
 import { cssZoomOf } from './contentzoom';
 import { typingTarget } from './focusreturn';
 import { inStep, redrawAround, syncActive } from './livefield';
+import { arrange, itemKey } from './sameparts';
 
 /**
  * A view drawn again under the focus (#696, D-246): a collaborator's change shows at once and the element with the
@@ -8,18 +9,10 @@ import { inStep, redrawAround, syncActive } from './livefield';
  * stay with it and a screen reader reads nothing again. All around it is the new drawing's.
  */
 
-/** What an item of a view is known by; a field or a button is looked for in its item. */
-const ITEMS = ['row', 'day', 'shot', 'note', 'ref', 'cat', 'id', 'block'] as const;
 /** What a control is known by; without any a button is known by its words. */
 const NAMES = ['key', 'field', 'id', 'scene', 'tab', 'filter', 'act', 'beside', 'focus', 'cmd'] as const;
 /** Classes saying how a control stands now, not which one it is. */
 const STATES = new Set(['selected', 'on', 'invalid', 'current']);
-
-const itemKey = (el: Element): string => {
-  const d = (el as HTMLElement).dataset ?? {};
-  const k = ITEMS.find((x) => d[x]);
-  return k ? `${el.tagName}|${k}|${d[k]}|${d.pane ?? ''}` : '';
-};
 
 /** The item `el` is in (never itself), at most `root`. */
 function itemOf(el: Element, root: Element): Element {
@@ -95,11 +88,14 @@ function follow(el: Element, twin: Element): void {
  * False = the field being written in has no place in the new drawing (its item is gone, the project is read-only
  * now): nothing is done, the view draws itself once the field is left. The handlers of a kept control are those of
  * its first drawing: they must look their item up by its id.
+ *
+ * `parts` (#725, sameparts.ts): what is drawn the same as before stays in the page too – only what differs is new.
  */
-export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => void): boolean {
+export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => void, parts?: string): boolean {
   const a = typingTarget();
   if (!a || a === root || !root.contains(a)) {
-    root.replaceChildren(...fresh.childNodes);
+    if (parts) arrange(root, [...fresh.childNodes], parts);
+    else root.replaceChildren(...fresh.childNodes);
     return true;
   }
   const group = a.closest('[data-together]');
@@ -107,7 +103,7 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
   const twin = twinOf(el, root, fresh);
   const off = !!twin && (twin as HTMLInputElement).disabled && !(el as HTMLInputElement).disabled;
   const fresher = !written(el) && !!el.closest('[data-fresh]');
-  if (twin && !off && !fresher && redrawAround(root, fresh, el, twin)) {
+  if (twin && !off && !fresher && redrawAround(root, fresh, el, twin, parts)) {
     syncActive(root);
     follow(el, twin);
     // (A choice the list didn't have before: it is the project's, not one made here.)
@@ -119,8 +115,12 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
     return false;
   }
   const item = itemOf(el, root);
-  const there = item === root ? null : sameItem(item, root, fresh);
-  root.replaceChildren(...fresh.childNodes);
+  let there = item === root ? null : sameItem(item, root, fresh);
+  if (parts) {
+    arrange(root, [...fresh.childNodes], parts);
+    if (a === document.activeElement && root.contains(a)) return true; // (of several alike: this one is the same)
+    there = item === root ? null : sameItem(item, root, root);
+  } else root.replaceChildren(...fresh.childNodes);
   if (a !== document.activeElement && document.activeElement && document.activeElement !== document.body) return true; // (the palette has it)
   const to = (fresher && !off && twin) || (there as HTMLElement | null);
   if (!to) home?.();
@@ -147,14 +147,40 @@ const placeKey = (x: Element): string => {
 /** How many items on each side of the one being looked at are laid out right after a redraw (more than a screen). */
 const NEAR = 60;
 
+/**
+ * From what height something in the scrolled `box` is really seen: under a head that sticks at its top (the list's
+ * „Originál / Překlad“, #713) – not beside one, nor under a small button in its corner. `items` are not looked into.
+ */
+function seenFrom(box: HTMLElement, items: string): (r: DOMRect) => number {
+  const edge = box.getBoundingClientRect().top;
+  const heads: DOMRect[] = [];
+  const px = (v: string) => parseFloat(v) || 0;
+  const look = (el: Element) => {
+    for (const x of el.children) {
+      if (x.matches(items)) continue;
+      const s = getComputedStyle(x);
+      if (s.position !== 'sticky') look(x);
+      else if (s.top !== 'auto' && s.top !== '') {
+        const r = x.getBoundingClientRect();
+        const b = getComputedStyle(box);
+        // (Not stuck yet: it is further down, among what scrolls.)
+        if (r.height && r.top <= edge + (px(s.top) + px(b.paddingTop) + px(b.borderTopWidth)) * cssZoomOf(box) + 1) heads.push(r);
+      }
+    }
+  };
+  if (box.scrollTop > 0) look(box);
+  return (r) => Math.max(edge, ...heads.filter((h) => Math.min(h.right, r.right) - Math.max(h.left, r.left) >= r.width / 2).map((h) => h.bottom));
+}
+
 /** The `items` of `root` on the screen now, from the top one. */
 export function seenItems(root: HTMLElement, items: string): HTMLElement[] {
   const edge = root.getBoundingClientRect();
+  const from = seenFrom(root, items);
   const out: HTMLElement[] = [];
   for (const x of root.querySelectorAll<HTMLElement>(items)) {
     const r = x.getBoundingClientRect();
     if (r.top >= edge.bottom) break;
-    if (r.height && r.bottom > edge.top) out.push(x);
+    if (r.height && r.bottom > from(r)) out.push(x);
   }
   return out;
 }
@@ -205,7 +231,7 @@ export function holdHeights(root: HTMLElement, items: string): () => void {
 
 /**
  * Where a scrolled box stands, before it is drawn again; the result puts it back: what has the focus – else the first
- * item seen – at the same height, also when something was added or removed above it. `box` = a selector in `root`
+ * item whose start is seen, else the one seen in part – at the same height, also when something was added or removed above it. `box` = a selector in `root`
  * ('' = `root` itself), `items` = what is measured in it.
  */
 export function holdScroll(root: HTMLElement, box: string, items: string): () => void {
@@ -214,10 +240,15 @@ export function holdScroll(root: HTMLElement, box: string, items: string): () =>
   if (!b) return () => {};
   const [top, left] = [b.scrollTop, b.scrollLeft];
   const edge = b.getBoundingClientRect();
-  const marks: { el: Element; key: string; at: number }[] = [];
+  type Mark = { el: Element; key: string; at: number };
+  const marks: Mark[] = [];
+  /** Seen, but their start is above the box or under its head. */
+  const cut: Mark[] = [];
+  const from = seenFrom(b, items);
   const mark = (el: Element, key: string) => {
     const r = el.getBoundingClientRect();
-    if (r.height && r.bottom > edge.top && r.top < edge.bottom) marks.push({ el, key, at: r.top - edge.top });
+    const top = from(r);
+    if (r.height && r.bottom > top && r.top < edge.bottom) (key && r.top < top - 0.5 ? cut : marks).push({ el, key, at: r.top - edge.top });
   };
   const a = typingTarget();
   if (a && a !== b && b.contains(a)) mark(a, '');
@@ -231,6 +262,7 @@ export function holdScroll(root: HTMLElement, box: string, items: string): () =>
     return out;
   };
   if (top > 0) for (const [k, x] of known(b)) if (x) mark(x, k);
+  marks.push(...cut);
   return () => {
     const n = find();
     if (!n) return;

@@ -3,6 +3,7 @@
 // the shared document (aliases apart from the line, f/rw 5), merge, conflicts and the owner's prints.
 import * as Y from 'yjs';
 import { cpuMs } from './cputime';
+import { rndFrom, tally } from './rnd';
 import { emptyBoard, laneOf, lineKey, linesJoined, newProject, normalizeProject, plotMirror, sceneKey, unifyLines, DEFAULT_PLOTLINES, type Block, type PlotLine, type Project, type StoryLane } from '../src/types';
 import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
@@ -98,14 +99,15 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   const once = normalizeProject(oldProject());
   eq('idempotent: a second validation, also after JSON', stableStringify(normalizeProject(clone(once))), stableStringify(once));
   eq('deterministic: two devices', stableStringify(normalizeProject(oldProject())), stableStringify(normalizeProject(oldProject())));
-  let seed = 7;
-  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const rnd = rndFrom(7);
+  const names = tally(10);
+  const scenes = tally(6);
   const NAMES = ['A-linka', 'a-linka', 'B-linka', 'Postavy', 'Cafe\u0301', 'Café', '', 'X  Y', 'x y', 'Motiv'];
   const bad: string[] = [];
   for (let i = 0; i < 200; i++) {
-    const plot = Array.from({ length: rnd(6) }, (_, j) => ({ id: ['a', 'b', 'c', 'lane1', `p${j}`, '__proto__'][rnd(6)], name: NAMES[rnd(NAMES.length)], color: '#e5484d' }));
+    const plot = Array.from({ length: rnd(6) }, (_, j) => ({ id: ['a', 'b', 'c', 'lane1', `p${j}`, '__proto__'][rnd(6)], name: NAMES[names.add(rnd(NAMES.length))], color: '#e5484d' }));
     const lanes = Array.from({ length: 1 + rnd(4) }, (_, j) => ({ id: ['lane1', 'lane2', `l${j}`, 'a'][rnd(4)], name: NAMES[rnd(NAMES.length)], color: '#3e8ef7' }));
-    const blocks = Array.from({ length: 4 }, (_, j) => scene(`s${j}`, ['a', 'b', 'p0', 'lane1', 'zz', ''][rnd(6)] || undefined));
+    const blocks = Array.from({ length: 4 }, (_, j) => scene(`s${j}`, ['a', 'b', 'p0', 'lane1', 'zz', ''][scenes.add(rnd(6))] || undefined));
     const beats = [{ id: 'k', title: '', text: '', color: '', laneId: lanes[rnd(lanes.length)].id, start: 0, length: 4, comments: [] }];
     const raw = { format: 'aidraft', version: 1, meta: {}, blocks, plotLines: plot, beatBoard: { acts: [], lanes, beats } };
     const old = v4.normalizeProject(clone(raw));
@@ -125,6 +127,7 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
     if (why.length) bad.push(`${i}: ${why.join(', ')}`);
   }
   eq('200 random projects: only the lines differ from the app before it, nothing lost, idempotent', bad.slice(0, 5), []);
+  eq('… and the projects really differ: every name, every line of a scene (#715)', [names.even(), scenes.even()], [true, true]);
 }
 
 // ------------------------------------------------------------------ 5. the app before it reads this app's file
