@@ -315,7 +315,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         clock += 30_000;
         settle(a, c);
         soon = where(read(a), NEW);
-        clock += 31_000;
+        // (No sooner and no later than the two of them are to look again by themselves, #703.)
+        const due = Math.min(...[a, c].map((d) => d.e.concurrent!.paras.nextLook()));
+        if (Number.isFinite(due)) clock = due;
         settle(a, c);
       } else if (mode === 'restarted') {
         send(a, b);

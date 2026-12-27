@@ -85,13 +85,15 @@ let made = 0;
 class Dev {
   s!: CollabSession;
   p: Project = newProject([]);
+  private opened = 0;
   /** How many times it read. */
   reads = 0;
-  constructor(readonly server: Server, readonly name: string, readonly run: number, readonly role: 'editor' | 'viewer' = 'editor') {}
+  constructor(readonly client: number, readonly server: Server, readonly name: string, readonly run: number, readonly role: 'editor' | 'viewer' = 'editor') {}
   /** Opened from its local copy (if any); connected when `online`. */
   async open(online = true) {
     const ev = { remote: () => this.read(), peers() {}, status() {} };
     this.s = new CollabSession(new Net(this.server), this.role, { uid: `${this.name}${this.run}`, name: this.name, photo: null, color: '#000' }, ev, `late${this.run}`);
+    this.s.engine.doc.clientID = this.client + 10 * ++this.opened;
     if (await this.s.loadPersisted()) {
       this.s.markReady();
       this.read();
@@ -134,7 +136,7 @@ class Dev {
   }
 }
 const WHOLE = 'Petr jde ven. Eva ne.';
-const three = async (): Promise<[Server, Dev, Dev, Dev]> => {
+const three = async (order: readonly number[] = [1, 2, 3]): Promise<[Server, Dev, Dev, Dev]> => {
   const server = new Server();
   const seed = new SyncEngine();
   const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'p', type: 'action', text: WHOLE }, { id: 'z', type: 'action', text: 'Konec.' }] as Block[]);
@@ -142,7 +144,7 @@ const three = async (): Promise<[Server, Dev, Dev, Dev]> => {
   seed.seed(p);
   seed.pushData(p);
   Y.applyUpdate(server.doc, Y.encodeStateAsUpdate(seed.doc));
-  const devs = ['a', 'b', 'c'].map((n) => new Dev(server, n, made));
+  const devs = ['a', 'b', 'c'].map((n, i) => new Dev(order[i], server, n, made));
   made++;
   for (const d of devs) await d.open();
   return [server, ...(devs as [Dev, Dev, Dev])];
@@ -153,8 +155,8 @@ const offline = async (d: Dev) => {
   await d.open(false);
 };
 /** A deletes the sentence, C reads that; A takes it back and B switches to the alternate, both offline; then they connect. */
-const eight = async (): Promise<[Server, Dev, Dev, Dev]> => {
-  const [server, a, b, c] = await three();
+const eight = async (order?: readonly number[]): Promise<[Server, Dev, Dev, Dev]> => {
+  const [server, a, b, c] = await three(order);
   await offline(b);
   a.text('Petr jde ven.');
   await calm();
@@ -169,14 +171,14 @@ const eight = async (): Promise<[Server, Dev, Dev, Dev]> => {
 };
 const missing = (d: Dev) => ![...d.p.blocks.map((x) => x.text), ...(d.p.alts ?? []).map((x) => x.text)].some((t) => t.includes('Eva ne.'));
 
-{
-  const [server, a, b, c] = await eight();
+let soon = 0;
+for (const order of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
+  console.log(`NOTE ${order.join('')}`);
+  const [server, a, b, c] = await eight(order);
   const all = [a, b, c];
   eq('all connected: the sentence is in no text', all.map(missing), [true, true, true]);
-  const before = all.map((d) => d.told());
-  await pass(40_000);
-  eq('within the minute nothing changes', all.map((d) => d.told()), before);
-  await pass(25_000);
+  if (all.some((d) => d.told())) soon++;
+  await pass(65_000);
   eq('after a minute nobody writes in: told at all three', all.map((d) => d.told()), [true, true, true]);
   eq('… by one record', [new Set(all.flatMap((d) => d.records().filter((r) => String(r.other).includes('Eva ne.')).map((r) => r.id))).size, all.map((d) => d.records().length)], [1, [1, 1, 1]]);
   // Rest: nothing is written, nothing read, no timer goes off.
@@ -185,6 +187,7 @@ const missing = (d: Dev) => ![...d.p.blocks.map((x) => x.text), ...(d.p.alts ?? 
   eq('… then rest: no timer, no write, no read for three days', [n, server.writes - writes, all.map((d, i) => d.reads - reads[i])], [0, 0, [0, 0, 0]]);
   for (const d of all) await d.close();
 }
+eq('… none of them was told while they connected: only time passed', soon, 0);
 for (const [what, before] of [['before the time is over', 20_000], ['after it', 100_000]] as const) {
   const [server, a, b, c] = await eight();
   const all = [a, b, c];
@@ -209,7 +212,7 @@ for (const [what, before] of [['before the time is over', 20_000], ['after it', 
   await calm();
   eq('somebody writes, the others read it', [b, c].map((d) => d.p.blocks[1].text), ['Petr stojí.', 'Petr stojí.']);
   eq('… no timer', long.size, 0);
-  const v = new Dev(server, 'v', made++, 'viewer');
+  const v = new Dev(4, server, 'v', made++, 'viewer');
   await v.open();
   await offline(b);
   a.text('Petr.');
