@@ -1132,6 +1132,20 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     await settle();
     const note = document.getElementById('hub-recovery-note');
     eq('#706 the card gone after its action: said above the lists, focused', [names(), note?.textContent, !!note && document.activeElement === note], [['n2'], 'Soubor je otevřený v jiném okně.', true]);
+    hub.hide();
+    await hub.show();
+    await settle();
+    eq('#706 … not said again once Projekty were left', document.getElementById('hub-recovery-note'), null);
+    // Another account signed in while the action ran: nothing of it is told to that one
+    const acc = cloud as unknown as { user: unknown };
+    const me = acc.user;
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+    host.restoreBackup = async () => ((acc.user = { uid: 'u-other', name: 'Jiný', email: 'x@example.com' }), (list = [b706('n2')]), 'Soubor je otevřený v jiném okně.');
+    document.getElementById('bk-n3')!.closest('.hub-backup')!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
+    await settle();
+    eq('#706 … nor to another account', [names(), document.getElementById('hub-recovery-note')], [['n2'], null]);
+    acc.user = me;
     host.restoreBackup = had;
     // All read again (Drive connected in another window): writing in the search goes on
     const search = () => document.querySelector<HTMLInputElement>('.hub-search')!;

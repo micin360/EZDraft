@@ -299,6 +299,7 @@ export class ProjectsHub {
   }
 
   hide() {
+    if (this.visible) this.recoveryNote = null; // read by now, not said again next time
     this.visible = false;
     this.asking?.abort(); // nothing waits for the server unseen
     this.root.hidden = true;
@@ -1914,6 +1915,7 @@ export class ProjectsHub {
     this.backupBusy = true;
     this.clearMsgs();
     this.recoveryNote = null;
+    const same = this.accountIs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1929,6 +1931,7 @@ export class ProjectsHub {
     ++this.backupsGen;
     this.gotBackups(await this.host.backups().catch(() => [] as BackupInfo[]));
     this.backupBusy = false;
+    if (!same()) this.backupMsg.delete(id); // never told to another account (D-204)
     // The card is gone (its changes were sent meanwhile, #706): what was said about it is shown above the lists instead.
     const said = this.backups.some((b) => b.id === id) ? undefined : this.backupMsg.get(id);
     if (said) {
