@@ -11,6 +11,7 @@ import { registerCommands } from './commands';
 import type { MenuItem } from './contextmenu';
 import { notifyKeys, type ProjectIds } from './projectkey';
 import { uid, type Project } from './types';
+import { holdsHere } from './askdelete';
 import { sameProjectStill } from './projectturn';
 import type { WorkPerson } from './workdata';
 import { knownPeople, personOf } from './work';
@@ -237,10 +238,10 @@ export class ChatApp {
       this.host.notice(why);
       return false;
     }
-    const still = sameProjectStill();
+    const here = holdsHere((t) => this.host.notice(t));
     const me = await this.ensureMe();
     // (the name was asked for: another project opened meanwhile gets nothing of this one)
-    if (!me || !still()) return false;
+    if (!me || !here()) return false;
     const now = this.blocked(); // (the same project loaded again meanwhile, read-only – #767)
     if (now) {
       this.host.notice(now);

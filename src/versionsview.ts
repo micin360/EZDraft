@@ -8,6 +8,7 @@
  */
 import { announce } from './announce';
 import type { DriveListing, DriveVersionItem, DriveVersionRead } from './cloud/driveversions';
+import { holdsHere } from './askdelete';
 import { armDownload, type Prepared } from './fileio';
 import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionEntry, VersionReason } from './local/versions';
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
@@ -538,9 +539,10 @@ export class VersionsDialog {
   private async restoreDrive(f: DriveVersionItem, btn: HTMLButtonElement) {
     if (btn.disabled) return;
     btn.disabled = true;
+    const here = holdsHere((t) => this.say(t));
     try {
       const text = await this.driveText(f);
-      if (text === null) return;
+      if (text === null || !here()) return;
       const why = await this.host.restore({ title: this.host.title(), at: f.at }, text);
       if (why === null) this.el.close();
       else if (why) this.say(why);
@@ -557,7 +559,8 @@ export class VersionsDialog {
 
   private async trashDrive(f: DriveVersionItem) {
     if (!this.host.online()) return this.say('Přesunout verzi do koše na Google Disku jde jen s připojením k internetu.');
-    if (!(await this.host.confirm(`Přesunout verzi ${iso(versionLabel(f))} z ${whenLabel(f.at)} do koše na Google Disku? V koši zůstane 30 dní, pak ji Disk smaže.`, 'Přesunout do koše'))) return;
+    const here = holdsHere((t) => this.say(t)); // (which folder on Drive: the open project's)
+    if (!(await this.host.confirm(`Přesunout verzi ${iso(versionLabel(f))} z ${whenLabel(f.at)} do koše na Google Disku? V koši zůstane 30 dní, pak ji Disk smaže.`, 'Přesunout do koše')) || !here()) return;
     let why: string | null;
     try {
       why = await this.host.trashDrive(f);
@@ -588,10 +591,12 @@ export class VersionsDialog {
   }
 
   private async saveNamed() {
+    const here = holdsHere((t) => this.say(t));
     const raw = await this.host.prompt('Uložit verzi', 'Název verze (např. Druhý draft)', '', 'Uložit');
     if (raw === null) return;
     const name = cleanShortText(raw, NAME_MAX);
     if (!name) return this.say('Verze potřebuje název.');
+    if (!here()) return;
     const r = await this.host.saveNamed(name);
     if (r.kind === 'added') {
       this.selected = r.key;
@@ -707,10 +712,12 @@ export class VersionsDialog {
   private async restore(v: VersionEntry, btn: HTMLButtonElement) {
     if (btn.disabled) return;
     btn.disabled = true;
+    const here = holdsHere((t) => this.say(t));
     try {
       const r = await this.host.read(v.key);
       if (typeof r === 'string') return this.say(NOT_READ[r]);
       if (r.missing && !(await this.host.confirm(`Verzi ${iso(versionLabel(v))} chybí ${plural(r.missing, 'obrázek', 'obrázky', 'obrázků')} (v zařízení už nejsou). Obnovit ji i tak bez nich?`, 'Obnovit bez obrázků'))) return;
+      if (!here()) return;
       const why = await this.host.restore(v, r.content);
       if (why === null) this.el.close();
       else if (why) this.say(why);

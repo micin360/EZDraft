@@ -30,6 +30,7 @@ import { shotCsv, shotRows, shotTableDocs, storyboardDocs, type ShotScope } from
 import { printPages } from './printpages';
 import { notify, saveTextFile } from './fileio';
 import { errText } from './local/access';
+import { holdsHere } from './askdelete';
 import { pickImages } from './images';
 import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
@@ -328,9 +329,10 @@ export class ShotView {
   }
 
   private setImage(id: string) {
+    const here = holdsHere((t) => this.host.say(t), () => this.host.readOnly());
     void pickImages(900, false)
       .then(([img]) => {
-        if (!img) return;
+        if (!img || !here()) return;
         if (!shotsOf(this.host.project()).some((x) => x.id === id)) return this.host.say('Záběr mezitím někdo smazal – obrázek se nevložil.');
         this.edit((p) => {
           const s = shotsOf(p).find((x) => x.id === id);

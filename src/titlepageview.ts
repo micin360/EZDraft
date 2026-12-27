@@ -3,7 +3,9 @@
  * and footer – with a live preview of the page. Saving is one step of Zpět / Znovu (the host records it,
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
+import { sameProjectStill } from './projectturn';
 import { showNote } from './announce';
+import { holdsHere } from './askdelete';
 import { savedNow, savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
@@ -260,7 +262,11 @@ export class TitlePageView {
     return this.size() !== this.initial.size || this.lang() !== this.initial.lang || EDIT_FIELDS.some((f) => now[f] !== this.initial.values[f]);
   }
 
+  /** Whether what is written still belongs to the open project (#775; said in the dialog, the text stays to be copied). */
+  private here: () => boolean = () => true;
+
   private save(closing = false) {
+    if (!this.here()) return;
     const locked = this.host.locked();
     if (locked) return showNote(this.lockNote, locked); // (read-only since it was opened)
     const c = this.changes();
@@ -277,7 +283,9 @@ export class TitlePageView {
       if (r) done();
       return;
     }
+    const still = sameProjectStill();
     void r.then((ok) => {
+      if (!still()) return this.dlg.close('cancel'); // another project (#775; the host said it)
       if (ok === true) return done();
       if (ok === 'changed') return void (this.dlg.open && this.save());
       this.sizeSel.value = this.host.project().pageSize;
@@ -337,6 +345,7 @@ export class TitlePageView {
   }
 
   open(tab: TitleTab = 'title') {
+    this.here = holdsHere((t) => showNote(this.lockNote, t));
     const p = this.host.project();
     for (const f of [...this.inputs.keys()]) this.fill(f, metaField(p.meta, f));
     this.hfFirst.checked = metaField(p.meta, 'hfFirst') === '1';

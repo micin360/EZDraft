@@ -629,7 +629,7 @@ for (const [name, said, open, end] of kinds) {
     /agreed\.start\(\);\n  return maySwitch\(agreed\.host, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),
     main.includes('beforeSwitch: (same) => beforeSwitch(same),'),
     main.includes('load: (p, same) => loadProject(p, same),'),
-    /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
+    /^async function workOnCopy\(\) \{\n  const here = [^\n]*\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
     (main.match(/\bcloud\.openCloud\(/g) ?? []).length,
     main.includes('  openShared: (pid) => openShared(pid),\n  mayReplace: () => agreed.mayReplace(),'),
     main.includes('await agreed.during(() => cloud.openCloud(pid, false, false, true));'),

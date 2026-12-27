@@ -37,7 +37,7 @@ import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from '
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
-import { showText } from './domwrite';
+import { showText, writeStyle } from './domwrite';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
@@ -71,7 +71,7 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
-import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
@@ -105,6 +105,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { anotherProject, sameProjectStill } from './projectturn';
+import { unlockPages, unlockScenes, type UnlockHost } from './unlock';
 import { keepGuestCopy } from './local/guestcopy';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
@@ -433,8 +434,7 @@ function setSceneLine(id: string, color: string | undefined): boolean {
   if (refused()) return false;
   editor.setMeta(id, { color }, 'step');
   setDirty(true);
-  refresh();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  refresh(); // (the Nástěnka too)
   return true;
 }
 
@@ -457,7 +457,6 @@ const board = new Board($('#board-view'), {
     editor.setMeta(id, { color }, 'step');
     setDirty(true);
     refresh();
-    board.render(state.scenes, state.project.plotLines);
   },
   // The story lines are one list (D-132): the legend changes the Beat Board's lines – one step of its
   // history each (said with „Zpět“ here); the legend's ids are the lines' scene keys.
@@ -491,7 +490,6 @@ const board = new Board($('#board-view'), {
     });
     if (!key) return '';
     refresh();
-    board.render(state.scenes, state.project.plotLines);
     board.lineNotice('Přidána linka „Nová linka“.', undoLines(beatBoard.undoMark()));
     return key;
   },
@@ -504,7 +502,6 @@ const board = new Board($('#board-view'), {
       // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
       if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah nebo cílovou linku. Zkuste to znovu.`);
       refresh();
-      board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
     };
     // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
@@ -549,7 +546,6 @@ const board = new Board($('#board-view'), {
     };
     if (!beatBoard.lineEdit(recoloured)) return;
     refresh();
-    board.render(state.scenes, state.project.plotLines);
     board.lineNotice(`Barva linky „${lane.name || 'Linka'}“ změněna.`, undoLines(beatBoard.undoMark()));
   },
 });
@@ -571,7 +567,6 @@ function undoLines(mark: object | undefined) {
     }
     renaming = null;
     refresh();
-    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   };
 }
 
@@ -753,10 +748,9 @@ function lockPagesNow() {
 /** Unlocks the pages after a confirmation (#345). */
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
-  if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
-  if (isReadOnly()) return refusedLate(); // meanwhile
-  revStepRun([], () => delete state.project.pageLock);
+  await unlockPages(unlockHost, (f) => revStepRun([], f));
 }
+const unlockHost: UnlockHost = { project: () => state.project, readOnly: () => isReadOnly(), say: (t) => showNotice(t, 0), refusedLate: () => refusedLate() };
 
 const MARK_REVISED_KEY = 'Ctrl+Shift+U';
 const revisionsView = new RevisionsView({
@@ -873,6 +867,9 @@ function keepGoneDrafts() {
 document.addEventListener('focusout', (e) => {
   if (remoteGone.size && e.target instanceof Element && e.target.closest('.thread-form')) setTimeout(keepGoneDrafts, 0);
 });
+
+/** Taken before a question, a name or a choice of a file: whether its answer still holds (#775). */
+const holds = () => holdsHere((t) => (t === NOW_READONLY ? refusedLate() : showNotice(t, 0)), () => isReadOnly());
 
 /** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
 function refusedLate() {
@@ -1485,10 +1482,11 @@ function layoutChanged() {
  */
 function pageLayoutStep(s: LayoutStep): boolean | Promise<boolean> {
   if (layoutLocked()) return false;
+  const here = holds();
   refresh(); // typing not yet tracked goes into its own step first
   const q = lockedQuestion((t) => applyLayoutStep(t, s, 'redo'));
   if (!q) return layoutStepNow(s);
-  return askLocked(q).then((ok) => ok && !layoutLocked() && (refresh(), layoutStepNow(s)));
+  return askLocked(q).then((ok) => ok && here() && (refresh(), layoutStepNow(s)));
 }
 
 /** Locked pages (#345, D-169): the question before a change of the paper or layout that adds A-pages; null = ask nothing. */
@@ -1778,6 +1776,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     const ro = () => ({ error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' });
     const stale = { error: 'Nález už neplatí – seznam je obnovený.' };
     if (refused()) return ro();
+    const still = sameProjectStill();
     // Checked on the script as it is now (typing since the last re-check may have fixed it already).
     let before = editor.getBlocks();
     let r = applyFix({ ...state.project, blocks: before }, f);
@@ -1803,6 +1802,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
         if (pick !== 'move' && pick !== 'drop') return { cancelled: true };
         mode = pick;
         // Meanwhile (a colleague, another window): checked again on the script as it is now.
+        if (!still()) return { error: OTHER_PROJECT }; // (#775)
         if (refused()) return ro();
         before = editor.getBlocks();
         r = applyFix({ ...state.project, blocks: before }, f);
@@ -1928,6 +1928,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   resolve: (id, how) => resolveFromPanel(id, how),
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
   bulk: (ids, action) => bulkFromPanel(ids, action),
+  notice: (t) => showNotice(t, 0),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
   // Copies and image versions kept on this device (#115, #35) – the signed-in account's.
   device: {
@@ -2602,12 +2603,14 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
  * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
  */
 async function workOnCopy() {
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   if (!(await mayLose(agreed.host))) return;
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
   if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
+  if (!here()) return;
   const lock = cloud.canvasLock();
   if (lock !== 'account' && !(lock === 'signin' && !cloudConfig)) return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
@@ -2731,7 +2734,7 @@ async function cmdTakeOver() {
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
-      if (store.editKey !== key) return;
+      if (store.editKey !== key) return showNotice(OTHER_PROJECT, 0);
       r = await store.forceTakeOver();
     }
     if (!r.ok) {
@@ -3472,7 +3475,6 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   refresh();
   updateRevisionButton();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   followGone(had);
 }
 
@@ -3508,17 +3510,13 @@ async function toggleSceneLock() {
   if (refused()) return;
   const lock = state.project.sceneLock;
   if (lock.locked) {
-    const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
-    if (!ok) return;
-    if (isReadOnly()) return refusedLate(); // meanwhile (#575)
-    state.project.sceneLock = { locked: false, numbers: {} };
+    if (!(await unlockScenes(unlockHost))) return;
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
   }
   setDirty(true);
   refresh();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 // ------------------------------------------------------------------ refresh / status
@@ -3608,7 +3606,8 @@ function refresh() {
   translationView.refresh();
   updateBranchStatus();
   seasonView.refresh();
-  // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
+  // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193). Here only: drawn
+  // again after it as well, it took as long once more (#773).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
   scheduleAutosave();
@@ -3918,7 +3917,6 @@ function loadProject(p: Project, same = false) {
   spell.projectChanged();
   updateRevisionButton();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   // Read-only follows what is shown too (#128: a newer app's version).
   applyReadOnly();
 }
@@ -4128,6 +4126,7 @@ window.setInterval(() => {
 
 /** A project file or a Fountain screenplay picked by the user, kept as a named version of the open project. */
 async function importVersionFile(): Promise<string | null> {
+  const still = sameProjectStill();
   let f;
   try {
     f = await openScript();
@@ -4137,6 +4136,7 @@ async function importVersionFile(): Promise<string | null> {
     return `Soubor se nepodařilo otevřít: ${errMsg(e)}`;
   }
   if (!f) return '';
+  if (!still()) return OTHER_PROJECT; // (#775)
   if (versionOwner(versionProj()) === undefined) return 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.';
   if (f.content.length > VERSION_IMPORT_MAX) return 'Soubor je na verzi příliš velký.';
   let p: Project;
@@ -4491,15 +4491,16 @@ async function cmdSave() {
 
 /** The project file is damaged (#27): replace it with the editor's version (a copy kept first), or Save as. */
 async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   const saveAs = async (why: string) => {
-    if (await ask(`${why}\n\nUložit projekt jinam?`, { ok: 'Uložit jako…', cancel: 'Zrušit' })) await cmdSaveAs('local');
+    if (await ask(`${why}\n\nUložit projekt jinam?`, { ok: 'Uložit jako…', cancel: 'Zrušit' }) && here()) await cmdSaveAs('local');
   };
   if (!offer) return saveAs('Soubor projektu je poškozený (useknutý nebo prázdný) a nic se do něj neuložilo. Vaše práce je v tomto okně a v záloze.');
   const yes = await ask(
     'Soubor projektu je poškozený (useknutý nebo prázdný), proto se do něj nic neuložilo. Vaše práce je v tomto okně a v záloze.\n\nNahradit soubor verzí z editoru? Poškozený soubor se předtím uschová vedle něj jako kopie (.txt).',
     { ok: 'Nahradit', cancel: 'Zrušit' },
   );
-  if (!yes) return;
+  if (!yes || !here()) return;
   try {
     let r = await store.replaceDamaged(d);
     // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
@@ -4508,6 +4509,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
     }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
+    else if (r.kind === 'stale') here(); // (another project since: said)
   } catch (e) {
     void notify(`Projekt se nepodařilo uložit.\n${accessErr(e)}`);
   }
@@ -4519,6 +4521,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
   }
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   try {
     // Own copy of a colleague's shared project: the session left and its sharing dropped only once the
     // folder is chosen (cancelling keeps the colleague's project live, G4 #229) – before the copy is made
@@ -4533,7 +4536,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     });
     if (!leaveGuest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
-    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
+    if (store.newer === 'opened' && (!(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' })) || !here())) return;
     const fromKey = versionProj();
     const saved = await saveAsStep({
       save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
@@ -4557,7 +4560,8 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       }
     }
   } catch (e) {
-    if (e instanceof StaleOpen) return;
+    // (The same project loaded again, or an opening that came to nothing: not saved, never without a word.)
+    if (e instanceof StaleOpen) return void (here() && showNotice('Uložit jako se nedokončilo – mezitím se otevíral projekt nebo změnil účet. Zkuste to znovu.', 0));
     void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
   }
 }
@@ -4584,10 +4588,11 @@ const carryVersions = (from: string, to: string) => void store.place(() => moveV
 const renameProject = (name: string) => store.place(() => renameNow(name));
 async function renameNow(name: string) {
   const old = store.name;
+  const here = holdsHere((t) => showNotice(t, 0));
   try {
     const still = sameProjectStill();
     await store.flush();
-    if (!still()) return;
+    if (!here()) return;
     const fromKey = versionProj();
     try {
       await store.rename(name);
@@ -4597,7 +4602,7 @@ async function renameNow(name: string) {
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
         return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
       }
-      if (!still()) return;
+      if (!here()) return;
       await store.rename(name);
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
@@ -5308,7 +5313,6 @@ function moveSceneBy(id: string, targetId: string, after: boolean) {
   editor.replaceBlocks(moved);
   refresh();
   if (state.view === 'editor' && caretId) editor.focusBlockEnd(caretId);
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 async function removeSceneById(id: string) {
@@ -5319,7 +5323,6 @@ async function removeSceneById(id: string) {
   );
   if (!done) return;
   refresh();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 async function cmdExportTeam() {
@@ -5370,10 +5373,7 @@ function showView(v: View) {
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
   findBar.refresh();
-  if (v === 'board') {
-    refresh();
-    board.render(state.scenes, state.project.plotLines);
-  }
+  if (v === 'board') refresh();
   // Coming to the Nástěnka / Natáčení: the scene of the editor's caret is shown there too (#193).
   const caretScene = state.scenes[sceneAt(state.caretIndex)]?.id;
   // Every time (also a project just opened): `follow` scrolls only to another scene than last time.
@@ -5542,13 +5542,14 @@ function titleChanged() {
  */
 function titleStep(next: MetaValues, size: PageSize, closing = false): boolean | Promise<boolean | 'changed'> {
   if (refused()) return false;
+  const here = holds();
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
   const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
   if (!q) return titleStepNow(s);
   if (closing) return titleStep(next, state.project.pageSize); // (no question when the project closes: the paper stays)
-  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s) || 'changed'));
+  return askLocked(q).then((ok) => ok && here() && (refresh(), titleStepNow(s) || 'changed'));
 }
 
 function titleStepNow(s: MetaStep): boolean {
@@ -6254,7 +6255,7 @@ window.addEventListener('resize', () => {
 const syncViewportHeight = () => {
   const vv = window.visualViewport;
   if (!vv) return;
-  document.documentElement.style.setProperty('--app-h', `${vv.height}px`);
+  writeStyle($('#app'), '--app-h', `${vv.height}px`);
   if (window.scrollY) window.scrollTo(0, 0);
 };
 if (window.visualViewport) {

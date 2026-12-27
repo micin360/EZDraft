@@ -2297,10 +2297,14 @@ export class ScriptEditor {
     return { top: Math.max(top, bottom - line), bottom, left, right: left };
   }
 
-  /** How far the caret in `el` is above (negative) or below the view; 0 = in it. */
+  /**
+   * How far the caret in `el` is above (negative) or below the view; 0 = in it. Less than one pixel is in it (#773):
+   * at 125 % the browser rounds what it scrolls to, and a caret just brought to the edge stays a fraction over it.
+   */
   private outOfView(el: HTMLElement, view: Element): number {
     const [c, v] = [this.caretLine(el), insideOf(view)];
-    return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
+    const by = c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
+    return Math.abs(by) < 1 ? 0 : by;
   }
 
   /** Scrolls to the caret in `el` only when it is not in view – and then no further than needed (#729). */

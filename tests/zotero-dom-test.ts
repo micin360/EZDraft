@@ -11,6 +11,8 @@ const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { researchOf } = await import('../src/research');
 const { closeContextMenu } = await import('../src/contextmenu');
+const { anotherProject } = await import('../src/projectturn');
+const { OTHER_PROJECT } = await import('../src/askdelete');
 const { ZoteroError } = await import('../src/zotero');
 type Project = import('../src/types').Project;
 type ZoteroReply = import('../src/zotero').ZoteroReply;
@@ -179,6 +181,31 @@ await settle(80);
   gate = null;
   await settle(80);
   eq('… then imported from the library chosen', researchOf(p).refs.map((x) => [x.zotero?.lib, x.zotero?.key]), [['u', 'BOOK0001'], ['u', 'BOOK0002']]);
+}
+
+// #775: another project opened while Zotero is being read – nothing goes into it, said in the dialog.
+for (const update of [false, true]) {
+  pick(update ? 'Aktualizovat ze Zotera' : 'Import ze Zotera');
+  let release!: () => void;
+  const held = new Promise<void>((res) => (release = res));
+  ITEMS[0] = item('BOOK0001', update ? 31 : 30, 'Dějiny jinak');
+  if (update) gate = held;
+  await settle(80);
+  const d = document.querySelector<HTMLDialogElement>('.zt-dialog')!;
+  if (!update) {
+    gate = held;
+    d.querySelector<HTMLInputElement>('.zt-item input')!.click();
+    d.querySelector<HTMLButtonElement>('.dlg-actions .primary')!.click();
+    await settle(20);
+  }
+  const was = JSON.stringify(researchOf(p).refs);
+  anotherProject();
+  release();
+  gate = null;
+  await settle(80);
+  eq(`#775 ${update ? 'an update' : 'an import'}: another project meanwhile – nothing written, said`, [JSON.stringify(researchOf(p).refs) === was, d.querySelector('.zt-status')?.textContent], [true, OTHER_PROJECT]);
+  d.close();
+  ITEMS[0] = item('BOOK0001', 7, 'Dějiny filmu II');
 }
 
 // The key got write access on zotero.org meanwhile: found at the next import, taken out at once.

@@ -3,6 +3,8 @@
 // identical, colours only through tokens, no CSS the build targets (Chrome 105 / Safari 15) lack,
 // and the style index imports every part exactly once.
 import { between, contrast, declMap, readProjectFile, readStyle, resolve, rules, stripComments, styleFiles } from './css-util';
+import { readdirSync } from 'node:fs';
+import { HL_IN } from '../src/highlights';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -189,6 +191,26 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
       if (!defined.has(m[1]) && !m[2]) unknown.add(`${f}: ${m[1]}`);
     }
   eq('every var(--x) without a fallback is defined somewhere', [...unknown], []);
+}
+
+// ---- a change of one thing restyles only what shows it, not every paragraph of a long script (#773)
+{
+  const paper = stripComments(readStyle('paper.css'));
+  const layout = stripComments(readStyle('layout.css'));
+  const alone = (css: string, name: string) => new RegExp(`@property ${name} \\{\\s*syntax: '\\*';\\s*inherits: false;\\s*\\}`).test(css);
+  eq('the rest of the last page and the height of the window are not inherited', [alone(paper, '--tail'), alone(layout, '--app-h')], [true, true]);
+  // … and so only the element they are written on may use them.
+  const users = (name: string) => styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.body.includes(`var(${name}`)).map((r) => r.path.join(' ')));
+  eq('… each used only by the element it is written on', [users('--tail'), users('--app-h')], [['.script'], ['#app']]);
+  const main = readProjectFile('src/main.ts');
+  eq('… there', [/writeStyle\(\$\('#app'\), '--app-h'/.test(main), /writeStyle\(this\.root, '--tail'/.test(readProjectFile('src/editor.ts'))], [true, true]);
+  eq('… the Nástěnka is drawn by the refresh alone, once', [main.split('board.render(').length, main.split('board.update(').length], [1, 2]);
+  // A bare ::highlight() is worked out for every element of the page.
+  const code = (s: string) => s.replace(/\/\*[^]*?\*\//g, '').replace(/\/\/.*/g, '');
+  const sources = (readdirSync('src', { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).map((f) => readProjectFile(`src/${f}`));
+  const befores = [...styleFiles().map(readStyle), ...sources].flatMap((s) => code(s).split('::highlight(').slice(0, -1));
+  const bare = befores.filter((b) => !b.endsWith(HL_IN) && !b.endsWith('${HL_IN}')).map((b) => b.slice(-40));
+  eq('a mark in the text is styled only where there is one', [befores.length > 25, bare], [true, []]);
 }
 
 // ---- a resolved conflict stays readable: no opacity on the item or anything inside it (#115)

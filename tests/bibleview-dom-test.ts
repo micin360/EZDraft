@@ -429,9 +429,29 @@ function setup() {
     h.project = () => next;
     if (same) t.bv.loadedAgain(t.q);
     t.name.blur();
+    alerts.length = 0;
     t.bv.refresh();
     await settle(20);
+    eq(`#775 ${same ? 'loaded again: nothing said' : 'another project without the entry: said'}`, alerts.filter((a) => a.startsWith('Mezitím se otevřel jiný projekt')).length, same ? 0 : 1);
     eq(`#767 ${same ? 'loaded again without the entry: its edited text is kept in the conflicts' : 'another project: nothing of this one goes into it'}`, kept, same ? ['HANA B'] : []);
+    t.root.remove();
+  }
+  for (const way of ['the button', 'leaving', 'loaded again'] as const) {
+    // #775: another project with an entry of the same id (a copy of the file): the text is never written into it
+    const t = await writing();
+    const next = JSON.parse(JSON.stringify(t.q)) as typeof t.q;
+    const was = next.bible.entities[0].name;
+    (t.bv as unknown as { host: { project: unknown } }).host.project = () => next;
+    if (way === 'loaded again') t.bv.loadedAgain(t.q);
+    t.bv.refresh();
+    if (way === 'leaving') {
+      const p = t.bv.confirmLeave();
+      await press('Uložit');
+      await p;
+    } else t.bv.save();
+    await settle(20);
+    const same = way === 'loaded again';
+    eq(`#775 written in another project (${way}): ${same ? 'the same project, saved' : 'not saved into this one, still shown'}`, [next.bible.entities[0].name, t.input('Jméno').value, t.saved() === 'HANA B'], [same ? 'HANA B' : was, 'HANA B', false]);
     t.root.remove();
   }
   {

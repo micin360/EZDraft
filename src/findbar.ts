@@ -24,6 +24,7 @@ import { shortcutLetter } from './keys';
 import { plural } from './workspacestatus';
 import { getSetting, setSetting } from './settings';
 import { ELEMENT_LABELS, ELEMENT_ORDER, type Block, type BlockRevision } from './types';
+import { canHighlight, dropHighlight, HL_IN, setHighlight } from './highlights';
 
 /** The parts of the „Kde hledat“ button: „Scénář“ or „8 typů“ (#485), and „Synopse“. */
 export function whereParts(o: Pick<FindOptions, 'script' | 'synopsis' | 'types'>): string[] {
@@ -58,16 +59,10 @@ export interface FindHost {
   mac: boolean;
 }
 
-type HighlightCtor = new (...ranges: Range[]) => { priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
 const HL_ALL = 'find-all';
 const HL_CUR = 'find-cur';
 /** On the white page in every theme (the page stays white – #81). */
-const HL_STYLE = `::highlight(${HL_ALL}) { background-color: rgba(255, 204, 0, 0.42); }\n::highlight(${HL_CUR}) { background-color: rgba(255, 128, 0, 0.75); color: #000; }`;
+const HL_STYLE = `${HL_IN}::highlight(${HL_ALL}) { background-color: rgba(255, 204, 0, 0.42); }\n${HL_IN}::highlight(${HL_CUR}) { background-color: rgba(255, 128, 0, 0.75); color: #000; }`;
 
 /** The shortcuts as written in tooltips and the registry (⌘ on a Mac – displayKeys). */
 export const FIND_KEYS = {
@@ -336,34 +331,28 @@ export class FindBar {
   // ------------------------------------------------------------------ painting
 
   private clearPaint() {
-    const reg = registry();
-    reg?.delete(HL_ALL);
-    reg?.delete(HL_CUR);
+    dropHighlight(HL_ALL);
+    dropHighlight(HL_CUR);
   }
 
   private paint(reveal: boolean) {
-    const reg = registry();
-    if (reg && HL) {
+    if (canHighlight()) {
       if (!this.styleEl) {
         this.styleEl = document.createElement('style');
         this.styleEl.textContent = HL_STYLE;
         document.head.append(this.styleEl);
       }
       const all: Range[] = [];
-      let cur: Range | null = null;
+      const cur: Range[] = [];
       this.matches.forEach((m, i) => {
         if (m.field !== 'text') return;
         const r = this.h.editor.rangeFor(m.blockId, m.start, m.end);
         if (!r || r.collapsed) return;
-        if (i === this.cur) cur = r;
+        if (i === this.cur) cur.push(r);
         else all.push(r);
       });
-      const a = new HL(...all);
-      a.priority = 10;
-      const c = cur ? new HL(cur) : new HL();
-      c.priority = 11;
-      reg.set(HL_ALL, a);
-      reg.set(HL_CUR, c);
+      setHighlight(HL_ALL, all, 10);
+      setHighlight(HL_CUR, cur, 11);
     }
     this.counter.textContent = counterText(this.cur, this.matches.length, this.capped, this.input.value);
     this.input.classList.toggle('find-none', !!this.input.value && !this.matches.length);

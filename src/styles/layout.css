@@ -1,4 +1,10 @@
 /* ------------------------------------------------------------------ layout */
+/* The height of the window above the keyboard (main.ts), only for #app itself: not inherited, so a change is not
+   worked out again for everything in it (#773). */
+@property --app-h {
+  syntax: '*';
+  inherits: false;
+}
 #app {
   display: grid;
   /* toolbar, read-only bar (D-071), Drive trash bar (D-260), main, merge notice, status bar – hidden rows take no space */

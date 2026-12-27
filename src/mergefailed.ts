@@ -1,3 +1,5 @@
+import { holdsHere } from './askdelete';
+import { notify } from './fileio';
 import { iso } from './shorttext';
 import { sameContent } from './local/merge';
 import type { Project } from './types';
@@ -31,6 +33,7 @@ export class MergeFailed {
   async offer(fileId: string, differs: boolean): Promise<void> {
     const { h } = this;
     const name = h.name() || 'Projekt';
+    const here = holdsHere(notify); // (#775)
     // Written in a field and not in the project yet: the merged version lacks it.
     const before = this.read();
     try {
@@ -44,6 +47,7 @@ export class MergeFailed {
         `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
         { ok: 'Uložit jako…', cancel: 'Ne' },
       );
+      if (!here()) return;
       if (keep) return void (await h.saveAs());
       await this.reopen(fileId, name, 'Otevřít projekt znovu z Google Disku (se sloučenými změnami)? Text, který je jen v tomto okně, se tím zahodí.', 'Později');
       return;
@@ -54,7 +58,8 @@ export class MergeFailed {
       `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
       'Ne',
     );
-    if (!opened && (await h.ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' }))) await h.saveAs();
+    if (!opened && !here()) return;
+    if (!opened && (await h.ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) && here()) await h.saveAs();
   }
 
   /** Asked and opened again; false = the user does not want it. */
@@ -63,9 +68,11 @@ export class MergeFailed {
     const seen = this.read();
     const typing = () => void (this.typed = true);
     this.typed = false;
+    const here = holdsHere(notify);
     document.addEventListener('input', typing, true);
     try {
       if (!(await this.h.ask(question, { ok: 'Otevřít znovu z Disku', cancel }))) return false;
+      if (!here()) return true; // (nothing more to offer)
       this.agreed = seen;
       await this.h.reopen(fileId, name);
     } finally {

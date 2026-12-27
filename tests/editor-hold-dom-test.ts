@@ -168,11 +168,13 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
     }
     return NaN;
   };
+  // The browser scrolls to whole pixels of the display: at 125 % the caret stays a fraction over the edge (#773).
+  let short = 0;
   Range.prototype.getClientRects = () => [{ top: top(caretEl()), bottom: top(caretEl()) + 20 }] as never;
   Element.prototype.scrollIntoView = function (this: Element) {
     const y = top(this as HTMLElement);
     if (y < 0) view.scrollTop += y;
-    else if (y + 20 > 800) view.scrollTop += y + 20 - 800;
+    else if (y + 20 > 800) view.scrollTop += y + 20 - 800 - short;
   };
   const caret = (id: string, offset: number) => {
     root.focus();
@@ -214,6 +216,31 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
     pages();
     eq('… the next refresh scrolls nothing', [view.scrollTop, still[1], inView()], [still[0], true, false]);
   }
+  for (const by of [0.2, 0.9]) {
+    short = by;
+    await start('p20', 4);
+    paste(LONG);
+    const over = Math.round((top(caretEl()) + 20 - 800) * 10) / 10;
+    pages();
+    eq(`its end ${by} px under the edge of the view: held as in it`, [over, top(caretEl()) + 20 - 800 < 1], [by, true]);
+  }
+  short = 0;
+  // Above the view: a fraction is in it as well, a line further up isn't.
+  for (const [by, held] of [[0.5, true], [100, false]] as const) {
+    await start('p20', 4);
+    paste(LONG);
+    view.scrollTop += top(caretEl()) + by;
+    const y = view.scrollTop;
+    pages();
+    eq(`its line ${by} px over the upper edge: ${held ? 'held' : 'the view stays'}`, [inView() || Math.abs(top(caretEl())) < 1, view.scrollTop === y], [held, !held]);
+  }
+  // A whole pixel under it is out of the view: scrolled away from, so nothing goes back to it.
+  await start('p20', 4);
+  paste(LONG);
+  view.scrollTop -= 1;
+  const off = view.scrollTop;
+  pages();
+  eq('… a whole pixel: out of it', view.scrollTop, off);
   await start('p20', 4);
   const was = view.scrollTop;
   paste('slovo');

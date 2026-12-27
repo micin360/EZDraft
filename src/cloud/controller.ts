@@ -72,6 +72,7 @@ import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity, isNetworkError } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
+import { holdsHere } from '../askdelete';
 import { ask, notify } from '../fileio';
 import { getAuthor } from '../identity';
 
@@ -2889,10 +2890,11 @@ export class CloudController {
     const info = this.info;
     if (!info?.pid || info.role !== 'owner') return;
     const { accountTurn } = this;
+    const here = holdsHere((t) => this.say(t));
     const ok = await ask(
       'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
     );
-    if (!ok || accountTurn !== this.accountTurn) return;
+    if (!ok || accountTurn !== this.accountTurn || !here()) return;
     // Being handed over to another window right now (D-203): that one shares it from now on.
     if (this.host.mayOpenOwn?.() === false) return void notify('Úpravy projektu mezitím převzalo jiné okno – ukončete sdílení tam.');
     const loads = this.loads;
