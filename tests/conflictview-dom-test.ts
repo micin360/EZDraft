@@ -85,24 +85,6 @@ await settle();
 const item = (id: string) => panelEl.querySelector<HTMLElement>(`li[data-id="${id}"]`)!;
 const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a')].map((b) => b.textContent!.trim());
 
-// ---- #767: loaded again while a question is open: the same project goes on, another one does not
-{
-  const bulk = () => (panel as unknown as { bulkResolve(ids: string[], a: 'keep'): Promise<void> }).bulkResolve(['mcNone'], 'keep');
-  const answerWas = confirmAnswer;
-  confirmAnswer = true;
-  const n = () => calls.filter((c) => c === 'bulk keep mcNone').length;
-  whileAsked = () => panel.discardPending(true);
-  await bulk();
-  const same = n();
-  whileAsked = () => panel.discardPending();
-  await bulk();
-  eq('#767 the panel’s question: done in the same project loaded again, not in another', [same, n()], [1, 1]);
-  whileAsked = null;
-  confirmAnswer = answerWas;
-  calls.length = 0;
-  await settle();
-}
-
 // ---- the project copy's card
 {
   const li = item('mcCopy');
@@ -272,6 +254,24 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   const now = p.blocks.find((b) => b.id === 's1')!.text;
   eq('kept version gone from its place: shown under its own name', [...li.querySelectorAll('dt, dd')].map((x) => x.textContent), ['Moje verze', now, 'Druhá verze', 'INT. DŮM - NOC', 'Dřív tu bylo', 'INT. SKLEP - DEN']);
   eq('… only what the buttons say can be done', buttons(li).slice(1), ['Ponechat moji']);
+}
+
+// ---- #767: loaded again while a question is open: the same project goes on, another one does not
+{
+  const bulk = () => (panel as unknown as { bulkResolve(ids: string[], a: 'keep'): Promise<void> }).bulkResolve(['mcNone'], 'keep');
+  const answerWas = confirmAnswer;
+  confirmAnswer = true;
+  const n = () => calls.filter((c) => c === 'bulk keep mcNone').length;
+  whileAsked = () => panel.discardPending(true);
+  await bulk();
+  const same = n();
+  whileAsked = () => panel.discardPending();
+  await bulk();
+  eq('#767 the panel’s question: done in the same project loaded again, not in another', [same, n()], [1, 1]);
+  whileAsked = null;
+  confirmAnswer = answerWas;
+  calls.length = 0;
+  await settle();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

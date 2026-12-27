@@ -4062,9 +4062,14 @@ async function colleagueChange(edit: (cp: Project) => void) {
   fileLoc = null;
   const h = host as unknown as Record<string, unknown>;
   const kept: unknown[] = [];
+  /** What is shown once a colleague's change came during the copying. */
+  const keptShown: number[] = [];
   let room = true;
   h.keepGuestCopy = async (uid: string, pid: string) => {
     kept.push([uid, pid, local.meta.title, readOnly]);
+    const applied = applyRemoteCalls;
+    (ctrl as unknown as { events(c: () => unknown): { remote(): void } }).events(() => priv.session).remote(); // a colleague's change just then
+    keptShown.push(applyRemoteCalls - applied);
     await wait(20);
     return room;
   };
@@ -4137,6 +4142,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   for (const what of ['remoteApplyFailed', 'newerCopyFailed'] as const) {
     await show('pG767r');
     flags[what] = true;
+    if (what === 'newerCopyFailed') local.meta.title = 'Neodeslané';
     alerts.length = 0;
     await ctrl.leaveForSwitch();
     await ctrl.reconnect(true);
@@ -4183,6 +4189,28 @@ async function colleagueChange(edit: (cp: Project) => void) {
     eq(`#767 saved as an own file${running ? ' while it is being joined' : ''}: stays`, [joined(), local.meta.title, ctrl.pendingShared, ctrl.shownGuestPid], [null, 'Projekt B', null, null]);
     fileLoc = null;
   }
+  await show('pG767r');
+  // Written and taken back: the same as the shared version, no copy
+  await show('pG767r');
+  await ctrl.leaveForSwitch();
+  local.meta.title = 'Jiné';
+  ctrl.restoredShared('pG767r');
+  local.meta.title = 'Sdílený film';
+  kept.length = 0;
+  await ctrl.reconnect(true);
+  eq('#767 the same as the shared version: joined without a copy', [joined(), kept.length], ['pG767r', 0]);
+  eq('#767 nothing of the shared version is shown while the copy is being saved', [keptShown.length > 0, keptShown.some((n) => n > 0)], [true, false]);
+  // The sharing of the one shown ended before it was joined, nothing of it on this device: it stays, said, never tried again
+  await show('pG767g2');
+  await switchTo(projectB());
+  await deleteDocs('y:u1:pG767g2');
+  ctrl.restoredShared('pG767g2');
+  failStart('pG767g2', new SharedGoneError());
+  alerts.length = 0;
+  await ctrl.reconnect(true);
+  await till(() => alerts.length > 0);
+  eq('#767 its sharing ended: it stays, said what to do, not joined any more', [local.meta.title, alerts.length, alerts[0]?.includes('Projekt zůstává otevřený'), ctrl.shownGuestPid, joined()], ['Projekt B', 1, true, null, null]);
+  ftGate.delete('pG767g2');
   await show('pG767r');
   // Left on purpose
   await ctrl.leave();

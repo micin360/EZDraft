@@ -370,6 +370,13 @@ for (const big of [false, true]) {
   await X.end();
 }
 
+// The same content is kept only once
+{
+  const p = shared(false);
+  const twice = [await keepGuestCopy('u1', 'pOnce', 'Film', p), await keepGuestCopy('u1', 'pOnce', 'Film', p)];
+  eq('the same content: one copy', [twice, (await copies('pOnce')).length], [[true, true], 1]);
+}
+
 // main.ts wires it the same way
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');

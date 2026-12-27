@@ -270,6 +270,7 @@ g.__TAURI_INTERNALS__ = {
   at = calls.length;
   const run3 = view.machineTranslate('a1');
   await settle(50);
+  anotherProject();
   fresh([B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.'), B('s2', 'scene', 'EXT. LES - NOC'), B('a2', 'action', 'Tma.')]);
   await submit();
   await run3;
