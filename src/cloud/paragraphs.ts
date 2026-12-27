@@ -1169,6 +1169,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           if (v !== alts.get(p)) {
             keepSaved(id, p, alts.get(p)!);
             alts.set(p, v);
+            watchAlt(id, type, map, p, was, c.text);
           }
           return;
         }
@@ -2288,7 +2289,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
 
-  /** The merging leaves nothing in an alternate (`alt`) of a paragraph, or may: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
+  /** Merged into the alternate `alt` of the paragraph `m`, which had `was`: written over by more people at once, another device may be merging the same alternate without that (#750). */
+  const watchAlt = (item: string, type: string, m: string, alt: string, was: string, now: string) => {
+    if (now.includes(was) && rewrites(m, undefined).all.size > 1) emptied(item, type, alt, [was]);
+  };
+  /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
   const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
     for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, { raw: rec, at: Date.now() });
   };
@@ -2880,8 +2885,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
         if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
-        // (Written over by more people at once, #750: another device may be merging the same alternate without it.)
-        else if (col === 'alt' && c.text.includes(was) && rewrites(s.m, undefined).all.size > 1) emptied(s.id, s.type, item, [was]);
+        else if (col === 'alt') watchAlt(s.id, s.type, s.m, item, was, c.text);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;

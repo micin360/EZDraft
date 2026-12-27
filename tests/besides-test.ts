@@ -689,6 +689,9 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   const bad = Array.from({ length: count }, (_, i) => lose((from + i) * 104_729, i % 2 ? 3 : 4, (i >> 1) % 2 === 1)).filter((x) => x !== null);
   eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
   const over = Array.from({ length: count }, (_, i) => lose((from + i) * 86_028_121, i % 3 + 2, (i >> 2) % 2 === 1, true)).filter((x) => x !== null);
+  // (Orders that once lost one: put away as an alternate by its writer, the paragraph moved by one who had both.)
+  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true)].filter((x) => x !== null);
+  eq('… orders that once lost one', [once.length, once], [0, []]);
   eq('… also when whole paragraphs are written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
