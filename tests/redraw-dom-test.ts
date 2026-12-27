@@ -176,6 +176,15 @@ const script = (): Block[] => [
   ed.replaceBlocks(b.map((x) => (x.id === 'a5' ? { ...x, text: '' } : x)));
   eq('an empty paragraph has its line', el('a5').innerHTML, '<br>');
 
+  const twice = [B('t1', 'action', 'Jedna.'), B('t1', 'action', 'Dvě.'), B('t2', 'action', 'A'.repeat(20))];
+  ed.replaceBlocks(twice);
+  eq('two paragraphs with the same id: both are there', ed.getBlocks().map((x) => x.text), twice.map((x) => x.text));
+  // A page break in a text replaced by another one: never inside an emoji.
+  ed.applyPagination({ ...paginateLines(ed.getBlocks(), PAGE), splits: new Map([[2, [{ offset: 11, page: 2, pad: 0 }]]]) } as never);
+  ed.replaceBlocks([twice[0], { ...twice[2], text: '😀'.repeat(8) }]);
+  eq('a page break in another text: between two emoji', Array.from(el('t2').childNodes, (n) => (n.nodeType === 3 ? n.textContent : '|')).join(''), `${'😀'.repeat(3)}|${'😀'.repeat(5)}`);
+  ed.replaceBlocks(b);
+
   // The caret in the script stays in its paragraph.
   root.focus();
   caretAt(el('a3'), 3);
