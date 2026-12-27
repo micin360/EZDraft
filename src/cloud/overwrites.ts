@@ -1232,6 +1232,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    */
   const goesOnFrom = (where: Where, id: string): { back: boolean; gone: string | null; path: string[] } => {
     const path: string[] = [];
+    // (Whatever the way to it: a merge may have been written over a move that was deleted for that very deletion.)
+    const all = closure([id]).set;
+    if ([...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && all.has(x) && !isCleared(where, x))) return { back: true, gone: null, path };
     let v: string | null = id;
     let by = false;
     for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
@@ -1242,7 +1245,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       by = back;
       if (v) path.push(v);
     }
-    return { back: false, gone: v === id ? null : v, path };
+    return { back: false, gone: v && v !== id && isCleared(where, v) ? v : null, path };
   };
   /** The version of a breakdown mark deleted by somebody that `id` (`value`) only moved to another place; null = none (#782). */
   const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
@@ -1415,7 +1418,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (where.col === 'bmark') {
             // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
             const back = others.find((id) => goesOnFrom(where, id).back);
-            if (back) {
+            const has = (x: string) => doc.getMap(x.slice(0, x.indexOf('/'))).has(x.slice(x.indexOf('/') + 1));
+            if (back && itemsOf(where.col, key, String(r.others.get(back))).every(has)) {
               out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
               continue;
             }
