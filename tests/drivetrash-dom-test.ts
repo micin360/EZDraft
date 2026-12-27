@@ -716,6 +716,19 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   const no = (reason: string) => new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status: 403 });
   drive.intercept = (m) => (m === 'PATCH' ? no('rateLimitExceeded') : undefined);
   eq('… refused: said so, nothing about the trash', [await go(w.id), says.splice(0).join().startsWith('Projekt se nepodařilo přesunout do koše.')], [false, true]);
+  drive.intercept = (m) => (m === 'PATCH' ? new Response('{}', { status: 503 }) : undefined);
+  eq('… Drive failed after it was sent: it may be there', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  // The sign-in ran out while it was asked: nothing was sent, and that is what is said
+  drive.intercept = null;
+  w.dir.appProperties = {};
+  drive.log.length = 0;
+  answer = () => (localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'old', exp: Date.now() - 1000, uid: 'u1' })), true);
+  const signedOut = await go(w.id);
+  const told = says.splice(0).join();
+  eq('… the sign-in ran out: nothing sent, to sign in again', [signedOut, patches(), told.includes('znovu přihlásit'), told.includes('být může')], [false, [], true, false]);
+  signIn('u1');
+  answer = () => true;
+  w.dir.appProperties = { aidraft: 'projectFolder' };
   // The folder refused while the project was opened: its file isn't sent there either
   drive.intercept = (m) => (m === 'PATCH' ? ((openNow = true), no('insufficientFilePermissions')) : undefined);
   drive.log.length = 0;

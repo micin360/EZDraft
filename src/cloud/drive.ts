@@ -9,7 +9,7 @@
  *
  * Every request has a deadline (D-082): a stuck call never holds a project's lock or the outbox.
  */
-import { driveToken } from './auth';
+import { DriveAuthError, driveToken, RefreshFailed, RefreshTimeout } from './auth';
 import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
@@ -919,8 +919,9 @@ export async function renameDriveProject(fileId: string, newName: string) {
   }
 }
 
-/** A write that failed so may have been carried out all the same: only a plain refusal, or one never sent, says it was not. */
-export const mayBeDone = (e: unknown): boolean => !(e instanceof DriveAccountChanged) && !(e instanceof DriveError && e.status >= 400 && e.status < 500);
+/** A write that failed so may have been carried out all the same: only a plain refusal, or one never sent (no valid sign-in), says it was not. */
+export const mayBeDone = (e: unknown): boolean =>
+  ![DriveAccountChanged, DriveAuthError, RefreshFailed, RefreshTimeout].some((c) => e instanceof c) && !(e instanceof DriveError && e.status >= 400 && e.status < 500);
 
 /** The folder that goes to the trash with the project (`ownFolder`); null = only its file does. Another owner's is refused, as Drive would. */
 export async function driveTrashFolder(fileId: string): Promise<string | null> {
