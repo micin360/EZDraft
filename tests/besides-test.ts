@@ -601,7 +601,9 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => ` ${x} `.search(new RegExp(`[^\\p{L}]${t.replace(/[.?]/g, '\\$&')}(?!\\p{L})`, 'u')) >= 0))).find((x) => x.length);
+  // („Ano“ is not there in „Anonym.“)
+  const has = (x: string, t: string) => wrote.filter((w) => w !== t && w.includes(t)).reduce((y, w) => y.split(w).join('\n'), x).includes(t);
+  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => has(x, t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
