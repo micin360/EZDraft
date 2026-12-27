@@ -338,6 +338,7 @@ for (const [name, said, open, end] of kinds) {
   // The cross again while covered: asked at once
   const slow = new WindowClosing({ signingOut: () => false, unsent: () => [], ask: async () => false, leaveBible: async () => true, finish() {}, placed: () => new Promise(() => undefined), save: async () => true, unsaved: () => false, busy: () => false, backup: async () => undefined, closing: async () => undefined, refused() {} }, { cover: 10, ask: 60_000 });
   const first = slow.request({ preventDefault() {} });
+  await slow.request({ preventDefault() {} }); // (a double click: nothing is asked at once)
   await until('Ukládám projekt…');
   const before = open().includes(ASKED);
   let kept = false;

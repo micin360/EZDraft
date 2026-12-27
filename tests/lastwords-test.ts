@@ -2522,6 +2522,20 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     hub.crash(`${id}p`);
     await wipe();
   }
+  // The backup says it already: nothing is written again
+  const T = open('YT');
+  await T.onDrive('y-t', proj('Beze změny', 'text'));
+  T.type('něco');
+  await T.store.flush();
+  await T.writer.settle();
+  const took = T.w.taken;
+  await T.writer.settle();
+  const same = T.w.taken - took;
+  T.store.set({ kind: 'memory' }, 'jinde');
+  await T.writer.settle();
+  eq('#765: the backup written again only when it says something else', [same, T.w.taken - took, rawOf(T)?.loc?.kind], [0, 1, 'memory']);
+  hub.crash('YT');
+  await wipe();
   // The backup that can't be written in time never keeps the window
   const S = open('YS');
   await S.onDrive('y-s', proj('Záloha', 'text'));

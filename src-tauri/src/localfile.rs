@@ -376,12 +376,9 @@ fn write_new_folder(locks: &Locks, dir: &Path, file: &str, data: &[u8], allowed:
         return Ok(Outcome::Forbidden("chybí název složky".into()));
     };
     let Ok(parent) = fs::canonicalize(parent) else { return Ok(Outcome::Missing) };
-    // Before anything is made: the same checks `write` does.
+    // `write` checks it again; asked here first: nothing is made outside the permitted folders, not even for a moment.
     if !allowed(&parent.join(name).join(file)) {
         return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
-    }
-    if !is_project(data) {
-        return Ok(Outcome::NotProject);
     }
     match fs::create_dir(dir) {
         Ok(()) => {}

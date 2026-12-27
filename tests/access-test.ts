@@ -176,6 +176,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
       if (peekFails) throw 'forbidden path: ' + p;
       return JSON.stringify(newProject());
     },
+    movedOff: async () => null,
     openLocal: async (p: string) => {
       log.push(`read:${p}`);
       if (reads) return JSON.stringify(newProject());

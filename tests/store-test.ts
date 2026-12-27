@@ -4221,6 +4221,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     g.release();
     await Promise.all([made, placed]);
     eq(`#765: a new file: waited for until it is there and bound${how}`, [seen, files.has(path), K.store.locKey, K.store.placing], [[true, 'made', true], true, `local:${path}`, false]);
+    // Whoever asked for it goes on first; two of the same name at once, one of more failing
+    const steps: string[] = [];
+    const q = `Zaroven${native ? '' : 2}`;
+    const after = K.store.createLocalDetached(q, ROOT, K.shown).then(async (u) => {
+      for (let i = 0; i < 30; i++) await null;
+      steps.push('went on');
+      return u.name;
+    });
+    const second = K.store.createLocalDetached(q, ROOT, K.shown).then((u) => u.name);
+    steps.push(String(K.store.placing), String(await K.store.placed()));
+    eq(`#765: who asked for it goes on before the window closes; two at once get two folders${how}`, [steps, [await after, await second].sort()], [['true', 'went on', 'true'], [q, `${q} (2)`]]);
+    let endFirst!: () => void;
+    const firstBad = K.store.place(async () => {
+      throw new Error('test');
+    }).catch(() => endFirst());
+    let next: Promise<void> | null = null;
+    const chained = new Promise<void>((r) => (endFirst = r)).then(() => (next = K.store.place(() => wait(5).then(() => undefined))));
+    eq('#765: a failure is told also when something else ended well after it', await K.store.placed(), false);
+    await Promise.all([firstBad, chained, next]);
     // … and it fails: said, no folder left, the project where it was
     const bad = `${ROOT}/Nejde/Nejde.aidraft.json`;
     failWrites.add(bad);
@@ -4286,7 +4305,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       h.backups = { ...noBackups, list: async () => [{ id: 'k', at: 1, locKey: 'x' }], take: async () => ({ info: { at: 1, id: 'k', locKey: 'x' }, data, abandon() {}, adopt: () => void adopted++ }) };
       const r = await opener.restoreBackup('k');
       const file = how === 'whole' ? to : from;
-      eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[0]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
+      eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[1]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
     }
     // The end before anything was renamed: opened where it is, the note goes
     await db.docs.put({ key: `move:local:${ROOT}/Potom/Potom.aidraft.json`, content: JSON.stringify({ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }), updatedAt: 1 });
