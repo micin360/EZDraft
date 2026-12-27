@@ -297,7 +297,7 @@ for (const at of ['before Zpět', 'before Znovu'] as const) {
   enter();
   refresh();
   const other = () => {
-    ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Jana a ' + b.text } : b)));
+    ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Jana a ' + b.text } : b)), true);
     refresh();
   };
   if (at === 'before Zpět') other();
@@ -372,7 +372,7 @@ eq('one moved elsewhere meanwhile (a colleague): it stays there', [p.notes[0].bl
   const [goneCite, goneMark] = [diffResearch(full[0], researchEntries(p))!, diffBd(full[1], bdEntries(p))!];
   undo();
   eq('a citation and a mark deleted, the split taken back, then the deletion: with their text', [applyResearchStep(p, goneCite, 'undo'), applyBdStep(p, goneMark, 'undo'), where()], [true, true, 'a@21:Petr odejde.']);
-  eq('… and Znovu deletes them again', [applyResearchStep(p, goneCite, 'redo'), applyBdStep(p, goneMark, 'redo'), p.research!.cites.length, p.bible.marks?.length ?? 0], [true, true, 0, 0]);
+  eq('… and Znovu deletes them again', [applyResearchStep(p, goneCite, 'redo'), applyBdStep(p, goneMark, 'redo'), p.research!.cites.length, anchoredMarks(p).length], [true, true, 0, 0]);
 }
 
 // ---- a shared project: the colleague writes into the note at the same time

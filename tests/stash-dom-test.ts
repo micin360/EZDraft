@@ -31,7 +31,12 @@ root.contentEditable = 'true';
 const panel = document.createElement('aside');
 panel.hidden = true;
 document.body.append(root, panel);
-const ed = new ScriptEditor(root, { change: () => {}, caret: () => {} });
+const told: string[] = [];
+const ed = new ScriptEditor(root, {
+  change: () => void told.push('change'),
+  caret: () => {},
+  textMoved: (m) => (told.push(m.pieces.map((x) => `${x.from}:${x.start}-${x.end}`).join(' ')), null),
+});
 ed.load(p.blocks);
 await settle();
 
@@ -106,6 +111,13 @@ const before = texts();
   eq('…the item left the stash', stashItems(p).length, 0);
   undo();
   eq('undo: back in the stash', [texts().includes('Kde jsi byl?'), stashItems(p).length], [false, 1]);
+  // Into the middle of a paragraph (#790): its rest goes to a new one, said before the change is.
+  ed.selectRange('a2', 2, 2);
+  told.length = 0;
+  [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Vrátit do scénáře')!.click();
+  await settle();
+  eq('returned into the middle: what moved is said first', [texts().slice(-3), told.slice(0, 2)], [['Pr', 'Kde jsi byl?', 'ší.'], ['a2:0-2 a2:2-5', 'change']]);
+  undo();
   undo();
   eq('undo again: the script as at first', texts(), before);
 }
