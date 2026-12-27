@@ -1739,6 +1739,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await db.sync_queue.clear();
   };
   /** A tab with the file open and its spare row stored. */
+  const saved = new WeakMap<Win, { key: string }[]>();
   const begin = async (id: string, file: string, o: { account?: string; page?: ReturnType<typeof page>; session?: FakeStorage } = {}) => {
     const P = o.page ?? page();
     const session = o.session ?? new FakeStorage();
@@ -1753,12 +1754,15 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await db.sync_queue.clear();
     await W.writer.write();
     await W.backups.settled();
+    saved.set(W, (await db.docs.toArray()).filter((d) => !d.key.startsWith('wbak:')));
     return { W, P, session };
   };
   /** The tab ends in this very step: its own save never got anywhere, unfinished rows are gone. */
   const kill = async (W: Win, P: ReturnType<typeof page>, id: string) => {
     const at = ls.snapshot();
-    const docs = await db.docs.toArray();
+    // (Its own save, let go on by the waiting of this test, is not on the device.)
+    const now = await db.docs.toArray();
+    const docs = [...now.filter((d) => d.key.startsWith('wbak:')), ...(saved.get(W) ?? now.filter((d) => !d.key.startsWith('wbak:')))];
     P.end();
     await cut(W, id, { ls: at, docs });
   };
@@ -1940,12 +1944,10 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await kill(W, P, 'ZK');
     const other = JSON.parse(drive.get('zk')!) as Project;
     drive.set('zk', JSON.stringify({ ...other, blocks: [...other.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: { ...other.rev!, version: other.rev!.version + 1, updatedAt: Date.now() + 5, id: 'jinyjinyji.1', anc: { ...other.rev!.anc, jinyjinyji: 1 } } }));
-    await db.docs.where('key').startsWith('drive').delete();
     const { N, r } = await next('ZK2');
     await N.writer.write();
     await N.backups.cleanup();
     const list = await N.backups.list();
-    console.log('FAIL dbg', JSON.stringify([r.note, N.store.loc, texts(N.w.shown), Object.keys(ls.snapshot())]));
     eq('#759 only a row asked for: offered as unsaved work, kept', [!!r.kept, list.map((b) => [b.id, b.unsaved, b.place]), texts((await N.backups.readFull(id))?.project).at(-1)], [true, [[id, true, undefined]], 'SLOVO']);
     await over(N, 'ZK2');
 
@@ -1959,7 +1961,6 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await db.docs.put({ ...B.P.asked[0].row, updatedAt: Date.now() });
     await kill(B.W, B.P, 'ZL');
     const L = await next('ZL2', B.session);
-    console.log('FAIL dbg2', JSON.stringify([L.r.note, L.N.store.loc, texts(L.N.w.shown)]));
     eq('#759 two asked for, only the first got there: it is used, said to lack the last changes', [texts(L.N.w.shown).at(-1), /nestihly uložit celé/.test(L.r.note ?? ''), L.r.stay], ['první', true, true]);
     await over(L.N, 'ZL2');
   }
