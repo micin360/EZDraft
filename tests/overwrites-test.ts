@@ -984,7 +984,6 @@ for (const [ca, cb] of [
     const gone = (e: SyncEngine) => Y.encodeStateAsUpdate(e.doc, Y.encodeStateVector(e.doc));
     const state = (...es: SyncEngine[]) => es.map((e) => ((p) => [get(p), open(p).flatMap((c) => [c.kept, c.other]).sort()])(e.read(base())));
     for (const how of ['read', 'not read', 'restarted', 'written on', 'one place', 'in parts', 'in parts, not read', 'in parts, restarted'] as const) {
-      if (name === 'a card' && how === 'in parts, restarted') continue; // (a limit, D-248)
       const { a, b, c } = start();
       let d = b;
       change(b.e, (p) => set(p, 'Ráno prší'));
@@ -1020,12 +1019,10 @@ for (const [ca, cb] of [
       d.e.read(base());
       ends(n(`${name} written over by one not here yet, ${how}`), converge(a.e, d.e));
       const both = how === 'written on' ? 'Dnes je Ráno prší a hřmí' : 'Dnes je Ráno prší';
-      // (A card: maybe with a record that it was deleted, D-248.)
-      if (name === 'a card' && how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v]) => v), Array(2).fill(both));
-      else if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
+      if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
       else eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v, r]) => [v !== '', r]), Array(2).fill([true, ['Ráno prší', 'Ráno sněží']]));
     }
-    if (name !== 'a card') for (const how of ['at once', 'read', 'nothing sent before', 'nothing sent before, read', 'a part with a merge'] as const) {
+    for (const how of ['at once', 'read', 'nothing sent before', 'nothing sent before, read', 'a part with a merge'] as const) {
       const read = how.endsWith('read');
       // Written on after the first part of the other text came, gone already: what is new in that part stays too.
       const { a, b, c } = start();
