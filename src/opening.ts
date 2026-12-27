@@ -123,7 +123,7 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow'>>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon'>>;
   store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
@@ -158,6 +158,7 @@ export const BACKUP_LIMIT_MAX_MS = 20_000;
 /** Stored between two keys, not under one: this long after the last change – waited for at most CALM_WAIT_MS. */
 const CALM_MS = 50;
 const CALM_WAIT_MS = 1500;
+const SOON_MS = 200;
 
 export type Unkept = 'unsaved' | 'failed';
 
@@ -467,6 +468,16 @@ export class BackupWriter {
     this.storing = -1;
     this.id = newBackupId();
     this.showingSample = false;
+    this.timers.clear(this.soonTimer);
+    this.soonTimer = this.timers.set(() => this.soon(this.id), SOON_MS);
+  }
+
+  /** A big project just opened: its backup is ready for the first changes before the user makes them (#759). */
+  private soonTimer = 0;
+  private soon(id: string) {
+    if (id !== this.id || !this.h.backups.soon?.(this.h.shown())) return;
+    if (!this.blocked() && !this.h.attempts.midSwitch()) void this.write();
+    else if (this.holds) this.soonTimer = this.timers.set(() => this.soon(id), SOON_MS);
   }
 
   /** The backup is where a shared project without a file lives: the same backup again (its id), and what it holds is known (F6b). */
@@ -785,7 +796,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'waiting' | 'isTold'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'waiting' | 'isTold' | 'untold' | 'stillUntold'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). */
@@ -1006,6 +1017,13 @@ export class ProjectOpener {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
+      // Said once the Projects page is left; the page loaded again before that says it then (#759).
+      const loc = res.r === true ? this.h.store.locKey : null;
+      if (loc && res.note && res.stay) this.h.backups.untold?.(loc, res.note);
+      else if (loc && !res.note) {
+        const note = this.h.backups.stillUntold?.(loc) ?? null;
+        if (note) Object.assign(res, { note, stay: true });
+      }
       return this.startNow?.go ? { ...res, go: true } : res;
     } finally {
       this.setStarting(null);

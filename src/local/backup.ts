@@ -23,8 +23,13 @@
  * nothing to add to its file) or names the row with its content in the local database (`{"big":"wbak:…",…}`,
  * `BigStore`). Older versions take neither for a backup.
  *
+ * A row counts only once the database said it is there: a window that is closed or loaded again takes back what it
+ * asked for last. So the backup goes on naming the last row known to be stored (`big`; `from` beside a saved project),
+ * and what changed since that very row is beside it (`patch`, #759) – localStorage is surely written in the last step.
+ *
  * Storage and locks are passed in (tests use in-memory fakes); this module never touches `window`.
  */
+import { applyChange, atLeast, type Change, changeOf, snapshot } from './jsonpatch';
 import { localLockKey, lockName, type LockApi } from './projectlock';
 
 /** The part of localStorage used here. */
@@ -44,8 +49,11 @@ export interface SessionKV {
 
 /** Contents too big for localStorage (local/bigbackup.ts – the local database). */
 export interface BigStore {
-  /** A new row under a key with this beginning; its key, or null when it couldn't be stored. `info`: the backup it belongs to. */
-  put(prefix: string, content: string, info: unknown, now: number): Promise<string | null>;
+  /**
+   * A new row under a key with this beginning; its key, or null when it couldn't be stored. `info`: the backup it belongs to.
+   * `spare`: the work is stored elsewhere too – nothing makes room for it.
+   */
+  put(prefix: string, content: string, info: unknown, now: number, spare?: boolean): Promise<string | null>;
   /** null = there is no such row; throws when the database can't be read. */
   get(key: string): Promise<{ content: string; info: unknown } | null>;
   remove(key: string): Promise<void>;
@@ -73,6 +81,11 @@ const laterRow = (rows: readonly string[], id: string, d: BackupData): string | 
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
 
+/** The row beside a saved project's backup that its changes will be told from (`from` is always written second). */
+const fromOf = (raw: string | null): string | null => /^\{"big":null,"from":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 120) ?? '')?.[1] ?? null;
+/** Changes with more text than this since the row: a new one is stored, so that the next ones surely fit. */
+const PATCH_ROOM = 300_000;
+
 /** How long a whole backup waits for the list of rows (ms). */
 const LATER_WAIT_MS = 1000;
 /** How many rows asked for and not known to be stored a backup names. */
@@ -84,7 +97,7 @@ const nextOf = (raw: string | null): string[] => {
 };
 /** All rows a stored backup names. */
 const rowsOf = (raw: string | null): string[] => {
-  const row = rowOf(raw);
+  const row = rowOf(raw) ?? fromOf(raw);
   return row ? [row, ...nextOf(raw)] : nextOf(raw);
 };
 
@@ -102,6 +115,9 @@ const SLOT_PREFIX = `${LEGACY_KEY}:`;
  * such a backup over again (the Hub shows it) – until it changes (another `at`). Outside the backups' prefix.
  */
 export const TOLD_KEY = 'aidraft.backupTold';
+/** What the start had to say about missing changes and nobody has seen yet (#759): `{ [the project's location]: text }`. */
+export const UNTOLD_KEY = 'aidraft.untold';
+const UNTOLD_MAX = 10;
 /**
  * The windows of the desktop app (#369): a key per window, `aidraft.openWindow:<its backup id>` – no shared list
  * two windows could overwrite; outside the backups' prefix. `1` = a window runs in this backup; `c<time>` = its
@@ -189,6 +205,12 @@ export interface BackupData {
    * first one that is there is the backup's content, else its own. Always written last (`nextOf`).
    */
   next?: string[];
+  /** A saved project (`big: null`): the row with an earlier content of it, only to tell the next changes from (#759). */
+  from?: string;
+  /** What changed since the content in the row `big` – that very row, no other (#759). */
+  patch?: Change;
+  /** Instead of `pending` (1 = true): there was no room to say more – the last changes may be only in a row not named here (#759). */
+  cut?: 0 | 1;
   /** The project's title, for a backup without `project`. */
   title?: string;
   /** A colleague's project (#720): the last changes weren't in the device's queue of edits yet – only here. */
@@ -303,6 +325,11 @@ export interface BackupOptions {
   goneMs?: number;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
+  /**
+   * The page may end with no step after its events (a browser, #759): a big project has a row surely stored at all times,
+   * the last changes are written beside its name.
+   */
+  sudden?: boolean;
 }
 
 const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -320,6 +347,7 @@ export function parseBackup(raw: string | null): BackupData | null {
   try {
     const d = JSON.parse(raw) as BackupData;
     if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+    if (d.cut !== undefined) d.pending ??= d.cut === 1;
     return (d.project && typeof d.project === 'object') || rowOf(raw) || (d.big === null && locKeyOf(d.loc)) ? d : null;
   } catch {
     return null;
@@ -335,6 +363,15 @@ function parseTitle(content: string): string {
     return '';
   }
 }
+
+/** The project's title for a backup that doesn't hold it whole. */
+const titleOf = (project: unknown, name?: string): string => {
+  const t = (project as { meta?: { title?: unknown } } | null | undefined)?.meta?.title;
+  return ((typeof t === 'string' && t.trim()) || name || '').slice(0, 300);
+};
+
+/** Which project of which account a backup is of: a row is never the start of another one's changes. */
+const whose = (d: BackupData): string => JSON.stringify([locKeyOf(d.loc) ?? d.backupId ?? null, d.uid ?? null, d.owner ?? null, d.guestPid ?? null]);
 
 /** Whose copy a backup kept aside becomes: its owner's (D-204), a Drive project's account's (D-097); null = anybody's. */
 export const asideUid = (d: BackupData): string | null => d.owner ?? (d.loc?.kind === 'drive' && typeof d.uid === 'string' ? d.uid : null);
@@ -445,6 +482,14 @@ export class WindowBackups {
   /** A content being stored in the database (closing the window waits a moment for it). */
   private storing: Promise<unknown> | null = null;
   private sweptAt = -Infinity;
+  /** The row this window's backup names that is surely stored, with its content (#759). */
+  private sure: { row: string; whose: string; snap: unknown } | null = null;
+  /** A saved project to store such a row of, once the write under way is over. */
+  private spare: { key: string; place: BackupData; title: string; content: string; snap: unknown } | null = null;
+  /** No room for one of this project. */
+  private noSpare: string | null = null;
+  /** The row a read content came from, as it was there. */
+  private readonly source = new WeakMap<BackupData, { row: string; project: unknown }>();
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
   cloudLast = false;
 
@@ -506,6 +551,7 @@ export class WindowBackups {
     this.last = v;
     const named = rowsOf(v);
     for (const row of old) if (!named.includes(row)) this.dropRow(row);
+    if (this.sure && !named.includes(this.sure.row)) this.sure = null;
     return true;
   }
 
@@ -521,7 +567,9 @@ export class WindowBackups {
   }
 
   /** The backup with its project read from its row (or a later one of it, `newerRow`); `missing` says why there is none. */
-  private async full(id: string, d: BackupData): Promise<BackupData> {
+  private async full(id: string, whole: BackupData): Promise<BackupData> {
+    const { cut, ...d } = whole;
+    if (cut !== undefined) return this.cutOff(id, d);
     const { next, ...base } = d;
     if (!Array.isArray(next) || !next.length) return this.own(id, d);
     // Asked for while the window was closing (#720): the newest one that got there; else what the backup held before.
@@ -531,7 +579,7 @@ export class WindowBackups {
       try {
         const r = await this.o.big?.get(key);
         const own = r && this.stored(id, key, r);
-        if (own) return missed ? { ...own, older: true } : own;
+        if (own) return missed ? this.asOlder(own) : own;
       } catch {
         // Can't be read now: it waits, an older content never takes its place.
         return { ...base, project: undefined, missing: 'unread' };
@@ -539,14 +587,69 @@ export class WindowBackups {
       missed = true;
     }
     const before = await this.own(id, base);
-    return before.project ? { ...before, older: true } : before;
+    // (With what changed since beside it, it is the newest one: `own` says when it isn't.)
+    return before.project && !d.patch ? this.asOlder(before) : before;
+  }
+
+  /** There was no room to say what was asked for (#759): the row stored since, if it got there; else it is known to be older. */
+  private async cutOff(id: string, d: BackupData): Promise<BackupData> {
+    try {
+      const named = [d.big, d.from, ...(d.next ?? [])];
+      const later = laterRow(((await this.o.big?.keys()) ?? []).filter((r) => !named.includes(r)), id, d);
+      const r = later ? await this.o.big!.get(later) : null;
+      const own = r && this.stored(id, later!, r);
+      if (own) return own;
+    } catch {
+      return { ...d, project: undefined, missing: 'unread' };
+    }
+    const before = await this.full(id, d);
+    return before.project ? this.asOlder(before) : before;
+  }
+
+  private asOlder(d: BackupData): BackupData {
+    const out: BackupData = { ...d, older: true };
+    const from = this.source.get(d);
+    if (from) this.source.set(out, from);
+    return out;
+  }
+
+  /** The content of a row (null: the backup's own) with what changed since; only of the very row the changes are of. */
+  private patched(d: BackupData, project: unknown, row: string | null): BackupData {
+    const { patch, from: _from, ...rest } = d;
+    let out: BackupData = { ...rest, project };
+    try {
+      if (patch) out.project = applyChange(project, patch);
+    } catch {
+      out = { ...out, older: true };
+    }
+    if (row) this.source.set(out, { row, project });
+    return out;
+  }
+
+  /** What was read is in a row that is surely there: this window may tell its changes from it. (Taken before the project is worked with.) */
+  private sureOf(d: BackupData): WindowBackups['sure'] {
+    const from = this.o.sudden ? this.source.get(d) : undefined;
+    return from ? { row: from.row, whose: whose(d), snap: snapshot(from.project) } : null;
+  }
+
+  /** The row the changes of this project can be told from now. */
+  private sureFor(key: string, d: BackupData): WindowBackups['sure'] {
+    const s = this.sure;
+    return s && s.whose === whose(d) && rowsOf(this.get(key)).includes(s.row) ? s : null;
+  }
+
+  /** A saved project so big that a row of it is wanted soon (it was just opened). */
+  soon(project: unknown): boolean {
+    return !!this.o.sudden && !!this.o.big && atLeast(project, LOCAL_ROOM * 0.8);
   }
 
   /** The backup in a row. Whose it is and where it belongs is what was stored with it, never what the older one says (D-204). */
   private stored(id: string, key: string, r: { content: string; info?: unknown }): BackupData | null {
     const project = parseBackup(`{"project":${r.content}}`)?.project;
     const own = project && r.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: key } : null;
-    return own && !this.foreign(describe(id, own)) ? own : null;
+    if (!own || this.foreign(describe(id, own))) return null;
+    this.source.set(own, { row: key, project });
+    return own;
   }
 
   private async own(id: string, d: BackupData): Promise<BackupData> {
@@ -571,11 +674,13 @@ export class WindowBackups {
       const row = await big.get(d.big);
       if (row) {
         const project = parseBackup(`{"project":${row.content}}`)?.project;
-        return project ? { ...d, project } : { ...d, missing: 'gone' };
+        return project ? this.patched(d, project, d.big) : { ...d, missing: 'gone' };
       }
       const later = newerRow(await big.keys(), id, d.big);
       const r = later ? await big.get(later) : null;
-      return (r && this.stored(id, later!, r)) || { ...d, missing: 'gone' };
+      const own = r && this.stored(id, later!, r);
+      // (The changes are of the row that is gone: never put into another one.)
+      return own ? (d.patch ? this.asOlder(own) : own) : { ...d, missing: 'gone' };
     } catch {
       return { ...d, missing: 'unread' };
     }
@@ -594,7 +699,10 @@ export class WindowBackups {
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
-        for (const r of nextOf(raw)) named.add(r);
+        for (const r of rowsOf(raw)) named.add(r);
+        const cut = raw && /,"cut":[01][,}]/.test(raw) ? parseBackup(raw) : null;
+        const unnamed = cut?.cut !== undefined ? laterRow(rows.filter((r) => !rowsOf(raw).includes(r)), idOf(k!), cut) : null;
+        if (unnamed) named.add(unnamed);
         const row = rowOf(raw);
         if (!row) {
           const whole = raw && rows.some((r) => rowSlot(r) === idOf(k!)) ? parseBackup(raw) : null;
@@ -769,6 +877,7 @@ export class WindowBackups {
     }
     this.mark(id, '1');
     this.slot = id;
+    this.sure = null;
     this.releaseSlot = release;
     this.last = last;
     this.hint(id);
@@ -956,6 +1065,7 @@ export class WindowBackups {
     if (!data || !this.singleOwn) return null;
     const full = await this.full(LEGACY_ID, data);
     this.unread = full.missing === 'unread' ? rowsOf(this.get(LEGACY_KEY)).join() : null;
+    this.sure = this.sureOf(full);
     return { info: describe(LEGACY_ID, full), data: full, own: true, adopt: () => undefined, abandon: () => undefined };
   }
 
@@ -966,12 +1076,28 @@ export class WindowBackups {
 
   /** What is told (#66); unreadable = nothing. */
   private toldMap(): Record<string, number> {
+    return this.map<number>(TOLD_KEY);
+  }
+  private map<T>(key: string): Record<string, T> {
     try {
-      const m = JSON.parse(this.get(TOLD_KEY) ?? '{}') as unknown;
-      return m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, number>) : {};
+      const m = JSON.parse(this.get(key) ?? '{}') as unknown;
+      return m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, T>) : {};
     } catch {
       return {};
     }
+  }
+
+  /** Changes of this project are missing (#759): kept until it is seen (`text` null) – the page may be loaded again before. */
+  untold(locKey: string, text: string | null) {
+    const { [locKey]: had, ...rest } = this.map<string>(UNTOLD_KEY);
+    if (text === null && had === undefined) return;
+    const all = [...Object.entries(rest), ...(text === null ? [] : [[locKey, text]])].slice(-UNTOLD_MAX);
+    if (all.length) this.put(UNTOLD_KEY, JSON.stringify(Object.fromEntries(all)));
+    else this.remove(UNTOLD_KEY);
+  }
+  stillUntold(locKey: string): string | null {
+    const t = this.map<unknown>(UNTOLD_KEY)[locKey];
+    return typeof t === 'string' ? t : null;
   }
 
   /**
@@ -1024,6 +1150,8 @@ export class WindowBackups {
         if (data) {
           void this.cleanup();
           const full = await this.full(hint, data);
+          const sure = this.sureOf(full);
+          if (this.slot === hint) this.sure ??= sure;
           let settled = false;
           return {
             info: describe(hint, full),
@@ -1211,6 +1339,7 @@ export class WindowBackups {
     }
     this.holding.add(id);
     const full = await this.full(id, data);
+    const sure = this.sureOf(full);
     let settled = false;
     const end = () => {
       if (settled) return false;
@@ -1226,6 +1355,7 @@ export class WindowBackups {
         if (!end()) return;
         this.unopenedIds.delete(id);
         this.adopt(id, release, raw);
+        if (id !== LEGACY_ID && this.slot === id) this.sure = sure;
         this.o.changed?.();
       },
       abandon: () => {
@@ -1366,6 +1496,10 @@ export class WindowBackups {
       if (epoch !== this.epoch || n < this.nowOrder) return 'off' as const;
       const r = await this.doWrite(data, epoch, n);
       if (r === 'ok') this.giveUpUnopened(data);
+      const spare = this.spare;
+      this.spare = null;
+      // Not a part of this write: who asked for it doesn't wait.
+      if (r === 'ok' && spare) this.chain = this.chain.then(() => this.putSpare(spare, () => epoch === this.epoch)).catch(() => undefined);
       return r;
     });
     this.chain = run.catch(() => undefined);
@@ -1399,59 +1533,106 @@ export class WindowBackups {
       this.unread = null;
       if (this.failed) this.hint(LEGACY_ID);
     };
-    const json = JSON.stringify(data);
-    if (json.length <= LOCAL_ROOM && this.replace(key, json)) {
+    const { project, ...place } = data;
+    const content = JSON.stringify(project);
+    const rest = JSON.stringify(place);
+    if (content.length + rest.length <= LOCAL_ROOM && this.replace(key, rest === '{}' ? `{"project":${content}}` : `{"project":${content},${rest.slice(1)}`)) {
       written();
       this.giveUpUnopened(data);
       return { r: 'ok' };
     }
-    const { project, ...place } = data;
-    const content = JSON.stringify(project);
-    const title = (parseTitle(content) || place.name || '').slice(0, 300);
+    const title = titleOf(project, place.name);
     const before = this.get(key);
+    const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock()) ?? null;
+    const next = put ? { next: [put.key] } : {};
+    const plain = put ? JSON.stringify({ big: put.key, title, ...place }) : '';
+    /** The row asked for is there: the backup names only it, unless a later state took over. */
+    const took = (now: string, snap: unknown): boolean => {
+      const cur = this.get(key);
+      if (cur !== now || !this.put(key, plain)) {
+        if (!rowsOf(cur).includes(put!.key)) this.dropRow(put!.key);
+        return false;
+      }
+      this.last = plain;
+      this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
+      for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
+      return true;
+    };
+    // The last row surely stored and what changed since (#759): nothing depends on the new row getting there.
+    const sure = this.sureFor(key, data);
+    if (sure) {
+      const patch = changeOf(sure.snap, project);
+      const now = JSON.stringify({ big: sure.row, title, ...(patch ? { patch } : {}), ...place, ...next });
+      if (now.length <= LOCAL_ROOM && this.replace(key, now)) {
+        written();
+        this.giveUpUnopened(data);
+        void put?.stored.then((ok) => ok && took(now, patch ? applyChange(sure.snap, patch) : sure.snap));
+        return { r: 'ok' };
+      }
+    }
     const had = parseBackup(before);
-    const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock());
-    if (!put) return { r: 'off' };
-    const plain = JSON.stringify({ big: put.key, title, ...place });
+    const same = !!had && whose(had) === whose(data);
+    // Not even its name fits: said in fewer characters than there were that something is missing.
+    const short = () => {
+      const at = same && this.o.sudden ? before!.lastIndexOf(',"pending":') : -1;
+      const now = at < 0 ? null : before!.slice(0, at) + before!.slice(at).replace(/^,"pending":(true|false)/, `,"cut":${place.pending ? 1 : 0}`);
+      return now !== before && now !== null && this.put(key, now) ? now : null;
+    };
+    if (!put) {
+      const now = this.o.sudden && (place.pending || !locKeyOf(place.loc)) ? short() : null;
+      if (now) this.last = now;
+      return { r: 'off' };
+    }
+    const snap = this.o.sudden ? snapshot(project) : undefined;
     // Work in it that may be nowhere else stays, whole or in its row, until the new content is stored: beside it only
     // the rows asked for are named, the newest first (`full` reads them, #720).
     const work = !!had && hasContent(had) && (describe('x', had).unsaved || !locKeyOf(had.loc));
     let now = plain;
     if (work) {
-      const { next: _n, ...rest } = had;
-      now = JSON.stringify({ ...rest, next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
+      const { next: _n, cut: _c, ...kept } = had;
+      now = JSON.stringify({ ...kept, next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
+    } else if (this.o.sudden && locKeyOf(place.loc)) {
+      // Only its place is sure: a row that doesn't get there is told as missing, never passed over.
+      now = JSON.stringify({ big: null, ...(sure ? { from: sure.row } : {}), title, ...place, ...next });
     }
     if (!this.put(key, now)) {
-      if (!work) {
+      const cut = short();
+      if (!work && cut === null) {
         void put.stored.then(() => this.dropRow(put.key));
         return { r: 'off' };
       }
-      now = before!; // (no room even for the name)
+      now = cut ?? before!; // (no room even for the name)
     }
     this.last = now;
+    if (this.sure && !rowsOf(now).includes(this.sure.row)) this.sure = null;
     written();
     const done = put.stored.then((ok) => {
-      const cur = this.get(key);
-      const mine = cur === now;
-      if (ok) {
-        // A later state took over: it knows what it needs.
-        if (!mine || !this.put(key, plain)) {
-          if (!rowsOf(cur).includes(put.key)) this.dropRow(put.key);
-          return false;
-        }
-        this.last = plain;
-        for (const row of rowsOf(now)) if (row !== put.key) this.dropRow(row);
-        return true;
-      }
-      // Not there: the backup says again what it said before.
-      if (mine && before !== null && this.put(key, before)) this.last = before;
-      else if (mine && before === null) {
+      if (ok) return took(now, snap);
+      // Not there: the backup says again what it said before. (A page that ends hears this too, #759: there it goes on saying what is missing.)
+      if (this.o.sudden || this.get(key) !== now) return false;
+      if (before !== null && this.put(key, before)) this.last = before;
+      else if (before === null) {
         this.remove(key);
         this.last = null;
       }
       return false;
     });
     return { r: 'storing', done };
+  }
+
+  /** A saved project's content in a row of its own, named beside its place (#759): the changes made from now on are told from it. */
+  private async putSpare(s: NonNullable<WindowBackups['spare']>, still: () => boolean) {
+    const cur = this.get(s.key);
+    if (!still() || cur === null || cur !== this.last || !this.o.big) return;
+    const row = await this.o.big.put(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(s.key)}-`, s.content, { ...s.place, title: s.title }, this.clock(), true).catch(() => null);
+    if (!row) return void (this.noSpare = whose(s.place));
+    const now = this.get(s.key);
+    const d = still() && now === this.last ? parseBackup(now) : null;
+    // (Something was written meanwhile: it has a row of its own.)
+    if (d?.big !== null || d.next || d.cut !== undefined || whose(d) !== whose(s.place)) return this.dropRow(row);
+    const { big: _big, from: _from, ...rest } = d;
+    if (!this.replace(s.key, JSON.stringify({ big: null, from: row, ...rest }))) return this.dropRow(row);
+    this.sure = { row, whose: whose(s.place), snap: s.snap };
   }
 
   /** The single key holds another account's work that must be moved aside first (D-204). */
@@ -1469,6 +1650,11 @@ export class WindowBackups {
     const { project, ...place } = data;
     const long = !!this.o.big && json.length > LOCAL_ROOM;
     const content = long ? JSON.stringify(project) : null;
+    this.spare = null;
+    const known = this.o.sudden && long ? this.sureFor(this.supported ? slotKey(this.slot ?? '') : LEGACY_KEY, data) : null;
+    // A saved project's row serves until too much has changed since.
+    const enough = !!known && !place.pending && !place.dirty && !!locKeyOf(place.loc) && !atLeast(changeOf(known.snap, project), PATCH_ROOM);
+    const snap = this.o.sudden && long && !enough ? snapshot(project) : undefined;
     if (!this.supported) {
       // Work of another account in the single key that is nowhere else (D-204; also of this one, signed in only after
       // the start, when it could not be offered): moved among its copies, never replaced – with no room there this backup isn't written.
@@ -1480,7 +1666,7 @@ export class WindowBackups {
         this.unread = null;
         if (!current()) return 'off';
       }
-      const r = await this.store(LEGACY_KEY, json, place, content, () => current() && !this.supported);
+      const r = await this.store(LEGACY_KEY, json, place, content, () => current() && !this.supported, snap, enough);
       if (r !== 'ok') return r;
       this.singleOwn = true;
       this.unread = null; // (another window took the one not read away: this is the window's own)
@@ -1500,15 +1686,16 @@ export class WindowBackups {
     const key = slotKey(this.slot!);
     // The window took over another backup meanwhile: this content belonged to the previous one (the next write
     // goes to the new key).
-    return this.store(key, json, place, content, () => slotKey(this.slot!) === key && current());
+    return this.store(key, json, place, content, () => slotKey(this.slot!) === key && current(), snap, enough);
   }
 
   /**
    * Stores a backup under `key`: whole; not fitting (`content` = longer than localStorage), a saved project's
    * place only, otherwise its content in the database and the place with the row's key (#652). `still`: the key
-   * is this window's own yet (asked after every wait).
+   * is this window's own yet (asked after every wait). `snap`: the content as taken; `enough`: the row named beside
+   * the place still serves (#759).
    */
-  private async store(key: string, json: string, place: Omit<BackupData, 'project'>, content: string | null, still: () => boolean): Promise<WriteResult> {
+  private async store(key: string, json: string, place: Omit<BackupData, 'project'>, content: string | null, still: () => boolean, snap?: unknown, enough = false): Promise<WriteResult> {
     if (content === null) {
       if (this.replace(key, json)) return 'ok';
       await this.cleanup();
@@ -1516,9 +1703,12 @@ export class WindowBackups {
       if (this.replace(key, json)) return 'ok';
     }
     // Read back from what was taken (never the project as it is by now).
-    const project = content ?? JSON.stringify((JSON.parse(json) as BackupData).project);
-    const title = (parseTitle(project) || place.name || '').slice(0, 300);
-    const stub = (big: string | null) => JSON.stringify({ big, title, ...place });
+    const read = content === null ? (JSON.parse(json) as BackupData).project : undefined;
+    const project = content ?? JSON.stringify(read);
+    const title = content === null ? titleOf(read, place.name) : (parseTitle(project) || place.name || '').slice(0, 300);
+    const own = { ...place, project: undefined };
+    const from = () => (this.sureFor(key, own)?.row ?? null);
+    const stub = (big: string | null) => JSON.stringify({ big, ...(big === null && from() ? { from: from()! } : {}), title, ...place });
     const loc = locKeyOf(place.loc);
     const before = parseBackup(this.get(key));
     const saved = (d: BackupData | null) => !!d && !!locKeyOf(d.loc) && !describe('x', d).unsaved;
@@ -1530,12 +1720,21 @@ export class WindowBackups {
       this.last = null;
       return this.replace(key, stub(null));
     };
-    if (loc && !place.pending && !place.dirty) return putPlace() ? 'ok' : 'quota';
+    const taken = this.o.sudden ? (snap ?? read) : undefined;
+    if (loc && !place.pending && !place.dirty) {
+      if (!putPlace()) return 'quota';
+      if (taken !== undefined && !enough && this.noSpare !== whose(own) && this.o.big) this.spare = { key, place: own, title, content: project, snap: taken };
+      return 'ok';
+    }
     // Another project was here: from now on the window's project is this one, whatever happens to its content.
     if (loc && (!before || locKeyOf(before.loc) !== loc)) putPlace();
     const run = (async (): Promise<WriteResult> => {
       const row = (await this.o.big?.put(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, project, { ...place, title }, this.clock()).catch(() => null)) ?? null;
-      if (row && still() && this.replace(key, stub(row))) return 'ok';
+      if (row && still() && this.replace(key, stub(row))) {
+        this.sure = taken === undefined ? null : { row, whose: whose(own), snap: taken };
+        this.noSpare = null;
+        return 'ok';
+      }
       if (row) this.dropRow(row);
       if (!still()) return 'off';
       const now = parseBackup(this.get(key));
@@ -1575,7 +1774,7 @@ export class WindowBackups {
    * (its start has not decided about it yet).
    */
   speaks(key: string, own = false): boolean {
-    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":['] : ['"pending":true'];
+    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":['] : ['"pending":true', '"cut":1'];
     const has = (id: string, raw: string | null) => {
       if (!raw || (!own && id === this.slot) || !flags.some((f) => raw.includes(f))) return false; // (parsed only when it may be one)
       const d = parseBackup(raw);
