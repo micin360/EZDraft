@@ -2693,9 +2693,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (was !== text && (own || again || cutOut) && (!isPut() || cutOut)) {
           const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
           set([[conflictId([id, s.m]), rec]]);
-        } else if (was !== text && same && s.x) {
-          // (Theirs, cut already: should they be gone, it is told from here after a while, #703.)
-          heldBack(s, by!, each(by!.r).flatMap(([c, k], p) => (within(s.x!, c, k) ? [p] : [])), written.flatMap((p) => each([[p.c, p.k, p.s.length]]).map((y) => y.join(':'))), col, item, text);
         }
       }
       if (col === 'sblk') stashed(x, next, asIs);

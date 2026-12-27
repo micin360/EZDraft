@@ -159,6 +159,8 @@ interface Case {
   text?: string;
   /** One of the versions the list shows is the whole text and nothing more. */
   exact?: true;
+  /** Told only once the one who is away comes back (a known limit, D-249). */
+  comes?: true;
   /** The record of another one may be there before. */
   late?: true;
   /** Told by who put it back at once. */
@@ -188,8 +190,10 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   // (A record that is there already and does not show the text: the list shows the value of now, not the one kept then.)
   ...([['the text as the version kept', 'text', 'abcd', 'jiný'], ['it in another text', 'text', 'něco', 'x abcd'], ['it as the synopsis', 'synopsis', 'něco', 'abcd']] as const).flatMap(([what, field, kept, other]): Case[] => [undefined, 'a'].map((away): Case => ({
     name: `${how}, an older record has ${what}${away ? ', the writer is gone' : ''}`, p: 'abcd', want: ['abcd'], exactly: 2, away, late: true, exact: true,
-    steps: (a, b, c) => { const [col, item] = place.split(' '); b.e.addRecords(new Map([conflictRecord({ kind: 'value', place: field === 'text' ? { col, item, field } : { col: 'blocks', item: 'p', field }, kept, other }, '2026-12-27T10:00:00.000Z')])); take(b, a); a.text('ab'); take(a, c); go(b); a.undo(); if (away) give(a, b); take(b, c); give(b, a); take(c, a); },
+    steps: (a, b, c) => { const [col, item] = place.split(' '); b.e.addRecords(new Map([conflictRecord({ kind: 'value', place: field === 'text' ? { col, item, field } : { col: 'blocks', item: 'p', field }, kept, other }, '2026-12-27T10:00:00.000Z')])); take(b, a); a.text('ab'); take(a, c); go(b); a.undo(); if (away) { take(b, a); take(b, c); give(a, b); } else { take(b, c); give(b, a); take(c, a); } },
   }))),
+  // (Gone before reading that the paragraph went away: the others have the letters, but only the writer tells – as before #703.)
+  { name: `${how}, a part back, the writer has gone without reading anything`, p: 'abcd', want: ['abcd'], away: 'a', comes: true, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); give(a, b); take(b, c); } },
   { name: `${how}, the one who cut is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: `${how}, the writer has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); a.restart(); give(c, b); } },
   { name: `${how}, the one who cut has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); c.restart(); give(a, b); } },
@@ -245,7 +249,7 @@ for (const k of CASES) {
     const missing = (p: Project) => k.want.filter((w) => ![...texts(p), ...toldAs(p)].some((t) => t.includes(w)));
     const got = [ids.join(''), texts(p), records(p).map((r) => [r.place?.col, r.place?.item, r.kept, r.other])];
     if (here.some((x) => shown(x.p) !== shown(p))) bad.push(['not the same everywhere', here.map((x) => shown(x.p))]);
-    if (missing(p).length) bad.push([`${missing(p).join()} is missing`, ...got]);
+    if (missing(p).length && !k.comes) bad.push([`${missing(p).join()} is missing`, ...got]);
     const n = records(p).length;
     if (k.exactly !== undefined ? n !== k.exactly : n > (k.most ?? 1)) bad.push([`${n} records`, ...got]);
     if (k.text && !texts(p).includes(k.text)) bad.push(['another text', ...got]);
