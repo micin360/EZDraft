@@ -323,6 +323,21 @@ for (const on of [false, true]) {
   refresh();
   undo();
   eq(`marked in the new paragraph, Zpět${m}`, shown(), [T + '|r1:Petr|r2:Petr']);
+  redo();
+  eq(`… Znovu${m}`, shown(), [`Petr vaří. Jana spí. |r1:Petr${on ? '|*r3' : ''}`, 'Petr odejde.|r2:Petr']);
+  undo();
+  eq(`… Zpět again${m}`, shown(), [T + '|r1:Petr|r2:Petr']);
+  await load([B('a', T)], { a: { m: [[0, 4, 'r1']] } }, on);
+  for (const at of [21, 11]) {
+    select('a', at);
+    enter();
+    refresh();
+  }
+  mark(ids()[1], 0, 4);
+  refresh();
+  undo();
+  undo();
+  eq(`marked in the second new paragraph, Zpět twice${m}`, shown(), [T + '|r1:Petr|r2:Jana']);
   await load(TWO, {}, on);
   select('b', 0);
   input('deleteContentBackward');

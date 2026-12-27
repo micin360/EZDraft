@@ -507,9 +507,11 @@ export class Revisions {
         const m = tidy([...(mine?.m ?? []), ...back]);
         br = m.length || l ? { m, ...(l ? { l } : {}) } : undefined;
       }
-      if (then === b.get(id)) for (const c of theirs) if (c.to === id) br = markRange(br, c.s, c.e, c.r);
+      const came = then === b.get(id) ? theirs.filter((c) => c.to === id) : [];
+      for (const c of came) br = markRange(br, c.s, c.e, c.r);
       if (this.put(id, br)) changed = true;
       this.wrote(id);
+      if (came.length) this.left.get(id)!.others++; // a collaborator's here now: the steps before and after leave them too
       const kept = this.orig.get(id);
       if (kept?.text === then) this.orig.delete(id);
       else if (kept) kept.now = JSON.stringify(br ?? null);

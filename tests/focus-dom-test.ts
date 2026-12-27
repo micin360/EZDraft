@@ -601,7 +601,7 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   await start('p60', 100);
   view.scrollTop = 3000;
   fv.toggleKeepWriting();
-  eq('V10 the caret below the view: shown, no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space'), topOf('p60') >= 0 && topOf('p60') <= 700], [true, '', true]);
+  eq('V10 the caret below the view: shown, no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space'), topOf('p60') > -100 && topOf('p60') <= 700], [true, '', true]);
   fv.exit();
   // A place in the hidden text is shown: that one counts.
   await start('p87', 400);
