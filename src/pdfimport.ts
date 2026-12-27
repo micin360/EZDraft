@@ -7,7 +7,6 @@
  * left out; page headers and numbers are marked (`drop`) before the columns are read.
  */
 import { CONTD_RE } from './paginate';
-import { isCredit } from './fdx';
 import { SCENE_RE } from './scenes';
 import { cueName, isContd, isPageNoise, leftOut, marginOf, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, TITLE_PAGE_LINES, withoutMarks, type LayoutLine } from './layoutimport';
 
@@ -283,20 +282,30 @@ function lineHeightOf(pages: readonly TextLine[][], cw: number, type: number): n
   return median(all, 12);
 }
 
-/** First pages up to this many lines have no dual dialogue, whatever is on them. */
+/** First pages of up to this many lines (all of them counted) have no dual dialogue, whatever is on them. */
 const SHORT_PAGE = 20;
+/** A piece that is nothing but an e-mail, a web page or a phone number. */
+const CONTACT_PIECE = /^(?:\p{L}[\p{L}-]{0,9}\.?\s?:?\s?)?(?:[^\s@]{1,64}@[^\s@]{1,190}|www\.\S{1,190}|\+?\d[\d ()/-]{7,20})$/u;
+const CONTACT_LABEL = /^(?:kontakty?|contacts?)\s?:?$/iu;
 /**
  * Whether the first page (without a heading) is a title page, so two columns of it („SCÉNÁŘ“, „REŽIE“) are no names: a
- * short one; a longer one (#734) only when all above its first two columns stands in the middle and a credit is there –
- * a script starting without a heading has its dual dialogue on a page as long.
+ * short one. A longer one (#734) only when it surely is – all above its columns stands in the middle, the columns go
+ * on to its end (a watermark in the middle aside) and an e-mail or a phone is in them: a script starting without a
+ * heading has its dual dialogue on a page as long, and its text must not end in the fields of the title page.
  */
 function isFront(ls: readonly RawLine[], cw: number): boolean {
   if (ls.some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text))) return false;
   if (ls.length <= SHORT_PAGE) return true;
   const kept = ls.filter((l) => !leftOut(l));
   if (kept.length > TITLE_PAGE_LINES) return false;
-  const at = kept.findIndex((l) => l.segs.length > 1 || Math.abs((l.segs[0].x0 + l.segs[0].x1 - l.width) / 2) >= 2 * cw);
-  return at > 0 && kept[at].segs.length > 1 && [...kept.slice(0, at).map((l) => l.text), ...kept[at].segs.map((s) => s.text)].some(isCredit);
+  const middle = (l: RawLine) => l.segs.length === 1 && Math.abs((l.segs[0].x0 + l.segs[0].x1 - l.width) / 2) < 2 * cw;
+  const at = kept.findIndex((l) => l.segs.length > 1);
+  if (at < 1 || kept[at].segs.length !== 2 || !kept[at].segs.every((s) => isName(s.text))) return false;
+  if (!kept.slice(0, at).every((l) => middle(l) || CONTACT_LABEL.test(l.text))) return false;
+  const columns = kept.slice(at);
+  if (middle(columns[columns.length - 1])) columns.pop();
+  const starts = columns.filter((l) => l.segs.length > 1).flatMap((l) => l.segs.map((s) => s.x0));
+  return columns.every((l) => l.segs.length > 1 || starts.some((x) => Math.abs(x - l.segs[0].x0) < cw * 1.5)) && columns.some((l) => l.segs.some((s) => CONTACT_PIECE.test(s.text)));
 }
 
 /** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
