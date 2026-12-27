@@ -2191,10 +2191,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const overDeletion = (where: Where, it: Y.Item, tr: Y.Transaction): ReadonlySet<string> | null => {
     const out = new Set<string>();
     for (let x: Y.Item | null = it; x?.deleted; x = x.left) {
-      const id = idKey(verId(x));
-      if (isCleared(where, id)) return out.size && !Y.isDeleted(tr.deleteSet, x.id) ? out : null;
-      if (!unseen.has(id) && anc.keptAt(`g${id}`) === undefined) return null;
-      out.add(id);
+      if (isCleared(where, idKey(verId(x)))) return out.size && !Y.isDeleted(tr.deleteSet, x.id) ? out : null;
+      // (Several versions of one writer may be joined to one: each of them.)
+      for (let c = x.id.clock + x.length - 1; c >= x.id.clock; c--) {
+        const id = `${x.id.client}:${c}`;
+        if (!unseen.has(id) && anc.keptAt(`g${id}`) === undefined) return null;
+        out.add(id);
+      }
     }
     return null;
   };

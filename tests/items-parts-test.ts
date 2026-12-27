@@ -300,6 +300,7 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
   }
   {
     // Deleted here when a part of the other text came, gone already and never shown: the deletion knows nothing of it.
+    // (Deleted before it: `parts-back-test.ts`, #770.)
     const [a, b, c] = devices(...ids);
     b.edit((p) => void (card(p)!.text = 'Ráno prší je tma'));
     const one = c.edit((p) => void (card(p)!.text = 'Dnes Ráno je tma'));

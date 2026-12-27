@@ -129,7 +129,7 @@ const converge = (...apps: App[]): boolean => {
 type Step = 'gone' | 'one' | 'two' | 'del' | 'back';
 const orders = (list: Step[]): Step[][] => (list.length < 2 ? [list] : list.flatMap((x, i) => orders([...list.slice(0, i), ...list.slice(i + 1)]).map((r) => [x, ...r])));
 const STEPS = [...orders(['gone', 'one', 'two', 'del']), ...orders(['gone', 'one', 'two', 'del', 'back']).filter((l) => l.indexOf('del') < l.indexOf('back'))];
-const HOW = ['plain', 'read', 'three parts', 'restarted'] as const;
+const HOW = ['plain', 'read', 'three parts', 'the second of three later', 'restarted'] as const;
 const IDS = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
 
 const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof HOW)[number], together: boolean) => {
@@ -147,7 +147,7 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
   const type = (v: string) => (p: Project) => void (it.of(p)![it.text] = v);
   if (mine) b.edit(type('Ráno prší je tma'));
   const one = [c.edit(type('Dnes Ráno je tma'))];
-  if (how === 'three parts') one.push(c.edit(type('Dnes Ráno je tma a')));
+  if (how.includes('three')) one.push(c.edit(type('Dnes Ráno je tma a')));
   const two = c.edit(type('Dnes Ráno je tma venku'));
   for (const x of mine ? [b, c] : [c]) {
     a.get(all(x));
@@ -163,7 +163,7 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof
     else if (s === 'one' || s === 'two') {
       if (together) {
         if (s === last) b.get(Y.mergeUpdates([...one, two]));
-      } else for (const u of s === 'one' ? one : [two]) {
+      } else for (const u of how !== 'the second of three later' ? (s === 'one' ? one : [two]) : s === 'one' ? [one[0]] : [one[1], two]) {
         b.get(u);
         if (reads) b.read();
       }
@@ -203,6 +203,8 @@ for (const it of ITEMS)
       for (const steps of STEPS.filter((x) => x.includes('back') === back))
         for (const ids of IDS)
           for (const how of HOW) {
+            // (Which of the two who edit it has the higher number is what counts: all orders only once.)
+            if (how !== 'read' && ids[0] !== 1) continue;
             runs++;
             const say = `${ids.join('/')}, ${steps.join(' ')}${how === 'plain' ? '' : `, ${how}`}`;
             const [x, y] = [false, true].map((together) => run(it, ids, mine, steps, how, together));
