@@ -189,6 +189,11 @@ class Device {
     this.cancel = this.clock.at(PUSH_MS, () => this.push());
   }
   /** As a session does (session.ts). */
+  // TEMP
+  static log: string[] | null = null;
+  note(what: string) {
+    if (Device.log && Device.log.length < 110) Device.log.push(`FAIL T ${this.clock.now} ${what} ${this.e.doc.clientID} v${this.e.doc.getMap('rnote')._map.get('n1')!.lastId.client}:${this.e.doc.getMap('rnote')._map.get('n1')!.lastId.clock} ${JSON.stringify(this.text.slice(8, 80))} ${this.open.map((c) => `[${(c.kept ?? '').slice(21, 50)}|${(c.other ?? '').slice(21, 50)}]`).join('')} gone ${[...this.e.doc.getMap('cgone').keys()].length}`);
+  }
   push() {
     this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
@@ -198,6 +203,7 @@ class Device {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
     this.push();
     this.read();
+    this.note('got');
   }
   read() {
     const next = this.e.read(this.p);
@@ -374,7 +380,10 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [3, 2, 1], [2, 1, 3], [2, 3,
         a.push();
         a.read();
       });
+    Device.log = ids[0] === 2 && ids[1] === 1 && !title ? [] : null;
     clock.run();
+    for (const x of Device.log ?? []) console.log(x);
+    Device.log = null;
     eq(`three people, one at the same place, klienti ${ids.join('/')}${title ? ', an earlier text beside another change' : ''}: all of all is there`, [b.text === a.text, c.text === a.text, [A.trim(), 'i malé okno', ...(title ? [] : ['zadním'])].filter((w) => !texts(a).some((t) => t.includes(w))), a.open.length > 0, b.open.length === a.open.length, title ? a.p.research!.notes[0].title : ''], [true, true, [], true, true, title ? 'Kavárna U Jelena' : '']);
   }
 }
