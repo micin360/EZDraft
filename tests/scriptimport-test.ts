@@ -788,7 +788,7 @@ const STYLES = enc(
   eq('#734 40 lines and one left out', top(read(...full, ...line(40, [37, '(MORE)']))), want);
   const cols = [...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548)];
   const pair = (r: ReturnType<typeof read>) => [r.meta.title, shape(r.blocks)];
-  const mark = 'Printed with the demonstration version of Fade In';
+  const mark = 'Printed with the demonstration version of Fade In 4.0';
   eq('#734 a watermark is the 40th line, the 41st', [top(read(...above, ...rest(35, 560, 15), mid(40, mark))), read(...above, ...rest(36, 560, 15), mid(40, mark)).meta.title], [want, undefined]);
 
   eq('#734 … columns: a label above them, the name on the line of the credit, one column longer, a watermark under them', [
@@ -797,6 +797,10 @@ const STYLES = enc(
     read(...above, ...cols, ...rest(15, 536, 18, 50), ...rest(5, 356, 50)),
     read(...above, ...cols, ...rest(20, 536, 18, 50), mid(40, mark)),
   ].map(pair), Array(4).fill(['TR32 TITUL', shape(pdf.blocks)]));
+  const long = read(...above, ...cols, ...rest(35, 536, 18, 50));
+  eq('#734 … 41 lines are no title page: as before', [long.meta.title, shape(long.blocks).filter((b) => b[0] === 'character').slice(0, 2)], [undefined, [['character', 'AGENTURA ALFA'], ['character', 'PRODUKCE BETA']]]);
+  const phones = ['(310) 555-1234', '600 000 000', 'www.example.cz', '1939-1945', '24/12/1942'].map((t) => read(...above, ...line(560, [20, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...line(548, [18, t], [50, 'Praha']), ...rest(20, 536, 18, 50)).meta.title);
+  eq('#734 … what a contact is', phones, ['TR32 TITUL', 'TR32 TITUL', 'TR32 TITUL', undefined, undefined]);
 
   // A script starting without a title page and a heading: as before, however long its first page is.
   const talk = [...line(400, [25, 'HANA'], [55, 'PETR']), ...line(388, [18, 'Tady.'], [48, 'Konečně!'])];
@@ -819,8 +823,11 @@ const STYLES = enc(
       names(head[0], ...line(400, [25, 'AUTOR'], [55, 'HANA']), ...line(388, [18, 'Tady.'], [48, 'Konečně!']), ...action(n - 3, 364)),
       names(...head, ...phone, ...action(n - 4, 364)),
       names(...line(740, [15, 'Tma.']), ...phone, ...rest(n - 3, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      names(...head, ...line(700, [20, 'Petr jde.'], [50, 'Venku prší.']), ...phone, ...rest(n - 5, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      // The left column at the margin of the action (as EZDraft prints it).
+      names(...head, ...line(400, [24, 'HANA'], [55, 'PETR']), ...line(388, [15, '600 000 000'], [46, 'Konečně!']), ...action(n - 4, 364)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
       names(...head, ...talk, ...rest(n - 4, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
-    ], [[undefined, said], [undefined, said], [undefined, [['character', 'AUTOR'], said[1], ['character', 'HANA'], said[3]]], [undefined, [said[0], ['dialogue', '600 000 000'], said[2], said[3]]], ...Array(2).fill([undefined, said.map((b) => b[0])])]);
+    ], [[undefined, said], [undefined, said], [undefined, [['character', 'AUTOR'], said[1], ['character', 'HANA'], said[3]]], [undefined, [said[0], ['dialogue', '600 000 000'], said[2], said[3]]], ...Array(4).fill([undefined, said.map((b) => b[0])])]);
   }
 }
 {
