@@ -114,6 +114,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   const { s, there } = await opened(pid, server);
   eq('opened offline: what waits in the queue is there at once', [there, text(s), s.incomplete, told(s)], [true, 'Petr jde ven a čeká.', false, []]);
   eq('… nothing is queued again', [await queued(pid), s.queuedCount], [n, 0]);
+  s.read(p0);
   eq('… and the copy gets it', await until(async () => {
     const e = new SyncEngine();
     Y.applyUpdate(e.doc, (await getDoc(`y:u1:${pid}`))!.state!);
@@ -176,6 +177,49 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     s2.read(p0);
     eq(`… nor when it is sent (${same})`, [day(s2).notes, JSON.stringify(told(s2))], [shown, before]);
     await s2.stop();
+  }
+  // One window open all the time, another one opened later, written in and closed; a collaborator wrote the same.
+  {
+    const pid = 'p742z';
+    await copy(pid);
+    const server = new Server();
+    const { s: a } = await opened(pid, server);
+    a.read(p0);
+    const { s: b } = await opened(pid, server);
+    write(b, (p) => (p.schedule.days[0].notes = 'Zavřené okno'));
+    await gone(b);
+    server.edits((p) => (p.schedule.days[0].notes = 'Kolegovo'));
+    await a.start();
+    a.read(p0);
+    eq('the edit of a window closed since, a collaborator wrote the same: one shown, the other told', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Kolegovo', 'Zavřené okno'], 1]);
+    await until(async () => (await queued(pid)) === 0);
+    await a.stop();
+  }
+  // Closed before anything was read (the opening waited for the server): the copy isn't written merged, still told.
+  {
+    const pid = 'p742n';
+    await copy(pid);
+    const server = new Server();
+    const { s: w } = await opened(pid, server);
+    write(w, (p) => (p.schedule.days[0].notes = 'Toto okno'));
+    await until(async () => (await db.docs.where('key').startsWith(`anc:u1:${pid}:c`).count()) >= 1);
+    await gone(w);
+    const other = new SyncEngine();
+    Y.applyUpdate(other.doc, seed);
+    const q = other.read(p0);
+    q.schedule.days[0].notes = 'Druhé okno';
+    other.pushData(q);
+    await putDoc({ key: `anc:u1:${pid}:c${other.doc.clientID}`, info: { id: `c${other.doc.clientID}`, t: Date.now() }, updatedAt: Date.now() } as never);
+    await copy(pid, Y.encodeStateAsUpdate(other.doc), 'y');
+    const { s: unread } = await opened(pid, server);
+    await unread.stop();
+    eq('stopped before anything was read: the copy stays as it was', (await getDoc(`y:u1:${pid}`))!.version, 'y');
+    const { s } = await opened(pid, server);
+    s.read(p0);
+    eq('… opened again: both told as before', [[day(s).notes, ...told(s).map((t) => t[1])].sort(), told(s).length], [['Druhé okno', 'Toto okno'], 1]);
+    eq('… and the copy is written then', await until(async () => (await getDoc(`y:u1:${pid}`))!.version !== 'y'), true);
+    await gone(s);
+    await db.sync_queue.clear();
   }
   for (const same of [false, true]) {
     const pid = `p742c${same}`;
@@ -264,6 +308,22 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   eq('… there once the server answers', [s.incomplete, text(s)], [false, 'Petr jde. Jana spí.']);
   await until(async () => (await queued(pid)) === 0);
   await s.stop();
+  // … a deletion alone too.
+  {
+    const id = 'p742e';
+    await copy(id);
+    const at = new Server();
+    const { s: x } = await opened(id, at);
+    Y.applyUpdate(x.engine.doc, at.edits((p) => (p.blocks[1].text = 'Petr jde. Jana')), REMOTE_ORIGIN);
+    write(x, (p) => (p.blocks[1].text = 'Petr jde.'));
+    await gone(x);
+    const { s: y } = await opened(id, at);
+    eq('a deletion of what only the server has: known', [y.incomplete, text(y)], [true, 'Petr jde.']);
+    await y.start();
+    eq('… done once the server answers', [y.incomplete, text(y)], [false, 'Petr jde.']);
+    await until(async () => (await queued(id)) === 0);
+    await y.stop();
+  }
   // No copy in the device: not taken for one, its edits come with the server's content.
   const { s: w2 } = await opened(pid, server);
   write(w2, (p) => (p.blocks[1].text = 'Petr jde. Jana spí doma.'));
@@ -275,6 +335,24 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   eq('… the server\'s content with the edits that wait', text(s2), 'Petr jde. Jana spí doma.');
   await until(async () => (await queued(pid)) === 0);
   await s2.stop();
+}
+
+// ------------------------------------------------------------------ a version kept when the sharing looked ended (#60)
+{
+  const pid = 'p742g';
+  const kept = new SyncEngine();
+  Y.applyUpdate(kept.doc, seed);
+  await putDoc({ key: `gone:u1:${pid}`, state: Y.encodeStateAsUpdate(kept.doc), info: { title: 'Uchovaný', at: 1 }, updatedAt: 5 } as never);
+  const p = kept.read(p0);
+  const ups: Uint8Array[] = [];
+  kept.doc.on('update', (u: Uint8Array) => ups.push(u));
+  p.blocks[1].text = 'Petr jde pryč.';
+  kept.pushBlocks(p.blocks);
+  for (const payload of ups) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: 1, attempts: 0, uid: 'u1' });
+  const { s, there } = await opened(pid, new Server());
+  eq('a kept version taken back, with the edits that wait', [there, text(s), s.wentThrough(p0, (x) => x.blocks[1].text === 'Petr jde.')], [true, 'Petr jde pryč.', true]);
+  await gone(s);
+  await db.sync_queue.clear();
 }
 
 // ------------------------------------------------------------------ the file as it was before the last edits
@@ -317,6 +395,12 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     await wait(100);
     if ((await getDoc(`y:u1:${pid}`))!.version !== 'x') at = Date.now() - from;
   }
+  const version = (await getDoc(`y:u1:${pid}`))!.version;
+  for (let i = 0; i < 6; i++) {
+    write(s, (p) => (p.blocks[1].text += '.'));
+    await wait(100);
+  }
+  eq('… the next one not at once', (await getDoc(`y:u1:${pid}`))!.version, version);
   eq('written on and on: the copy is written all the same, not with every key', [at > PERSIST_MAX_MS - 500, at > 0 && at < PERSIST_MAX_MS + 1_500], [true, true]);
   await s.stop();
   await db.sync_queue.clear();

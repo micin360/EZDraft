@@ -3015,8 +3015,8 @@ async function colleagueChange(edit: (cp: Project) => void) {
   // #742: closed right after writing – the copy in the device is behind, the queue has the edits
   {
     /** Edits `texts` of the second paragraph one after another, each queued; `theirs`: a collaborator's text just before them. */
-    const written = async (pid: string, texts: string[], theirs = '') => {
-      const w = seeded(B0());
+    const written = async (pid: string, texts: string[], theirs = '', from = B0()) => {
+      const w = seeded(from);
       const seed = Y.encodeStateAsUpdate(w.doc);
       server.set(pid, seed);
       if (theirs) {
@@ -3046,6 +3046,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
       await cacheShare(pid, role);
       for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
       alerts.length = 0;
+      fileOnDisk = null;
       if (role === 'editor') {
         showOtherProject();
         ctrl.noteLoaded(local);
@@ -3062,6 +3063,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
       let pid = `pQ1${on}`;
       let w = await written(pid, T);
       eq(`#742 own project, the file saved with everything (${on}): shown whole, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }), fine);
+      eq(`#742 … nothing written again (${on})`, (await outbox(pid)) <= w.updates.length, true);
       await ctrl.leave();
       pid = `pQ2${on}`;
       w = await written(pid, T);
@@ -3110,6 +3112,72 @@ async function colleagueChange(edit: (cp: Project) => void) {
       ftGate.delete(pid);
       connectivity.report(true);
       eq('#742 … opened again once it answers', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, U[1], 0]);
+      await ctrl.leave();
+    }
+    for (const mid of [true, false]) {
+      // … the file saved while it was written on: still no copy the next time. A file from elsewhere: no copy before
+      // the server answers; one that cannot be kept leaves the device's copy where it is.
+      const pid = `pQ10${mid}`;
+      const w = await written(pid, U, C);
+      const other = withBlock(B0(), 'o9', 'Odjinud.');
+      const file = mid ? w.states[0] : other;
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq(`#742 the server not answering, ${mid ? 'the file saved meanwhile' : 'a file from elsewhere'}: stays open, no copy`, await open742(pid, w, file, { synced: B0(), wrote: w.states[0] }), [false, file.blocks[1].text, file.blocks[1].text, 0]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      conflictOk = mid;
+      const before = (await getDoc(`y:u1:${pid}`))?.version;
+      const ok = await ctrl.openCloud(pid, true);
+      conflictOk = true;
+      if (mid) eq('#742 … shown whole once it answers, no copy', [ok, local.blocks[1].text, conflictCopies.length], [true, U[1], 0]);
+      else eq('#742 … its copy could not be kept: not opened, the shared copy stays in the device', [ok, local.blocks.some((b) => b.id === 'o9'), !!(await getDoc(`y:u1:${pid}`))?.state, before === undefined], [false, true, true, true]);
+      await ctrl.leave();
+    }
+    {
+      // Typed on while the file was being written: what was saved counts as synchronised, though the shared copy is ahead.
+      const { saving } = await import('../src/cloud/ownersync');
+      const pid = 'pQ11';
+      const w = await written(pid, T);
+      connectivity.report(true);
+      await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] });
+      const type = (text: string) => {
+        editorBlocks = clone(editorBlocks);
+        editorBlocks[1].text = text;
+        local.blocks = editorBlocks;
+        ctrl.changed();
+      };
+      type('Uloženo.');
+      saving.taken!();
+      const saved = clone(local);
+      type('Uloženo. A dál.');
+      ctrl.localEdit();
+      ctrl.noteFile(fileLoc!, JSON.stringify(saved));
+      await ctrl.synced();
+      eq('#742 typed on while saving: the saved content remembered as synchronised', (await getDoc(`synced:${pid}`))?.content, wp(saved));
+      ctrl.noteFile(fileLoc!, JSON.stringify(withBlock(saved, 'zz', 'Jiné.')));
+      await ctrl.synced();
+      eq('#742 … another content never', (await getDoc(`synced:${pid}`))?.content, wp(saved));
+      await ctrl.leave();
+      local = normalizeProject(saved);
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      conflictCopies.length = 0;
+      eq('#742 … opened again with that file: what was typed on is shown, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, 'Uloženo. A dál.', 0]);
+      await ctrl.leave();
+    }
+    {
+      // A newer app writes the shared project (#140): only shown, the own edits that wait with it; no copy, nothing sent.
+      const { APP_LEVEL } = await import('../src/caps');
+      const pid = 'pQ12';
+      const newer = B0();
+      newer.rev = { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 };
+      const w = await written(pid, T, '', newer);
+      connectivity.report(false);
+      eq('#742 a newer app writes it: shown whole, no copy', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }), [true, T[2], T[2], 0]);
+      eq('#742 … read-only, the edits wait', [readOnly, await outbox(pid)], [true, w.updates.length]);
       await ctrl.leave();
     }
     {

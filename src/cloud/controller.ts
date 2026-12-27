@@ -15,7 +15,7 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { decideOpened, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
+import { decideOpened, readPrint, saving, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
@@ -486,6 +486,7 @@ export class CloudController {
 
   constructor(private host: CloudHost) {
     prepareWaiting();
+    saving.taken = () => this.noteTaken();
     this.cursors = new CursorLayer(host.editor, host.paperWrap);
     this.dlg = h('dialog', 'cloud-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
@@ -1710,7 +1711,7 @@ export class CloudController {
             // and don't leave the local copy this opening created, or the next opening would take the
             // shared side over the file (it would count as the newer one).
             if (!kept) {
-              dropCopy = true;
+              dropCopy = !persisted; // (one this device had before stays, D-066)
               // Collaborators' changes may already be shown (read during the opening): show the own version again.
               if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
               throw copyFailed(r);
@@ -1947,12 +1948,15 @@ export class CloudController {
 
   /**
    * `decideOpened`, and (#742): the file is what this device wrote and the shared copy went through that very state
-   * before edits still waiting to be sent – nothing in the file is missing there, so it is shown, never copied.
+   * before edits still waiting to be sent – nothing in the file is missing there, so it is shown, never copied (nor
+   * replayed as it was loaded: what was deleted since would come back).
    */
   private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints): OwnerDecision {
     const d = decideOpened(file, shared, keep, prints, prints.loaded);
-    if (d !== 'copy' || !prints.wrote || prints.wrote.loc !== prints.loc || prints.wrote.print !== workPrint(file)) return d;
-    return s.wentThrough(file, (state) => workPrint(file, { keep, shared: state }) === workPrint(state)) ? 'show' : d;
+    if ((d !== 'copy' && d !== 'replay') || !prints.wrote || prints.wrote.loc !== prints.loc) return d;
+    const own = workPrint(file);
+    if (prints.wrote.print !== own || (d === 'replay' && prints.loaded !== own)) return d;
+    return s.wentThrough(file, (state) => (keep.size ? workPrint(file, { keep, shared: state }) : own) === workPrint(state)) ? 'show' : d;
   }
 
   /** The file would be copied or replayed over a shared copy that isn't complete here (`incomplete`). */
@@ -2013,9 +2017,25 @@ export class CloudController {
     return 'shown';
   }
 
+  /** What the shared copy was when the content being saved was taken (`saving.taken`, #742). */
+  private takenPrint: { s: CollabSession; print: string } | null = null;
+
+  /** The open project's content is being taken to be saved. */
+  private noteTaken() {
+    this.takenPrint = null;
+    const s = this.session;
+    if (!s || !this.loaded || this.info?.role !== 'owner' || this.info.local || !this.canSend) return;
+    this.sendNow(); // what waits its moment is in that content
+    try {
+      this.takenPrint = { s, print: workPrint(s.peek(this.host.project())) };
+    } catch {
+      /* unreadable now: compared once the file is written */
+    }
+  }
+
   /**
    * Owner: the project's location now holds `content` (saved / opened). When that is the shared state
-   * on this device too, it is remembered as synchronised (`synced:<pid>`, F6b) – only after the local
+   * on this device too – or was when the content was taken: only typed on since (#742) –, it is remembered as synchronised (`synced:<pid>`, F6b) – only after the local
    * shared copy is stored, and never for another session, project or location, a viewer, the safe mode
    * or an opening not finished.
    */
@@ -2033,6 +2053,7 @@ export class CloudController {
       !this.docTooNew &&
       this.host.project().share?.pid === pid &&
       this.host.locKey() === loc;
+    const taken = this.takenPrint?.s === s ? this.takenPrint.print : null;
     this.syncIO = this.syncIO
       .then(async () => {
         if (!ok()) return;
@@ -2042,7 +2063,7 @@ export class CloudController {
         } catch {
           return;
         }
-        if (print !== workPrint(s.peek(this.host.project()))) return;
+        if (print !== taken && print !== workPrint(s.peek(this.host.project()))) return;
         if (!(await s.persistNow()) || !ok()) return;
         // The location verified to hold this content: an older file there later (a restored backup)
         // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).

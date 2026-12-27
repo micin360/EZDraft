@@ -44,7 +44,7 @@ import {
   updateDriveProject,
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
-import { readPrint, workPrint } from './cloud/ownersync';
+import { readPrint, saving, workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, deviceId, driveBaseKey, driveCacheKey, driveItem, getDoc, keysWithPrefix, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, requestPersistence, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
@@ -2821,6 +2821,7 @@ export class ProjectStore {
         // What this window knew of the device when the content was taken (a merge shown later is not in it, D-096, #117).
         const known = this.knownOf(loc, this.driveAccount);
         const p = this.host.project();
+        if (p.share) saving.taken?.();
         p.rev = nextRev(p);
         this.host.setRev(p.rev);
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);

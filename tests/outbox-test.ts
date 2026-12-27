@@ -979,7 +979,7 @@ let accountNow = false;
       throw new Error('quota');
     };
     await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'z', updatedAt: Date.now() } as never);
-    const pv = v.engine.read(p0);
+    const pv = v.read(p0);
     pv.schedule.days[0].callTime = '05:00';
     v.engine.pushData(pv);
     // (Stored right after the edit: whether the queue took it is waited for.)
