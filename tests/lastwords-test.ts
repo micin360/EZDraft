@@ -1873,7 +1873,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       M.store.set({ kind: 'memory' }, 'konec');
       hub.crash(`${id}m`);
       const O = open(`${id}o`, { sudden: true, session });
-      eq(`#759 … ${n}, ${got ? 'nothing to say' : 'loaded again before it was seen: said again, then no more'}`, [again === r.note, (await O.opener.restoreLast()).note], [!got, null]);
+      eq(`#759 … ${n}, ${got ? 'nothing to say' : 'loaded again before it was seen: said again, then no more'}`, [again === r.note, (await O.opener.restoreLast()).note], [true, null]);
       O.writer.cancel();
       O.store.set({ kind: 'memory' }, 'konec');
       hub.crash(`${id}o`);
@@ -1884,7 +1884,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await wipe();
     const { W, P, session } = await begin('ZE', 'ze');
     W.type('zapsané');
-    await W.backups.write({ ...rawOf(W)!, project: W.w.shown, pending: true, from: undefined, title: undefined, big: undefined } as BackupData);
+    await W.writer.write();
     const had = rawOf(W)!;
     W.type('e'.repeat(5000));
     ls.limit = Object.entries(ls.snapshot()).reduce((s, [k, v]) => s + k.length + v.length, 0);

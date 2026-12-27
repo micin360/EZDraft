@@ -91,7 +91,5 @@ eq('4000 random pairs', wrong, '');
   eq('not of this state: refused', [refuse([1], [2, 1, 1, []]), refuse([1], [2, 0, 0, [[3, 1]]]), refuse('x', [1, {}]), refuse({}, [2, 0, 0, []]), refuse([1], [7])], [true, true, true, true, true]);
   eq('enough text', [atLeast({ a: ['xx', 'yy'] }, 4), atLeast({ a: ['xx', 'yy'] }, 5), atLeast(null, 1)], [true, false, false]);
 }
-if (fails) {
-  console.error(`${fails} selhalo`);
-  process.exit(1);
-}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
