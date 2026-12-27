@@ -118,6 +118,13 @@ class Device {
       if (this.out.length) this.send(delay);
     });
   }
+  /** Connected again: its whole state goes out, all that is gone in it too – also what others wrote over (#748). */
+  back(delay: () => number) {
+    this.out.push(Y.encodeStateAsUpdate(this.e.doc, Y.encodeStateVector(this.e.doc)));
+    if (!this.sending) this.send(delay);
+  }
+  /** Closed: nothing comes here any more. */
+  closed = false;
   /** `f` in this window – later when it does nothing just now. */
   does(f: () => void) {
     if (this.stopped) this.stopped.push(f);
@@ -159,6 +166,7 @@ class Device {
   /** What came since the last read: all of it goes into the document at once, in any order, and is read once (session.ts). */
   private came: Uint8Array[] = [];
   receive(u: Uint8Array) {
+    if (this.closed) return;
     if (this.came.push(u) > 1) return;
     this.clock.at(16, () => this.does(() => {
       const list = this.came;
@@ -194,18 +202,22 @@ const KINDS: [Kind, string][] = [
 ];
 
 /** One random run; what went wrong in it. */
-const run = (seed0: number, people: number, kind: Kind, together = false) => {
+const run = (seed0: number, people: number, kind: Kind, together = false, leaves = false) => {
   let seed = seed0;
   // (The upper bits: the lower ones of such a generator go round in a few steps.)
   const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n);
   const pick = <T>(list: readonly T[]): T => list[rnd(list.length)];
+  // (Of its own: the runs stay as they were before #748.)
+  let seed2 = seed0 + 1;
+  const rnd2 = (n: number) => Math.floor(((seed2 = (seed2 * 48271) % 2147483647) / 2147483647) * n);
   const clock = new Clock();
   const most = pick([300, 1_000, 4_000, 12_000, 30_000]);
   const delay = () => (rnd(3) ? rnd(most) : Math.min(most, 500));
   const mixed = rnd(2) > 0;
   // (Two people also with every edit a message of its own.)
   const joins = people > 2 || rnd(2) > 0;
-  const field = FIELDS[Math.max(0, rnd(6) - 2)];
+  let field = FIELDS[Math.max(0, rnd(6) - 2)];
+  if (leaves) field = FIELDS[2 + rnd2(2)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
   const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
@@ -237,6 +249,8 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
   const both: string[] = [];
   // (Now and then a short one that the text has next to it already.)
   const word = () => (!together && rnd(5) === 0 ? pick(['a', 'u', 'se', 'má']) : words.splice(rnd(words.length), 1)[0]);
+  /** When each of them writes for the last time. */
+  const ends: number[] = [];
   all.forEach((d, n) => {
     const i = places[n];
     d.caret = base.slice(0, i + 1).join(' ').length;
@@ -260,9 +274,15 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
       if (rnd(40) === 0 && !meets) at += rnd(6_000);
       clock.at(at, () => d.does(() => d.key(c)));
     }
+    ends.push(at);
     if (!meets) for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
   });
+  // Connected again now and then; with `leaves` the last one goes away for good once all of its own is sent.
+  for (const d of all) for (let n = rnd2(4); n > 0; n--) clock.at(rnd2(25_000), () => d.does(() => d.back(delay)));
+  const last = all[people - 1];
+  if (leaves) clock.at(ends[people - 1] + PUSH_MS + 6_000, () => void (last.closed = true));
   clock.run();
+  if (leaves) all.pop();
   let want = end.filter(Boolean).join(' ');
   const shared = all.map((d) => placeValue(d.p, field.place));
   let lost: string[] = [];
@@ -291,7 +311,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
 };
 
 /** `n` random runs of each kind with so many people, every one at a place of their own. */
-export const places = (people: number, n: number) => {
+export const places = (people: number, n: number, leaves = false) => {
   for (const [kind, name] of KINDS) {
     const sum = { text: 0, differ: 0, records: 0, told: 0, markers: 0 };
     const bad: string[] = [];
@@ -303,7 +323,7 @@ export const places = (people: number, n: number) => {
       }
       let r: ReturnType<typeof run>;
       try {
-        r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
+        r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind, false, leaves);
       } catch (e) {
         eq(`${people} people, ${name}, run ${k}`, (e as Error).stack?.split('\n').slice(0, 6), 'ends');
         continue;
@@ -315,7 +335,7 @@ export const places = (people: number, n: number) => {
       sum.markers += Number(r.markers > 0);
       if ((r.text || r.differ || r.records || r.told || r.markers) && bad.length < 3) bad.push(`${r.say} · ${r.records} records, ${r.told} notices, ${r.markers} markers`);
     }
-    eq(`${people} people at different places, ${name}, ${n} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
+    eq(`${people} people at different places${leaves ? ', one leaves' : ''}, ${name}, ${n} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
   }
 };
 /** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */

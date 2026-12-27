@@ -564,6 +564,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * cleared (the same text typed again is an edit too). By the mark and by the version.
    */
   const renewedBy = new Map<string, string>();
+  /**
+   * `c:<place>|<client>` = "<version>": the user cleared a field of the script or a metadata field (a setting) that had
+   * that version. Without it a version gone with nothing in its place was written over by one still to come (#748).
+   */
+  const isField = (where: Where) => where.col === 'blocks' || (where.col === 'f' && (where.item !== 'meta' || where.metaField !== undefined));
+  const isCleared = (where: Where, id: string) => [...doc.store.clients.keys()].some((client) => mv().get(`c:${placeKey(where)}|${client}`) === id);
+  /** Such versions gone since the document is open. */
+  const away = new Set<string>();
   const renewed = new Set<string>();
   let marks: Record<Mark, Map<string, Set<string>>> = { g: new Map(), b: new Map(), a: new Map() };
   /** Versions merges wrote on this device in this session (their marks are written over). */
@@ -769,6 +777,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const x of set) asked.add(x);
     }
     return out;
+  };
+  /** Whether `id` was written over `over`, straight or by more steps (whether it holds its content or not). */
+  const writtenAfter = (id: string, over: string): boolean => {
+    let n = 0;
+    for (let x: string | null = id; x && n < CHAIN_MAX; x = writtenOver(x), n++) if (x === over) return true;
+    return false;
   };
   /** Everything the versions `ids` hold, themselves too (never changed by the caller); `whole` = followed to the item's first versions. */
   const closure = (ids: readonly string[]): { set: ReadonlySet<string>; whole: boolean } => {
@@ -1947,16 +1961,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const [type, keys] of tr.changed) {
         for (const key of keys) {
           const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
-          if (key === null || !cur || cur.deleted) continue;
+          if (key === null || !cur) continue;
           const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
-          if (!where || (where.json && !CLEARED.has(where.col))) continue;
+          if (where && cur.deleted && isField(where)) mv().set(`c:${placeKey(where)}|${doc.clientID}`, idKey(verId(cur)));
+          if (!where || cur.deleted || (where.json && !CLEARED.has(where.col))) continue;
           // (Back with its item, whose deletion is taken back: nothing typed.)
           if (WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
             const it = doc.getMap(x.slice(0, x.indexOf('/')))._map.get(x.slice(x.indexOf('/') + 1));
             return !!returned?.has(x) || (!!it && !it.deleted && !!overDeleted(it));
           })) continue;
           const o = overDeleted(cur);
-          if (!o) continue;
+          if (!o || away.has(idKey(o))) continue; // (not cleared: what is being written goes on from it)
           readKeys();
           const prefix = `n:${placeKey(where)}|`;
           const older = closure([idKey(o)]).set;
@@ -1984,8 +1999,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * Versions replaced by one that waits for an earlier message (several of them come at once, in the order of their
-   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`) – in a synopsis or a
-   * metadata field it has none: such a text rather comes back than is lost.
+   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`).
    */
   const early = new Set<string>();
 
@@ -2076,6 +2090,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const where = placeOf(blocks, names, x.parent, x.parentSub);
       if (!where) return;
       if (!tr.local && doc.store.pendingStructs) early.add(idKey(verId(x)));
+      if (!tr.local && isField(where) && !isCleared(where, idKey(verId(x)))) away.add(idKey(verId(x)));
       if (where.json && TOLD.has(where.col)) goneItems.set(`${where.col}/${where.item}`, idKey(verId(x)));
       keep.push({ id: idKey(verId(x)), k: placeKey(where), v: valueOf(x) });
       if (tr.local && where.json) anc.deleted(idKey(verId(x)));
@@ -2116,12 +2131,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (!watched) continue;
         const cur = type._map.get(key);
         if (!cur) continue;
+        const curId = idKey(verId(cur));
         // The version shown before: the last one older than this transaction, if it was shown then.
         let prev: Y.Item | null = null;
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
           const id = idKey(verId(it));
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
+          // (… or it is gone, but nobody deleted it: written over by one that had not come yet.)
+          const lost = () => (isField(where) ? !cur.deleted && !writtenAfter(curId, id) && !isCleared(where, id) : early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id));
+          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || lost()) prev = it;
           break;
         }
         const marked = pending.get(k);
@@ -2134,7 +2152,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           keep.push({ id: idKey(verId(prev)), k, v: rawAt(idKey(verId(prev))) });
           continue;
         }
-        const curId = idKey(verId(cur));
         const held = closure([curId]).set;
         let deletedVersion: [string, unknown] | null = null;
         if (!prev && !cur.deleted && where.json && TOLD.has(where.col)) {
