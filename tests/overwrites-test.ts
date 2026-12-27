@@ -1113,23 +1113,32 @@ for (const [ca, cb] of [
       ends(n(`${name} cleared and begun anew`), converge(a.e, b.e));
       eq(n(`${name} cleared and begun anew: nothing of the cleared one`), state(a.e, b.e).map((x) => /prší/.test(JSON.stringify(x))), [false, false]);
     }
-    if (name !== 'a metadata field') for (const read of [true, false]) {
+    if (name !== 'a metadata field') for (const how of ['read between', 'not read', 'written on'] as const) {
       // Three wrote at once; what is gone comes before the third one's text.
       const { a, b, c } = start();
       change(b.e, (p) => set(p, 'Ráno prší'));
       change(a.e, (p) => set(p, 'Krásné Ráno'));
       change(c.e, (p) => set(p, 'Dnes, Ráno'));
       const own = Y.encodeStateAsUpdate(a.e.doc);
+      const p = clone(b.e.read(base()));
       Y.applyUpdate(b.e.doc, own, REMOTE_ORIGIN);
       const w = Y.encodeStateAsUpdate(c.e.doc);
       Y.applyUpdate(a.e.doc, w, REMOTE_ORIGIN);
       Y.applyUpdate(b.e.doc, gone(a.e), REMOTE_ORIGIN);
-      if (read) b.e.read(base());
+      if (how === 'read between') b.e.read(base());
+      if (how === 'written on') {
+        set(p, 'Ráno prší moc');
+        b.e.pushBlocks(p.blocks);
+        b.e.pushData(p);
+        b.e.read(base());
+      }
       Y.applyUpdate(b.e.doc, w, REMOTE_ORIGIN);
       b.e.read(base());
-      ends(n(`${name} by three${read ? ', read between' : ''}`), converge(a.e, b.e));
+      // (Here alone too: the first one may be gone as well.)
+      eq(n(`${name} by three, ${how}: every word is there before the first one comes back`), ['prší', 'Krásné', 'Dnes'].filter((x) => !JSON.stringify(state(b.e)).includes(x)), []);
+      ends(n(`${name} by three, ${how}`), converge(a.e, b.e));
       const got = state(a.e, b.e);
-      eq(n(`${name} by three${read ? ', read between' : ''}: every word is there`), [got[0][0] === got[1][0], ...['prší', 'Krásné', 'Dnes'].map((x) => JSON.stringify(got[0]).includes(x)), got.flatMap(([, x]) => x).includes('')], [true, true, true, true, false]);
+      eq(n(`${name} by three, ${how}: every word is there`), [got[0][0] === got[1][0], ...['prší', 'Krásné', 'Dnes'].map((x) => JSON.stringify(got[0]).includes(x)), got.flatMap(([, x]) => x).includes('')], [true, true, true, true, false]);
     }
     for (const older of [false, true]) {
       // Cleared and written anew, more times at once, by two people: nothing comes back (from an older app without the mark too).

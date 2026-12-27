@@ -2007,7 +2007,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (!o) continue;
           if (isAway(where, idKey(o))) {
             // Not cleared: what is being written goes on from it – unless the project here had this device's version still
-            // waiting (then from that one, and it has nothing of `o`: what is new there comes with the text to come).
+            // waiting (then from that one, and it has nothing of `o`: merged with it too).
             const k = placeKey(where);
             const own = ownTip(k);
             if (!own) continue;
@@ -2016,7 +2016,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             const now = idKey(first.id);
             mv().set(`${now}!${idKey(o)}`, '1');
             hold(now, [own], '1');
-            pending.get(k)!.others.delete(own);
+            const { others } = pending.get(k)!;
+            others.delete(own);
+            const v = rawAt(idKey(o));
+            if (v !== undefined) others.set(idKey(o), v); // (the text to come may have nothing of it either)
             continue;
           }
           readKeys();
