@@ -237,7 +237,10 @@ const run = (seed: number): string | null => {
     const b = blocks[blocks.length > 1 ? 1 + int(blocks.length - 1) : 0];
     const op = R();
     const as = `n${++made}`;
-    const len = b.text.length;
+    // (As they are before the step: the first of the two makes it at once.)
+    const { id, text } = b;
+    const len = text.length;
+    const last = blocks.length - 1;
     const [x, y] = [int(len + 1), int(len + 1)].sort((p, q) => p - q);
     if (op < 0.32) {
       const v = (n + 1 + int(3)) % 4;
@@ -246,24 +249,24 @@ const run = (seed: number): string | null => {
     } else if (op < 0.46 && w.was.length) bad = both(`${n} takes back`, (d) => d[n].undo());
     else if (op < 0.56) {
       const t = TYPED[int(TYPED.length)];
-      bad = both(`${n} types "${t}" at ${x} of ${b.id}`, (d) => d[n].text(b.text.slice(0, x) + t + b.text.slice(x), b.id));
+      bad = both(`${n} types "${t}" at ${x} of ${id}`, (d) => d[n].text(text.slice(0, x) + t + text.slice(x), id));
     } else if (op < 0.68 && len) {
       const [from, to] = R() < 0.35 ? [0, len] : [x, y];
       const t = R() < 0.25 ? 'Eva jde ne' : '';
-      bad = both(`${n} ${b.id} ${from}-${to} = "${t}"`, (d) => d[n].text(b.text.slice(0, from) + t + b.text.slice(to), b.id));
+      bad = both(`${n} ${id} ${from}-${to} = "${t}"`, (d) => d[n].text(text.slice(0, from) + t + text.slice(to), id));
     } else if (op < 0.74 && x < y) {
       const on = R() < 0.7;
-      bad = both(`${n} bold ${on} ${x}-${y} of ${b.id}`, (d) => d[n].bold(x, y, on, b.id));
-    } else if (op < 0.81 && b.id !== 's') bad = both(`${n} stashes ${b.id}`, (d) => d[n].stash(b.id));
-    else if (op < 0.88 && b.id !== 's') bad = both(`${n} alternate of ${b.id}`, (d) => d[n].alt(b.id, as));
-    else if (op < 0.91 && x > 0 && x < len) bad = both(`${n} splits ${b.id} at ${x}`, (d) => d[n].split(x, b.id, as));
-    else if (op < 0.92 && b.id !== 's') bad = both(`${n} deletes ${b.id}`, (d) => d[n].drop(b.id));
-    else if (op < 0.935 && blocks.indexOf(b) > 1) bad = both(`${n} joins ${b.id}`, (d) => d[n].join(b.id));
-    else if (op < 0.95 && b.id !== 's') bad = both(`${n} moves ${b.id}`, (d) => d[n].move(b.id, blocks.length - 1));
+      bad = both(`${n} bold ${on} ${x}-${y} of ${id}`, (d) => d[n].bold(x, y, on, id));
+    } else if (op < 0.81 && id !== 's') bad = both(`${n} stashes ${id}`, (d) => d[n].stash(id));
+    else if (op < 0.88 && id !== 's') bad = both(`${n} alternate of ${id}`, (d) => d[n].alt(id, as));
+    else if (op < 0.91 && x > 0 && x < len) bad = both(`${n} splits ${id} at ${x}`, (d) => d[n].split(x, id, as));
+    else if (op < 0.92 && id !== 's') bad = both(`${n} deletes ${id}`, (d) => d[n].drop(id));
+    else if (op < 0.935 && blocks.indexOf(b) > 1) bad = both(`${n} joins ${id}`, (d) => d[n].join(id));
+    else if (op < 0.95 && id !== 's') bad = both(`${n} moves ${id}`, (d) => d[n].move(id, last));
     else if (op < 0.96) bad = both(`${n} opens the app again`, (d) => d[n].restart());
     else if (op < 0.97 && w.p.stash?.paras.some((z) => !blocks.some((k) => k.id === z.id) && w.p.stash!.items.some((k) => k.id === `s${z.id}`))) {
-      const id = w.p.stash.paras.find((z) => !blocks.some((k) => k.id === z.id) && w.p.stash!.items.some((k) => k.id === `s${z.id}`))!.id;
-      bad = both(`${n} takes ${id} from the stash`, (d) => d[n].unstash(id));
+      const back = w.p.stash.paras.find((z) => !blocks.some((k) => k.id === z.id) && w.p.stash!.items.some((k) => k.id === `s${z.id}`))!.id;
+      bad = both(`${n} takes ${back} from the stash`, (d) => d[n].unstash(back));
     } else if (op < 0.98) bad = both(`${n} leaves the scene out`, (d) => d[n].omit(as));
     else bad = both('a minute and a half', () => void (clock += 90_000));
   }

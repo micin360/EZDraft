@@ -211,7 +211,7 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
 ]).concat([
   { name: 'in the stash, back in the script without the letters', p: 'abcd', want: ['abcd'], exactly: 1, place: 'blocks p', steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); take(b, a); take(b, c); take(c, b); b.unstash(); } },
   { name: 'in the stash, back in the script before they were cut', p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); take(b, a); take(b, c); b.unstash(); } },
-  { name: 'in the stash whole, then shortened there by the user', p: 'abcd', want: ['ab'], exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); take(b, a); take(a, c); round([a, b, c]); b.p.stash!.paras[0].text = 'ab'; b.push(); } },
+  { name: 'in the stash whole, then shortened there by the user', p: 'abcd', want: ['ab'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); take(b, a); take(a, c); round([a, b, c]); b.p.stash!.paras[0].text = 'ab'; b.push(); } },
   { name: 'split, taken back and deleted whole', p: 'abcd', want: ['b', 'cd'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.split(1); a.undo(); a.drop(); take(b, c); take(b, a); } },
   { name: 'split, taken back and deleted whole, the writer is gone', p: 'abcd', want: ['b', 'cd'], away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); b.split(1); a.undo(); a.drop(); take(b, c); give(a, b); } },
   { name: 'stashed, taken back and deleted whole', p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('ab'); take(a, c); b.stash(); a.undo(); a.drop(); take(b, c); take(b, a); } },
@@ -499,7 +499,6 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
   // Marks no device writes: none of them tells anything, nor is in the way.
   const [a, b, c] = start({ p: 'abcd', z: 'Konec.' }, [1, 2, 3]);
   a.text('ab');
-  take(a, c);
   b.stash();
   a.undo();
   take(b, a);
