@@ -1569,12 +1569,13 @@ export class WindowBackups {
 
   /**
    * Another backup on the device says it has unsaved changes of this project (`projectKeyOf`, #739). Told at once from
-   * what is stored: a project without one is opened with nothing asked and nothing waited for.
+   * what is stored: a project without one is opened with nothing asked and nothing waited for. `own`: this window's too
+   * (its start has not decided about it yet).
    */
-  speaks(key: string): boolean {
+  speaks(key: string, own = false): boolean {
     const flag = key.startsWith('shared:') ? '"unsent":true' : '"pending":true';
     const has = (id: string, raw: string | null) => {
-      if (!raw || id === this.slot || !raw.includes(flag)) return false; // (parsed only when it may be one)
+      if (!raw || (!own && id === this.slot) || !raw.includes(flag)) return false; // (parsed only when it may be one)
       const d = parseBackup(raw);
       return !!d && waitsFor(d, key);
     };
@@ -1584,9 +1585,10 @@ export class WindowBackups {
   /**
    * The newest abandoned backup with unsaved changes of the project just opened (#739), under its lock (`adopt` /
    * `abandon` it): never a running window's, never two windows the same one. The older ones stay on the start page –
-   * also when the newest was taken by another window meanwhile. `mine`: may this account have it.
+   * also when the newest was taken by another window meanwhile. `mine`: may this account have it. `editing`: this window
+   * edits the project, so another one opening it at the same moment only reads and lets the backup go: waited for longer.
    */
-  async waiting(key: string, mine: (d: BackupData) => boolean): Promise<Taken | null> {
+  async waiting(key: string, mine: (d: BackupData) => boolean, editing = false): Promise<Taken | null> {
     if (!this.supported || !this.speaks(key)) return null;
     await this.leaving;
     // Its changes reached the file after its window was gone (#706): not told as missing in it.
@@ -1594,8 +1596,7 @@ export class WindowBackups {
     const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
     const [e] = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
     let t: Taken | null = null;
-    // (Another window opening the project at the same moment may only be looking at it: read-only there, it lets it go.)
-    for (let i = 0; e && !t && i < 10; i++) {
+    for (let i = 0; e && !t && i < (editing ? 100 : 10); i++) {
       if (i) await new Promise((r) => setTimeout(r, 50));
       t = await this.take(e.info.id);
     }

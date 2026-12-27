@@ -855,7 +855,8 @@ export class ProjectOpener {
    * it is open. False = nothing is being opened, what is open now is the choice.
    */
   continueStart(): boolean {
-    if (!this.startNow) return false;
+    // A project chosen is open already, only the changes of its backup are being looked for (#739): it is shown in a moment.
+    if (!this.startNow) return !!this.finishing?.();
     if (!this.startNow.go) this.setStarting({ ...this.startNow, go: true });
     return true;
   }
@@ -866,15 +867,21 @@ export class ProjectOpener {
    * has unsaved changes of it. True = nothing more to do.
    */
   async joinsStart(key: string): Promise<boolean> {
+    const n = ++this.joins;
     if (this.startNow && !this.startNow.id) {
-      if (!this.h.backups.speaks?.(key)) return false;
+      if (!this.h.backups.speaks?.(key, true)) return false;
+      const { go } = this.startNow;
       this.continueStart();
       const gen = this.h.attempts.generation;
       await new Promise<void>((r) => this.asking.push(r));
-      if (this.h.attempts.generation !== gen) return true; // something else chosen meanwhile
+      if (this.h.attempts.generation !== gen || n !== this.joins) return true; // something else chosen meanwhile
+      if (this.startNow && !go && !sameProject(this.startKey, key)) this.setStarting({ ...this.startNow, go });
     }
-    return sameProject(this.startKey, key) && this.continueStart();
+    return !!this.startNow && sameProject(this.startKey, key) && this.continueStart();
   }
+  private joins = 0;
+  /** A project is open and its backup is being looked for: is it still the one chosen last? */
+  private finishing: (() => boolean) | null = null;
 
   /**
    * After every opening of a project from its file (`content`, just loaded; #739, D-263): the newest backup of it left by
@@ -886,30 +893,39 @@ export class ProjectOpener {
     const key = store.locKey;
     if (!key || !backups.waiting || !backups.speaks?.(key)) return null;
     const shown = attempts.shown();
+    // (A merge changes the project shown in place: its stamp tells.)
+    const stamp = () => JSON.stringify(attempts.shown().rev ?? null);
+    const rev = stamp();
+    this.finishing = still;
+    // What the window's backup says of the project before is over: it isn't left behind as unsaved (#739).
+    await writer.write().catch(() => false);
     // The window's backup may become the one taken (#68).
     const release = writer.hold();
     try {
-      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d)).catch(() => null);
+      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d), !store.readOnly).catch(() => null);
       if (!t) return null;
       let used = false;
       try {
+        // Its unsent changes were discarded after this backup (#78): never put back by itself.
+        const dropped = store.loc.kind === 'drive' && (await store.droppedAt(store.loc.fileId)) >= Math.max(1, t.info.at);
         if (!still() || !sameProject(store.locKey, key)) return null;
         const w = weigh(t.data, normalizeProject(JSON.parse(content)));
         // Read-only here, or changed since it was loaded: the backup stays (D-073).
-        const ahead = w.ahead && !store.readOnly && attempts.shown() === shown && !writer.touched ? w.ahead : null;
+        const ahead = w.ahead && !store.readOnly && !dropped && attempts.shown() === shown && stamp() === rev && !writer.touched ? w.ahead : null;
         const o = { ...w, ahead, kept: w.kept && !ahead, older: t.data.older };
         const text = fileNote(o, t.data.name || t.info.title);
         if (o.kept) return backups.isTold?.(t.info.id, t.info.at) ? null : { text: text!, backup: { id: t.info.id, at: t.info.at } };
         if (ahead) this.goOn(ahead);
         used = true;
         t.adopt();
-        writer.schedule();
         return text === null ? null : { text, ...(o.lost || o.older ? { stay: true } : {}) };
       } finally {
         if (!used) t.abandon();
       }
     } finally {
+      if (this.finishing === still) this.finishing = null;
       release();
+      writer.schedule(); // (what was planned before is off)
     }
   }
 
@@ -1006,7 +1022,8 @@ export class ProjectOpener {
         return { r: 'stale', note: null };
       }
       const { title: named, kind, fileName, guest } = taken.info;
-      this.startKey = projectKeyOf(taken.data);
+      // (Another account's is opened as a copy only: a card of the file isn't it.)
+      this.startKey = taken.data.loc?.kind === 'drive' && !this.isMine(taken.data) ? null : projectKeyOf(taken.data);
       this.setStarting({ ...(this.startNow ?? FINDING), id, title: taken.data.name || named, kind, fileName, guest, phase: this.h.access && taken.data.loc?.kind === 'local' ? 'access' : 'opening' });
       // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
       // (It may wait for a question of another window – #629: a project opened meanwhile is backed up at once.)
@@ -1057,7 +1074,9 @@ export class ProjectOpener {
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
       // Opened as its file is: another closed window may have left changes of it (#739).
       if (o.r === true && note === null && !o.ahead && o.file !== undefined) {
-        const n = await this.bringBack(o.file, this.h.attempts.stillFn());
+        const still = this.h.attempts.stillFn();
+        const n = await this.bringBack(o.file, still);
+        if (!still()) return { r: 'stale', note: null };
         if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true } : {}) };
       }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
@@ -1788,8 +1807,10 @@ export class ProjectOpener {
     const key = store.editKey;
     const o = this.h.attempts.begin();
     try {
+      let shown = '';
       const show = (content: string) => {
         this.h.load(normalizeProject(JSON.parse(content)));
+        shown = content;
         o.done = true;
       };
       if (typeof from === 'string') await store.openDrive(from, name, o.still, show);
@@ -1800,7 +1821,11 @@ export class ProjectOpener {
         if (o.still()) show(content);
       }
       if (!o.still()) return null;
+      // The window that edited it may have ended with changes in its backup only (#739).
+      const note = await this.bringBack(shown, o.still);
+      if (!o.still()) return null;
       this.h.afterOpen();
+      if (note) this.h.opened?.(note);
       return null;
     } catch (e) {
       const quiet = this.h.attempts.overtaken(o, e);

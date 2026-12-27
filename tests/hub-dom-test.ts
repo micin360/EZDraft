@@ -1099,6 +1099,9 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   s.loc = { kind: 'local', dir: 'D:/F', file: 'a.aidraft.json' };
   await press('nedávný');
   eq('#739 a card drawn before its project was open: goes on with it', [other, opened.length, continued - before], [['místní', 'nedávný', 0], 2, 2]);
+  s.loc = { kind: 'local', dir: 'D:/Jinde', file: 'm.aidraft.json' };
+  await press('místní');
+  eq('#739 … another project open: opened', opened.at(-1), 'místní');
   s.loc = { kind: 'memory' };
   [host.isDesktop, host.recent, host.openRecent, host.openLocal, s.listLocal] = was;
 }
