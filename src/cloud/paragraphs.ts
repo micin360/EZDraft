@@ -29,6 +29,7 @@ import { textDiff } from '../textdiff';
 import { type Alt, ALT_TEXT_MAX, type Block, CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
+import { writtenOn } from '../local/mergetext';
 import { besides, conflictRecord, isBesides, MERGED_MAP, mergeRecords } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
@@ -356,7 +357,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   let asked = true;
   let askAt = Infinity;
   /** Records of a paragraph's text withdrawn just now (since when), its edit put where the paragraph is (`tellLeft`). */
-  const unlisted = new Map<string, { raw: string; at: number }>();
+  const unlisted = new Map<string, { raw: string; at: number; forms?: boolean }>();
   const learn = (key: string) => {
     asked = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
@@ -1636,16 +1637,19 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /**
    * A record withdrawn because its edit went where the paragraph is now – but the text is not there: the one who wrote
    * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list. Looked at
-   * for a while: what another device merged at the same time may take it from there yet.
+   * for a while: what another device merged at the same time may take it from there yet. (`forms`: a later form of it,
+   * written on, is it as well.)
    */
   const tellLeft = (): boolean => {
     let wrote = false;
-    for (const [was, { raw, at: since }] of [...unlisted]) {
+    for (const [was, { raw, at: since, forms }] of [...unlisted]) {
       if (Math.abs(Date.now() - since) > LATE_MS) unlisted.delete(was); // (looked at once more)
       const r = obj(raw);
       const at = r?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
-      const [item, text] = [str(at?.item), wellFormed(str(r?.other))];
-      if (!text.trim() || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk')) continue;
+      const alt = at?.col === 'alt';
+      const [item, text] = [alt ? str(obj(doc.getMap<string>('alt').get(str(at.item)))?.b) : str(at?.item), wellFormed(str(r?.other))];
+      const has = (t: unknown) => str(t).includes(text) || (!!forms && writtenOn(text, wellFormed(str(t))) !== null);
+      if (!text.trim() || !item || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk' && !alt)) continue;
       const block = engine.blocks.toArray().find((m) => m instanceof Y.Map && m.get('id') === item) as Y.Map<unknown> | undefined;
       const stashed = obj(doc.getMap<string>('sblk').get(item));
       const now = block ? String(block.get('text') ?? '') : stashed ? wellFormed(str(stashed.text)) : null;
@@ -1653,9 +1657,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const heading = [...doc.getMap<string>('stash').values()].map(obj).find((x) => x?.omit === item)?.heading;
       const told = [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
         const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
-        return !!x && (x.other === text || ((x.place as { item?: unknown } | undefined)?.item === item && str(x.other).includes(text)));
+        return !!x && (x.other === text || ([item, at.item].includes((x.place as { item?: unknown } | undefined)?.item) && (has(x.other) || (!!forms && has(x.kept)))));
       });
-      if (told || [now, stashed?.text, heading, ...alts].some((t) => wellFormed(str(t)).includes(text))) continue;
+      if (told || [now, stashed?.text, heading, ...alts].some((t) => has(wellFormed(str(t))))) continue;
       unlisted.delete(was);
       const id = besides(conflictId(['left', was]));
       if (doc.getMap('conflicts').has(id) || doc.getMap('cgone').has(id)) continue;
@@ -2173,6 +2177,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
   const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
     for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, { raw: rec, at: Date.now() });
+  };
+
+  /** A record of a text in the stash or an alternate withdrawn for a later one (#695): neither of its versions is to be missing. */
+  const replaced = (id: string, raw: unknown) => {
+    const r = obj(raw);
+    const at = r?.place as { col?: unknown } | undefined;
+    if (r?.kind !== 'value' || (at?.col !== 'alt' && at?.col !== 'sblk')) return;
+    unlisted.set(id, { raw: str(raw), at: Date.now(), forms: true });
+    unlisted.set(`${id}|k`, { raw: stableStringify({ ...r, kept: r.other, other: r.kept }), at: Date.now(), forms: true });
   };
 
   /** New texts of footnotes deleted meanwhile by someone who did not know them (#631), since when known here. */
@@ -2909,5 +2922,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return false;
     }
   };
-  return { settle, tellCuts: tellMore, emptied, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, tellCuts: tellMore, emptied, replaced, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }

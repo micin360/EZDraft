@@ -1731,6 +1731,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         d.map.delete(d.key);
         if (ver && list !== undefined) anc.keep([{ id: `p${ver}`, k: 'parts', v: list }]);
       }
+      for (const id of s.gone) paras.replaced(id, doc.getMap('conflicts').get(id));
       withdraw(s.gone);
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
