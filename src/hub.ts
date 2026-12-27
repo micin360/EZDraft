@@ -299,6 +299,7 @@ export class ProjectsHub {
   }
 
   hide() {
+    if (this.visible) this.recoveryNote = null; // read by now, not said again next time
     this.visible = false;
     this.asking?.abort(); // nothing waits for the server unseen
     this.root.hidden = true;
@@ -870,12 +871,20 @@ export class ProjectsHub {
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const onCurrent = !!this.body.querySelector('.hub-current')?.contains(document.activeElement);
     const link = this.focusedDownload();
+    // Read again because of another window (#706): writing in the search goes on.
+    const old = document.activeElement;
+    const sought = old instanceof HTMLInputElement && old.matches('.hub-search') && this.body.contains(old) ? ([old.selectionStart, old.selectionEnd] as const) : null;
     this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') && was.dataset.at === String(this.againBackup()?.at) ? was : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
       again?.focus();
       again?.setSelectionRange(...caret);
+    }
+    if (sought) {
+      const search = this.body.querySelector<HTMLInputElement>('.hub-search');
+      search?.focus();
+      search?.setSelectionRange(...sought);
     }
     this.renderLists();
     const { asked } = this;
@@ -1905,6 +1914,8 @@ export class ProjectsHub {
     if (this.backupBusy) return;
     this.backupBusy = true;
     this.clearMsgs();
+    this.recoveryNote = null;
+    const same = this.accountIs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1920,8 +1931,16 @@ export class ProjectsHub {
     ++this.backupsGen;
     this.gotBackups(await this.host.backups().catch(() => [] as BackupInfo[]));
     this.backupBusy = false;
+    if (!same()) this.backupMsg.delete(id); // never told to another account (D-204)
+    // The card is gone (its changes were sent meanwhile, #706): what was said about it is shown above the lists instead.
+    const said = this.backups.some((b) => b.id === id) ? undefined : this.backupMsg.get(id);
+    if (said) {
+      this.recoveryNote = said;
+      this.backupMsg.delete(id);
+    }
     this.renderLists();
-    this.focusBackup(id, act, ids);
+    if (said) this.body.querySelector<HTMLElement>('#hub-recovery-note')?.focus();
+    else this.focusBackup(id, act, ids);
   }
 
   /** Focus stays in the list: the same button of the same card, the next card, or the search (list empty). */
@@ -2010,6 +2029,31 @@ export class ProjectsHub {
     else this.focusBackup(b.id, 'discard', ids);
   }
 
+  private newsTimer = 0;
+  private laterSet = false;
+
+  /** They changed, but the focus or a question kept them from being drawn: once it is left. */
+  private backupsLater() {
+    if (this.laterSet) return;
+    this.laterSet = true;
+    const left = () => {
+      this.laterSet = false;
+      this.backupsChanged();
+    };
+    this.body.addEventListener('focusout', left, { once: true });
+  }
+
+  /** The backups changed or their changes were sent, here or in another window (#706): read once for more of it. */
+  backupsChanged() {
+    if (this.newsTimer || !this.visible) return;
+    this.newsTimer = window.setTimeout(() => {
+      this.newsTimer = 0;
+      // Nothing moves under a press; what is being read now may have been read before the news.
+      if (this.pressed || this.loading || this.refreshing || this.backupBusy) return this.backupsChanged();
+      if (document.visibilityState !== 'hidden') void this.refreshBackups(); // (hidden: on coming back)
+    }, 500);
+  }
+
   /**
    * The window is in front again: the backups only (no Drive / Firestore reads), redrawn only when they
    * changed, never while an action runs or a question is open in a card; the focus stays where it was (#67).
@@ -2020,8 +2064,11 @@ export class ProjectsHub {
     const gen = ++this.backupsGen;
     try {
       const next = await this.host.backups().catch(() => null); // an error: the cards stay
-      if (!next || gen !== this.backupsGen || !this.visible || this.loading || this.backupBusy) return;
-      if (this.body.querySelector('.hub-backup-confirm') || sameBackups(this.backups, next)) return;
+      if (!next || gen !== this.backupsGen || !this.visible || this.loading) return;
+      if (sameBackups(this.backups, next)) return;
+      // Pressed, or an action started, while it was being read (#706): once that is over.
+      if (this.pressed || this.backupBusy) return this.backupsChanged();
+      if (this.body.querySelector('.hub-backup-confirm')) return this.backupsLater();
       const lists = this.body.querySelector<HTMLElement>('.hub-lists');
       const sec = this.body.querySelector<HTMLElement>('#hub-recovery-h')?.closest('section') ?? null;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2033,7 +2080,7 @@ export class ProjectsHub {
       if (!sec !== !listed.length && active && lists?.contains(active) && !sec?.contains(active)) {
         this.backups = before;
         this.settling = settling;
-        return;
+        return this.backupsLater();
       }
       const top = this.body.querySelector<HTMLElement>('.hub-again');
       const link = this.focusedDownload();
