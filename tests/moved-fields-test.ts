@@ -278,9 +278,10 @@ const random = (seed: number, real: boolean) => {
   const ends = converge(...apps);
   const got = apps.map((d) => ({ ...state({ p: { ...d.p, blocks: [scene(d.p) ?? ({ id: 's1' } as Block)] } } as App, (b) => b.synopsis), s: inStash(d.p)?.synopsis }));
   const text = JSON.stringify(got[0]);
-  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => [...d.p.blocks, ...put(d.p)].map((b) => b.id).sort().join() === all), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
+  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => [...new Set([...d.p.blocks, ...put(d.p)].map((b) => b.id))].sort().join() === all && d.p.blocks.length === new Set(d.p.blocks.map((b) => b.id)).size), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
 };
 {
+  // (Moved by one and put away by another one at once, the scene is in both places: neither is thrown away.)
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
   for (let seed = 1; seed <= RUNS; seed++) {
     const r = random(seed, true);

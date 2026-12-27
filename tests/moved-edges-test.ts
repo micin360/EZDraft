@@ -62,6 +62,15 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n(`written after the move, moved by two to ${at} and ${other}`), x, y);
     eq(n(`… it is there, ${at} and ${other}`), [field(x, 'synopsis'), field(x, 'color')], ['První', '#00aa00']);
   }
+  // The first one written after the move, another one's where the scene was.
+  {
+    const [, x, y] = devices(ids, (b) => (delete b.synopsis, delete b.color));
+    x.edit(move(3));
+    x.edit((p) => ((scene(p).synopsis = 'První'), (scene(p).color = '#00aa00')));
+    y.edit((p) => ((scene(p).synopsis = 'Druhá'), (scene(p).color = '#0000ff')));
+    ends(n('written after the move and where it was'), x, y);
+    eq(n('… both are there'), [...missing(x, 'synopsis', ['První', 'Druhá']), ...missing(x, 'color', ['00aa00', '0000ff'])], []);
+  }
   // A conflict decided before; somebody away all the time wrote elsewhere in it and moved the scene.
   for (const how of ['open', 'resolved']) {
     const [a, b, c] = devices(ids);

@@ -2880,7 +2880,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Made by the very step `e` tells of – not another one's copy of the paragraph.)
       const from = [...(byMap.get(s.m) ?? [])].find((key) => known.get(key)!.e === e);
       const isCopy = !!from && !!y?._item && isCopyBy(from, y._item.id);
-      const came = (k: Key) => isCopy && fresh(k);
+      // (One with no version to come from was written there since.)
+      const came = (k: Key) => isCopy && fresh(k) && (!!e.v[k] || !y?._map.get(k));
       for (const k of KEYS) for (const v of newValues(s, e, k)) {
         // (The type of an alternate taken in goes with it – not one chosen after that.)
         if (gaveWay && k === 'type' && v.id === `${writerOf(mineIn!)[0]}:${known.get(mineIn!)!.e!.s!.z}`) continue;
