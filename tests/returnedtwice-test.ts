@@ -224,9 +224,8 @@ for (const clients of [[1, 2], [2, 1]]) {
       x.read();
     });
     for (const x of all) {
-      back(x);
       x.marks.set('k1', [{ s: 5, e: 11, k: 'bold' }]);
-      x.push();
+      back(x);
     }
     all[1].marks.set('k1', [{ s: 10, e: 16, k: 'bold' }]); // (the bold word goes on with the text)
     all[1].write('k1', (t) => `Noc. ${t}`);
@@ -269,30 +268,72 @@ for (const clients of [[1, 2], [2, 1]]) {
   }
 }
 
+// ---- formatted when it was returned: the bold word deleted by one, no longer bold for the other one who has not written
+for (const clients of [[1, 2], [2, 1]]) {
+  const bold: Span[] = [{ s: 5, e: 11, k: 'bold' }];
+  const both = () => {
+    const all = people(clients, ['k1'], (x) => {
+      x.marks.set('k1', bold);
+      x.push();
+      x.read();
+    });
+    for (const x of all) {
+      x.marks.set('k1', bold);
+      back(x);
+    }
+    return all;
+  };
+  for (const w of [0, 1]) {
+    const all = both();
+    all[w].marks.delete('k1');
+    all[w].write('k1', (t) => t.replace('v domě', ''));
+    eq(`a bold word deleted (${clients}, ${w})`, [settle(all), all[0].text('k1'), records(all[0].p)], ['', 'Klid .', []]);
+    const other = both();
+    other[1 - w].marks.delete('k1');
+    other[1 - w].push();
+    other[w].write('k1', (t) => `${t} Prší.`);
+    eq(`no longer bold for one, written into by the other one (${clients}, ${w})`, [settle(other), other[0].text('k1'), records(other[0].p)], ['', 'Klid v domě. Prší.', []]);
+  }
+}
+
 // ---- taken over by a third one who is never heard of again; the copy it went into deleted or put into the stash meanwhile
 for (const clients of permutations([1, 2, 3])) {
   for (const away of ['deleted', 'stashed'] as const) {
-    for (const first of ['a', 'd'] as const) {
+    for (const first of ['a', 'd', 'both'] as const) {
+      for (const [how, f] of [['typed', (t: string) => `${t} Prší.`], ['written over whole', () => 'Nahoře Prší.']] as const) for (const returns of [false, true]) {
       const [a, b, d] = people(clients, ['k1']);
       back(a);
       back(b);
-      b.write('k1', (t) => `${t} Prší.`);
+      b.write('k1', f);
       give(a, d);
       give(b, d);
       d.read();
       if (away === 'deleted') a.p.blocks = a.p.blocks.filter((x) => x.id !== 'k1');
       else a.p.blocks = ok(takeSelection(a.p, a.p.blocks, { id: 'k1', offset: 0 }, { id: 'k1', offset: 'Klid v domě.'.length }, '', 1, () => 'i2'));
       a.push();
-      for (const x of first === 'a' ? [a, d] : [d, a]) {
+      if (first === 'both') {
+        Y.applyUpdate(b.e.doc, Y.mergeUpdates([a, d].map((x) => Y.encodeStateAsUpdate(x.e.doc))), REMOTE_ORIGIN);
+        b.read();
+      }
+      for (const x of first === 'a' ? [a, d] : first === 'd' ? [d, a] : []) {
         give(x, b);
         b.read();
       }
       const real = Date.now;
       Date.now = () => real() + 120_000; // (what another one would tell is waited for a while)
-      const end = settle([a, b]);
+      const words = () => [...a.p.blocks.map((x) => x.text), ...(a.p.stash?.paras ?? []).map((x) => x.text), ...records(a.p).map((r) => r[1])].filter((t) => t.includes('Prší.')).length;
+      let end = settle([a, b]);
+      const there = words();
+      // (The one who took them over comes back after all: told once.)
+      if (returns) end += settle([a, b, d]);
+      // (And nothing is left behind: another edit of a paragraph deleted meanwhile is told too.)
+      b.write('k2', (t) => `${t} Bijí.`);
+      a.p.blocks = a.p.blocks.filter((x) => x.id !== 'k2');
+      a.push();
+      end += settle(returns ? [a, b, d] : [a, b]);
       Date.now = real;
-      const all = JSON.stringify([a.p.blocks, a.p.stash?.paras ?? [], records(a.p)]);
-      eq(`taken over, the copy ${away} meanwhile (${clients}, ${first} first): the words are there`, [end, all.includes('Prší.')], ['', true]);
+      eq(`taken over (${how}), the copy ${away} meanwhile (${clients}, ${first} first${returns ? ', it is back' : ''}): the words are there once`, [end, there, words(), JSON.stringify([a.p.blocks, records(a.p)]).includes('Bijí.')], ['', 1, 1, true]);
+      }
     }
   }
 }
@@ -400,6 +441,34 @@ for (const clients of [[1, 2], [2, 1]]) {
     // (Typed on after the choice.)
     b.write('s1', (t) => `${t}!`);
     eq('… and it is written into on', [settle(all), a.text('s1')], ['', `${there[0]}!`]);
+  }
+}
+
+// … its beginning changed at once; written into after the other one has left it out
+for (const clients of permutations([1, 2, 3])) {
+  for (const how of ['before', 'after'] as const) {
+    for (const f of [(t: string) => t.replace('INT.', 'EXT.'), (t: string) => t.replace('DŮM', 'LES'), (t: string) => `${t} 2`]) {
+      const all = people(clients, []);
+      const [a, b] = all;
+      a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+      a.push();
+      for (const x of all) {
+        if (x !== a) give(a, x);
+        x.read();
+      }
+      for (const x of [a, b]) {
+        x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+        x.push();
+      }
+      if (how === 'after') {
+        give(b, a);
+        a.read();
+      }
+      b.write('s1', f);
+      const end = settle(all);
+      const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+      eq(`an omitted scene restored by two, its heading written into (${clients}, ${how}): ${f('INT. DŮM')}`, [end, ['INT. DŮM - NOC', f('INT. DŮM - NOC')].includes(there[0]), there.includes(f('INT. DŮM - NOC')), there.length <= 2], ['', true, true, true]);
+    }
   }
 }
 

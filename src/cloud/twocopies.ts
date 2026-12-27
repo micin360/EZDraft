@@ -21,6 +21,8 @@ export interface Edits {
   at: number[];
   /** The text now: the place of each character in `start`, -1 = written in since. */
   now: (Letter & { p: number })[];
+  /** Something right after `start` is deleted: its formatting, or more of the text – then `start` is not all of it. */
+  more: boolean;
 }
 
 const items = (yt: Y.Text): Y.Item[] => {
@@ -38,9 +40,10 @@ const lettersOf = (yt: Y.Text): Letter[] =>
 export function editsSince(yt: Y.Text, start: string): Edits | null {
   const own = yt._item?.id;
   if (!own) return null;
-  // Its first characters by their clocks: the place of each in `start`. They have to be all of it, no more and no less.
+  // Its first characters by their clocks: the place of each in `start`. No other one may follow them.
   const place = new Map<number, number>();
   let n = 0;
+  let more = false;
   let clock = own.clock + 1;
   for (const it of items(yt).filter((x) => x.id.client === own.client).sort((a, b) => a.id.clock - b.id.clock)) {
     if (it.id.clock !== clock) break;
@@ -48,7 +51,11 @@ export function editsSince(yt: Y.Text, start: string): Edits | null {
     const str = it.content instanceof Y.ContentString && !it.deleted ? it.content.str : null;
     if (str === null && !it.deleted) continue; // (formatting)
     for (let i = 0; i < it.length; i++, n++) {
-      if (n >= start.length || (str !== null && str[i] !== start[n])) return null;
+      if (str !== null && (n >= start.length || str[i] !== start[n])) return null;
+      if (n >= start.length) {
+        more = true;
+        break;
+      }
       if (str !== null) place.set(it.id.clock + i, n);
     }
   }
@@ -61,7 +68,7 @@ export function editsSince(yt: Y.Text, start: string): Edits | null {
     if (x.p <= last) return null;
     at[(last = x.p)] = i;
   }
-  return { at, now };
+  return { at, now, more };
 }
 
 /** The characters of `yt`, also the deleted ones, by what they are copies of: whether each is there. */

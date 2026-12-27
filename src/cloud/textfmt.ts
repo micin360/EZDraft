@@ -43,11 +43,24 @@ export function attrsFormat(a: unknown): Format {
   return f;
 }
 
-/** A new shared text with its formatting (none: exactly as before formatting existed); footnotes: `placeNotes` once it is in the document. */
+/**
+ * A new shared text with its formatting (none: exactly as before formatting existed); footnotes: `placeNotes` once it is
+ * in the document. The whole text first, then its formatting: that way its characters are one run of ids (`editsSince`).
+ */
 export function newText(text: string, spans?: readonly Span[]): Y.Text {
-  if (!spans?.some((m) => m.k !== 'footnote')) return new Y.Text(text);
-  const yt = new Y.Text();
-  insertRuns(yt, 0, text, spans);
+  const yt = new Y.Text(text);
+  const own = spans?.filter((m) => m.k !== 'footnote') ?? [];
+  const marks: { key: string; value: unknown; s: number; e: number }[] = [];
+  let at = 0;
+  for (const r of own.length ? wholeRuns(text, own) : []) {
+    for (const [key, value] of Object.entries(fmtAttrs(r.f))) {
+      const last = marks.find((m) => m.key === key && m.value === value && m.e === at);
+      if (last) last.e += r.t.length;
+      else marks.push({ key, value, s: at, e: at + r.t.length });
+    }
+    at += r.t.length;
+  }
+  for (const m of marks) yt.format(m.s, m.e - m.s, { [m.key]: m.value });
   return yt;
 }
 

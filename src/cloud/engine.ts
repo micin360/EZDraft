@@ -1306,7 +1306,7 @@ export class SyncEngine {
           });
           unite(undefined, true);
         } else unite(one.edits);
-        // (Something of it deleted, and nothing says it was the same word: the untouched text is told.)
+        // (Something of them deleted, and nothing says it was the same text: the untouched one is told.)
         if (!sure) tellText(id, copy ? b : a, start);
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
@@ -1342,7 +1342,8 @@ export class SyncEngine {
       const start = paras.asReturned(still, other);
       const edits = start === null ? null : editsSince(other.get('text') as Y.Text, start);
       if (start === null || !edits) continue;
-      const sure = !edits.at.includes(-1) || paras.hadText(id, start);
+      const all = !edits.at.includes(-1) && !edits.more && !editsSince(still.get('text') as Y.Text, start)?.more;
+      const sure = all || paras.hadText(id, start);
       if (sure || Math.max(start.length, edits.now.length) <= CONFLICT_LIMITS.value) return { copy, sure, start, edits };
     }
     return null;

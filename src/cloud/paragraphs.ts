@@ -732,27 +732,38 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /**
    * An omitted scene restored by several people at once: each of them wrote its heading over „OMITTED“. The one of the
    * lowest client stays – the same one for everybody, so it is never left out by all of them; another text of the others
-   * is told. (One whose first letter is gone was left out already: what was typed into it since stays.) False = none is there.
+   * is told (`text` = the one of `s`, when it is of this device). One of which nothing is left was left out already: what
+   * was typed there since stays, only what its writer had put into it before hearing of that goes with it. False = none
+   * is there.
    */
-  const oneHeading = (map: string): boolean => {
-    const m = mapAt(map);
+  const oneHeading = (s: Shot, text: string): boolean => {
+    const m = mapAt(s.m);
     const yt = m?.get('text');
     if (!m || !(yt instanceof Y.Text)) return false;
-    const list = itemsOf(yt).filter((it) => it.content instanceof Y.ContentString || it.content instanceof Y.ContentDeleted);
+    const letters = (it: Y.Item) => !it.deleted && it.content instanceof Y.ContentString;
     const texts = new Map<number, string>();
-    for (const key of byMap.get(map) ?? []) {
+    for (const key of byMap.get(s.m) ?? []) {
       const e = known.get(key)!.e!;
       const [c, k] = writerOf(key);
-      const own = e.a === 2 && e.h === valueHash(OMITTED) ? list.filter((it) => it.id.client === c && it.id.clock > k) : [];
-      if (!own.length || own.reduce((x, y) => (y.id.clock < x.id.clock ? y : x)).deleted) continue;
-      texts.set(c, own.map((it) => (it.deleted ? '' : (it.content as Y.ContentString).str)).join(''));
+      const own = e.a === 2 && e.h === valueHash(OMITTED) ? itemsOf(yt).filter((it) => it.id.client === c && it.id.clock > k) : [];
+      // The heading itself: put there at once, each of its characters after the one before it.
+      let end = -1;
+      let lives = false;
+      for (const it of [...own].sort((x, y) => x.id.clock - y.id.clock)) {
+        if (end >= 0 && (it.id.clock !== end || it.origin?.client !== c || it.origin.clock !== end - 1)) break;
+        end = it.id.clock + it.length;
+        lives ||= letters(it);
+      }
+      if (lives) texts.set(c, own.filter(letters).map((it) => (it.content as Y.ContentString).str).join(''));
     }
     const [stays, ...rest] = [...texts].sort(([x], [y]) => x - y);
     if (!stays) return false;
-    const goes = new Set(rest.map(([c]) => c));
-    if (goes.size) erase(each(idsOf(yt)).filter(([c]) => goes.has(c)));
+    const goes = each(idsOf(yt)).filter(([c]) => rest.some(([x]) => x === c));
+    const mine = s.run.some((p) => p.c === stays[0]) ? undefined : s.run.find((p) => isOwn(p.c))?.c;
+    if (mine !== undefined && !texts.has(mine)) goes.push(...each(idsOf(yt)).filter(([c, k]) => c === mine && s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)));
+    if (goes.length) erase(goes);
     const kept = yt.toString();
-    for (const [, other] of rest) {
+    for (const other of [...rest.filter(([c]) => c !== mine).map(([, x]) => x), ...(mine === undefined ? [] : [text])]) {
       if (kept.includes(other)) continue;
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: str(m.get('id')), field: 'text' }, kept, other }, new Date().toISOString());
       engine.addRecords(new Map([[id, rec]]));
@@ -1392,33 +1403,33 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return !e.a && KEYS.some((key) => !!newValue(s, e, key));
   };
   /**
-   * The words of `s` somebody put into another copy of the paragraph (`takeOver`, `e` says where) – which went meanwhile,
-   * with nobody having seen them there (#772): as if `e` had not known them. Null = there are none.
+   * The words of `s` somebody put into another copy of the paragraph (`takeOver`, `e` says where), which went meanwhile
+   * with nobody having seen them there (#772): that copy as it was with them, as if it had been read here before it went.
+   * Whoever put them there tells them, or this device after a while – both the same way. Null = there are none.
    */
-  const unheard = (s: Shot, e: Entry): Entry | null => {
+  const passedOn = (s: Shot, e: Entry): Shot | null => {
     if (!e.n || !copies().into.size) return null;
     const { root, list, into } = copies();
     const to = each(e.n);
-    const isLost = ([c, k]: [number, number]) => {
+    const lost = to.find(([c, k]) => {
       const [key, map] = [`${c}:${k}`, into.get(`${c}:${k}`)];
       const went = map && itemAt(c, k)?.deleted !== false ? entriesOf(map) : [];
       return went.length > 0 && went.every((x) => unread(x, c, k)) && !(list.get(root(key)) ?? []).some((x) => alive(...x));
-    };
-    const lost = to.map(isLost);
-    if (!lost.includes(true)) return null;
-    const [r, n, k, words]: [Ids, Ids, Entry['k'], Map<string, string>] = [[], [], { ...e.k }, new Map()];
-    for (const p of s.run) for (let i = 0; i < p.s.length; i++) words.set(`${p.c}:${p.k + i}`, p.s[i]);
-    let text = '';
-    for (const [p, [c, at]] of each(e.r).entries()) {
-      if (lost[p]) {
-        k[c] = Math.min(k[c] ?? at, at);
-        continue;
+    });
+    if (!lost) return null;
+    const at = new Map(each(e.r).map((x, p) => [x.join(':'), to[p]] as const));
+    const run: Piece[] = [];
+    for (const p of s.run) {
+      for (let i = 0; i < p.s.length; i++) {
+        const x = at.get(`${p.c}:${p.k + i}`);
+        const last = run[run.length - 1];
+        if (!x) continue;
+        if (last && i > 0 && last.c === x[0] && last.k + last.s.length === x[1]) last.s += p.s[i];
+        else run.push({ c: x[0], k: x[1], s: p.s[i] });
       }
-      addId(r, c, at, 1);
-      addId(n, ...to[p], 1);
-      text += words.get(`${c}:${at}`) ?? '';
     }
-    return { ...e, r, n, k, h: valueHash(text) };
+    const fn = s.fn?.map((n) => ({ ...n, c: at.get(n.c.join(':')) ?? n.c }));
+    return { m: into.get(lost.join(':'))!, id: s.id, type: s.type, scene: s.scene, run, sv: {}, v: {}, at: s.at, ...(fn ? { fn } : {}) };
   };
   const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
   /**
@@ -2169,7 +2180,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!(m instanceof Y.Map)) return;
       const s = shoot(m as Y.Map<unknown>, tr);
       const list = s ? newTo(s) : [];
-      if (s && (!list.length || list.some((e) => has(s, e) || unheard(s, e)))) keep(`s${s.m}`, s);
+      if (s && (!list.length || list.some((e) => has(s, e) || passedOn(s, e)))) keep(`s${s.m}`, s);
     });
     // Characters go at once, what says why may still be on its way (updates come in any order): as it was before.
     const waiting = doc.store.pendingStructs !== null;
@@ -2550,8 +2561,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (lostKey && !known.get(lostKey)?.e?.s) return end();
     const after = lostKey ? [asThrown(lostKey, s.to)] : s.over === undefined ? newTo(s).filter((e) => !!e.a === thrown) : entriesOf(s.m);
     const list = after.filter((e) => (!thrown || e.a) && has(s, e));
-    const again = !list.length && !thrown && s.over === undefined ? after.map((e) => unheard(s, e)).find(Boolean) : null;
-    if (again) list.push(again);
+    const passed = !list.length && !thrown && !s.told && s.over === undefined ? after.map((e) => passedOn(s, e)).find(Boolean) : null;
+    if (passed) {
+      const to = anc.keptAt(`s${passed.m}`) ? key : `s${passed.m}`;
+      if (to !== key) anc.dropAt(key);
+      anc.keepAt(to, passed);
+      return settleOne(to, passed, live) || wrote;
+    }
     if (!list.length && s.over === undefined) {
       if (after.length) return end();
       // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
@@ -2570,7 +2586,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       || s.run.some((p) => !unread(e, p.c, p.k) && unread(e, p.c, p.k + p.s.length - 1) && placeIn(e.r, p.c, e.k[p.c] - 1) >= 0)
       || s.run.some((p) => Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)) && placeIn(e.r, p.c, p.k) >= 0)
       || (s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len));
-    const lives = (e: Entry) => !!e.n && !!spot(...idAt(e.n, 0)!);
+    const lives = (e: Entry) => !!e.n?.length && !!spot(...idAt(e.n, 0)!);
     // (First those that name the very text that was here.)
     const named = thrown && s.y ? list.filter((x) => x.o === s.y && near(x)) : [];
     const found = named.find(lives) ?? named[0] ?? list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
@@ -3034,7 +3050,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!own && isCutOut(places)) tellBesides(home.col, s.id, homeText());
     }
     if (home) {
-      if (there && e?.a === 2 && !s.told && e.h === valueHash(OMITTED) && oneHeading(s.m)) {
+      if (there && e?.a === 2 && !s.told && e.h === valueHash(OMITTED) && oneHeading(s, text)) {
         const loose = notes.filter(([id]) => !isPlaced(noteOf.get(id)!.id));
         if (loose.length) set(loose); // (else it stands there)
         wrote = true;
