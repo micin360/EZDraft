@@ -853,6 +853,8 @@ export interface ConflictView {
   /** The version that is in the project here (mine) and the other one. */
   mine: string;
   other: string;
+  /** The version kept at the merge, when neither it nor the other one is there any more (#728): to be copied. */
+  was?: string;
   /** 'marker': a text with its marker; 'value': a value / short text; 'stale': the marker is no longer
    * in the text; 'gone': the place is no longer in the project; 'info': nothing to apply (copy, summary). */
   status: 'marker' | 'value' | 'stale' | 'gone' | 'info';
@@ -1031,7 +1033,8 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
   if (c.kept && cur.repr.length > CONFLICT_LIMITS.value && c.kept.length < cur.repr.length && cur.repr.includes(c.kept))
     return { mine: mine0, other: other0, status: 'value', canUseOther: false, why: 'Text je delší, než se vejde do seznamu. Záznam ukazuje jen část, kde se verze liší – druhou verzi vložte do textu ručně.' };
   if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
-    return { mine: cur.repr, other, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
+    const was = c.kept && !(['text', 'heading', 'synopsis'].includes(cur.at.key) && cur.repr.includes(c.kept)) ? { was: c.kept } : {};
+    return { mine: cur.repr, other, ...was, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
   }
   if (c.onDevice) {
     if (!dev) return { mine, other, status: 'value', canUseOther: false, why: 'Druhá verze je uložená jen v zařízení, kde konflikt vznikl.' };

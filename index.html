@@ -111,6 +111,12 @@
         <button id="lock-take" class="btn primary" type="button"></button>
       </div>
 
+      <div id="trash-banner" class="notice trash-banner" role="group" aria-label="Projekt na Google Disku" hidden>
+        <span id="trash-text" class="notice-text"></span>
+        <button id="trash-restore" class="btn primary" type="button">Obnovit z koše</button>
+        <button id="trash-save" class="btn" type="button">Uložit jako…</button>
+      </div>
+
       <div id="main">
         <aside id="sidebar" aria-label="Scény"></aside>
         <aside id="notes-panel" aria-label="ScriptNotes" hidden></aside>
@@ -184,6 +190,7 @@
 
       <footer id="statusbar">
         <button id="conflict-status" class="conflict-status" type="button" hidden></button>
+        <span id="trash-status" class="save-status" data-state="error" hidden></span>
         <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
         <span class="st" data-tool="stElement"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
         <button type="button" id="st-pages-btn" class="st st-pages" data-tool="stScript"><span class="st-k">Stran</span> <b id="st-pages">1</b> <span id="st-target" class="st-target" hidden></span></button>

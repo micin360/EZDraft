@@ -436,7 +436,7 @@ export class DeviceFull extends Refused {
 const REFUSED_WRITE: Record<Exclude<DriveLasting, 'full'>, { message: string; short: string }> = {
   gone: {
     message:
-      'Soubor projektu na Google Disku nejde najít (byl smazán, nebo k němu tento účet nemá přístup) – nic se do něj neodeslalo. Změny zůstávají uložené v tomto zařízení. Pokud je soubor v koši na drive.google.com, obnovte ho; jinak projekt uložte jinam přes Soubor → Uložit jako.',
+      'Soubor projektu na Google Disku nejde najít (byl smazán, nebo k němu tento účet nemá přístup) – nic se do něj neodeslalo. Změny zůstávají uložené v tomto zařízení. Pokud je soubor v koši na drive.google.com, obnovte ho (cizí soubor obnoví jeho vlastník); jinak projekt uložte jinam přes Soubor → Uložit jako.',
     short: 'soubor na Google Disku nejde najít – změny čekají v zařízení',
   },
   denied: {
@@ -4373,6 +4373,7 @@ export class ProjectStore {
     // Stamped like every save (D-098: this app's level) – the shown project only once bound to the new file:
     // a newer app's project (#128) stays read-only where it is when this fails.
     p.rev = nextRev(p);
+    const taken = JSON.stringify({ ...p, rev: undefined }); // what is written: the shown one may be further by now
     // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
     await this.writeLocal(u.dir, file, p, true);
     // The sharing goes with the project: the new file is edited by this window only (D-203).
@@ -4387,6 +4388,12 @@ export class ProjectStore {
     this.newerAt.delete(`local:${u.dir}/${file}`);
     this.host.setRev(p.rev);
     this.lockChanged();
+    if (this.shownBare() !== taken) this.changed();
+  }
+
+  /** The shown project without its stamp: what was typed while a new file was being made isn't in it, so it is saved next (#731). */
+  private shownBare(): string {
+    return JSON.stringify({ ...this.host.project(), rev: undefined });
   }
 
   /**
@@ -4562,6 +4569,7 @@ export class ProjectStore {
   async createDrive(name: string, still?: () => boolean): Promise<void> {
     const p = { ...this.host.project() };
     const shown = JSON.stringify(p);
+    const taken = this.shownBare();
     const tried = this.triedCreate;
     // Tried again with nothing changed since: the same stamp, so the same content – an interrupted upload goes on (#654).
     const again = tried && tried.uid === currentAccount() && tried.name === name && tried.shown === shown;
@@ -4630,6 +4638,7 @@ export class ProjectStore {
     nameDrive(r.file.id, r.name);
     this.know(r.file.id, uid, content, { fresh: true });
     this.loadedFor(r.file.id, true);
+    if (this.shownBare() !== taken) this.changed();
   }
 
   /**

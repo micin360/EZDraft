@@ -8,7 +8,7 @@
  */
 import { CONTD_RE } from './paginate';
 import { SCENE_RE } from './scenes';
-import { cueName, isContd, isPageNoise, marginOf, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
+import { cueName, isContd, isPageNoise, leftOut, marginOf, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, TITLE_PAGE_LINES, withoutMarks, type LayoutLine } from './layoutimport';
 
 /** A piece of text on a page: PDF user space (points, y up), `x`/`y` its baseline start. */
 export interface PdfItem {
@@ -282,6 +282,33 @@ function lineHeightOf(pages: readonly TextLine[][], cw: number, type: number): n
   return median(all, 12);
 }
 
+/** First pages of up to this many lines (all of them counted) have no dual dialogue, whatever is on them. */
+const SHORT_PAGE = 20;
+/** A piece that is nothing but an e-mail, a „www.“ address or a phone number (nine digits or more: „1939-1945“ is none). */
+const CONTACT_PIECE = /^(?:\p{L}[\p{L}-]{0,9}\.?\s?:?\s?)?(?:[^\s@]{1,64}@[^\s@]{1,190}|www\.\S{1,190}|(?=(?:\D*\d){9})\+?[\d(][\d ()/-]{8,20})$/u;
+const CONTACT_LABEL = /^(?:kontakty?|contacts?)\s?:?$/iu;
+/**
+ * Whether the first page (without a heading) is a title page, so two columns of it („SCÉNÁŘ“, „REŽIE“) are no names: a
+ * short one. A longer one (#734) only when it surely is – all above its columns stands in the middle, the columns go
+ * on to its end (none of it at the margin of the action, a watermark in the middle aside) and an e-mail or a phone is
+ * in them: a script starting without a heading has its dual dialogue on a page as long, and its text must not end in
+ * the fields of the title page.
+ */
+function isFront(ls: readonly RawLine[], margin: number, cw: number): boolean {
+  if (ls.some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text))) return false;
+  if (ls.length <= SHORT_PAGE) return true;
+  const kept = ls.filter((l) => !leftOut(l));
+  if (kept.length > TITLE_PAGE_LINES) return false;
+  const middle = (l: RawLine) => l.segs.length === 1 && Math.abs((l.segs[0].x0 + l.segs[0].x1 - l.width) / 2) < 2 * cw;
+  const at = kept.findIndex((l) => l.segs.length > 1);
+  if (at < 1 || kept[at].segs.length !== 2 || !kept[at].segs.every((s) => isName(s.text))) return false;
+  if (!kept.slice(0, at).every((l) => middle(l) || CONTACT_LABEL.test(l.text))) return false;
+  const columns = kept.slice(at);
+  if (middle(columns[columns.length - 1])) columns.pop();
+  const starts = columns.filter((l) => l.segs.length > 1).flatMap((l) => l.segs.map((s) => s.x0));
+  return columns.every((l) => l.segs.length > 1 || (l.segs[0].x0 - margin >= cw * 2.5 && starts.some((x) => Math.abs(x - l.segs[0].x0) < cw * 1.5))) && columns.some((l) => l.segs.some((s) => CONTACT_PIECE.test(s.text)));
+}
+
 /** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
 export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   // Character width: Courier 12 pt is 7.2 pt; measured from the pieces (other fonts, scaled pages).
@@ -359,21 +386,22 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
   let tries = 0;
-  // A title page (a short first page without a heading) has no dialogue: two columns of it („SCÉNÁŘ“, „REŽIE“) are no names.
-  const front = paged.length > 1 && paged[0].length <= 20 && !paged[0].some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text)) ? paged[0][0].page : 0;
+  const first = paged[0]?.[0].page;
+  const front = paged.length > 1 && isFront(paged[0], margin, cw) ? first : 0;
   let newPair = false;
   raw.forEach((l, i) => {
     const segs = l.segs;
     const x0 = segs[0].x0;
     const x1 = segs[segs.length - 1].x1;
-    const base = { page: l.page, blank: l.gap && !(everyOther && spaced(i)), indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}), ...(l.page === front ? { size: l.size, space: l.space } : {}) };
+    // How long a title page may be is decided in one place (`layoutToScript`): the whole first page has them (#734).
+    const base = { page: l.page, blank: l.gap && !(everyOther && spaced(i)), indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}), ...(l.page === first ? { size: l.size, space: l.space } : {}) };
     if (l.drop || isPageNoise(l.text)) {
       out.push({ ...base, text: l.text });
       return;
     }
     if (!dual || i >= dual.end) {
-      const first = !raw.slice(Math.max(0, i - 8), i).some((b) => b.page === l.page && !b.drop && !isPageNoise(b.text));
-      const before: Dual | null = first ? dual : null;
+      const top = !raw.slice(Math.max(0, i - 8), i).some((b) => b.page === l.page && !b.drop && !isPageNoise(b.text));
+      const before: Dual | null = top ? dual : null;
       const next: Dual | null = tries < DUAL_MAX.tries && l.page !== front ? dualRows(raw, i, margin, cw, before) : null;
       if (!next && segs.length > 1) tries += withExtensions(segs.slice(0, 20)).filter((s) => isName(s.text)).length === 2 ? 1 : 0;
       // The same two over the page: their speeches go on (#350), else a new pair.
