@@ -16,7 +16,7 @@ import type { DriveIO } from '../src/store';
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 globalThis.fetch = (() => Promise.reject(new Error('síť je v testu zakázaná'))) as typeof fetch;
 const { connectivity } = await import('../src/local/connectivity');
-const { db, setCurrentAccount } = await import('../src/local/db');
+const { db, driveBaseKey, putDoc, setCurrentAccount } = await import('../src/local/db');
 setCurrentAccount('uT');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
@@ -226,7 +226,10 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
     await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
     A.type('uložené');
     await A.store.flush();
-    drive.set(file, (await queued(file))[0].payload as string);
+    // … and sent: Drive and the device's base have it
+    const sent = (await queued(file))[0].payload as string;
+    drive.set(file, sent);
+    await putDoc({ key: driveBaseKey('uT', file), content: sent, version: String(sent.length) });
     await db.sync_queue.clear();
     const before = await device();
     A.type('poslední');
