@@ -4,7 +4,7 @@ import { readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readProjectFile } from './css-util';
 import { settle } from './dom-setup';
-const { aroundField, giveBack, holdFocus, keepsCaret, noteFocus, openModal, typingTarget } = await import('../src/focusreturn');
+const { aroundField, captureFocus, giveBack, holdFocus, keepsCaret, noteFocus, openModal, releaseFocus, typingTarget } = await import('../src/focusreturn');
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { ask, notify } = await import('../src/fileio');
 const { mayLose, maySwitch } = await import('../src/closing');
@@ -469,6 +469,36 @@ window.confirm = () => (search(), false);
 await ask('Opravdu?');
 eq('… and under a question', [document.activeElement === view.firstChild, (view.firstChild as HTMLInputElement).selectionStart], [true, 2]);
 view.remove();
+// Two cards with an item of the same key: the one of this card, wherever it is drawn now.
+const cards = ['x', 'y'].map((id) => {
+  const c = document.createElement('div');
+  c.dataset.id = id;
+  document.body.append(c);
+  return c;
+});
+const inCard = (c: HTMLElement) => {
+  c.innerHTML = '<div data-row="1"><input class="v" value="abc"></div>';
+  return c.querySelector('input')!;
+};
+cards.forEach(inCard);
+cards[0].querySelector('input')!.focus();
+aroundField(() => {
+  inCard(cards[0]);
+  document.body.append(cards[0]);
+});
+eq('… an item with the same key in another card: the field of its own card', document.activeElement === cards[0].querySelector('input'), true);
+cards.forEach((c) => c.remove());
+// The palette holds the field of the page; a view in a dialog has its own.
+write();
+captureFocus();
+const box = document.createElement('dialog');
+box.append(document.createElement('input'));
+document.body.append(box);
+box.setAttribute('open', '');
+box.querySelector('input')!.focus();
+eq('a view in a dialog knows the field written in there', typingTarget(box) === box.querySelector('input'), true);
+releaseFocus();
+box.remove();
 
 // Every dialog opens by openModal (the palette gives the focus back by itself).
 const raw = readdirSync(new URL('../src', pathToFileURL(`${process.cwd()}/tests/x`)), { recursive: true })
