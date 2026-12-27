@@ -639,7 +639,9 @@ for (const clients of permutations([1, 2, 3])) {
     const end = settle(all);
     const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
     const want = who === 'split' ? '2' : 'EXT. LES';
-    eq(`the heading changed bit by bit, ${who} (${clients})`, [end, there[0] !== '', (there[0].match(/INT|EXT/g) ?? []).length, there.some((t) => t.includes(want))], ['', true, 1, true]);
+    // (Split: as any paragraph split meanwhile, both of the texts are somewhere.)
+    const once = who === 'split' ? there.some((t) => t.includes('INT. DŮM')) : (there[0].match(/INT|EXT/g) ?? []).length === 1;
+    eq(`the heading changed bit by bit, ${who} (${clients})`, [end, there[0] !== '', once, there.some((t) => t.includes(want))], ['', true, true, true]);
   }
 }
 // … a heading with a letter of „OMITTED“; written over whole since by both; shortened; an alternate with the same text

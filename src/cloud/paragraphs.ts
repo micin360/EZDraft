@@ -784,19 +784,23 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     const list = [...texts].sort(([c, x], [d, y]) => x.rank - y.rank || c - d);
-    if (!list.length) return false;
+    const there = each(idsOf(yt));
     // (Nothing left of the lowest one, which nobody here leaves out: written over bit by bit, what is there instead stays.)
-    const gone = [...put].filter(([c, x]) => !texts.has(c) && x[2] < list[0][1].rank).sort(([, x], [, y]) => x[2] - y[2])[0]?.[0];
-    const stays = gone !== undefined && idsOf(yt).some(([c]) => !texts.has(c)) ? gone : list[0][0];
+    const gone = [...put].filter(([c, x]) => !texts.has(c) && x[2] < (list[0]?.[1].rank ?? Infinity)).sort(([, x], [, y]) => x[2] - y[2])[0]?.[0];
+    const instead = gone !== undefined && there.some(([c]) => !texts.has(c));
+    const stays = instead ? gone : list[0]?.[0];
+    if (stays === undefined) return false;
     const rest = list.filter(([c]) => c !== stays);
-    const mine = s.run.some((p) => p.c === stays) ? undefined : s.run.find((p) => isOwn(p.c) && put.has(p.c))?.c;
+    const own = s.run.some((p) => p.c === stays) ? [] : s.run.filter((p) => isOwn(p.c)).map((p) => p.c);
+    const mine = own.find((c) => put.has(c)) ?? (instead ? undefined : own[0]);
     const inShot = (c: number, k: number) => mine !== undefined && s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length);
-    const goes = each(idsOf(yt)).filter(([c, k]) => rest.some(([x]) => x === c) || inShot(c, k));
+    const goes = there.filter(([c, k]) => rest.some(([x]) => x === c) || inShot(c, k));
+    if (goes.length === there.length) return !!goes.length; // (never empty)
     if (goes.length) erase(goes);
     const kept = yt.toString();
     const others: { text: string; short: boolean }[] = rest.filter(([c]) => c !== mine).map(([, x]) => x);
     if (mine !== undefined) {
-      const [from, to] = put.get(mine)!;
+      const [from, to] = put.get(mine) ?? [0, 1];
       others.push({ text, short: Array.from({ length: to - from }, (_, i) => from + i).some((k) => !inShot(mine, k)) });
     }
     for (const { text: other, short } of others) {
