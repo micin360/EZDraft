@@ -27,10 +27,10 @@ import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, CLASH_MSG, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
-import type { MergeConflict } from './types';
+import type { ConflictPlace, MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
@@ -107,6 +107,8 @@ import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
+import { SamePlace } from './sameplace';
+import { forgetWritten, onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -768,8 +770,11 @@ function lostEdit(...a: Parameters<LostEdit>) {
 /** Characters of the other version in a message (these fields are names, much shorter). */
 const OTHER_SHOWN = 500;
 // The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
+/** The value of a place: the script's own (a synopsis, a footnote) are in the editor first, in the project a moment later. */
+const valueNow = (place: ConflictPlace) =>
+  placeValue(place.col === 'blocks' ? { ...state.project, blocks: [editor.getBlock(place.item)].filter((b) => b !== undefined) } : place.col === 'footnote' ? { ...state.project, textMarks: editor.getTextMarks() } : state.project, place);
 onClash({
-  value: (place) => placeValue(state.project, place),
+  value: valueNow,
   keep: ({ place, kept, other, instead }) => {
     // Read-only since the text was begun: nothing is saved, the project has theirs.
     if (isReadOnly()) {
@@ -782,13 +787,34 @@ onClash({
       // Not an item of the conflict list (a colour's name, a link's label): said with their version.
       return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
     }
-    if (!keepOverwritten(state.project, place, kept, other, instead)) return;
+    if (!keepOverwritten(state.project, place, kept, other, instead)) {
+      if (kept !== other) sameplace.again(place); // the same two values met once more: their record is there still
+      return;
+    }
     setDirty(true);
     scheduleAutosave();
     conflictPanel.refresh();
-    if (!instead) showNotice(CLASH_MSG, 1);
+    if (!instead) sameplace.look(place);
   },
 });
+/** Two people writing at one place at once: said once, when it is over (#695). */
+const sameplace = new SamePlace({
+  project: () => state.project,
+  value: valueNow,
+  readOnly: isReadOnly,
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    conflictPanel.refresh();
+  },
+  say: (text) => !isReadOnly() && showNotice(text, 1),
+  now: () => Date.now(),
+  later: (f, ms) => {
+    const t = window.setTimeout(f, ms);
+    return () => clearTimeout(t);
+  },
+});
+onWrote((place, value, was) => sameplace.typed(place, value, was));
 
 /** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();
@@ -2271,7 +2297,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
   // The other version of a card's type / position would change the locked canvas (D-090 (4)).
   if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
     return 'Plátno je zatím zamčené – tuto verzi půjde použít, až se načte sdílená verze projektu.';
-  return applyFromPanel(
+  const why = applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
       const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() }, dev);
@@ -2280,6 +2306,8 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
     how === 'other',
     c?.place?.col === 'blocks' ? c.place.item : undefined,
   );
+  if (!why && c?.place) sameplace.decided(c.place);
+  return why;
 }
 
 /**
@@ -2341,6 +2369,7 @@ async function openDeviceCopy(key: string): Promise<string | null> {
 function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { done: number; failed: number; why?: string } {
   let done = 0;
   let failed = 0;
+  const places = (currentProject().mergeConflicts ?? []).flatMap((c) => (ids.includes(c.id) && c.place ? [c.place] : []));
   const why = applyFromPanel((p) => {
     if (action === 'delete') {
       done = deleteConflicts(p, ids).length;
@@ -2352,6 +2381,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
     }
     return done ? null : 'Nic se nezměnilo.';
   }, false);
+  if (!why) for (const x of places) sameplace.decided(x);
   return why ? { done: 0, failed: ids.length, why } : { done, failed };
 }
 
@@ -3206,6 +3236,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
+  sameplace.before();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // All of them: a comment may be started after the card is gone (its inspector stays while written in).
   const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
@@ -3285,6 +3316,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   colorsView.refresh();
   // Conflict list: a union – records not yet in the shared document stay (D-037).
   applySharedConflicts(pr, p);
+  sameplace.look();
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
   state.localEdit = false;
@@ -3684,6 +3716,8 @@ function loadProject(p: Project) {
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
   state.project = p;
+  forgetWritten();
+  sameplace.reset();
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();

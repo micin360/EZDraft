@@ -17,6 +17,7 @@ const { watchOverwrites } = await import('../src/cloud/overwrites');
 const { applySharedConflicts, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { shownVersion } = await import('../src/conflictwords');
 const { onClash } = await import('../src/livefield');
+const { onWrote } = await import('../src/writingplace');
 const { BibleView } = await import('../src/bibleview');
 const { TitlePageView } = await import('../src/titlepageview');
 const { applyMetaStep, metaStep } = await import('../src/titlepage');
@@ -272,6 +273,16 @@ for (const inField of [true, false]) {
   eq('… theirs taken over by hand, then written on; the same rate written otherwise: no conflict', [x.e().description, x.e().dayRate, open(x.t.b)], ['Hana je archivářka v Chebu.', 2000, []]);
   x.root.remove();
 }
+for (const first of [true, false]) {
+  // The same rate written otherwise is no edit: the collaborator's new one shows, in the field at once or once it is left (#695).
+  const x = await bible();
+  const el = x.type('dayRate', '1000');
+  if (first) el.blur();
+  x.a((e) => (e.dayRate = 2000));
+  if (!first) el.blur();
+  eq(`Bible: „1000“ for „1 000“, ${first ? 'left' : 'being in it'} – the collaborator's rate shows, nothing to save`, [x.input('dayRate').value.replace(/\s/g, ' '), x.view.isDirty()], ['2 000', false]);
+  x.root.remove();
+}
 {
   // Put back to the first rate for a moment, theirs come just then: they were never seen, so they are not lost (#696).
   const x = await bible();
@@ -414,6 +425,20 @@ for (const [word, saved] of [['Chebu', 'Chebu'], ['Brně', 'Brně']]) {
   eq('texts with citations merge as in the shared document', [savedOver(b, m, o, 'marks').value, savedOver(b, m, o, 'marks').other], [mergeTyped(b, m, o, true).text, mergeTyped(b, m, o, true).other]);
 }
 
+{
+  // Saved at once: written in there now, as a field saved while typing (#695) – so a clash found later is said too.
+  const x = await bible();
+  const told: unknown[] = [];
+  onWrote((place, value, was) => told.push([place.field, value, was]));
+  x.type('name', 'HANA NOVÁ');
+  x.type('dayRate', '1 500');
+  x.type('description', 'Hana je z Brna.');
+  eq('Bible: nothing is saved while written', told, []);
+  x.view.save();
+  eq('… saved: each place with what it had', told, [['name', 'HANA NOVÁ', 'HANA'], ['description', 'Hana je z Brna.', 'Hana je archivářka v Brně.'], ['dayRate', '1500', '1000']]);
+  onWrote(() => {});
+  x.root.remove();
+}
 // ---- „Titulní strana a dokument“
 const title = () => {
   const t = pair((p) => Object.assign(p.meta, { title: 'Film', author: 'Jana', contact: 'Praha\n123 456', intro: 'Motto dne\n===\nPostavy', hdrL: 'Verze 1', lang: 'cs' }));
@@ -454,8 +479,12 @@ const title = () => {
   x.type('hdrL', 'Verze moje');
   x.type('author', 'Jana Nová');
   x.t.edit((p) => Object.assign(p.meta, { title: 'Nový film', author: 'Petr Starý', contact: 'Agentura Praha\n123 456', intro: 'Dlouhé Motto dne\n===\nPostavy', hdrL: 'Verze 2' }));
+  const told: string[] = [];
+  onWrote((place) => told.push(place.field));
   x.save();
   const m = x.meta();
+  onWrote(() => {});
+  eq('title page: each place saved is one written in now', told.sort(), ['author', 'contact', 'hdrL', 'intro']);
   eq('title page: the texts of both', [m.contact, m.intro], ['Agentura Praha\n123 456\njana@film', 'Dlouhé Motto dne\n===\nPostavy a obsazení']);
   eq('… short values: the last save; an untouched field theirs; the dialog closed', [m.author, m.hdrL, m.title, x.dlg.open], ['Jana Nová', 'Verze moje', 'Nový film', false]);
   eq('… theirs among the conflicts, each once', open(x.t.b).sort(), [['author', 'Jana Nová', 'Petr Starý'], ['hdrL', 'Verze moje', 'Verze 2']]);
@@ -761,6 +790,34 @@ const title = () => {
     el.value = '2027-01-06';
     el.dispatchEvent(new Event('change', { bubbles: true }));
     eq('… typed on: one record with the day that stays, theirs can be used', [open(p), viewConflict(p, rec(p, 'due')).canUseOther], [[['due', '2027-01-06', '2027-02-02']], true]);
+    // Digit by digit through the collaborator's day (2. on the way to 21., #695).
+    for (const day of ['2027-02-02', '2027-02-21']) {
+      el.value = day;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    eq('… through theirs to another one: still one record', [open(p), viewConflict(p, rec(p, 'due')).canUseOther], [[['due', '2027-02-21', '2027-02-02']], true]);
+    el.value = '2027-02-02';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur'));
+    eq('… theirs after all: nothing to choose from', [open(p), p.work!.tasks[0].due], [[], '2027-02-02']);
+    // Chromium sends `blur` to a focused field taken out of the page (happy-dom doesn't): the day is still being typed.
+    const body = field(`due-${t}`).closest('.wk-panel')!.parentElement!;
+    const replace = body.replaceChildren.bind(body);
+    body.replaceChildren = (...n: (Node | string)[]) => {
+      (document.activeElement as HTMLElement | null)?.dispatchEvent(new Event('blur'));
+      replace(...n);
+    };
+    const digit = (day: string) => {
+      const f = field(`due-${t}`);
+      f.focus();
+      f.value = day;
+      f.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    p.mergeConflicts = [];
+    over(`due-${t}`, '2027-05-01', () => editWork(p, (x) => editTask(x, t, { due: '2027-05-02' })));
+    for (const day of ['2027-05-02', '2027-05-21']) digit(day);
+    eq('… each digit draws the dialog again: one record with the day that stays', open(p), [['due', '2027-05-21', '2027-05-02']]);
+    body.replaceChildren = replace;
   }
   eq('… cleared over theirs, used', [over(`due-${t}`, '', () => editWork(p, (x) => editTask(x, t, { due: '2027-03-03' }))), resolveConflict(p, rec(p, 'due').id, 'other').ok, p.work!.tasks[0].due], [[['due', '', '2027-03-03']], true, '2027-03-03']);
   v.refresh();
@@ -846,7 +903,11 @@ const title = () => {
     bubble.close(true);
     return seen;
   };
+  const told: unknown[] = [];
+  onWrote((place, value, was) => told.push([place.col, value, was]));
   eq('a footnote: the words of both', [edit('Petr je soused Jany.', 'Starý Petr je soused.'), mark().text], [[], 'Starý Petr je soused Jany.']);
+  eq('… written in now', told, [['footnote', 'Starý Petr je soused Jany.', 'Starý Petr je soused.']]);
+  onWrote(() => {});
   eq('… the same place: mine, theirs among the conflicts', [edit('Starý Petr je bratr Jany.', 'Starý Petr je strýc Jany.'), mark().text], [[['footnote', 'Starý Petr je bratr Jany.', 'Starý Petr je strýc Jany.']], 'Starý Petr je bratr Jany.']);
   eq('… emptied here, changed there: it stays and it is said', [edit('', 'Petr.'), mark().text, notes], [[], 'Petr.', [FOOTNOTE_CHANGED]]);
   const { FOOTNOTE_MAX } = await import('../src/textmarks');
