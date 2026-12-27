@@ -114,6 +114,8 @@ export interface CloudHost {
    * once and kept for that account on this device. False = it could not be kept.
    */
   keepForAccount?(uid: string, guestPid: string | null, stored: Promise<boolean>): Promise<boolean | 'file'>;
+  /** The colleague's project shown is kept as a copy of `uid` before its shared version replaces it (#767): taken at once; true = it is there. */
+  keepGuestCopy?(uid: string, pid: string): Promise<boolean>;
   /** … before it is taken: what is being written (a footnote, a field, an entry) goes into the project, windows over it close. */
   finishEditing?(): void;
   /** … and once its account is out: told where the work waits (`joined`: also in the shared project itself). */
@@ -344,6 +346,12 @@ export const NEWER_SHARED = 'sdílený projekt upravuje novější verze EZDraft
 export const NEWER_SHARED_UNSAVED = `${NEWER_SHARED} – vaše neodeslané úpravy se nepodařilo uložit jako kopii, uložte je přes Soubor → Uložit jako`;
 const NEWER_SHARED_COPY = 'Sdílený projekt upravuje novější verze EZDraftu. Vaše úpravy, které se nestihly odeslat, jsou uložené jako konfliktní kopie.';
 
+/** The colleague's project shown stays not joined (#767): why, and what to do. */
+const STAYS_APART = 'Otevřený projekt zůstal i s úpravami, které kolegové ještě nemají, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.';
+
+/** … refused in the question about its link: not asked again by itself. */
+const NOT_JOINED = 'Otevřený projekt zůstal nepřipojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako, nebo sdílený projekt otevřete znovu.';
+
 export class CloudController {
   user: CloudUser | null = null;
   session: CollabSession | null = null;
@@ -430,48 +438,81 @@ export class CloudController {
     this.sessionLoads = this.loads;
   }
 
-  /** May the project `pid` replace what is shown? (Written while it was waited for, #761.) */
-  private async mayShow(pid: string): Promise<boolean> {
-    if (this.rejoining?.pid === pid && this.shows(pid)) return !this.keepsChanged(pid);
-    if (this.shows(pid) || !this.host.mayReplace) return true;
+  /** May the project `pid` (its shared version `next`) replace what is shown? (Written while it was waited for, #761, #767.) */
+  private async mayShow(pid: string, next: () => Project): Promise<boolean> {
+    if (this.shows(pid)) return this.keepShown(pid, next);
+    if (!this.host.mayReplace) return true;
     // (Its sharing ended while asked: one question for both.)
     this.askingShown ??= this.host.mayReplace().finally(() => (this.askingShown = null));
     return this.askingShown;
   }
   /** The question is open: the session is connected already, but what is shown is another project – nothing of it is shown there. */
   private askingShown: Promise<boolean> | null = null;
-  /** The colleague's project shown before the one being opened; joined again when that one is refused. */
-  private cameFrom: string | null = null;
-  /** The colleague's project as it was when its session was left (null: with something not sent). */
-  private leftPrint: { pid: string; print: string | null } | null = null;
-  private stayWithOpen(refused: string) {
-    const back = this.cameFrom !== refused ? this.cameFrom : null;
-    if (back && this.keepsChanged(back)) return;
-    if (back) this.pendingShared = back;
-    const mine = (this.rejoining = back ? { pid: back } : null);
-    void this.reconnect().finally(() => {
-      if (this.rejoining === mine) this.rejoining = null; // (a later one goes on)
-    });
-  }
-  /** Joined again by itself after a refusal: what is written into it until then stays. */
-  private rejoining: { pid: string } | null = null;
 
-  /** Changed since it was left: it stays as it is, not joined – and that is said. */
-  private keepsChanged(pid: string): boolean {
-    const left = this.leftPrint;
-    if (left?.pid !== pid || (left.print !== null && left.print === this.printNow())) return false;
-    this.cameFrom = null;
-    void notify('Otevřený projekt zůstal i s úpravami, které kolegové ještě nemají, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.');
-    return true;
+  /**
+   * The colleague's project shown belongs to this sharing (#767): joined to it, or to be joined again – until another
+   * project is loaded, the user leaves the sharing, it ends, the account loses the access, or joining would replace the
+   * only place that has something (`apart`). The window's backup carries it (`shownGuestPid`).
+   */
+  private rejoin: string | null = null;
+  /** … not joined now, but it will be. */
+  private get rejoinPid(): string | null {
+    return this.rejoin && this.shows(this.rejoin) ? this.rejoin : null;
   }
+  /** The colleague's project shown can't be joined: its shared version would replace what is nowhere else. Said once. */
+  private apart: string | null = null;
+  /** The colleague's project as it was when its session was left, or loaded from its backup: all of that is sent, queued or in a copy ('' = some of it is not). */
+  private leftPrint: { pid: string; print: string } | null = null;
 
-  private printNow(): string | null {
-    try {
-      this.host.refresh?.(); // the last keys typed
-      return workPrint(this.host.project());
-    } catch {
-      return null; // (leaving goes on)
+  /** The opening of `failed` ended in vain: the project still shown is joined to its sharing again. */
+  private stayWithOpen(failed: string) {
+    if (this.rejoinPid === failed) {
+      this.rejoin = null;
+      this.ownWaitOver();
+      return void notify(NOT_JOINED);
     }
+    if (this.rejoinPid) this.pendingShared = this.rejoinPid;
+    void this.reconnect(true);
+  }
+
+  private staysApart() {
+    this.rejoin = this.apart = null;
+    void notify(STAYS_APART);
+  }
+
+  /** Written in the colleague's project shown since it was left or restored – nothing sends that. */
+  private changedApart(pid: string): boolean {
+    return this.leftPrint?.pid !== pid || this.leftPrint.print !== workPrint(this.host.project()); // (not known: changed)
+  }
+
+  /**
+   * The shared version is about to take the place of the same project shown here: what was written into it while it was
+   * not joined goes into a copy first (D-256) – never sent, it could double. No room for it: false, it stays as it is.
+   */
+  private keeping = false; // nothing of the session is shown meanwhile
+  private async keepShown(pid: string, next: () => Project): Promise<boolean> {
+    if (this.apart === pid) {
+      this.staysApart();
+      return false;
+    }
+    this.host.refresh?.(); // the last keys typed
+    if (!this.changedApart(pid) || workPrint(next()) === workPrint(this.host.project())) return true;
+    const owner = this.copyOwner;
+    const s = this.session;
+    // Nothing typed while the copy is being saved could be kept: read-only meanwhile.
+    this.host.setReadOnly(true);
+    this.keeping = true;
+    let kept = false;
+    try {
+      kept = !!owner && ((await this.host.keepGuestCopy?.(owner, pid)) ?? false);
+    } catch {
+      /* not kept */
+    } finally {
+      this.keeping = false;
+      if (this.session === s) this.host.setReadOnly(s?.role === 'viewer' || !!s?.noAccess || this.holdReadOnly || this.docTooNew);
+    }
+    if (!kept && this.shows(pid)) this.staysApart();
+    return kept;
   }
 
   /** The current session belongs to the open project (no other project was loaded since). */
@@ -488,7 +529,7 @@ export class CloudController {
   /** Stops a session of a stale opening without sending anything (loaded = false, D-032). */
   private async abandon(s: CollabSession | null) {
     if (!s) return;
-    if (this.session === s) await this.leave();
+    if (this.session === s) await this.endSession();
     else await s.stop().catch(() => undefined);
   }
 
@@ -525,7 +566,9 @@ export class CloudController {
   private shownPid: string | null = null;
   /** A colleague's project was loaded from its backup: joined again once possible (null = never). */
   restoredShared(pid: string | null) {
-    this.pendingShared = this.shownPid = pid;
+    this.pendingShared = this.shownPid = this.rejoin = pid;
+    this.apart = null;
+    this.leftPrint = pid ? { pid, print: workPrint(this.host.project()) } : null;
   }
   /** The colleague's project `pid` is the one shown: opened again, it is no other project (#761). Not an own file made of it since. */
   shows(pid: string): boolean {
@@ -595,6 +638,7 @@ export class CloudController {
   /** The open project is shared by this account and edited here, but its live copy isn't open – the network failed (D-203). */
   private ownNotLive(): boolean {
     const share = this.host.project().share;
+    if (!share && this.ownWait) return !!this.user && this.ownWait.pid === this.rejoinPid && !this.session && !this.openings;
     return !!share && !!this.user && share.owner === this.user.uid && !this.session && !this.openings && this.sharingEnds !== this.loads && this.host.mayOpenOwn?.() !== false;
   }
 
@@ -604,18 +648,26 @@ export class CloudController {
    */
   private ownWait: { pid: string; loads: number; gap: number; /** The network came back: from the shortest gap again. */ back?: boolean } | null = null;
   private ownTimer = 0;
+  /** The sharing of the project shown: its own, or the colleague's it is to be joined to (#767). */
+  private sharedHere(): string | undefined {
+    return this.host.project().share?.pid ?? this.rejoinPid ?? undefined;
+  }
   /** … it is still the open one, and edited here. */
-  private ownWaits(pid = this.host.project().share?.pid): boolean {
+  private ownWaits(pid = this.sharedHere()): boolean {
     return this.ownWait?.pid === pid && !this.ownWaitEnds() && this.host.mayOpenOwn?.() !== false;
   }
   /** Nothing to wait for any more. (Edited in another window: only not tried – a handover may still fail.) */
   private ownWaitEnds(): boolean {
     const w = this.ownWait;
-    if (!w || w.loads !== this.loads || this.host.project().share?.pid !== w.pid || !this.user) return true;
+    if (!w || w.loads !== this.loads || this.sharedHere() !== w.pid || !this.user) return true;
     return !!this.session || this.sharingEnds === this.loads;
   }
   private waitForOwn(pid: string) {
-    this.ownWait = { pid, loads: this.loads, gap: this.ownWaits(pid) && !this.ownWait!.back ? Math.min(60_000, this.ownWait!.gap * 2) : 2_000 };
+    // (A colleague's is asked for less often: its project is shown from its backup.)
+    const guest = this.host.project().share?.pid !== pid;
+    const [first, most] = guest ? [10_000, 300_000] : [2_000, 60_000];
+    if (guest) this.pendingShared = pid;
+    this.ownWait = { pid, loads: this.loads, gap: this.ownWaits(pid) && !this.ownWait!.back ? Math.min(most, this.ownWait!.gap * 2) : first };
     this.ownAgain();
     this.renderStatus();
   }
@@ -625,6 +677,7 @@ export class CloudController {
       this.ownTimer = 0;
       if (this.openings) return; // it goes on once that ends
       if (this.ownWaitEnds()) return this.ownWaitOver();
+      if (this.sharingStarts === this.loads) return this.ownAgain();
       // Edited in another window, or no network at all.
       if (!this.ownNotLive() || !connectivity.mayAsk) return this.ownAgain();
       void this.reconnect(true).catch(() => undefined);
@@ -752,7 +805,7 @@ export class CloudController {
     if (this.copyOwner && this.copyOwner !== (u?.uid ?? null)) void this.closeShared().then((told) => told?.());
     // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
     // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
-    if (changed && this.user) this.pendingShared = null;
+    if (changed && this.user) this.pendingShared = this.rejoin = null;
     this.user = u;
     if (changed) {
       if (this.dlgOf && this.dlg.open) this.dlg.close(); // the previous account's password
@@ -766,7 +819,7 @@ export class CloudController {
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
     if (changed && u) void this.sendTitles();
-    if (changed && !this.info?.local) void this.leave();
+    if (changed && !this.info?.local) void this.endSession();
     if (changed && this.dlg.open) this.dlgWatch?.();
     this.canvasLockChanged();
   }
@@ -782,7 +835,11 @@ export class CloudController {
   get shownGuestPid(): string | null {
     // What is shown could not follow the shared project and has no copy: joined again, it would be replaced.
     if (this.remoteApplyFailed || this.newerCopyFailed) return null;
-    return this.isGuest && this.shownGuest && this.info?.pid === this.shownGuest ? this.shownGuest : null;
+    // (Shown, but not joined yet or not any more: it will be, #767.)
+    return this.guestJoined ? this.shownGuest : this.rejoinPid;
+  }
+  private get guestJoined(): boolean {
+    return this.isGuest && !!this.shownGuest && this.info?.pid === this.shownGuest;
   }
   get copyOwner(): string | null {
     if (!this.guestOwner) return null;
@@ -794,7 +851,16 @@ export class CloudController {
   /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
   setCopyOwner(uid: string | null) {
     this.guestOwner = uid;
-    if (!uid) this.shownPid = null; // (an own file now)
+    if (uid) return;
+    // An own file now: never joined to the colleague's sharing any more, nor by an attempt that runs (#767).
+    const was = this.rejoin;
+    this.shownPid = this.rejoin = this.apart = null;
+    if (!was) return;
+    if (this.pendingShared === was) this.pendingShared = null;
+    this.ownWaitOver();
+    if (this.openingNow?.pid !== was) return;
+    this.requests++;
+    void this.endSession();
   }
 
   /**
@@ -831,8 +897,8 @@ export class CloudController {
     const joined = this.canSend ? this.shownGuestPid : null;
     const stored = this.storeShown();
     const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
-    const left = this.leave();
-    this.guestOwner = this.shownGuest = this.shownPid = null;
+    const left = this.endSession();
+    this.guestOwner = this.shownGuest = this.shownPid = this.rejoin = this.apart = null;
     if (this.dlg.open) this.dlg.close(); // the project's people
     this.host.closeShared?.();
     await left;
@@ -947,7 +1013,10 @@ export class CloudController {
       if (this.host.mayOpenOwn?.() === false) return;
       await this.openCloud(share.pid, true, byItself);
     }
-    else if (this.pendingShared) await this.openCloud(this.pendingShared);
+    // (Being shared by the user as their own: nothing gets in the way of that.)
+    else if (this.sharingStarts === this.loads) return;
+    else if (this.pendingShared ?? this.rejoinPid) await this.openCloud((this.pendingShared ?? this.rejoinPid)!, false, byItself);
+    else if (this.apart && this.shows(this.apart)) this.staysApart();
   }
 
   // ------------------------------------------------------------------ Hub / app API
@@ -1143,7 +1212,7 @@ export class CloudController {
     const user = this.user;
     const uid = user.uid;
     const done = waiting('Opouštím projekt – čekám na server…');
-    const wasOpen = this.isGuest && this.info?.pid === pid;
+    const wasOpen = (this.isGuest && this.info?.pid === pid) || this.rejoinPid === pid;
     // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
     // what was typed since.
     const { loads, accountTurn } = this;
@@ -1260,6 +1329,17 @@ export class CloudController {
     this.session?.pushData(this.host.project());
   }
 
+  /** Some of what the user changed in the colleague's project shown is not in the device's queue: said in the window's backup, which then keeps a copy of it when opened (#720, #767). `typed`: the last keys wait in the editor. */
+  guestUnsent(typed: boolean): boolean {
+    const pid = this.guestJoined ? null : this.rejoinPid;
+    return pid ? typed || this.changedApart(pid) : this.isGuest && !this.guestStored;
+  }
+
+  /** Another project may be opened over the colleague's shown without asking: joined, or unchanged since it was (#767). `typed` as above. */
+  guestKept(typed: boolean): boolean {
+    return !!this.guestPidShown || (!!this.rejoinPid && !typed && !this.changedApart(this.rejoinPid));
+  }
+
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
     return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
@@ -1348,7 +1428,7 @@ export class CloudController {
         const s = current();
         // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
         // A session that doesn't belong to the open project (switched while opening) shows nothing.
-        if (!s || this.remoteApplyFailed || !this.belongs() || this.askingShown) return;
+        if (!s || this.remoteApplyFailed || !this.belongs() || this.askingShown || this.keeping) return;
         // A newer app writes the project now: read-only before anything of ours is sent (#140); edits not
         // sent stay shown until they are kept in a copy.
         this.checkWriteLevel(s);
@@ -1443,10 +1523,10 @@ export class CloudController {
         const title = this.info?.title ?? '';
         const uid = this.user?.uid; // the session's account (another account would have ended the session)
         // The session's project is the open one (no other project loaded since): it keeps the content.
-        const showing = this.belongs() && !this.askingShown;
+        const showing = this.belongs() && !this.askingShown && this.loaded;
         const loads = this.loads;
         const req = this.requests;
-        void this.leave().then(() => {
+        void this.endSession().then(() => {
           if (pid && uid) void this.sharedGone(pid, uid, own, title, showing, () => this.loads === loads && this.requests === req && this.user?.uid === uid);
         });
       },
@@ -1498,17 +1578,24 @@ export class CloudController {
    * fails or is cancelled after leaving never leaves a guest bound to nothing with the sharing kept.
    */
   async leaveForSwitch() {
-    const pid = this.isGuest ? (this.info?.pid ?? null) : null;
+    const pid = this.rejoinPid ?? (this.isGuest ? (this.info?.pid ?? null) : null); // (the one shown before one only being opened)
     const { accountTurn } = this;
-    this.rejoining = null; // the user opens something now, maybe this very project
-    await this.leave();
-    if (pid && accountTurn === this.accountTurn) this.pendingShared = pid;
+    await this.endSession();
+    if (pid && this.apart !== pid && accountTurn === this.accountTurn) this.pendingShared = pid;
   }
 
   /** Takes back what an opening says it waits for (left meanwhile: nobody waits for it). */
   private openWait: () => void = () => undefined;
 
+  /** The user leaves the sharing: what is shown is not joined again by itself. */
   async leave() {
+    this.pendingShared = this.rejoin = null;
+    const left = this.endSession();
+    this.apart = null;
+    await left;
+  }
+
+  private async endSession() {
     this.openWait();
     this.openSeq++; // any opening still waiting is stale now (D-033)
     this.accessNotice = null;
@@ -1537,7 +1624,19 @@ export class CloudController {
         }
       }
     } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
-    if (this.loaded) this.leftPrint = this.isGuest && this.info?.pid ? { pid: this.info.pid, print: this.newerCopyFailed ? null : this.printNow() } : null;
+    const guest = this.loaded && this.guestJoined;
+    if (guest) {
+      const pid = this.shownGuest!;
+      try {
+        this.host.refresh?.(); // the last keys typed
+        this.leftPrint = { pid, print: workPrint(this.host.project()) };
+      } catch {
+        this.leftPrint = { pid, print: '' }; // (unknown: kept as a copy)
+      }
+      if (this.newerCopyFailed || this.newerKeepOwn) this.leftPrint.print = ''; // (its copy failed, or is only being saved)
+      // What is shown could not follow the shared project, or was never sent and has no copy.
+      if (this.remoteApplyFailed || this.newerCopyFailed) [this.rejoin, this.apart] = [null, pid];
+    }
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
@@ -1554,7 +1653,9 @@ export class CloudController {
     this.statusMsg = '';
     this.statusDetail = '';
     this.errorSaid.reset();
+    const left = guest ? this.leftPrint : null;
     await s.stop().catch(() => undefined);
+    if (left && s.lost) left.print = ''; // no room on the device: only what is shown has it
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
     this.host.setReadOnly(this.holdReadOnly);
@@ -1612,14 +1713,15 @@ export class CloudController {
    *  - without one it has to load from the server first
    * `own`: the owner opening their own shared project (it keeps its location; changes made in the
    * file outside the session are merged in instead of being overwritten).
+   * `agreed`: the user opens it (again) knowingly, also over what could not be joined by itself.
    */
-  async openCloud(pid: string, own = false, byItself = false): Promise<boolean> {
+  async openCloud(pid: string, own = false, byItself = false, agreed = false): Promise<boolean> {
     this.openings++;
     const opening = { pid };
     this.openingNow = opening;
     this.tellConnecting();
     try {
-      return await this.openLive(pid, own, byItself);
+      return await this.openLive(pid, own, byItself, agreed);
     } finally {
       this.openings--;
       if (this.openingNow === opening) this.openingNow = null;
@@ -1628,7 +1730,7 @@ export class CloudController {
     }
   }
 
-  private async openLive(pid: string, own: boolean, byItself: boolean): Promise<boolean> {
+  private async openLive(pid: string, own: boolean, byItself: boolean, agreed: boolean): Promise<boolean> {
     if (!this.user) {
       if (cloudConfig) void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
       else this.explainNoCloud();
@@ -1644,21 +1746,20 @@ export class CloudController {
     const { accountTurn } = this;
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
-    // A colleague's project open now: joined again if the link's question is declined (D-191).
-    // (Left already by who opens this one: it waits to be joined again.)
-    const guest = this.isGuest ? this.info?.pid : this.pendingShared;
-    // (Or left by an opening before this one, which never showed its project.)
-    const came = guest && this.shows(guest) ? guest : this.cameFrom;
-    this.cameFrom = came && this.shows(came) ? came : null;
     // Before leave(): it waits for the server too (the presence), and what is waited for is said on time (#597).
     const WAITS = 'Otevírám sdílený projekt – čekám na server…';
     // Tried again by itself: the status says it all the time.
-    let done = own && byItself && this.ownWaits(pid) ? () => undefined : waiting(WAITS);
+    let done = byItself && this.ownWaits(pid) ? () => undefined : waiting(WAITS);
     const stale = () => {
       done();
       return false;
     };
-    const left = this.leave(); // takes back what an older opening waits for
+    const left = this.endSession(); // takes back what an older opening waits for
+    // (What was written in it meanwhile goes into a copy first all the same – `keepShown`.)
+    if (agreed && !own && this.shows(pid)) {
+      this.apart = null;
+      this.rejoin = pid;
+    }
     this.openWait = () => done(); // a newer one takes back this, also while leaving
     await left.catch((e: unknown) => {
       done();
@@ -1750,7 +1851,8 @@ export class CloudController {
           this.unsentHere += s.queuedCount; // what the file brought into the shared copy waits too (counted again in a moment)
         } else {
           done(); // now it may wait for the user
-          if (!(await this.mayShow(pid))) throw new OpenCancelledError();
+          const from = s;
+          if (!(await this.mayShow(pid, () => from.read(newProject())))) throw new OpenCancelledError();
           if (!live()) return this.stale(s);
           this.checkWriteLevel(s); // (what came while asked was not looked at)
           // The shared project is the open one now (also if showing it failed: the error is reported).
@@ -1832,7 +1934,8 @@ export class CloudController {
           this.applyRemote(s.read(file));
         } else {
           done();
-          if (!(await this.mayShow(pid))) throw new OpenCancelledError();
+          const from = s;
+          if (!(await this.mayShow(pid, () => from.read(newProject())))) throw new OpenCancelledError();
           if (!live()) return this.stale(s);
           this.checkWriteLevel(s);
           try {
@@ -1843,10 +1946,7 @@ export class CloudController {
         }
       }
       // The open document now shows the shared content – only from now on are local edits sent.
-      if (this.session === s) {
-        this.loaded = true;
-        this.cameFrom = null; // (left on purpose later, it is not joined again)
-      }
+      if (this.session === s) this.loaded = true;
       if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {
@@ -1871,7 +1971,7 @@ export class CloudController {
       if (cf) this.noteFile(cf.loc, cf.content);
       // It now has the complete shared canvas: save it to the file, then drop the marks (background).
       if (own && keepCanvas.size && this.session === s) void this.canvasSynced(s, pid, gen).catch(() => undefined);
-      if (own) this.ownWaitOver();
+      this.ownWaitOver();
       this.host.stateChanged();
       this.renderStatus();
       this.renderAccount();
@@ -1881,7 +1981,7 @@ export class CloudController {
     } catch (e) {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
-      await this.leave();
+      await this.endSession();
       if (dropCopy) await Promise.all([deleteDocs(copyKey(user.uid, pid)), forgetTails(user.uid, pid)]);
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
@@ -1891,7 +1991,7 @@ export class CloudController {
         return false;
       }
       if (e instanceof SharedGoneError) {
-        if (own) this.ownWaitOver(); // the server answered
+        if (own || this.rejoinPid === pid) this.ownWaitOver(); // the server answered
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
@@ -1909,12 +2009,22 @@ export class CloudController {
         }
         if (this.accountTurn !== accountTurn) return false;
         done(); // not under the message
-        if (own && noAnswer && this.host.project().share?.pid === pid) {
+        // The colleague's project shown itself, not joined now (#767).
+        const here = !own && this.rejoinPid === pid;
+        if (noAnswer && this.sharedHere() === pid && (own || here)) {
           const said = byItself && this.ownWaits(pid);
           this.waitForOwn(pid);
           if (said) return false;
-        } else if (own) this.ownWaitOver();
-        void notify(`Sdílený projekt se nepodařilo otevřít.\n${why}`);
+        } else {
+          if (own || here) this.ownWaitOver();
+          if (here && e instanceof NoAccessError) this.rejoin = null;
+        }
+        void notify(
+          !here ? `Sdílený projekt se nepodařilo otevřít.\n${why}`
+          : noAnswer ? `Otevřený projekt se nepodařilo připojit ke sdílení.\n${why}\nPřipojí se sám, až server odpoví. Co do něj mezitím napíšete, se kolegům neodešle.`
+          : `Otevřený projekt se nepodařilo připojit ke sdílení.\n${why}\nCo do něj napíšete, se kolegům neodešle – uložte si ho přes Soubor → Uložit jako.`,
+        );
+        if (!own && !here && this.loads === loads && this.requests === req) this.stayWithOpen(pid);
       }
       return false;
     } finally {
@@ -1937,12 +2047,12 @@ export class CloudController {
     // A colleague's project belongs to the account that opened it (D-204).
     const guest = this.ownLoad && this.isGuest;
     this.guestOwner = guest ? (this.user?.uid ?? null) : null;
-    this.leftPrint = null;
-    this.shownGuest = this.shownPid = guest ? (this.info?.pid ?? null) : null;
+    this.leftPrint = this.apart = null;
+    this.shownGuest = this.shownPid = this.rejoin = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
-      void this.leave();
+      void this.endSession();
     }
     const pid = p.share?.pid;
     this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p) } : null;
@@ -2210,7 +2320,10 @@ export class CloudController {
       this.canvasUnshared(pid);
       return;
     }
-    if (this.cameFrom === pid) this.cameFrom = null; // nothing to join: what is kept is older than what is open
+    if (this.rejoin === pid) this.rejoin = null; // nothing to join
+    const here = () => still() && (showing || this.shows(pid)); // (the open one, also when it was not joined just now)
+    // The project still shown is joined again, unless this one takes its place.
+    const back = () => void (!showing && still() && this.stayWithOpen(pid));
     const cached = await this.cachedShare(uid, pid);
     const before = (await getDoc(goneKey(uid, pid)))?.info as { title?: string } | undefined;
     const name = title || cached?.info?.title || before?.title || 'Sdílený projekt';
@@ -2220,6 +2333,7 @@ export class CloudController {
     } catch {
       if (this.user?.uid !== uid) return;
       void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
+      back();
       return;
     }
     await CollabSession.forget(pid, uid);
@@ -2238,10 +2352,8 @@ export class CloudController {
       }
     }
     let shown = false;
-    if (kept && !showing && still() && !(await this.mayShow(pid))) {
-      kept = null; // (it stays stored)
-      if (still()) this.stayWithOpen(pid);
-    }
+    const next = kept;
+    if (next && !showing && still() && !(await this.mayShow(pid, () => next))) kept = null; // (it stays stored)
     if (kept && still()) {
       try {
         this.host.keepUnsaved(kept, name, showing, this.shows(pid));
@@ -2258,12 +2370,13 @@ export class CloudController {
     void notify(
       shown
         ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
-        : state
-          ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
-          : showing
-            ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+        : here()
+          ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+          : state
+            ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
             : ended,
     );
+    if (!shown) back();
   }
 
   /** The lost access of the open project, said while the Projects page was over it: waits for „Pokračovat“. */
@@ -2753,7 +2866,7 @@ export class CloudController {
       shared = true;
       this.loadedPrint = { pid, print: seeded, held: null };
       this.host.setShare({ pid, owner: user.uid });
-      this.guestOwner = null; // shared by this account now: its own project (D-204)
+      this.setCopyOwner(null); // shared by this account now: its own project (D-204)
       done();
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
@@ -2762,6 +2875,7 @@ export class CloudController {
     } finally {
       done();
       if (this.sharingStarts === loads) this.sharingStarts = -1;
+      if (!shared && !this.openings && this.loads === loads && this.rejoinPid) void this.reconnect(true); // still the colleague's
       if (claimed && !shared) this.host.unclaimShared?.();
     }
   }

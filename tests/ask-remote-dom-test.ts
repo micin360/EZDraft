@@ -33,6 +33,7 @@ const { addLink } = await import('../src/links');
 const { setValue } = await import('../src/beattags');
 const { addSequence } = await import('../src/sequences');
 const { closeContextMenu } = await import('../src/contextmenu');
+const { anotherProject } = await import('../src/projectturn');
 const { ScriptEditor } = await import('../src/editor');
 
 let fails = 0;
@@ -172,9 +173,14 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
   await removeScene(host, 's2');
   eq('scene: read-only meanwhile – nothing deleted, said', [blocks.length, said.pop()], [6, NOW_READONLY]);
   ro = false;
-  plan(() => void (project = newProject([])));
+  plan(() => (anotherProject(), void (project = newProject([]))));
   await removeScene(host, 's2');
   eq('scene: another project opened meanwhile – nothing deleted, said', [blocks.length, said.pop()], [6, OTHER_PROJECT]);
+  said.length = 0;
+  plan(() => void (project = newProject([])));
+  await removeScene(host, 's2');
+  eq('#767 scene: the same project loaded again meanwhile – the scene goes from what is shown now', [ids(), said], ['s1 a1 s3 a3', []]);
+  blocks = script();
   project.sceneLock = { locked: true, numbers: { s1: '7', s2: '7A', s3: '8' } };
   plan(() => false);
   await removeScene(host, 's2');
@@ -413,6 +419,39 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   const { STRUCTURE_TEMPLATES } = await import('../src/story');
   plan(nameAct('Od kolegy'), () => false);
   eq('Beat Board: an act renamed while a template is asked about – asked again, declined = kept', [await priv.useTemplate(STRUCTURE_TEMPLATES[0].id), asked.length, acts()[0]], [false, 2, 'Od kolegy']);
+  // #767: the same project loaded again while asked (other objects) – done in it; another one – nothing, said
+  const again = (other: boolean) => () => {
+    p.beatBoard = clone(p.beatBoard);
+    board.load(p.beatBoard, !other);
+    if (other) anotherProject();
+  };
+  const was = clone(p.beatBoard);
+  plan(again(false));
+  eq('#767 Beat Board: loaded again while a template is asked about – used', [await priv.useTemplate(STRUCTURE_TEMPLATES[0].id), acts()[0] !== 'Od kolegy'], [true, true]);
+  p.beatBoard = clone(was);
+  board.load(p.beatBoard, true);
+  plan(again(true));
+  eq('#767 Beat Board: another project – no template, said', [await priv.useTemplate(STRUCTURE_TEMPLATES[0].id), acts()[0], host.textContent!.includes(OTHER_PROJECT)], [false, 'Od kolegy', true]);
+  p.beatBoard = clone(was);
+  board.load(p.beatBoard, true);
+  const [d1, d2] = [add('Smazat 1'), add('Smazat 2')];
+  board.refreshExternal();
+  plan(again(true));
+  await del(d1, d2);
+  const still2 = cards().includes('Smazat 1');
+  plan(again(false));
+  await del(d1, d2);
+  eq('#767 Beat Board: cards deleted in the same project loaded again, not in another', [still2, cards().includes('Smazat 1')], [true, false]);
+  const chrono = board as unknown as { clearChronoAsk(): Promise<void>; chronoEdit(f: () => string[]): boolean };
+  let cleared = 0;
+  const editWas = chrono.chronoEdit;
+  chrono.chronoEdit = () => (cleared++, true);
+  plan(again(false));
+  await chrono.clearChronoAsk();
+  plan(again(true));
+  await chrono.clearChronoAsk();
+  eq('#767 Beat Board: the order of the story cleared in the same project loaded again, not in another', [cleared, asked.length], [1, 1]);
+  chrono.chronoEdit = editWas;
   const delAct = async () => {
     priv.select({ kind: 'act', id: act });
     await settle();

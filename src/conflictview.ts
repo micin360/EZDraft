@@ -256,11 +256,11 @@ export class ConflictPanel {
     if (hadFocus) this.keepFocus(Math.max(0, at));
   }
 
-  /** Another project opened: a deletion not yet done is dropped (it belonged to the previous one). */
-  discardPending() {
+  /** Another project opened: a deletion not yet done is dropped (it belonged to the previous one). The `same` one loaded again: a question open goes on (#767). */
+  discardPending(same = false) {
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
-    this.generation++;
+    if (!same) this.generation++;
     this.forgetDevice();
   }
 
