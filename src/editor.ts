@@ -19,6 +19,7 @@ import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { writeStyle } from './domwrite';
 import { cssZoomOf } from './contentzoom';
+import { lis } from './lis';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
@@ -203,6 +204,15 @@ function metaOfBlock(b: Block): BlockMeta | null {
   return hasMeta(m) ? m : null;
 }
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
+/** The text offset of a page break's mark in an element. */
+const offsetIn = (el: HTMLElement, m: Node): number => {
+  const r = document.createRange();
+  r.setStart(el, 0);
+  r.setEndBefore(m);
+  return r.toString().length;
+};
+/** A node of a paragraph the editor puts there itself: text, a line break, a page break's mark, a span of formatted text. */
+const isOwn = (n: Node): boolean => n.nodeType === Node.TEXT_NODE || n.nodeName === 'BR' || isSplitMark(n) || (isFmSpan(n) && Array.from(n.childNodes).every((x) => x.nodeType === Node.TEXT_NODE));
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
 /** Spans without footnotes (a working note never has one – #359). */
@@ -357,8 +367,11 @@ export class ScriptEditor {
       }
     // The formatting (#353): exactly the given one, else each element's own, moved with its new text.
     if (marks) this.setAllMarks(blocks, groupMarks(marks));
-    this.render(blocks);
+    const caret = document.activeElement === this.root ? this.getCaret() : null;
+    const id = caret?.el.dataset.id;
+    this.redraw(blocks);
     if (focusId) this.focusBlock(focusId);
+    else if (caret && id) this.keepCaret(id, caret);
     this.changed();
   }
 
@@ -1115,15 +1128,9 @@ export class ScriptEditor {
       const f = this.pointFor(sel.focusNode, sel.focusOffset);
       if (a && f && a.el === el && f.el === el) saved = { a: a.offset, f: f.offset };
     }
-    const offsetOf = (m: HTMLElement) => {
-      const r = document.createRange();
-      r.setStart(el, 0);
-      r.setEndBefore(m);
-      return r.toString().length;
-    };
     const marks = Array.from(el.children)
       .filter(isSplitMark)
-      .map((m) => ({ m, at: offsetOf(m) }));
+      .map((m) => ({ m, at: offsetIn(el, m) }));
     const text = runs.map((r) => r.t).join('');
     el.replaceChildren(...runNodes(runs));
     if (runs.some((r) => STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight || r.f.fn)) this.drawn = true;
@@ -1568,14 +1575,9 @@ export class ScriptEditor {
       this.paintImage(el);
       frag.push(el);
     }
-    // Remove deleted elements, then re-order / insert with minimal DOM moves.
+    if (!frag.length) frag.push(this.makeEl('scene', ''));
+    this.arrange(frag);
     const root = this.root;
-    for (const el of existing.values()) el.remove();
-    for (const n of Array.from(root.childNodes)) if (!(n instanceof HTMLElement) || !n.classList.contains('el')) n.remove();
-    frag.forEach((el, i) => {
-      if (root.children[i] !== el) root.insertBefore(el, root.children[i] ?? null);
-    });
-    if (!root.children.length) root.appendChild(this.makeEl('scene', ''));
     // The formatting (#353): exactly theirs when given, else each element's own moved with its text.
     if (incoming) this.setAllMarks(blocks, incoming, true);
     this.syncMarks(true);
@@ -1836,13 +1838,7 @@ export class ScriptEditor {
     // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
     const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.label ?? s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
-    const offsetOf = (m: HTMLElement) => {
-      const r = document.createRange();
-      r.setStart(el, 0);
-      r.setEndBefore(m);
-      return r.toString().length;
-    };
-    if (have.length === want.length && have.every((m, k) => m.dataset.key === want[k].key && offsetOf(m) === want[k].s.offset)) return;
+    if (have.length === want.length && have.every((m, k) => m.dataset.key === want[k].key && offsetIn(el, m) === want[k].s.offset)) return;
 
     // The selection in this element by text offsets: kept where it was.
     const sel = window.getSelection();
@@ -2012,6 +2008,7 @@ export class ScriptEditor {
     if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
   }
 
+  /** Draws the whole script anew (a project opened). */
   private render(blocks: Block[]) {
     this.numberFootnotes();
     const frag = document.createDocumentFragment();
@@ -2025,6 +2022,74 @@ export class ScriptEditor {
     }
     if (!blocks.length) frag.appendChild(this.makeEl('scene', ''));
     this.root.replaceChildren(frag);
+  }
+
+  /**
+   * The script on the page becomes `blocks` (#729: a step of Zpět / Znovu, scenes moved): what is drawn is what
+   * `render` would draw, but only the paragraphs that differ are touched. The others stay with their page breaks,
+   * columns and numbers, so the page is as tall as it was and the view has nothing to jump from.
+   */
+  private redraw(blocks: Block[]) {
+    this.numberFootnotes();
+    const have = new Map<string, HTMLElement>();
+    for (const el of this.els()) if (el.tagName === 'DIV' && el.classList.contains('el') && el.dataset.id && !have.has(el.dataset.id)) have.set(el.dataset.id, el);
+    const list = blocks.map((b) => {
+      const old = have.get(b.id);
+      have.delete(b.id); // (two with the same id: the second one is drawn anew)
+      const el = old ?? this.makeEl(b.type, b.text, b.id);
+      this.fit(b.id, b.text); // (before the text on the page changes: it asks where the caret is)
+      if (old) {
+        const was = this.held(old);
+        if (was.type !== b.type || old.dataset.type !== b.type) {
+          old.dataset.type = b.type;
+          this.kept.delete(old);
+        }
+        if (was.text !== b.text || !this.sound(old, b.text)) this.setTextKeepingBreaks(old, was.text, b.text);
+      }
+      this.paintEl(el);
+      if (!old || this.fm.has(b.id) || !this.held(el).bare) this.paintFormat(el);
+      this.paintImage(el);
+      return el;
+    });
+    if (!list.length) list.push(this.makeEl('scene', ''));
+    this.arrange(list);
+  }
+
+  /** The page of the script becomes exactly `list`; the longest run of elements in their order stays, the others move. */
+  private arrange(list: readonly HTMLElement[]) {
+    const wanted = new Set<Node>(list);
+    for (const n of Array.from(this.root.childNodes)) if (!wanted.has(n)) (n as ChildNode).remove();
+    const at = new Map(Array.from(this.root.children).map((el, i) => [el, i]));
+    const here = list.filter((el) => at.has(el));
+    const stay = new Set<Node>([...lis(here.map((el) => at.get(el)!))].map((i) => here[i]));
+    let next: Node | null = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (!stay.has(list[i])) this.root.insertBefore(list[i], next);
+      next = list[i];
+    }
+  }
+
+  /** Whether an element holds its text the way the editor draws it: only its own nodes, the line break at the end when needed. */
+  private sound(el: HTMLElement, text: string): boolean {
+    const br = text === '' || text.endsWith('\n');
+    const last = el.lastChild;
+    if (last && last === el.firstChild && last.nodeType === Node.TEXT_NODE) return !br;
+    return (last?.nodeName === 'BR') === br && Array.from(el.childNodes).every((n) => isOwn(n) && (n.nodeName !== 'BR' || n === last));
+  }
+
+  /** Another text of an element; the marks of its page breaks stay at their places in it until the next pagination. */
+  private setTextKeepingBreaks(el: HTMLElement, was: string, text: string) {
+    const marks = Array.from(el.children)
+      .filter(isSplitMark)
+      .map((m) => ({ m, at: offsetIn(el, m) }));
+    this.setText(el, text);
+    this.kept.delete(el);
+    const { p } = textDiff(was, text);
+    for (const { m, at } of marks) {
+      let to = at <= p ? at : Math.max(p, at + text.length - was.length);
+      if (inPair(text, to)) to--; // never inside an emoji (#614)
+      if (to === 0 || to < text.length) this.insertAt(el, to, m);
+    }
   }
 
   private blockOf(node: Node | null): HTMLElement | null {
@@ -2095,6 +2160,26 @@ export class ScriptEditor {
     if (scroll) el.scrollIntoView({ block: 'nearest' });
   }
 
+  /** The caret in a script redrawn around it: back at its place in its paragraph, where that is still there; no scrolling. */
+  private keepCaret(id: string, was: Point) {
+    const el = this.blockEl(id);
+    const now = this.getCaret();
+    if (el && (now?.el !== el || now.offset !== was.offset)) this.setCaret(el, Math.min(was.offset, textOf(el).length));
+  }
+
+  /** Scrolls to the caret in `el` only when it is not in view – and then no further than needed (#729). */
+  private showCaret(el: HTMLElement) {
+    const view = this.root.closest('.scroll');
+    const out = () => {
+      const [c, v] = [this.caretRect(el), view!.getBoundingClientRect()];
+      return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
+    };
+    if (view?.clientHeight && !out()) return;
+    el.scrollIntoView({ block: 'nearest' });
+    // (A paragraph taller than the view, or with a page break in it: its edge in view is not enough.)
+    if (view?.clientHeight) view.scrollTop += out();
+  }
+
   private selectionSpansBlocks(sel: Selection): boolean {
     if (!sel.rangeCount) return false;
     const r = sel.getRangeAt(0);
@@ -2162,11 +2247,12 @@ export class ScriptEditor {
     }
     // And the formatting (#353): exactly the step's.
     this.setAllMarks(s.blocks, s.marks);
-    this.render(s.blocks);
+    this.redraw(s.blocks);
     const els = this.els();
     if (s.caret && els.length) {
       const el = (s.caret.id ? this.blockEl(s.caret.id) : null) ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
-      this.focusEl(el, Math.min(s.caret.offset, textOf(el).length));
+      this.focusEl(el, Math.min(s.caret.offset, textOf(el).length), false);
+      this.showCaret(el);
     }
     this.popup.hide();
     this.changed();
@@ -2464,7 +2550,7 @@ export class ScriptEditor {
       seen.add(el.dataset.id);
       if (!ELEMENT_TYPES.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
       // Spans of formatted text (#353) holding only text are the editor's own; anything else the browser put in.
-      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR' && !isSplitMark(n) && !(isFmSpan(n) && Array.from(n.childNodes).every((x) => x.nodeType === Node.TEXT_NODE)));
+      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && !isOwn(n));
       if (hasForeign) {
         this.setText(el, flattenText(el));
         changed = true;
