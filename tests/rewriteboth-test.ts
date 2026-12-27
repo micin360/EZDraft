@@ -376,6 +376,60 @@ each3('the old text saved as an alternate', (devs) => {
   settle(devs);
   return devs[0].p.alts?.map((x) => x.text).join() === WAS ? wrong(devs, TEXTS.slice(0, 2)) : JSON.stringify(devs[0].p.alts);
 });
+// … also when one edits and the other one writes over or clears (#778): the edit is told, the alternate as it was saved, or
+// as somebody has made it since. (devs[2] only reads, but for the alternate.)
+const EDITED = 'Petr jde pomalu ven.';
+const change = (d: Dev, f: (p: Project) => void) => (f(d.p), d.push());
+const MEANWHILE: [string, string[], (devs: Dev[]) => void][] = [
+  ['nobody touches it', [WAS], () => undefined],
+  ['the third one edits it', ['Petr běží.'], ([, , c]) => change(c, (p) => (p.alts![0].text = 'Petr běží.'))],
+  ['the one who writes over edits it', ['Petr běží.'], ([, b]) => change(b, (p) => (p.alts![0].text = 'Petr běží.'))],
+  ['the one who edits the paragraph edits it too', ['Petr běží.'], ([a]) => change(a, (p) => (p.alts![0].text = 'Petr běží.'))],
+  ['the third one discards it', [], ([, , c]) => change(c, (p) => (p.alts = []))],
+];
+for (const saver of [0, 1, 2]) for (const [what, alts, meanwhile] of MEANWHILE) for (const now of [TEXTS[1], '']) for (const first of [0, 1, 2]) for (const again of [false, true])
+  each3(`saved by ${saver}, one edits × ${now ? 'written over' : 'cleared'}, ${what}, ${['the edit', 'the new text', 'all at once'][first]} first${again ? ', opened again' : ''}`, (devs) => {
+    const [a, b, c] = devs;
+    devs[saver].alt(WAS);
+    settle(devs);
+    a.text(EDITED);
+    b.text(now);
+    meanwhile(devs);
+    if (first < 2) {
+      const [x, y] = first ? [b, a] : [a, b];
+      take(x, c);
+      take(c, y);
+      if (again) (a.restart(), b.restart());
+      take(y, c);
+      take(c, x);
+    }
+    settle(devs);
+    const { p } = devs[0];
+    const told = devs[0].open.map((r) => [r.kept, r.other]);
+    return same(devs) && JSON.stringify([devs[0].now, (p.alts ?? []).map((x) => x.text), told]) === JSON.stringify([now, alts, [[now, EDITED]]]) ? '' : `${JSON.stringify(p.alts?.map((x) => x.text))} ${show(devs)}`;
+  });
+// The edited text saved as an alternate as well: it is there, in one of the two places.
+each3('the edited text saved too × written over', (devs) => {
+  const [a, b] = devs;
+  a.alt(WAS);
+  settle(devs);
+  a.text(EDITED);
+  change(a, (p) => p.alts!.push({ id: 'x2', b: 'p', type: 'action', text: EDITED, at: 2, o: 1 }));
+  b.text(TEXTS[1]);
+  settle(devs);
+  return same(devs) && a.now === TEXTS[1] && a.p.alts?.map((x) => x.text).join('|') === `${WAS}|${EDITED}` ? '' : `${JSON.stringify(a.p.alts)} ${show(devs)}`;
+});
+// … and the paragraph with its new text went on.
+for (const how of ['move', 'stash'] as const) each3(`saved, one edits × written over, then ${how}`, (devs) => {
+  const [a, b] = devs;
+  b.alt(WAS);
+  settle(devs);
+  a.text(EDITED);
+  b.text(TEXTS[1]);
+  b[how]();
+  settle(devs);
+  return same(devs) && a.p.alts?.map((x) => x.text).join('|') === WAS && a.open.some((r) => r.other === EDITED) ? '' : `${JSON.stringify(a.p.alts)} ${show(devs)}`;
+});
 
 /**
  * Up to four people write over what they see, clear it or add a word, at any time, messages in any order, apps closed: every

@@ -461,8 +461,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       eq(`${n} – the texts`, [p.blocks[0].id, p.blocks[0].text, whole(p)], ['a2', 'Usne.', ['Jde pomalu k oknu.']]));
     run('edited × written over and put into the stash', slowly, [type('a2', 'Usne.'), (p) => stash(p, 'a2')], 'pomalu', ['value sblk a2 text'], (p, n) =>
       eq(`${n} – the texts`, [p.stash?.paras?.map((x) => x.text), whole(p)], [['Usne.'], ['Jde pomalu k oknu.']]));
-    run('edited × swapped for an alternate and moved', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => p.blocks.unshift(...p.blocks.splice(2, 1))], 'pomalu', ['alternate a2'], (p, n) =>
-      eq(`${n} – the texts`, [p.blocks[0].text, recs(p)], ['Usne.', []]));
+    // (Saved as an alternate and written over is no swap: the one saved stays as it is, the edit is told, #778.)
+    run('edited × saved as an alternate, written over and moved', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => p.blocks.unshift(...p.blocks.splice(2, 1))], 'pomalu', ['value blocks a2 text'], (p, n) =>
+      eq(`${n} – the texts`, [p.blocks[0].text, p.alts?.map((x) => x.text), recs(p).map((r) => r[3])], ['Usne.', ['Jde k oknu.'], ['Jde pomalu k oknu.']]));
     run('edited × written over, taken back and moved', slowly, [type('a2', 'Usne.'), type('a2', 'Jde k oknu.'), (p) => p.blocks.unshift(...p.blocks.splice(2, 1))], 'pomalu', ['script a2'], (p, n) =>
       eq(`${n} – the texts`, [p.blocks[0].text, recs(p)], ['Jde pomalu k oknu.', []]));
     run('edited × cut and put back in its place', slowly, [type('a2', ''), type('a2', 'Jde k oknu.')], 'pomalu', ['script a2'], (p, n) => eq(`${n} – no record`, recs(p), []));
@@ -503,8 +504,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     run('a synopsis × the scene changed its own, then moved', (p) => (blk(p, 's1').synopsis = 'Zde'), [(p) => (blk(p, 's1').synopsis = 'Tam'), (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])], 'Zde', null, (p, n) =>
       eq(`${n} – one there, the other told`, [blk(p, 's1').synopsis, ...(p.mergeConflicts ?? []).flatMap((c) => [c.kept, c.other])].filter((v, i, l) => l.indexOf(v) === i).sort(), ['Tam', 'Zde']));
     run('edited × swapped for an alternate twice', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text)], 'pomalu', ['alternate a2'], (p, n) => {
-      // (Read in between: the alternate with the edit and the one put away afterwards – D-199, an edit is never deleted.)
-      eq(`${n} – the texts`, [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', mode === 'one by one' ? ['Jde pomalu k oknu.', 'Jde k oknu.'] : ['Jde pomalu k oknu.']]);
+      eq(`${n} – the texts`, [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']]);
     });
   }
   const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
@@ -939,7 +939,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       eq(n(`an empty paragraph written into × ${what}, ${devices}`), [places(p, 'zaspal'), JSON.stringify([p.blocks, p.stash, p.mergeConflicts]).split('zaspal').length - 1, all2(a, b)], [where, 1, true]);
     }
   }
-  // Only words taken away, a letter made bold, a footnote × the text thrown away.
+  // Only words taken away, a letter made bold, a footnote × the text saved as an alternate and thrown away (#778: the one saved stays).
   const alt = (p: Project) => void saveAsAlt(p, blk(p, 'a2'));
   const swap = [alt, (p: Project) => void (blk(p, 'a2').text = 'Usne.')];
   {
@@ -948,7 +948,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     for (const f of swap) change(a.e, f);
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('words taken away × swapped for an alternate'), [blk(p, 'a2').text, p.alts?.map((x) => x.text), recs(p)], ['Usne.', ['k oknu.'], []]);
+    eq(n('words taken away × saved as an alternate and written over'), [blk(p, 'a2').text, p.alts?.map((x) => x.text), recs(p)], ['Usne.', ['Jde k oknu.'], []]);
   }
   const foot: Span = { s: 9, e: 10, k: 'footnote', n: { id: 'n1', text: 'Okno do dvora' } } as Span;
   {
@@ -957,7 +957,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     for (const f of swap) change(a.e, f);
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('only a footnote × swapped for an alternate'), [JSON.stringify([p.alts, p.textMarks]).split('dvora').length - 1, recs(p), all2(a, b)], [1, [], true]);
+    eq(n('only a footnote × saved as an alternate and written over'), [JSON.stringify(p.alts).includes('dvora'), JSON.stringify(p.textMarks).split('dvora').length - 1, recs(p), all2(a, b)], [false, 1, [], true]);
   }
   {
     const { a, b } = pair(ca, cb);
@@ -1250,7 +1250,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
   // A device that was offline all the time brings nothing back that was put in and taken away knowingly.
   {
-    const three = (edit: (p: Project) => void, away: (p: Project) => void, undo: (p: Project) => void, check: (p: Project) => unknown, exp: unknown, name: string, start?: (p: Project) => void) => {
+    const three = (edit: (p: Project) => void, away: (p: Project) => void, undo: (p: Project) => void, check: (p: Project) => unknown, exp: unknown, name: string, start?: (p: Project) => void, told = 0) => {
       const { a, b } = pair(ca, cb);
       const c = dev(3);
       if (start) change(a.e, start);
@@ -1264,7 +1264,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       converge(a.e, b.e);
       later(61_000, () => converge(a.e, b.e, c.e));
       const p = c.e.read(base());
-      eq(n(`${name} – not brought back`), [check(p), recs(p), all(a.e) === all(c.e)], [exp, [], true]);
+      eq(n(`${name} – not brought back`), [check(p), recs(p).length, all(a.e) === all(c.e)], [exp, told, true]);
     };
     const a1 = (p: Project) => blk(p, 'a1').text;
     const sy = (p: Project) => blk(p, 's1').synopsis ?? '';
@@ -1273,7 +1273,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     three(syn('Ráno'), sceneDown, syn('Včera'), sy, 'Včera', 'a synopsis put in and set back', syn('Včera'));
     three((p) => delete blk(p, 's1').synopsis, sceneDown, syn('Včera'), sy, 'Včera', 'a synopsis cleared and written again', syn('Včera'));
     three((p) => (blk(p, 'a1').text = 'Petr zaspal.'), down, (p) => (blk(p, 'a1').text = 'Petr zaspal a spí.'), a1, 'Petr zaspal a spí.', 'an empty paragraph written into and on', (p) => (blk(p, 'a1').text = ''));
-    three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (alt(p), (blk(p, 'a2').text = 'Usne.')), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']], 'an alternate with the edit');
+    three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']], 'an alternate with the edit', (p) => (p.alts = [{ id: 'al1', b: 'a2', type: 'action', text: 'Usne.', at: 1, o: 0 }]));
+    three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (saveAsAlt(p, blk(p, 'a2')), void (blk(p, 'a2').text = 'Usne.')), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde k oknu.']], 'saved as an alternate and written over', undefined, 1);
   }
   // Several devices, each hearing of the others in its own order.
   const four = () => {
