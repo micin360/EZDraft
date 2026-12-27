@@ -21,12 +21,13 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 // ---- the decision
 {
-  const s = { end: 350, home: 90, homeIcon: 32, names: 900, active: 420, icons: 338 };
+  const s = { narrow: false, end: 350, home: 90, homeIcon: 32, names: 900, active: 420, icons: 338 };
   const at = (width: number, o: Partial<typeof s> = {}) => barLevel({ ...s, ...o, width });
   const start = 90 + STATE_ROOM;
   eq('names only when both sides beside the middle hold what is in them', [at(900 + 700), at(900 + 699)], ['names', 'active']);
   eq('… the wider side decides', [at(900 + 2 * start, { end: 10 }), at(900 + 2 * start - 1, { end: 10 })], ['names', 'active']);
   eq('less room: the active name, icons, a row of its own', [at(420 + start + 350), at(420 + start + 349), at(338 + 32 + STATE_ROOM + 350), at(338 + 32 + STATE_ROOM + 349)], ['active', 'icons', 'icons', 'row']);
+  eq('a phone or a narrow window: always a row of its own, as the styles have it', at(5000, { narrow: true }), 'row');
   const order = ['row', 'icons', 'active', 'names'];
   const seen = Array.from({ length: 1200 }, (_, i) => order.indexOf(at(700 + i)));
   eq('more room never shows less', seen.every((x, i) => !i || x >= seen[i - 1]), true);
@@ -149,7 +150,15 @@ const frame = async () => {
   eq('no width of the window decides about the names', /max-width: 1440px/.test(css), false);
   const btn = css.match(/\n\.btn \{[^}]*\}/g)!.join(' ').replace(/\s+/g, ' ');
   eq('what stands beside a name in its button is as measured (barroom.ts: 28 = 2 × 10 + 2 × 1 + 6)', ['padding: 0 10px;', 'border: 1px solid', 'gap: 6px;'].map((x) => btn.includes(x)), [true, true, true]);
-  eq('every workspace and „Projekty“ have a tooltip and a name without the visible word', [...buttons, $('.bar-start > .btn')].filter((b) => !b.title || !(b.querySelector('.ws-label') ?? b.getAttribute('aria-label'))).length, 0);
+  const home = $('.bar-start > .btn');
+  eq('every workspace and „Projekty“ have a tooltip and a name', [buttons.every((b) => b.title && b.querySelector('.ws-label')!.textContent!.trim()), home.title, home.getAttribute('aria-label')], [true, 'Projekty – úvodní stránka', 'Projekty – úvodní stránka']);
+  // Clipped, never `display: none`: a screen reader still reads the name
+  const clipped = 'position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;';
+  const icons = ["\n.ws-compact .ws-switch .btn:not([aria-pressed='true'])", "\n.ws-icons .ws-switch .btn[aria-pressed='true']", '\n.ws-icons:not(.ws-row) .bar-start > .btn'].map((x) => x.trim());
+  eq('without room only the icon is seen, the name stays for a screen reader', icons.map((x) => rule(`${x} .ws-label`)), [clipped, clipped, clipped]);
+  eq('… and the button is as small as the icon', icons.map((x) => rule(x).startsWith('padding: 0;')), [true, true, true]);
+  eq('a row of its own', [rule('.bar-global.ws-row'), rule('.ws-row .ws-switch')], ["grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'start end' 'switch switch'; padding-bottom: 4px;", 'grid-area: switch; justify-self: center;']);
+  eq('„Projekty“ is never squeezed; the name and the states get shorter with an ellipsis', [rule('.bar .bar-start > .btn'), rule('.doc-id > *')], ['flex: none;', 'flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;']);
   eq('the bar is watched from the start', readProjectFile('src/main.ts').includes("\nfitBar($('#global-bar'));\n"), true);
 }
 

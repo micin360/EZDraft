@@ -9,6 +9,8 @@
 export type BarLevel = 'names' | 'active' | 'icons' | 'row';
 
 export interface BarSizes {
+  /** A phone, a narrow window: always two rows (narrow.css). */
+  narrow: boolean;
   /** The bar without its padding and gaps. */
   width: number;
   /** The tools at the end, with the place kept for colleagues. */
@@ -26,6 +28,7 @@ export interface BarSizes {
 export const STATE_ROOM = 180;
 
 export function barLevel(s: BarSizes): BarLevel {
+  if (s.narrow) return 'row';
   const start = s.home + STATE_ROOM;
   // With the names the switcher stays in the middle: the sides are equally wide.
   if (s.names + 2 * Math.max(start, s.end) <= s.width) return 'names';
@@ -61,6 +64,7 @@ export function measureBar(bar: HTMLElement): BarSizes | null {
   const there = people && !people.hidden ? w(people) : 0;
   const shared = there > 0 || part('#cloud-status')?.hidden === false;
   return {
+    narrow: window.matchMedia?.('(max-width: 960px)').matches ?? false,
     width: bar.clientWidth - px(css.paddingLeft) - px(css.paddingRight) - 2 * px(css.columnGap),
     end: w(end) + (shared ? Math.max(0, peopleRoom(PEOPLE) - there) + (there ? 0 : px(css.columnGap)) : 0),
     home: named(text(home)),
