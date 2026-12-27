@@ -312,13 +312,16 @@ const refusal = (status: number, reason: string) => new Response(JSON.stringify(
   await press();
   eq('moved to My Drive all the same: said', [x.dir.trashed, view(), said.splice(0)], [false, null, [MOVED_MSG]]);
   // No answer after the file was taken out: the next try still says where it is and why
-  const z = fresh();
-  z.file.trashed = z.dir.trashed = true;
-  z.dir.ownedByMe = false;
-  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${z.id}` && !z.file.trashed ? refusal(503, 'backendError') : undefined);
-  const lost = await D.restoreDriveProject(z.id);
-  drive.intercept = null;
-  eq('no answer, tried again: where it is and why', [lost, await D.restoreDriveProject(z.id), await D.restoreDriveProject(z.id)], ['unsure', 'alone-theirs', 'ok']);
+  for (const back of [false, true]) {
+    const z = fresh();
+    z.file.trashed = z.dir.trashed = true;
+    z.dir.ownedByMe = false;
+    drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${z.id}` && !z.file.trashed ? refusal(503, 'backendError') : undefined);
+    const lost = await D.restoreDriveProject(z.id);
+    drive.intercept = null;
+    if (back) z.dir.trashed = false;
+    eq(`no answer, tried again${back ? ', the folder taken out by hand meanwhile' : ''}: where it is and why`, [lost, await D.restoreDriveProject(z.id), await D.restoreDriveProject(z.id)], ['unsure', back ? 'moved' : 'alone-theirs', 'ok']);
+  }
   // The file taken out alone, but Drive goes on showing it under its folder
   const y = fresh();
   y.file.trashed = y.dir.trashed = true;
@@ -333,7 +336,8 @@ for (const lag of [4, 99]) {
   x.file.trashed = x.dir.trashed = true;
   const look = drive.view.bind(drive);
   let shownIn = 0;
-  drive.view = (f) => (f === x.dir && !f.trashed && ++shownIn <= lag ? { ...look(f), trashed: true, explicitlyTrashed: true } : look(f));
+  let fileIn = 0;
+  drive.view = (f) => (f === x.file && !f.trashed && ++fileIn <= 4 ? { ...look(f), trashed: true, explicitlyTrashed: true } : f === x.dir && !f.trashed && ++shownIn <= lag ? { ...look(f), trashed: true, explicitlyTrashed: true } : look(f));
   drive.log.length = 0;
   const r = await D.restoreDriveProject(x.id);
   drive.view = look;

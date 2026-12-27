@@ -1022,7 +1022,12 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
         takenFrom.delete(mine);
         // My Drive itself has no folder above it, or isn't shown. (Another folder by now: the user's doing, nothing to say.)
         const top = !dir?.parents?.length;
-        return !was?.from || parent === was.from || !top ? 'ok' : was.stays?.dir === was.from ? `alone-${was.stays.why}` : 'moved';
+        if (!was?.from || parent === was.from || !top) return 'ok';
+        if (was.stays?.dir !== was.from) return 'moved';
+        // Left there by an earlier try: the user may have taken it out since.
+        const out = !stays && (await lookAtFolder(was.from))?.trashed === false;
+        same();
+        return out ? 'moved' : `alone-${was.stays.why}`;
       }
       if (f.ownedByMe !== true) return 'other';
       const itself = f.trashed && f.explicitlyTrashed !== false;
