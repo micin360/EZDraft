@@ -50,7 +50,7 @@ const wide = (el: Element, w: () => number) => (el.getBoundingClientRect = () =>
 const peopleWidth = () => (people ? 6 + people * 26 : 0);
 wide($('.bar-end'), () => endWidth + peopleWidth());
 wide($('#presence'), peopleWidth);
-for (const b of buttons) Object.defineProperty(b.querySelector('.ws-label')!, 'scrollWidth', { configurable: true, get: () => (measured++, 59) });
+for (const b of buttons) Object.defineProperty(b.querySelector('.ws-label')!, 'scrollWidth', { configurable: true, get: () => (measured++, b === buttons[2] ? 80 : 59) });
 const say = (id: string, text: string, hidden = false) => {
   const el = document.getElementById(id)!;
   el.textContent = text;
@@ -75,6 +75,8 @@ const frame = async () => {
     applyBar(bar, { ...a, width: l === 'row' ? 0 : l === 'names' ? 9999 : a.icons + a.homeIcon + STATE_ROOM + a.end });
     return [bar.className, JSON.stringify(measureBar(bar)) === JSON.stringify(a)];
   });
+  const rows = [9999, 0].map((width) => (applyBar(bar, { ...a, width }), document.documentElement.style.getPropertyValue('--bar-rows')));
+  eq('the chat is told about the second row, the tools have their column', [rows, bar.style.getPropertyValue('--bar-end')], [['1', '2'], `${a.end}px`]);
   eq('… nor what the bar shows just now (it never swings)', levels, [
     ['bar bar-global ws-compact ws-icons ws-row', true],
     ['bar bar-global', true],
@@ -94,6 +96,7 @@ const frame = async () => {
   $('#presence').hidden = true;
   say('cloud-status', '', true);
   buttons[9].hidden = true;
+  eq('with the active name only the longest one counts – another workspace opened moves nothing', a.active - a.icons, 80 + 1 + 28 - a.homeIcon);
   eq('a hidden workspace takes no room', measureBar(bar)!.names < a.names, true);
   buttons[9].hidden = false;
 }
@@ -128,6 +131,11 @@ const frame = async () => {
   say('cloud-status', '', true);
   await frame();
   eq('… not shared any more: the names', bar.className, 'bar bar-global');
+  barWidth -= 40;
+  heard[0].fn();
+  buttons[9].hidden = true;
+  await frame();
+  eq('a workspace hidden: the other names fit', bar.className, 'bar bar-global');
 }
 
 // ---- the styles
