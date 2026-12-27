@@ -473,7 +473,7 @@ export class Stripboard {
             if (!this.pending) return;
             // That field is in a day a collaborator deleted meanwhile: the new strip shows all the same.
             this.left.mark();
-            this.render();
+            if (!this.left.go()) this.render();
             this.root.querySelector<HTMLElement>(`.sched-day[data-day="${CSS.escape(d.id)}"] [aria-haspopup="menu"]`)?.focus({ preventScroll: true });
           },
         });
