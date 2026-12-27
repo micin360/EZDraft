@@ -1,0 +1,251 @@
+// What is taller than a page (#745, D-261): the text of the whole script is compared with the text of the printed
+// pages – a dual dialogue taller than a page (either column, both, A4 and Letter, locked pages, the rule splitDual on
+// and off), a parenthetical, a heading, a cue, a caption, footnotes, the title page, a report's row. No page ever
+// takes more lines than it has, and every word is on the page the editor shows it on.
+import './dom-setup';
+import type { Block, ElementType, PageSize, Project } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { printProject, DEFAULT_PRINT } = await import('../src/print');
+const { lockPages, pagesOf } = await import('../src/pagelock');
+const { linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
+const { dualWidth } = await import('../src/dual');
+const { scriptText } = await import('../src/scripttext');
+const { titlePageEls } = await import('../src/titlepage');
+const { finishPages } = await import('../src/printpages');
+const { flatMarks } = await import('../src/textmarks');
+const { newProject, emptyMeta } = await import('../src/types');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)?.slice(0, 600)}\n     exp ${JSON.stringify(b)?.slice(0, 600)}`}`);
+};
+window.print = () => {};
+if (!document.getElementById('print-root')) document.body.append(Object.assign(document.createElement('div'), { id: 'print-root' }));
+const printRoot = document.getElementById('print-root')!;
+
+let n = 0;
+let w = 0;
+type Row = [ElementType, string] | [ElementType, string, 1];
+const bl = (rows: Row[]): Block[] => rows.map(([type, text, dual]) => ({ id: `t${++n}`, type, text, ...(dual ? { dual } : {}) }));
+/** `k` lines, each with a word of its own that is nowhere else. */
+const lines = (k: number) => Array.from({ length: k }, () => `w${++w}q`).join('\n');
+/** One sentence of `k` words, each its own. */
+const words = (k: number) => Array.from({ length: k }, () => `w${++w}q`).join(' ');
+const WORD = /w\d+q/gi;
+const wordsOf = (s: string) => (s.match(WORD) ?? []).map((x) => x.toLowerCase());
+const project = (blocks: Block[], size: PageSize, extra: Partial<Project> = {}): Project => ({ ...newProject(), blocks, pageSize: size, ...extra });
+
+function print(p: Project): HTMLElement[] {
+  printProject(p, { ...DEFAULT_PRINT, titlePage: false, intro: false }, { labels: new Map(), scenes: [], blockOrder: new Map(p.blocks.map((b, i) => [b.id, i])) });
+  return [...printRoot.querySelectorAll<HTMLElement>('.print-page')];
+}
+/** Lines the text of a printed page takes, read from the page itself. */
+function pageLines(page: HTMLElement): number {
+  const el = (e: Element, dual: boolean) => {
+    const t = (e as HTMLElement).dataset.type as ElementType;
+    const text = (e.textContent ?? '').replace(/ +$/, '').replace(/\n$/, '');
+    const pic = e.querySelector<HTMLElement>('.pimg');
+    return textLines(pic ? text.replace(pic.textContent ?? '', '') : text, dual ? dualWidth(t) : lineWidth(t)) + (pic ? Number(pic.style.getPropertyValue('--img-lines')) : 0);
+  };
+  let sum = 0;
+  let above: Element | null = null;
+  for (const e of page.querySelector('.print-body')!.children) {
+    const dual = e.classList.contains('pdual');
+    const space = !above || e.classList.contains('pmore') || above.classList.contains('pcontd') ? 0 : dual ? 1 : SPACE_BEFORE[(e as HTMLElement).dataset.type as ElementType];
+    sum += space + (dual ? Math.max(...[...e.children].map((c) => [...c.children].reduce((k, x) => k + el(x, true), 0))) : el(e, false));
+    above = e;
+  }
+  return sum;
+}
+/** What the pagination (the editor) says: the page of every word. */
+function pagesOfWords(p: Project): [string, number][] {
+  const pag = pagesOf(p, p.blocks);
+  const out: [string, number][] = [];
+  p.blocks.forEach((b, i) => {
+    let from = 0;
+    let page = pag.blockPage[i];
+    for (const s of [...(pag.splits.get(i) ?? []), null]) {
+      for (const x of wordsOf(b.text.slice(from, s?.offset))) out.push([x, page]);
+      if (s) [from, page] = [s.offset, s.page];
+    }
+  });
+  return out.sort((a, b) => a[0].localeCompare(b[0]));
+}
+const printedWords = (pages: HTMLElement[]) =>
+  pages.flatMap((pg, i) => [...pg.querySelectorAll('.el:not(.pmore):not(.pcontd)')].flatMap((e) => wordsOf(e.textContent ?? '').map((x) => [x, i + 1] as [string, number]))).sort((a, b) => a[0].localeCompare(b[0]));
+/** '' = the printed pages are the editor's: every word once and on its page, no page over its lines, as many pages. */
+function wrongWith(p: Project): string {
+  const pages = print(p);
+  const pag = pagesOf(p, p.blocks);
+  const LPP = linesPerPage(p.pageSize);
+  if (pages.length !== pag.pageCount) return `${pages.length} printed pages, ${pag.pageCount} counted`;
+  const over = pages.findIndex((x) => pageLines(x) > LPP);
+  if (over >= 0) return `page ${over + 1}: ${pageLines(pages[over])} lines of ${LPP}`;
+  const got = printedWords(pages);
+  const all = p.blocks.flatMap((b) => wordsOf(b.text));
+  if (got.length !== all.length) return `${got.length} words printed of ${all.length}`;
+  return JSON.stringify(got) === JSON.stringify(pagesOfWords(p)) ? '' : 'a word on another page than in the editor';
+}
+
+// ---- a dual dialogue taller than a page
+const pair = (l: number, r: number): Block[] => bl([['scene', 'INT. BYT - DEN'], ['action', 'Sedí.'], ['character', 'ANNA'], ['dialogue', lines(l)], ['character', 'BOB', 1], ['dialogue', lines(r)], ['action', words(3)]]);
+for (const size of ['a4', 'letter'] as const)
+  for (const [name, l, r] of [['the left column longer', 62, 5], ['the right column longer', 4, 62], ['both long', 70, 130]] as const)
+    for (const split of [false, true])
+      for (const locked of [false, true]) {
+        const blocks = pair(l, r);
+        const p = project(blocks, size, split ? { pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } } : {});
+        const plain = pagesOf(p, blocks);
+        if (locked) p.pageLock = lockPages(blocks, plain);
+        eq(`${name}, ${size}, the rule ${split ? 'on' : 'off'}${locked ? ', locked' : ''}: the PDF has every word where the editor has it`, wrongWith(p), '');
+        const on = pagesOf({ ...p, pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } }, blocks);
+        const pag = pagesOf(p, blocks);
+        eq('… broken as with the rule on, the page labels too', [[...pag.splits], [...pag.breaks], pag.pageCount, pag.labels], [[...on.splits], [...on.breaks], on.pageCount, on.labels]);
+        const text = scriptText({ meta: emptyMeta(), blocks, size, rules: pageRules(p), labels: new Map(), lock: p.pageLock }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
+        eq('… the plain text has every word once', wordsOf(text).sort(), blocks.flatMap((b) => wordsOf(b.text)).sort());
+      }
+{
+  const LPP = linesPerPage('letter');
+  const at = (k: number) => {
+    const p = project(bl([['action', 'x'], ['character', 'ANNA'], ['dialogue', lines(k - 1)], ['character', 'BOB', 1], ['dialogue', 'Ne.']]), 'letter');
+    const pag = pagesOf(p, p.blocks);
+    return [pag.splits.size, pag.breaks.get(1)?.page ?? 0, wrongWith(p)];
+  };
+  eq('a pair exactly as tall as a page is kept whole, on the next page', at(LPP), [0, 2, '']);
+  eq('one line taller: broken, from the page it is on', at(LPP + 1), [1, 0, '']);
+  // Fits on a page, not under the heading on top of it.
+  const p = project(bl([['scene', 'INT. BYT - DEN'], ['character', 'ANNA'], ['dialogue', lines(LPP - 1)], ['character', 'BOB', 1], ['dialogue', 'Ne.']]), 'letter');
+  eq('a pair that fits on a page but not under the heading: whole on the next one', [pagesOf(p, p.blocks).splits.size, pagesOf(p, p.blocks).breaks.get(1)?.page, wrongWith(p)], [0, 2, '']);
+  // No place to break: only a parenthetical in the column.
+  const q = project(bl([['character', 'ANNA'], ['parenthetical', `(${words(200)})`], ['character', 'BOB', 1], ['dialogue', lines(3)]]), 'letter');
+  eq('a column with no place to break breaks between lines', wrongWith(q), '');
+}
+
+// ---- other elements taller than a page
+for (const [name, rows] of [
+  ['a parenthetical', () => [['character', 'ANNA'], ['parenthetical', `(${words(300)})`], ['dialogue', words(4)]]],
+  ['a speech of parentheticals only', () => [['scene', 'INT. A'], ['character', 'ANNA'], ...Array.from({ length: 70 }, () => ['parenthetical', words(1)] as Row)]],
+  ['a scene heading', () => [['action', 'x'], ['scene', words(500)], ['action', words(4)]]],
+  ['a transition', () => [['action', 'x'], ['transition', words(500)], ['action', words(4)]]],
+  ['a cue', () => [['action', 'x'], ['character', words(400)], ['dialogue', words(90)], ['action', words(4)]]],
+  ['a cue of nearly a page', () => [['action', 'x'], ['character', lines(52)], ['dialogue', words(90)]]],
+  ['a cue as long as a page', () => [['character', lines(54)], ['dialogue', words(300)]]],
+  ['a cue in a pair', () => [['action', 'x'], ['character', words(300)], ['dialogue', words(90)], ['character', words(3), 1], ['dialogue', words(300)]]],
+  ['both cues in a pair', () => [['character', words(300)], ['character', words(200), 1], ['dialogue', words(300)]]],
+  ['a caption', () => [['action', words(3)], ['image', words(900)], ['action', words(4)]]],
+  ['a short text under a heading of nearly a page', () => [['scene', lines(53)], ['action', lines(3)]]],
+  ['a paragraph', () => [['action', words(900)]]],
+  ['a word', () => [['action', 'x'], ['shot', 'a'.repeat(60 * 70)], ['action', words(4)]]],
+] as [string, () => Row[]][])
+  for (const size of ['a4', 'letter'] as const) {
+    const p = project(bl(rows()), size);
+    eq(`${name} taller than a page (${size}): nothing is lost, no page is overfull`, wrongWith(p), '');
+    p.pageLock = lockPages(p.blocks, pagesOf(p, p.blocks));
+    eq('… with locked pages', wrongWith(p), '');
+  }
+{
+  const p = project(bl([['character', lines(52)], ['dialogue', words(300)]]), 'letter');
+  const cues = print(p).flatMap((x) => [...x.querySelectorAll('.pcontd')].map((e) => e.textContent ?? ''));
+  eq('a cue too long to be repeated: one line of it', [cues.length > 0, cues.every((c) => textLines(c, lineWidth('character')) === 1 && c.endsWith("… (CONT'D)"))], [true, true]);
+  // A heading broken over pages has its number once.
+  const s = project(bl([['scene', words(500)]]), 'letter');
+  printProject(s, { ...DEFAULT_PRINT, titlePage: false, sceneNumbers: true }, { labels: new Map([[s.blocks[0].id, '7']]), scenes: [], blockOrder: new Map() });
+  eq('a heading over two pages: its number once', [printRoot.querySelectorAll('.print-page').length > 1, printRoot.querySelectorAll('.psn-l').length], [true, 1]);
+  const pic = project(bl([['image', words(900)]]), 'letter');
+  eq('a caption over more pages: the picture once', print(pic).reduce((k, x) => k + x.querySelectorAll('.pimg').length, 0), 1);
+}
+
+// ---- any script: scripts made at random, also on pages of a few lines (never an endless loop)
+{
+  let s = 7;
+  const rnd = (k: number) => Math.floor(((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648) * k);
+  const TYPES: ElementType[] = ['scene', 'action', 'action', 'character', 'character', 'character', 'parenthetical', 'dialogue', 'dialogue', 'transition', 'shot', 'general', 'act', 'image'];
+  const script = (tall: number): Block[] =>
+    Array.from({ length: 40 }, () => {
+      const type = TYPES[rnd(TYPES.length)];
+      const text = rnd(tall) === 0 ? (rnd(2) ? words(100 + rnd(500)) : lines(30 + rnd(60))) : rnd(9) === 0 ? '' : words(1 + rnd(40));
+      return { id: `t${++n}`, type, text, ...(type === 'character' && rnd(2) ? { dual: 1 as const } : {}) };
+    });
+  const bad: string[] = [];
+  for (let k = 0; k < 60; k++) {
+    const p = project(script(6), k % 2 ? 'a4' : 'letter', k % 3 ? {} : { pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } });
+    const x = wrongWith(p);
+    if (x) bad.push(`${k}: ${x}`);
+  }
+  eq('60 random scripts with tall elements: printed whole, no page overfull', bad, []);
+  let done = 0;
+  for (let k = 0; k < 60; k++) if (paginateLines(script(8), 1 + (k % 12)).pageCount > 0) done++;
+  eq('pages of 1 to 12 lines end too', done, 60);
+}
+
+// ---- footnotes
+{
+  const fn = (s0: number, id: string, text: string) => ({ s: s0, e: s0 + 1, k: 'footnote' as const, n: { id, text } });
+  const make = (blocks: Block[], marks: [number, string][]) => {
+    const by = new Map<string, ReturnType<typeof fn>[]>();
+    marks.forEach(([i, text], k) => by.set(blocks[i].id, [...(by.get(blocks[i].id) ?? []), fn(k, `f${k}`, text)]));
+    return project(blocks, 'letter', { textMarks: flatMarks(by, blocks) });
+  };
+  const notesOn = (page: HTMLElement) => [...page.querySelectorAll('.pfoot-note')].map((x) => x.textContent ?? '');
+  const footLines = (page: HTMLElement) => notesOn(page).reduce((k, t) => k + 1 + textLines(`xxx ${t.replace(/^(\d+|→)/, '')}`, 60), 0);
+  const fits = (pages: HTMLElement[]) => pages.every((x) => pageLines(x) + footLines(x) <= 54);
+  const usual = print(make(bl([['action', 'Petr sedí.'], ['action', 'Jana.']]), [[0, 'Krátká.'], [0, 'Druhá.']]));
+  eq('footnotes that fit: on their page, nothing after the script', [notesOn(usual[0]), printRoot.querySelectorAll('.print-fnotes').length], [['1Krátká.', '2Druhá.'], 0]);
+  const long = words(700);
+  for (const [name, rows] of [
+    ['an action', [['action', 'Petr sedí.'], ['action', words(3)]]],
+    ['a dialogue', [['character', 'ANNA'], ['dialogue', 'Petr sedí.'], ['dialogue', words(3)]]],
+    ['a parenthetical', [['parenthetical', 'Petr sedí.'], ['dialogue', words(3)]]],
+    ['a pair', [['character', 'ANNA'], ['dialogue', lines(9)], ['character', 'BOB', 1], ['dialogue', lines(9)]]],
+  ] as [string, Row[]][]) {
+    const p = make(bl(rows), [[name === 'an action' || name === 'a parenthetical' ? 0 : 1, long], [rows.length - 1, 'Krátká.']]);
+    const pages = print(p);
+    const rest = printRoot.querySelector('.print-fnotes');
+    eq(`a footnote longer than a page in ${name}: whole after the script, its page says so`, [wordsOf(rest?.textContent ?? '').length, pages.flatMap(notesOn).filter((x) => x.startsWith('→')), pages.flatMap(notesOn).includes('2Krátká.')], [700, ['→Celé znění na konci: 1'], true]);
+    eq('… the text all there, no page overfull', [printedWords(pages).length, fits(pages)], [p.blocks.flatMap((b) => wordsOf(b.text)).length, true]);
+  }
+  // An element taller than a page: its notes are on the page of their mark, or after the script – never over the text.
+  const tall = make(bl([['action', words(900)], ['action', words(3)]]), [[0, 'První poznámka.']]);
+  const pages = print(tall);
+  eq('a footnote on a page full of text: after the script', [fits(pages), printRoot.querySelector('.print-fnotes .pn-text')?.textContent, printRoot.querySelector('.print-fnotes .pn-head')?.textContent], [true, 'První poznámka.', 'Poznámka pod čarou 1 · strana 1']);
+}
+
+// ---- the title page
+{
+  const meta = (x: Record<string, string>) => ({ ...emptyMeta(), ...x });
+  const usual = titlePageEls(meta({ title: 'Drak', credit: 'Napsala', author: 'Jana', contact: 'a\nb', draftDate: '1. 1. 2026' }), 'a4');
+  eq('a title page that fits: as before', [usual.length, !!usual[0].querySelector('.tp-center'), !!usual[0].querySelector('.tp-lines')], [1, true, false]);
+  for (const size of ['a4', 'letter'] as const) {
+    const m = meta({ title: words(4), source: lines(20), contact: lines(60), contactR: lines(30), draftDate: words(2) });
+    const sheets = titlePageEls(m, size);
+    eq(`a title page of 112 lines (${size}): every word once, over more sheets`, [sheets.length, sheets.flatMap((x) => wordsOf(x.textContent ?? '')).sort()], [3, wordsOf(Object.values(m).join(' ')).sort()]);
+    eq('… no sheet overfull', sheets.every((x) => x.querySelectorAll('.tp-line').length <= linesPerPage(size)), true);
+  }
+}
+
+// ---- a report's row taller than its page (the heights a browser would measure)
+{
+  const page = (content: number) => {
+    const p = document.createElement('section');
+    p.className = 'sr-page';
+    p.style.height = '297mm';
+    p.innerHTML = '<div class="sr-body"></div><footer><span class="sr-pageno"></span></footer>';
+    const size = (el: Element, client: number, scroll: () => number) => {
+      Object.defineProperty(el, 'clientHeight', { get: () => client });
+      Object.defineProperty(el, 'scrollHeight', { get: scroll });
+    };
+    size(p, 1000, () => (p.style.height === 'auto' ? Math.max(1000, content) : 1000));
+    size(p.querySelector('.sr-body')!, 900, () => Math.max(900, content));
+    document.body.append(p);
+    return p;
+  };
+  const pages = [page(500), page(2500), page(500)];
+  finishPages(pages);
+  eq('only the page with a tall row goes on over the next sheets', pages.map((p) => [p.classList.contains('sr-tall'), p.style.height]), [[false, '297mm'], [true, 'auto'], [false, '297mm']]);
+  eq('… and the numbers count them', pages.map((p) => p.querySelector('.sr-pageno')!.textContent), ['Strana 1 z 5', 'Strana 2–4 z 5', 'Strana 5 z 5']);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

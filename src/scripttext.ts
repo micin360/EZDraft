@@ -70,12 +70,12 @@ function blockText(type: ElementType, text: string, rules: PageRules): string[] 
  * An image paragraph (#359, D-177): „[Obrázek]“ centred where the picture is, as many lines as it is tall
  * (the pages stay as in the PDF), then its caption centred.
  */
-function imageText(b: Block, rules: PageRules): string[] {
+function imageText(b: Block, caption: string, rules: PageRules): string[] {
   const mark = `[${FOUNTAIN_IMAGE}]`;
   const full = rules.width;
   const lines = [' '.repeat(Math.max(0, Math.floor((full - mark.length) / 2))) + mark];
   for (let k = 1; k < imageBox(b.img).lines; k++) lines.push('');
-  return [...lines, ...blockText('image', b.text, rules)];
+  return [...lines, ...blockText('image', caption, rules)];
 }
 
 /** Lines of one piece of a block in a column of a dual dialogue (its own indent and width, #350). */
@@ -215,21 +215,23 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     // An omitted scene is always numbered – „12 OMITTED 12“ as in PDF and FDX (#355, D-173).
     const label = b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b)) ? input.labels.get(b.id) ?? '' : undefined;
     const space = spaceBefore(b.type, rules);
-    if (b.type === 'image') {
-      put(pag ? pag.blockPage[i] : 1, imageText(b, rules), space);
-      return;
-    }
     if (!pag) {
-      put(1, blockText(b.type, b.text, rules), space, label || undefined);
+      put(1, b.type === 'image' ? imageText(b, b.text, rules) : blockText(b.type, b.text, rules), space, label || undefined);
       return;
     }
+    // A long caption may go on on the next page (#745): the picture is on the first one only.
+    const lines = (from: number, to?: number) => {
+      const text = b.text.slice(from, to);
+      const t = to === undefined ? text : text.replace(/\s+$/, '');
+      return b.type === 'image' && !from ? imageText(b, t, rules) : blockText(b.type, t, rules);
+    };
     let start = 0;
     let p = pag.blockPage[i];
     let first = true;
     for (const s of pag.splits.get(i) ?? []) {
       if (s.offset > start) {
         // A piece ending at a soft line break: the break itself is no line at the bottom of the page.
-        put(p, blockText(b.type, b.text.slice(start, s.offset).replace(/\s+$/, ''), rules), first ? space : 0, first ? label || undefined : undefined);
+        put(p, lines(start, s.offset), first ? space : 0, first ? label || undefined : undefined);
         first = false;
       }
       if (s.more) put(s.page - 1, blockText('character', MORE_TEXT, rules), 0);
@@ -237,7 +239,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
       start = s.offset;
       p = s.page;
     }
-    put(p, blockText(b.type, start ? b.text.slice(start) : b.text, rules), first ? space : 0, first ? label || undefined : undefined);
+    put(p, lines(start), first ? space : 0, first ? label || undefined : undefined);
   });
   putAfter();
 

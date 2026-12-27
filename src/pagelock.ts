@@ -8,7 +8,7 @@
  * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
  * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
  */
-import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { MORE_TEXT, contdOn, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
 import { inPageRange, type PageRange } from './exportopts';
 import { textDiff } from './textdiff';
@@ -221,13 +221,13 @@ function speechCue(blocks: Block[], i: number): string | null {
   return null;
 }
 
-/** Whether a page starting at `pos` continues a speech (its cue repeated with „(CONT'D)“, „(MORE)“ before). */
-function continues(blocks: Block[], pos: { i: number; o: number }): string | null {
+/** Whether a page (of `LPP` lines) starting at `pos` continues a speech (its cue repeated with „(CONT'D)“, „(MORE)“ before). */
+function continues(blocks: Block[], pos: { i: number; o: number }, LPP: number, rules: PageRules): string | null {
   const cue = speechCue(blocks, pos.i);
   if (cue === null) return null;
   // At the start of the speech's first element after the cue: not a continuation.
   if (pos.o === 0 && blocks[pos.i - 1]?.type === 'character') return null;
-  return contdCue(cue);
+  return contdOn(cue, lineWidth('character', rules), LPP);
 }
 
 /** The labels of a segment's pages: its own numbers first, the rest A-pages; fewer pages join the numbers. */
@@ -277,7 +277,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
     // The segment's elements: [global index, offset of the piece in it, its text]; a cue / „(MORE)“ added.
     const parts: { gi: number; off: number }[] = [];
     const seg: Block[] = [];
-    const cont = k > 0 || s.i > 0 || s.o > 0 ? continues(blocks, s) : null;
+    const cont = k > 0 || s.i > 0 || s.o > 0 ? continues(blocks, s, LPP, rules) : null;
     if (cont) seg.push({ id: '~cue', type: 'character', text: cont }), parts.push({ gi: -1, off: 0 });
     for (let i = s.i; i <= endI && i < blocks.length; i++) {
       const from = i === s.i ? s.o : 0;
@@ -288,7 +288,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       seg.push({ ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text });
       parts.push({ gi: i, off: from });
     }
-    if (end && continues(blocks, end)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });
+    if (end && continues(blocks, end, LPP, rules)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });
     const pag = seg.length ? paginateLines(seg, LPP, undefined, rules) : null;
     const count = pag ? pag.pageCount : 1;
     const first = pages + 1;

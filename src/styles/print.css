@@ -212,6 +212,13 @@
   .print-wnotes .pn-head {
     color: var(--paper-note-ink);
   }
+  .print-fnotes .pn-item {
+    --tag: #999;
+  }
+  .print-fnotes .pn-head {
+    color: #111;
+  }
+  .print-fnotes .pn-text,
   .print-wnotes .pn-text {
     white-space: pre-wrap;
   }
