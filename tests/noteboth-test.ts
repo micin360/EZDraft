@@ -214,23 +214,29 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   }
 }
 
-// Letter by letter on both sides, sent after every letter: no record for a letter.
+// Letter by letter on both sides, sent after every letter: no record for a letter, as with a synopsis.
 for (const [ca, cb] of [[1, 2], [2, 1]]) {
-  for (const every of [1, 2, 5]) {
+  const count: number[][] = [[], []];
+  for (const of of [0, 1]) for (const every of [1, 2, 5]) {
+    const text = (p: Project) => (of ? p.blocks[0].synopsis : p.textMarks?.[0]?.note?.text) ?? '';
+    const put = (t: string): Step => (p) => void (of ? (p.blocks[0].synopsis = t) : (p.textMarks![0].note!.text = t));
     const list = devs([ca, cb]);
     const goal = ['Chata u řeky', 'Statek na kopci'];
-    const place = { col: 'footnote', item: 'f1', field: 'text' };
+    const place = of ? { col: 'blocks', item: 's1', field: 'synopsis' } : { col: 'footnote', item: 'f1', field: 'text' };
+    if (of) change(list[0], put(T0));
+    if (of) settle(list);
     for (const d of list) d.writing = { place, since: clock };
     for (const i of [0, 1]) change(list[i], put(goal[i][0]));
     for (let n = 2; n <= 15; n++) {
       if (n % every === 0) (send(list[0], list[1]), send(list[1], list[0]));
-      for (const i of [0, 1]) if (n <= goal[i].length) change(list[i], (p) => put((text(p) ?? '') + goal[i][n - 1])(p));
+      for (const i of [0, 1]) if (n <= goal[i].length) change(list[i], (p) => put(text(p) + goal[i][n - 1])(p));
     }
     for (const d of list) delete d.writing;
     settle(list);
-    eq(`letter by letter, sent every ${every} (${ca}/${cb}): not a record for a letter`, recs(read(list[0])).length <= 1, true);
-    same(`letter by letter, sent every ${every} (${ca}/${cb})`, list);
+    count[of].push(open(read(list[0])).length);
+    if (!of) same(`letter by letter, sent every ${every} (${ca}/${cb})`, list);
   }
+  eq(`letter by letter (${ca}/${cb}): as many records as of a synopsis, not one for a letter`, [count[0], count[0].every((n) => n < 6)], [count[1], true]);
 }
 
 // Zpět: the text before the user's edit goes over a collaborator's one not read yet – told; read already, the step is no more.

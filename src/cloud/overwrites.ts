@@ -1014,7 +1014,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [client, clock] = v.split(':').map(Number);
     const map: unknown = doc.getMap(NOTE_TEXTS);
     const x = structAt(doc, Y.createID(client, clock));
-    return (x?.parent === map && x.parentSub !== null && noteAt(x.parentSub)) || undefined;
+    return (x && x.parent === map && x.parentSub !== null && noteAt(x.parentSub)) || undefined;
   };
   const whereOf = (p: Candidate['place']): Where =>
     p.col === 'footnote' ? noteAt(liveKey(doc, p.item))! : p.col === 'blocks' ? { col: 'blocks', item: p.item, json: false, field: p.field } : p.col === 'f' && p.item === 'meta' ? { col: 'f', item: 'meta', metaField: p.field, json: true } : { col: p.col, item: p.item, json: true };
