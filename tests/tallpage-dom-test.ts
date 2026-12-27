@@ -264,6 +264,10 @@ for (const [name, rows] of [
     return textLines(uneven.blocks[c].text, dualWidth('character')) + textLines(uneven.blocks[c + 1].text.slice(0, s.offset), dualWidth('dialogue')) + s.pad;
   };
   eq('… the first pages of a broken pair with footnotes are as tall in both columns', first(0), first(2));
+  // A left cue of more lines than the right one: still two lines of both speeches on that page.
+  const wide = make(bl([['character', words(16)], ['dialogue', lines(70)], ['character', 'BOB', 1], ['dialogue', lines(70)]]), long.map((t) => [1, t]));
+  const top = [1, 3].map((i) => textLines(wide.blocks[i].text.slice(0, pagesOf(wide, wide.blocks).splits.get(i)![0].offset), dualWidth('dialogue')) >= 2);
+  eq('… two lines of each speech at least, under a cue of more lines too', [textLines(wide.blocks[0].text, dualWidth('character')) > 3, ...top], [true, true, true]);
   // Room for a note, but not for the line about the other one: both after the script.
   const few = fitFootnotes([{ n: 1, text: 'Krátká.' }, { n: 2, text: words(40) }], 2);
   eq('the line about the notes left out counts too', [few.left.length, few.out.map((f) => f.n), few.low], [0, [1, 2], false]);

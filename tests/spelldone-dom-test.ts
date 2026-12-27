@@ -86,6 +86,8 @@ const where = () => {
   }
   return panel.contains(a) ? 'panel' : 'elsewhere';
 };
+/** The browser tells of a caret's move only after the letter typed there (a real one does it later, on its own). */
+let late = false;
 /** What the browser does when nothing prevented it: text at the caret of the script. */
 function insert(data: string, inputType = 'insertText') {
   const at = document.activeElement as HTMLElement;
@@ -103,8 +105,9 @@ function insert(data: string, inputType = 'insertText') {
   c.setStart(node, o + data.length);
   c.collapse(true);
   sel.addRange(c);
-  document.dispatchEvent(new Event('selectionchange'));
+  if (!late) document.dispatchEvent(new Event('selectionchange'));
   root.dispatchEvent(new InputEvent('input', { inputType, data, bubbles: true }));
+  if (late) document.dispatchEvent(new Event('selectionchange'));
 }
 /** A key pressed where the focus is, with what the browser does by it. */
 function press(key: string, init: KeyboardEventInit = {}): boolean {
@@ -157,8 +160,12 @@ for (const how of ['enter', 'button'] as const) {
 await start('Jde domů.', 'Je tu chiba v textu.');
 editor.writeAt('a', 0);
 field().focus();
-await fix();
+field().value = 'ryba';
+late = true;
+press('Enter');
 type(' a dál');
+late = false;
+await settle();
 editor.undo();
 eq('fixed in another element than the caret was in: the writing is one step of Zpět', text(), 'Jde domů. | Je tu ryba v textu.');
 editor.undo();
