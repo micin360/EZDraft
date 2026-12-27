@@ -25,6 +25,7 @@ const { setAuthor } = await import('../src/identity');
 const { keepGone } = await import('../src/goneedit');
 const { DELETED_EDIT_MSG } = await import('../src/conflicts');
 const { GONE_UNDER_CARET } = await import('../src/leftbehind');
+const { showContextMenu } = await import('../src/contextmenu');
 const { startAnnouncer, SAY_DELAY, SAY_REPEAT } = await import('../src/announce');
 const { captureFocus, releaseFocus, restoreFocus } = await import('../src/focusreturn');
 
@@ -136,6 +137,29 @@ async function check(s: Surface) {
     await tab(a, o);
     eq('… left for another field: gone, that field keeps the caret, said once', [s.shown(2), document.activeElement === o || (document.activeElement as HTMLElement)?.className === o.className, await saidSince(n)], [false, true, 1]);
   }
+}
+
+/** The collaborator deletes the item while a menu clicked from its field is open (#763): said and gone once the field is left. */
+async function underMenu(name: string, [a, b]: HTMLElement[], drop: () => void, shown: () => boolean) {
+  p.mergeConflicts = [];
+  await wait(SAY_REPEAT);
+  const n = saidCount();
+  const button = document.body.appendChild(document.createElement('button'));
+  a.focus();
+  button.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  button.focus();
+  button.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  showContextMenu(0, 0, [{ label: 'Nic' }], { opener: button });
+  await settle();
+  drop();
+  await settle();
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  eq(`${name}: deleted under a menu, closed: the focus back in the field`, [a.isConnected, document.activeElement === a], [true, true]);
+  b.focus();
+  await settle();
+  eq('… left: gone, the focus not lost, said once', [shown(), document.activeElement === document.body, await saidSince(n)], [false, false, 1]);
+  button.remove();
 }
 
 const q$ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector<T>(sel)!;
@@ -251,6 +275,30 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     p.schedule.days.find((d) => d.id === 'd7')!.items = [];
     v.setVisible(true);
   }
+  p.schedule.days.unshift({ ...day(5), id: 'dM' });
+  v.setVisible(true);
+  await underMenu('Natáčení', f('dM'), () => dropDay('dM'), () => !!q$(root, '[data-day="dM"]'));
+  // … an item of a day's menu chosen instead: the new strip shows, said too. Deleted under the menu, or before it.
+  for (const before of [false, true]) {
+    p.schedule.days.unshift({ ...day(5), id: 'dN' });
+    v.setVisible(true);
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    const more = () => q$(root, '[data-day="d7"] [aria-haspopup="menu"]');
+    f('dN')[0].focus();
+    if (before) dropDay('dN');
+    more().dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    more().focus();
+    more().dispatchEvent(new Event('pointerup', { bubbles: true }));
+    more().click();
+    await settle();
+    if (!before) dropDay('dN');
+    q$(document, '[role="menuitem"]').click();
+    await settle();
+    eq(`… an item chosen in the menu (deleted ${before ? 'before' : 'under'} it): the strip shows, the deleted day gone, the focus on the button, said once`, [root.querySelectorAll('[data-day="d7"] .banner').length, !!q$(root, '[data-day="dN"]'), document.activeElement === more(), await saidSince(n)], [1, false, true, 1]);
+    p.schedule.days.find((x) => x.id === 'd7')!.items = [];
+    v.setVisible(true);
+  }
   // From one deleted day into another deleted one.
   p.schedule.days.push(day(8), day(9));
   v.setVisible(true);
@@ -281,6 +329,9 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     record: ['budget', 'description'],
     other: () => q$(row('R4'), '.budget-desc'),
   });
+  p.budget.items.unshift(mk('R5'));
+  v.setVisible(true);
+  await underMenu('Rozpočet', [q$(row('R5'), '.budget-desc'), q$(row('R5'), '.budget-num')], () => remote((q) => (q.budget.items = q.budget.items.filter((x) => x.id !== 'R5')), () => v.refresh()), () => !!row('R5'));
   // A line from the Bible: its entry deleted.
   const e = newEntity('character', 'Jana', { dayRate: 500 } as never);
   p.bible.entities.push(e);
@@ -321,6 +372,9 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     record: ['shots', 'description'],
     other: () => q$(shot(ids[3]), '.shot-name'),
   });
+  const z5 = addShot(p, 's1', undefined, { name: 'Z5', description: '', move: '' }).id;
+  v.setVisible(true);
+  await underMenu('Záběry', [q$(shot(z5), '[data-field="description"]'), q$(shot(z5), '.shot-name')], () => remote((q) => (q.shots = q.shots!.filter((x) => x.id !== z5)), () => v.refresh()), () => !!shot(z5));
   root.remove();
 }
 
@@ -351,6 +405,9 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     at: (i) => (document.activeElement as HTMLElement).dataset.id === near.get(notes[i]),
     record: ['rnote', 'quote'],
   });
+  const e5 = addNote(p, { title: 'Poznámka E' })!.id;
+  v.focusNote(e5);
+  await underMenu('Rešerše', [q$(pane(e5), '[data-field="quote"]'), q$(pane(e5), '[data-field="title"]')], () => remote((q) => (q.research!.notes = q.research!.notes.filter((x) => x.id !== e5)), () => v.refresh()), () => !!pane(e5) || items().includes(e5));
   // Deleted here: never said as a collaborator's.
   await wait(SAY_REPEAT);
   const n = saidCount();
