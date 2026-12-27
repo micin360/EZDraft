@@ -2828,7 +2828,8 @@ export class CloudController {
     ].filter(Boolean);
     // Never `ask`: in the browser window.confirm stops the whole window, which then doesn't know of another account (D-225).
     if (parts.length) {
-      const text = `Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte.`;
+      const one = mine.length === 1;
+      const text = `Máte ${parts.join(' a ')}.\n\n${one ? 'Zůstane' : 'Zůstanou'} v tomto zařízení a ${one ? 'odešle' : 'odešlou'} se, až se tímto účtem znovu přihlásíte.`;
       const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
       if (!yes) return void other();
     }

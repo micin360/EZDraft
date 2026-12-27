@@ -145,6 +145,16 @@ eq('sign out, nothing unsent: signed out without a question', [asks.length, ...s
 await begin();
 await signOut();
 eq('sign out, unsent changes: asked, signed out', [asks.length, /1 změnu, která se ještě neodeslala/.test(asks[0]), ...state()], [1, true, ['out uA'], null, null, []]);
+const rest = () => asks[0].match(/Zůstan.*přihlásíte\./)?.[0];
+eq('… one change: spoken of in the singular (#726)', rest(), 'Zůstane v tomto zařízení a odešle se, až se tímto účtem znovu přihlásíte.');
+await begin();
+await db.sync_queue.add({ kind: 'drive-version', key: 'v1', uid: A.uid, createdAt: 2 } as never);
+await signOut('Zrušit');
+eq('… a change and a version are two', rest(), 'Zůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte.');
+await begin(false);
+await db.sync_queue.add({ kind: 'drive-version', key: 'v1', uid: A.uid, createdAt: 2 } as never);
+await signOut('Zrušit');
+eq('… one version alone', rest(), 'Zůstane v tomto zařízení a odešle se, až se tímto účtem znovu přihlásíte.');
 await begin();
 await signOut('Zrušit');
 eq('… „Zrušit“: nothing', [asks.length, ...state()], [1, [], 'uA', 'uA', []]);

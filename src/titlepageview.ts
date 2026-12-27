@@ -8,7 +8,7 @@ import { savedNow, savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
-import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
+import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, hfValuesOf, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
 
 export type TitleTab = 'title' | 'intro' | 'hf';
 
@@ -24,9 +24,8 @@ export interface TitleHost {
    * would need it is left out).
    */
   save(next: MetaValues, size: PageSize, lang: ScriptLang, closing?: boolean): boolean | Promise<boolean | 'changed'>;
-  /** The current revision's name and the script's page count (for the preview of {{rev}} / {{pages}}). */
-  revName(): string;
-  pages(): number;
+  /** The script's pages on paper of this size (for the preview of {{pg}} / {{pages}}). */
+  pages(size: PageSize): { pageCount: number; labels?: string[] };
 }
 
 const TABS: { id: TitleTab; label: string }[] = [
@@ -490,7 +489,8 @@ export class TitlePageView {
 
   private preview() {
     const meta = { ...this.host.project().meta, ...this.values() } as TitleMeta;
-    const size = this.size();
+    // (As `changes`: a paper not chosen here is the project's of now.)
+    const size = this.size() === this.initial.size ? this.host.project().pageSize : this.size();
     // The frame and the sheet both follow the chosen paper (not the project's, set on the body).
     for (const el of [this.paper, this.paper.parentElement]) {
       el?.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
@@ -512,11 +512,14 @@ export class TitlePageView {
       page = h('div', 'screenplay');
       // (Without a template nothing is printed on the first page, whatever is ticked – #719.)
       const pg = hasHeaderFooter(meta) && metaField(meta, 'hfFirst') === '1' ? 1 : 2;
-      const hf = headerFooter(meta, { pg, pages: Math.max(pg, this.host.pages()), title: meta.title, rev: this.host.revName(), draft: meta.draftDate, date: new Date().toLocaleDateString('cs-CZ') });
+      // As printed (#726); a script of one page: the second one as if it were there.
+      const pages = this.host.pages(size);
+      const v = hfValuesOf(this.host.project(), pages.pageCount < pg ? { pageCount: pg } : pages, meta)(pg);
+      const hf = headerFooter(meta, v);
       // No template: the page number as printed today.
       const none = { left: '', center: '', right: '' };
-      page.append(...headerFooterEls(hf ?? { header: { ...none, right: `${pg}.` }, footer: none }));
-      this.caption.textContent = `Náhled strany ${pg}`;
+      page.append(...headerFooterEls(hf ?? { header: { ...none, right: `${v.label}.` }, footer: none }));
+      this.caption.textContent = `Náhled strany ${v.label}`;
     }
     page.style.position = 'absolute';
     page.style.inset = '0';

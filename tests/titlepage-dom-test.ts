@@ -4,9 +4,11 @@ import { settle } from './dom-setup';
 import { readProjectFile } from './css-util';
 const { printProject, DEFAULT_PRINT } = await import('../src/print');
 const { getScenes } = await import('../src/scenes');
-const { newProject } = await import('../src/types');
+const { newProject, pageGeometry } = await import('../src/types');
 const { TitlePageView } = await import('../src/titlepageview');
 const { applyMetaStep, metaStep } = await import('../src/titlepage');
+const { lockPages, pagesOf } = await import('../src/pagelock');
+const { pageRules } = await import('../src/paginate');
 const { parseFdx, toFdx } = await import('../src/fdx');
 const { parseFountain, toFountain } = await import('../src/fountain');
 type Block = import('../src/types').Block;
@@ -123,8 +125,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
       saved = { next, size, lang };
       return true;
     },
-    revName: () => 'Modrá',
-    pages: () => 12,
+    pages: () => ({ pageCount: 12 }),
   });
   view.open('title');
   await settle();
@@ -211,8 +212,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
       const s = metaStep(q, next, size);
       return !s || applyMetaStep(q, s, 'redo') === 'applied';
     },
-    revName: () => '',
-    pages: () => 1,
+    pages: () => ({ pageCount: 1 }),
   });
   const field = (name: string) => dlg.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
   const type = (name: string, v: string) => {
@@ -296,8 +296,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
       q.pageSize = size;
       return true;
     },
-    revName: () => '',
-    pages: () => 1,
+    pages: () => ({ pageCount: 1 }),
   });
   view.open('title');
   await settle();
@@ -321,7 +320,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
 {
   const q = newProject([B('a', 'action', 'x')]);
   const dlg = document.body.appendChild(document.createElement('dialog'));
-  const view = new TitlePageView(dlg, { project: () => q, locked: () => null, save: () => true, revName: () => '', pages: () => 12 });
+  const view = new TitlePageView(dlg, { project: () => q, locked: () => null, save: () => true, pages: () => ({ pageCount: 12 }) });
   view.open('hf');
   await settle();
   const put = (name: string, set: (x: HTMLInputElement) => void) => {
@@ -339,6 +338,58 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('… with a template and ticked: page 1', shown(), ['Náhled strany 1', 'str. 1']);
   put('hfFirst', (x) => (x.checked = false));
   eq('… with a template, not ticked: page 2', shown(), ['Náhled strany 2', 'str. 2']);
+  dlg.remove();
+}
+
+// ---- the preview fills in exactly what is printed (#726): the labels of locked pages, the revision by its colour's place
+{
+  const q = newProject([B('s1', 'scene', 'INT. BYT - DEN'), ...Array.from({ length: 90 }, (_, i) => B(`a${i}`, 'action', `Akce ${i} pro posun stránky dál.`))]);
+  const paged = (size = q.pageSize) => pagesOf(q, q.blocks, pageGeometry(q), pageRules(q), size);
+  q.pageLock = lockPages(q.blocks, paged());
+  q.blocks.splice(3, 0, ...Array.from({ length: 40 }, (_, i) => B(`n${i}`, 'action', `Nová ${i}.`)));
+  // As written by an app before D-169: named by its place in the list of then.
+  q.revisions.list = [{ id: 'r1', name: 'Žlutá', colorIndex: 2, date: '2026-12-20', locked: false } as never];
+  q.revisions.current = 'r1';
+  Object.assign(q.meta, { title: 'Ruiny', draftDate: '2. verze', hdrL: '{{title}} {{draft}}', hdrR: '{{pg}}/{{pages}}', ftrC: '{{rev}}', ftrR: '{{date}}' });
+  const line = (el: ParentNode) => ['.phf-top .phf-l', '.phf-top .phf-r', '.phf-bottom .phf-c', '.phf-bottom .phf-r'].map((s) => el.querySelector(s)?.textContent);
+  const printed = async () => {
+    printProject(q, DEFAULT_PRINT, { ...ctx, scenes: getScenes(q.blocks) });
+    await settle();
+    return script()[1];
+  };
+  const dlg = document.body.appendChild(document.createElement('dialog'));
+  const view = new TitlePageView(dlg, { project: () => q, locked: () => null, save: () => true, pages: paged });
+  view.open('hf');
+  await settle();
+  const paper = await printed();
+  const count = paged().labels!.at(-1);
+  eq('#726: printed on the second page', line(paper).slice(0, 3), ['Ruiny 2. verze', `1A/${count}`, 'Růžová']);
+  eq('#726: the preview shows the same', line(dlg.querySelector('.tpv-paper')!), line(paper));
+  // Another paper chosen: its own pages (the lock off, so that their number differs).
+  const [lock, blocks] = [q.pageLock, q.blocks];
+  delete q.pageLock;
+  q.blocks = [...blocks, ...Array.from({ length: 900 }, (_, i) => B(`k${i}`, 'action', 'Další.'))];
+  const paperSel = dlg.querySelector<HTMLSelectElement>('select[name="pageSize"], select[name="size"]') ?? [...dlg.querySelectorAll('select')].find((x) => [...x.options].some((o) => o.value === 'letter'))!;
+  const own = q.pageSize;
+  const other = own === 'a4' ? 'letter' : 'a4';
+  paperSel.value = other;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… on another paper chosen its own number of pages', [line(dlg.querySelector('.tpv-paper')!)[1], paged(own).pageCount !== paged(other).pageCount], [`2/${paged(other).pageCount}`, true]);
+  paperSel.value = own;
+  // … and when a colleague changes it, not chosen here: theirs, as it will be saved.
+  q.pageSize = other;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… a paper the colleague chose meanwhile', line(dlg.querySelector('.tpv-paper')!)[1], `2/${paged(other).pageCount}`);
+  q.pageSize = own;
+  q.pageLock = lock;
+  q.blocks = blocks;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… and calls the page by its label', /Náhled strany 1A/.test(dlg.textContent!), true);
+  dlg.close();
+  for (const f of ['hdrL', 'hdrR', 'ftrC', 'ftrR'] as const) q.meta[f] = '';
+  view.open('hf');
+  await settle();
+  eq('#726: no template: the number as printed', [dlg.querySelector('.tpv-paper .phf-top .phf-r')?.textContent, (await printed()).querySelector('.pnum')?.textContent], ['1A.', '1A.']);
   dlg.remove();
 }
 

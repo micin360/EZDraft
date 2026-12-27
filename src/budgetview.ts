@@ -15,6 +15,7 @@ import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
 import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { drawnFrom } from './sameparts';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
@@ -51,10 +52,15 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 const pct = (part: number, total: number) => (total ? Math.round((part / total) * 1000) / 10 : 0).toLocaleString('cs-CZ');
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
+/** What only holds other things: of a budget changed elsewhere just the lines and numbers that changed are new (#725). */
+const PARTS = '.budget-scroll, .budget-grid, .budget-kpis, .budget-chart, .budget-bars, .budget-tables, .budget-cat, .budget-cat-head, .budget-table, tbody';
+
 export class BudgetView {
   private visible = false;
   private pending = false;
   private tip!: HTMLElement;
+  /** The bar the bubble was shown for. */
+  private tipRow: HTMLElement | null = null;
   /** A row deleted by a collaborator under the caret (#620). */
   private left: LeftBehind;
 
@@ -137,6 +143,7 @@ export class BudgetView {
     this.pending = false;
     const ro = this.host.readOnly();
     const { lines, sum } = this.compute();
+    const tip = this.tip;
     const scroll = holdScroll(this.root, '.budget-scroll', '[data-row], [data-cat]');
 
     // Top bar
@@ -200,15 +207,24 @@ export class BudgetView {
     const home = () => focusView(this.root, 'Rozpočet');
     if (around) {
       if (this.bar) redrawBar(this.bar, top, home);
-      this.pending = !redrawKeeping(this.root, fresh, home);
+      this.paintNumbers(lines, sum, fresh); // (first: a line of the same total is the same line)
+      this.pending = !redrawKeeping(this.root, fresh, home, PARTS);
       this.tip = this.root.querySelector<HTMLElement>('.budget-tip')!;
-      if (this.pending) this.syncPerDay();
+      // Shown for a bar that stayed: the pointer is still on it.
+      if (tip !== this.tip && !tip.hidden && this.tipRow?.isConnected) {
+        this.tip.replaceWith(tip);
+        this.tip = tip;
+      }
+      if (this.pending) {
+        this.syncPerDay();
+        this.paintNumbers(lines, sum);
+      }
     } else {
       this.bar?.replaceChildren(...Array.from(top.childNodes));
       this.root.replaceChildren(...fresh.childNodes);
+      this.paintNumbers(lines, sum); // (before the place: the chart has its height)
     }
     this.root.classList.toggle('read-only', ro);
-    this.paintNumbers(lines, sum); // (before the place: the chart has its height)
     scroll();
   }
 
@@ -218,19 +234,23 @@ export class BudgetView {
     this.paintNumbers(lines, sum);
   }
 
-  private paintNumbers(lines: BudgetLine[], sum: BudgetSummary) {
-    const set = (sel: string, text: string) => this.root.querySelectorAll(sel).forEach((e) => (e.textContent = text));
+  private paintNumbers(lines: BudgetLine[], sum: BudgetSummary, root: Element = this.root) {
+    const set = (sel: string, text: string) => root.querySelectorAll(sel).forEach((e) => (e.textContent = text));
     set('[data-kpi="total"]', this.money(sum.total));
     set('[data-kpi="days"]', String(sum.shootingDays));
     set('[data-kpi="perDay"]', sum.shootingDays ? this.money(sum.perDay) : '—');
     set('[data-kpi="count"]', String(lines.length));
-    for (const l of lines) set(`[data-total="${CSS.escape(l.id)}"]`, this.money(l.total));
+    const totals = new Map(lines.map((l) => [l.id, l.total]));
+    for (const e of root.querySelectorAll<HTMLElement>('[data-total]')) {
+      const n = totals.get(e.dataset.total!);
+      if (n !== undefined) e.textContent = this.money(n);
+    }
     for (const c of BUDGET_CATEGORIES) set(`[data-subtotal="${c.id}"]`, this.money(sum.byCategory[c.id]));
-    this.paintChart(lines, sum);
+    this.paintChart(lines, sum, root);
   }
 
-  private paintChart(lines: BudgetLine[], sum: BudgetSummary) {
-    const bars = this.root.querySelector<HTMLElement>('.budget-bars');
+  private paintChart(lines: BudgetLine[], sum: BudgetSummary, root: Element) {
+    const bars = root.querySelector<HTMLElement>('.budget-bars');
     if (!bars) return;
     const max = Math.max(...BUDGET_CATEGORIES.map((c) => sum.byCategory[c.id]), 0);
     bars.setAttribute('aria-label', 'Náklady podle kategorií: ' + BUDGET_CATEGORIES.map((c) => `${c.name} ${this.money(sum.byCategory[c.id])}`).join(', '));
@@ -245,6 +265,7 @@ export class BudgetView {
         track.append(bar);
         row.append(h('span', 'budget-bar-label', c.name), track, h('span', 'budget-bar-value', v ? `${this.money(v)} · ${pct(v, sum.total)} %` : '—'));
         const n = lines.filter((l) => l.category === c.id).length;
+        drawnFrom(row, [c.id, v, sum.total, n, this.budget.currency]);
         row.addEventListener('pointerenter', () => this.showTip(row, `${c.name}`, `${this.money(v)} · ${pct(v, sum.total)} % rozpočtu · ${plural(n, 'položka', 'položky', 'položek')}`));
         row.addEventListener('pointerleave', () => (this.tip.hidden = true));
         row.addEventListener('click', () => this.root.querySelector(`[data-cat="${c.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -255,6 +276,7 @@ export class BudgetView {
   }
 
   private showTip(row: HTMLElement, title: string, text: string) {
+    this.tipRow = row;
     const card = row.closest('.budget-card') as HTMLElement;
     const r = row.getBoundingClientRect();
     const cr = card.getBoundingClientRect();
@@ -348,7 +370,7 @@ export class BudgetView {
       },
       () => inp.classList.remove('invalid'),
     );
-    return inp;
+    return drawnFrom(inp, was[1]); // (`lost` compares with it)
   }
 
   /** Line from the Bible: name and days are read-only, the rate edits the Bible's day rate. */
@@ -411,6 +433,7 @@ export class BudgetView {
       act.append(x);
     }
     tr.append(item, h('td', 'c-unit', BUDGET_UNITS.day), qty, rate, total, act);
+    drawnFrom(tr, a.entityId);
     return tr;
   }
 
@@ -433,6 +456,7 @@ export class BudgetView {
     const now = () => this.budget.items.find((x) => x.id === l.id);
     followProject(fieldPlace(desc, 'budget', l.id, 'description'), () => now()?.description);
     desc.addEventListener('change', () => this.host.lost?.('budget', it, 'description', desc.value));
+    drawnFrom(desc, it);
     item.append(desc);
 
     const unitTd = h('td', 'c-unit');
