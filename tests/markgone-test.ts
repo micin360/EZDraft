@@ -204,6 +204,24 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     sync(all);
     eq(`${name}: taken back by both devices, deleted again: gone`, shown(all), everywhere(all, [OTHER]));
   }
+  if (ids.length > 2) {
+    // Taken back while two others, who know only of the deletion, have moved its text: their words of it come one by one.
+    const all = start(ids);
+    const [a, b, c] = [all[deletes], all[moves], all[2]];
+    const from = (d: Device) => Y.encodeStateAsUpdate(d.e.doc);
+    a.mark(null);
+    const gone = from(a);
+    b.mark(MOVED);
+    c.mark({ blockId: 'a2', start: 5, end: 10 });
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    b.take(gone);
+    c.take(gone);
+    a.take(from(b));
+    a.take(from(c));
+    sync(all);
+    eq(`${name}: taken back while two others moved its text: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+  }
   {
     // Its entity deleted (the mark goes with it) while the other one renames it: the edit wins, the mark comes back too.
     const all = start(ids);

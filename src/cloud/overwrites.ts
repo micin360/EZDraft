@@ -1230,9 +1230,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
     const mine = placeless(value);
     let v: string | null = id;
+    // (Taken back: nothing before that counts. By a merge: as the one it took over – that one's own word may be gone
+    // since, each device keeps only its last one.)
+    let back = false;
     for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
-      // (Taken back by a merge: as the one it took over.)
-      v = !renewed.has(v) ? writtenOver(v) : onlyMerge(v) ? merged(v)[0] : null;
+      back ||= renewed.has(v);
+      v = !back ? writtenOver(v) : onlyMerge(v) ? merged(v)[0] : null;
       const was = v ? rawAt(v) : undefined;
       if (was !== undefined && placeless(was) !== mine) return null; // (edited on the way, even if it was put back since)
     }
