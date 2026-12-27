@@ -195,6 +195,10 @@ same('lines at a line start:', 'Ano.\nPetr jde dál. Konec dne.', 'Ano.\nPavel\n
   const end = `Konec je tady. ${cite}Petr jde ven.`;
   same('a citation over a line break:', `Petr jde domů. ${end}`, `Petr jde ven. Petr jde domů. ${end}`, `Petr jde ven. ${end}`);
   same('... and a conflict:', `Petr jde domů. Jan tiše spí. ${end}`, `Petr jde ven. Petr jde domů. Jan tiše leží. ${end}`, `Petr jde ven. Jan tiše sedí. ${end}`);
+  // Only what was put in has it: merged on a part.
+  now.work.parts = 0;
+  same('a citation over a line break put in:', 'Petr jde ven. Ano. Jan spí. Konec.', `Petr jde ven. Ano. ${cite}Petr jde ven. Jan leží. Konec.`, `Petr jde ven. Ano. ${cite}Petr jde ven. Jan sedí. Konec.`);
+  check('... on a part of the text', now.work.parts > 0);
   const before = fails;
   for (let s = from; s < from + 1500 * more; s++) {
     seed = Math.imul(s, 15485863) + 3;
@@ -219,8 +223,9 @@ same('lines at a line start:', 'Ano.\nPetr jde dál. Konec dne.', 'Ano.\nPavel\n
   const say = 'Petr jde. ';
   for (const n of [30, 1500]) {
     const b = say.repeat(n) + 'Konec.';
+    // (At the very start too: nothing can be left out before it.)
+    for (const at of [0, say.length * (n >> 1)]) same(`one sentence ${n} times, at ${at}:`, b, b.slice(0, at) + b.slice(at + say.length), b.slice(0, at) + 'Petr běží. ' + b.slice(at + say.length));
     const at = say.length * (n >> 1);
-    same(`one sentence ${n} times:`, b, b.slice(0, at) + b.slice(at + say.length), b.slice(0, at) + 'Petr běží. ' + b.slice(at + say.length));
     same(`one sentence ${n} times, one more:`, b, b.slice(0, at) + say + b.slice(at), b.slice(0, at) + say + say + b.slice(at));
   }
   check('a part was made longer, and a text taken whole', now.work.longer > 4 && now.work.whole > 0, show(now.work));
@@ -317,8 +322,33 @@ eq('what is a marker', ['⟦druhá verze: x⟧', ' {{druhá verze: x}}', 'druhá
   check('... a part of it, not the whole', big[1] < 20_000, String(big[1]));
   const again = work(250);
   check('the same merge again: remembered', again[1] < big[1] / 2, show([big, again]));
-  const linked = work(251, true);
-  check('a field with links and citations: the same', linked[1] < 20_000, String(linked[1]));
+  // With links and citations: the text before and after is split once, then the next letters are as cheap.
+  const link = `[[Petr]] tu byl [@N|x1]. ${rest(250).trim()} ${NOTE} [[Jana]] ne.${rest(250)}`;
+  const letter = (n: number) => {
+    const start = now.work.chars;
+    const [mine, theirs] = ['na Janu a Petra'.slice(0, n), 'u piana'].map((x) => link.replace('čeká.', `čeká ${x}.`));
+    const got = now.mergeMarked(link, mine, theirs, undefined, { marks: true });
+    if (show(got) !== show(was.mergeMarked(link, mine, theirs, undefined, { marks: true }))) check('a field with links: as before', false);
+    return now.work.chars - start;
+  };
+  const letters = times(6, (i) => letter(i + 4));
+  check('a field with links and citations: the next letters are cheap', letters.slice(1).every((x) => x < 6000), show([letters, link.length]));
+
+  // The memory is bounded by size: after many long texts the first one is split again; one over the limit is merged too.
+  const huge = (i: number) => `Začátek ${i} je tu. ${'Slovo za slovem dál. '.repeat(4000)}Konec je tu.`;
+  const ends = (i: number) => {
+    const start = now.work.chars;
+    const t = huge(i);
+    now.mergeShort(t, t.replace('je tu.', 'je tady.'), t.replace(/je tu\.$/, 'je tam.'));
+    return now.work.chars - start;
+  };
+  const first = ends(1);
+  check('a long merge remembered', ends(1) === 0 && first > 0, String(first));
+  for (let i = 2; i < 6; i++) ends(i);
+  check('... until long texts take too much', ends(1) > 0);
+  const over = 'Slovo dál a dál. '.repeat(40_000);
+  const [o1, o2] = [`Petr šel. ${over}`, `${over}Jana šla.`];
+  eq('a text over the limit', now.mergeShort(over, o1, o2).text === `Petr šel. ${over}Jana šla.`, true);
 
   // Written at both ends of it: all of it has to be taken, each version split only once.
   const all = `${NOTE}${rest(252)} Jana sedí.`;
