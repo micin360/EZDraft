@@ -8,7 +8,7 @@ import { savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
-import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
+import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
 
 export type TitleTab = 'title' | 'intro' | 'hf';
 
@@ -508,7 +508,8 @@ export class TitlePageView {
       this.caption.textContent = sheets.length ? `Náhled úvodní strany ${i + 1}${more}` : 'Bez úvodních stran';
     } else {
       page = h('div', 'screenplay');
-      const pg = metaField(meta, 'hfFirst') === '1' ? 1 : 2;
+      // (Without a template nothing is printed on the first page, whatever is ticked – #719.)
+      const pg = hasHeaderFooter(meta) && metaField(meta, 'hfFirst') === '1' ? 1 : 2;
       const hf = headerFooter(meta, { pg, pages: Math.max(pg, this.host.pages()), title: meta.title, rev: this.host.revName(), draft: meta.draftDate, date: new Date().toLocaleDateString('cs-CZ') });
       // No template: the page number as printed today.
       const none = { left: '', center: '', right: '' };
