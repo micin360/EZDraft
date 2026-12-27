@@ -69,7 +69,7 @@
 }
 
 /* A panel whose head would be under the corner's buttons (a window too narrow for both), and the find bar, starts
-   below them (#781, focusview.ts). */
+   below them, and all of them below the revealed top bar (#781, focusview.ts). */
 #app.focus-mode .side-panel,
 #app.focus-mode #notes-panel,
 .chat-panel,

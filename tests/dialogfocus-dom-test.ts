@@ -8,6 +8,7 @@ const { aroundField, giveBack, holdFocus, keepsCaret, noteFocus, openModal, typi
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { ask, notify } = await import('../src/fileio');
 const { mayLose, maySwitch } = await import('../src/closing');
+const { NoteEditor } = await import('../src/noteeditor');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -239,6 +240,39 @@ eq('… with another text: not there', document.activeElement === n1c.el, false)
 n1c.box.remove();
 n2.box.remove();
 
+// The real editor of a note: its toolbar reads the caret as soon as the focus is back – at the start (Chromium).
+{
+  const ed = new NoteEditor({ text: 'První řádek\nDruhý řádek', spans: [] }, { image: () => undefined, change: () => {}, images: () => {}, say: () => {}, readOnly: () => false, max: 1000 });
+  document.body.append(ed.el);
+  const go = (a: number, z: number) => {
+    const t = document.createTreeWalker(ed.el, NodeFilter.SHOW_TEXT);
+    const all: Text[] = [];
+    for (let x = t.nextNode(); x; x = t.nextNode()) all.push(x as Text);
+    const first = all.find((x) => x.data.startsWith('První'))!;
+    document.getSelection()!.setBaseAndExtent(first, a, first, z);
+  };
+  ed.el.focus();
+  go(4, 4);
+  ed.el.addEventListener('focus', () => {
+    document.getSelection()!.collapse(ed.el, 0);
+    ed.kindHere();
+  });
+  void promptText('Název', 'Název', '', 'Uložit');
+  await esc();
+  eq('a real note: the caret where it was', [document.activeElement === ed.el, ed.selectionStart, ed.selectionEnd], [true, 4, 4]);
+  go(8, 3);
+  void promptText('Název', 'Název', '', 'Uložit');
+  await esc();
+  const sel = document.getSelection()!;
+  eq('… selected backwards: so again', [ed.selectionStart, ed.selectionEnd, sel.anchorOffset > sel.focusOffset], [3, 8, true]);
+  go(4, 4);
+  void promptText('Název', 'Název', '', 'Uložit');
+  ed.receive({ text: 'Ano. První řádek\nDruhý řádek', spans: [] });
+  await esc();
+  eq('… a colleague wrote in front of it meanwhile: between the same words', ed.selectionStart, 9);
+  ed.el.remove();
+}
+
 // --- the button it was opened by
 const b = document.createElement('button');
 b.id = 'open';
@@ -257,6 +291,10 @@ write();
 opens('mouse');
 await esc();
 eq('the button pressed by the mouse while writing: the text', at(), [TEXT, 9, 9]);
+write();
+press(b);
+b.focus();
+eq('… a view only drawn again, nothing asked: the button', [noteFocus(true)?.el === b, noteFocus()?.el === ta], [true, true]);
 write();
 opens('touch');
 await esc();
@@ -448,6 +486,7 @@ back();
 ta.blur();
 back();
 eq('given back once only', document.activeElement === ta, false);
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })); // (no button pressed any more)
 giveBack(noteFocus());
 eq('nothing noted: nothing done', document.activeElement === ta, false);
 

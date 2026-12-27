@@ -603,7 +603,7 @@ export class BeatBoard {
   /** All of the view drawn again; what is being written (a comment) is written on, at the same place. */
   private renderAround() {
     if (!this.visible) return;
-    const at = this.host.contains(document.activeElement) ? noteFocus() : null;
+    const at = this.host.contains(document.activeElement) ? noteFocus(true) : null;
     this.render();
     giveBack(at);
   }

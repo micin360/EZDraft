@@ -248,14 +248,17 @@ if (typeof document !== 'undefined') {
   );
 }
 
-/** The focus and the caret as they are now; null = nothing has the focus. Nothing is held. */
-export function noteFocus(): FocusNote | null {
+/**
+ * The focus and the caret as they are now; null = nothing has the focus. Nothing is held. `button` true: what has the focus
+ * itself, also a button pressed by the mouse while a field was written in (a view only drawn again, nothing was asked).
+ */
+export function noteFocus(button = false): FocusNote | null {
   if (typeof document === 'undefined' || !document.activeElement) return null;
   const doc = document;
   const now = captureFocus(doc, false);
   // A button pressed by the mouse while a field was written in: the field. (The button may be drawn anew since; and
   // WebKit gives a pressed button no focus.)
-  const by = pressed?.field && (now ? now.el === pressed.on || (now.el.matches(BUTTON) && signOf(now.el) === pressed.sign) : true) ? pressed.field : null;
+  const by = !button && pressed?.field && (now ? now.el === pressed.on || (now.el.matches(BUTTON) && signOf(now.el) === pressed.sign) : true) ? pressed.field : null;
   if (by) return { ...by, now: now?.el ?? by.el };
   if (!now) return null;
   const { el } = now;
@@ -340,7 +343,7 @@ export function aroundField(draw: () => void): void {
  * lost, or at the start of the text. Every dialog of the app opens by this (the palette has its own way).
  */
 export function openModal(d: HTMLDialogElement): void {
-  const back = holdFocus(() => d.open);
+  const back = holdFocus(() => d.open && d.isConnected);
   const own = Object.getOwnPropertyDescriptor(d, 'close');
   const close = d.close;
   const over = () => {

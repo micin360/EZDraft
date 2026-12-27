@@ -12,6 +12,7 @@ import { runNodes } from './formatdom';
 import { MARK_LIMITS, mergeSpans, shift, shiftMany, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { keepsCaret } from './focusreturn';
 import { movedCaret } from './livefield';
+import { movedCaret } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
@@ -102,6 +103,10 @@ export class NoteEditor {
   private incoming: NoteDoc | null = null;
   /** The selection as last seen in the editor (a menu command run while the focus is elsewhere uses it). */
   private last = { s: 0, e: 0 };
+  /** … made from its end to its start. */
+  private backward = false;
+  /** Where the user was when the focus left (from – to, as selected), with the text then (#781). */
+  private kept: { start: number; end: number; value: string } | null = null;
   /** The text dragged from this editor (a drop in it moves the text with its format). */
   private dragged: { s: number; e: number; text: string } | null = null;
   /** The picture elements drawn last, by address – a redraw reuses them (no decoding of big pictures per key). */
@@ -154,10 +159,25 @@ export class NoteEditor {
     el.addEventListener('mousedown', () => (this.pending = null));
     el.addEventListener('keyup', () => this.remember());
     el.addEventListener('mouseup', () => this.remember());
+    const at = () => {
+      const { s, e } = this.selection();
+      return this.backward ? { start: e, end: s, value: this.value } : { start: s, end: e, value: this.value };
+    };
+    const seen = () => void (this.kept = at());
+    el.addEventListener('blur', seen);
     keepsCaret(el, {
-      seen: () => this.remember(),
-      back: () => this.select(this.last.s, this.last.e),
-      at: () => ({ start: this.selectionStart, end: this.selectionEnd, value: this.value }),
+      seen,
+      // (Not `last`: the focus alone has put the caret at the start, and the toolbar has read it there already.)
+      back: () => {
+        const k = this.kept;
+        if (!k) return this.select(this.last.s, this.last.e);
+        const [lo, hi] = [Math.min(k.start, k.end), Math.max(k.start, k.end)];
+        const s = movedCaret(k.value, this.value, lo, lo !== hi);
+        const e = Math.max(s, movedCaret(k.value, this.value, hi));
+        if (k.start > k.end) this.select(e, s);
+        else this.select(s, e);
+      },
+      at,
       put: (s, e) => this.select(s, e),
     });
     this.draw();
@@ -183,6 +203,7 @@ export class NoteEditor {
       const a = this.posOf(sel.anchorNode!, sel.anchorOffset);
       const b = this.posOf(sel.focusNode!, sel.focusOffset);
       this.last = { s: Math.min(a, b), e: Math.max(a, b) };
+      this.backward = a > b;
     }
     return { ...this.last };
   }
@@ -455,6 +476,7 @@ export class NoteEditor {
   private select(s: number, e: number) {
     const sel = window.getSelection();
     this.last = { s: Math.min(s, e), e: Math.max(s, e) };
+    this.backward = s > e;
     if (!sel || !this.el.isConnected) return;
     const [an, ao] = this.domAt(s);
     const [fn, fo] = this.domAt(e);
