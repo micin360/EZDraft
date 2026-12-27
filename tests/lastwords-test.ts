@@ -42,11 +42,11 @@ async function until(cond: () => unknown, ms = 5000) {
 
 const drive = new Map<string, string>();
 const io: DriveIO = {
-  version: async () => '1',
+  version: async (id) => String(drive.get(id)!.length),
   read: async (id) => drive.get(id)!,
   upload: async () => ({ version: '1' }),
   copy: async () => undefined,
-  open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: drive.get(id)!, folderId: null }),
+  open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const proj = (title: string, ...lines: string[]): Project => {
   const p = newProject();
@@ -256,10 +256,12 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   // Edited in another window: read-only here, the backup stays
   await cutAfter('C5', 'c5');
   const holder = new ProjectLocks(hub.client('C6'), bus.client('C6'), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
-  await holder.acquire('drive:c5', 300);
   const E = open('C7');
-  const re = await E.opener.restoreLast();
-  eq('Drive: read-only here – the backup stays, offered', [texts(E.w.shown), !!re.kept, E.store.readOnly], [['původní', 'uložené'], true, true]);
+  await E.backups.start({ abandoned: false });
+  const taken = await E.backups.take((await E.backups.list())[0].id);
+  await holder.acquire('drive:c5', 300); // (the start wouldn't take it from here on)
+  const re = await E.opener.openBackup(taken!);
+  eq('Drive: read-only here – the backup stays, offered', [texts(E.w.shown), re.kept, E.store.readOnly], [['původní', 'uložené'], true, true]);
   hub.crash('C6');
   hub.crash('C7');
 
