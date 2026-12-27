@@ -1927,7 +1927,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (A field only written over by a text still to come: its versions wait for it.)
       for (const [k, r] of [...pending]) {
         const cur = r.type._map.get(r.key);
-        if (!r.others.size || !cur?.deleted || r.type._item?.deleted || !isAway(r.where, idKey(verId(cur)))) pending.delete(k);
+        if (!r.others.size || !cur?.deleted || !isAway(r.where, idKey(verId(cur)))) pending.delete(k);
       }
       revived.clear();
       parts.clear();
@@ -2285,7 +2285,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // The version shown before: the last one older than this transaction, if it was shown then.
         let prev: Y.Item | null = null;
         let left: string[] = [];
-        let dead: string | null = null;
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
           const id = idKey(verId(it));
@@ -2294,19 +2293,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const here = !it.deleted || Y.isDeleted(tr.deleteSet, it.id);
           if (here && !tr.local && isTold(where) && !had.has(k) && !unseen.has(id)) had.set(k, { id, where, type, key });
           if (here || lost()) prev = it;
-          if (!here && isTold(where) && !isCleared(where, id)) {
-            left = waited(it, id);
-            // (The text comes in parts, the first ones gone already, to an item deleted here before them: that deletion.)
-            let x = TOLD.has(where.col) && !cur.deleted ? it.left : null;
-            while (x?.deleted && !isCleared(where, idKey(verId(x)))) x = x.left;
-            if (x?.deleted && anc.deletedHere(idKey(verId(x)))) dead = idKey(verId(x));
-          }
+          if (!here && isTold(where) && !isCleared(where, id)) left = waited(it, id);
           break;
         }
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
-        if (prev && !waiting && !left.length && !dead && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
+        if (prev && !waiting && !left.length && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
           // An item with a record: it may be the rest of a series the record has a part of.
           if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others: new Map() });
           // (Kept: a later concurrent edit of a third device may start from it.)
@@ -2315,11 +2308,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
         const held = closure([curId]).set;
         let deletedVersion: [string, unknown] | null = null;
-        const deadWas = dead && !held.has(dead) ? anc.get(dead) : undefined;
-        if (dead && deadWas !== undefined) {
-          deletedVersion = [dead, deadWas];
-          revived.set(`${where.col}/${where.item}`, { col: where.col, item: where.item, was: deadWas, by: curId, over: dead, here: true });
-        }
         if (!prev && !cur.deleted && where.json && TOLD.has(where.col)) {
           // Nothing shown before, yet written over an older version: that one was deleted – an edit made without
           // knowing it. (The deletion taken back has its mark.)
