@@ -492,6 +492,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: „⋯“ (Opustit projekt) only on an accepted project', [more('lm1'), more('lm2')], ['Další akce – L lm1', undefined]);
   // #796: the menu knows its button – kept off it in a low window, a second press closes it.
   const dots = document.querySelector<HTMLButtonElement>('.hub-card.shared .hub-more')!;
+  eq('#796 Hub: „⋯“ announced as a menu button before its first menu', [dots.getAttribute('aria-haspopup'), dots.getAttribute('aria-expanded')], ['menu', 'false']);
   dots.click();
   eq('#796 Hub: „⋯“ opens the menu as its own button', [document.querySelectorAll('.ctx-menu').length, dots.getAttribute('aria-expanded')], [1, 'true']);
   dots.click();
