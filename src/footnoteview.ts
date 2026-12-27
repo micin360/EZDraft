@@ -9,6 +9,7 @@ import type { LostEdit } from './goneedit';
 import { savedOver } from './formsave';
 import { clashed } from './livefield';
 import { FOOTNOTE_MAX } from './textmarks';
+import { wrote } from './writingplace';
 import { FN_CLASS } from './formatdom';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
 import { setSpellLang } from './spell/system';
@@ -185,7 +186,11 @@ export class FootnoteBubble {
     if (text !== c.text) {
       let m = savedOver(c.text, text, theirs, true);
       if (m.value.length > FOOTNOTE_MAX) m = { value: text, other: theirs };
-      if (this.host.editor.setFootnote(c.id, m.value, c.fresh) && m.other !== undefined) clashed({ place: { col: 'footnote', item: c.id, field: 'text' }, kept: m.value, other: m.other });
+      const place = { col: 'footnote', item: c.id, field: 'text' };
+      if (this.host.editor.setFootnote(c.id, m.value, c.fresh)) {
+        if (m.other !== undefined) clashed({ place, kept: m.value, other: m.other });
+        wrote(place, m.value, theirs);
+      }
     }
     if (save) this.host.editor.focusFootnote(c.id);
   }

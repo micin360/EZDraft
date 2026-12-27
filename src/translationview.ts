@@ -41,7 +41,7 @@ import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
-import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { holdHeights, holdScroll, redrawBar, redrawKeeping, seenItems } from './redraw';
 import { afterClick, focusView } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
@@ -133,6 +133,8 @@ let staleIds = 0;
 
 /** How many rows are drawn at once; more come as the list scrolls (a long script stays quick). */
 const CHUNK = 300;
+/** … and at least so many below those on the screen, when the list is drawn again. */
+const BELOW = 40;
 
 export class TranslationView {
   readonly history = new TrHistory();
@@ -718,6 +720,8 @@ export class TranslationView {
     const src = this.host.sourceLang();
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const back = f ? { id: f.closest<HTMLElement>('.tr-row')?.dataset.id, label: f.getAttribute('aria-label'), sel: f instanceof HTMLTextAreaElement ? [f.selectionStart, f.selectionEnd] : null } : null;
+    const seen = this.root.scrollTop > 0 ? seenItems(this.root, '.tr-row').map((x) => x.dataset.id) : [];
+    const heights = holdHeights(this.root, '.tr-row');
     const scroll = holdScroll(this.root, '', '.tr-row');
     // The paragraph being translated: it stays in the list also when the filter would leave it out by now.
     const a = around ? typingTarget() : null;
@@ -738,8 +742,15 @@ export class TranslationView {
       const ids = new Set([...rows.map((r) => r.block.id), at.dataset.id]);
       rows = trRows(p, l).filter((r) => ids.has(r.block.id));
     }
+    const shown = this.shown;
     // (Never fewer than down to it: paragraphs may have been added above.)
     if (at) this.shown = Math.max(this.shown, rows.findIndex((r) => r.block.id === at.dataset.id) + 1);
+    // Nor fewer than down to what is on the screen: it stays there (another language, paragraphs added above – #713).
+    if (seen.length) {
+      const places = new Map(rows.map((r, i) => [r.block.id, i]));
+      const last = Math.max(...seen.map((id) => places.get(id!) ?? -1));
+      if (last >= 0) this.shown = Math.max(this.shown, last + 1 + BELOW);
+    }
     const scenes = new Map(this.host.scenes().map((s) => [s.id, s]));
     for (const r of rows.slice(0, this.shown)) list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, l));
     const body: HTMLElement[] = [head, list];
@@ -756,6 +767,7 @@ export class TranslationView {
       const home = () => focusView(this.root, 'Překlad');
       if (this.bar) redrawBar(this.bar, bar, home);
       this.pending = !redrawKeeping(this.root, fresh, home);
+      if (this.pending) this.shown = shown; // (nothing was drawn: `more()` goes on from what is there)
       // What is typed on still belongs to the original it was begun for: the paragraph stays marked as changed.
       if (at?.isConnected && atOrig !== undefined) at.dataset.orig = atOrig;
     } else {
@@ -763,6 +775,7 @@ export class TranslationView {
       this.root.replaceChildren(...fresh.childNodes);
     }
     this.root.classList.toggle('read-only', ro);
+    if (!this.pending) heights(); // (before the place: it is measured from them)
     scroll();
     if (!around && back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const el =

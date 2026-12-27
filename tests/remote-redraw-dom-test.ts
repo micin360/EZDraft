@@ -451,6 +451,221 @@ const near = async (edit: () => void, refresh: () => void) => {
   root.remove();
 }
 
+// ---- Překlad: rows are laid out only in view (content-visibility), a new one has an estimated height (#713)
+{
+  const { TranslationView } = await import('../src/translationview');
+  localStorage.setItem('aidraft.trLang', 'en');
+  const N = 400;
+  p = newProject(Array.from({ length: N }, (_, i) => ({ id: `r${i + 1}`, type: 'action' as const, text: `Odstavec ${i + 1}.` })));
+  const root = div();
+  const v = new TranslationView(root, { project: () => p, scenes, change: () => {}, status: () => {}, readOnly: () => false, skipped: () => {}, say: () => {}, sourceLang: () => 'cs', openBlock: () => {}, exportTranslation: () => {}, projectKey: () => 'local:t' }, div());
+  // The page as the browser lays it out: a row not painted yet has its estimate, unless it is said to be laid out.
+  const VIEW = 600;
+  const painted = new Set<Element>();
+  const forced = new Set<Element>();
+  let top = 0;
+  let rows: { el: HTMLElement; at: number; h: number; vis: boolean }[] = [];
+  let of = new Map<HTMLElement, (typeof rows)[number]>();
+  const all = () => [...root.querySelectorAll<HTMLElement>('.tr-row')];
+  // (As in translation.css: one line has 45 px, less than the estimate.)
+  const EDGES = 13;
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '.tr-row { padding-top: 6px; padding-bottom: 6px; border-bottom-width: 1px; border-bottom-style: solid; }';
+  const real = (x: HTMLElement) => EDGES + 12.5 + 20 * Math.ceil(((x.querySelector('.tr-src')!.textContent ?? '').length + x.querySelector('textarea')!.value.length * 2) / 40);
+  const css = (x: HTMLElement, n: string) => x.style.getPropertyValue(n);
+  const measure = () => {
+    let at = 0;
+    rows = all().map((el) => {
+      const vis = css(el, 'content-visibility') === 'visible';
+      const now = vis || painted.has(el);
+      if (vis) forced.add(el);
+      const h = now ? real(el) : Number(/[\d.]+(?=px)/.exec(css(el, 'contain-intrinsic-size'))?.[0] ?? 48) + EDGES;
+      at += h;
+      return { el, at: at - h, h, vis };
+    });
+    of = new Map(rows.map((x) => [x.el, x]));
+  };
+  const paint = () => {
+    measure();
+    for (const r of rows) if (r.at + r.h > top && r.at < top + VIEW) painted.add(r.el);
+    measure();
+  };
+  const rect = (y: number, height: number) => ({ top: y, bottom: y + height, height, left: 0, right: 10, width: 10 }) as DOMRect;
+  Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => top, set: (n: number) => void (top = Math.max(0, n)) });
+  root.getBoundingClientRect = () => rect(0, VIEW);
+  const proto = HTMLElement.prototype;
+  const was = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const row = root.contains(this) ? this.closest<HTMLElement>('.tr-row') : null;
+    if (!row) return was.call(this);
+    // (Laid out once for a run of reads of the rows, as a browser does.)
+    if (this !== row || !row.previousElementSibling || of.get(row)?.vis !== (css(row, 'content-visibility') === 'visible')) measure();
+    const r = of.get(row)!;
+    return rect(r.at - top, r.h);
+  };
+  const { setTranslation } = await import('../src/translation');
+  const theirsOf = (n: number, text: string) => {
+    p = clone(p); // (another device's version read)
+    setTranslation(p, 'en', p.blocks[n - 1], text);
+  };
+  v.setVisible(true);
+  eq('Překlad: opened, no row is laid out but by the browser', all().filter((x) => x.hasAttribute('style')).length, 0);
+  const long = 'A long translation of it. '.repeat(12);
+  /** Scrolled there as one does: all the rows above were seen. */
+  const goTo = (n: number, above: number) => {
+    for (top = 0; ; top += VIEW / 2) {
+      paint();
+      if (rows[n - 1].at + VIEW < top || top > 400 * 60) break;
+    }
+    top = Math.max(0, rows[n - 1].at - above);
+    paint();
+  };
+  for (const [n, others] of [[5, [7]], [5, [2]], [10, [3, 14]], [60, [58]], [60, [63, 4]], [200, [205]]] as const) {
+    goTo(n < 20 ? 1 : n, 200);
+    const ta = all()[n - 1].querySelector('textarea')!;
+    ta.focus();
+    type(ta, 'mine', 2);
+    paint();
+    const y0 = ta.getBoundingClientRect().top;
+    const top0 = top;
+    const moved: number[] = [];
+    forced.clear();
+    for (let i = 0; i < 10; i++) {
+      await near(() => theirsOf(others[i % others.length], `${i % 3 === 1 ? long : 'x'} ${i}`), () => v.refresh());
+      paint();
+      moved.push(Math.round(ta.getBoundingClientRect().top - y0));
+    }
+    eq(`Překlad: paragraph ${n}, ten changes in ${others.join(' and ')}: the field stays in its place`, [moved.filter((x) => x), ...caret(ta)], [[], 'mine', 2, true]);
+    // (What is above it has the heights it had: the page is not scrolled at all.)
+    if (others.every((x) => x > n)) eq('… nothing above it changed: not scrolled', top, top0);
+    eq('… only the rows around it are laid out', [forced.size > 0, forced.size <= 10 * 121, all().some((x) => css(x, 'content-visibility'))], [true, true, false]);
+    ta.blur();
+  }
+  // What holds the place is what is seen: no focus, the focus far off the screen, the first row seen gone.
+  const y = (id: string) => {
+    paint();
+    return Math.round(of.get(root.querySelector<HTMLElement>(`.tr-row[data-id="${id}"]`)!)!.at - top);
+  };
+  for (const [name, focus] of [['no focus', 0], ['the focus off the screen', 5]] as const) {
+    if (focus) all()[focus - 1].querySelector('textarea')!.focus();
+    goTo(200, -5);
+    const y0 = y('r200');
+    const moved: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await near(() => theirsOf(199, `${i % 2 ? 'x' : long} ${name} ${i}`), () => v.refresh());
+      moved.push(y('r200') - y0);
+    }
+    eq(`Překlad: ${name}, the row just above changes: the first one seen stays`, moved, [0, 0, 0, 0]);
+    goTo(200, -5);
+    const y1 = y('r201');
+    await near(() => {
+      theirsOf(199, `${long} joined`);
+      p.blocks = p.blocks.filter((b) => b.id !== 'r200');
+    }, () => v.refresh());
+    eq('… it is gone: the next one stays', y('r201') - y1, 0);
+    p.blocks.splice(199, 0, { id: 'r200', type: 'action', text: 'Odstavec 200.' });
+    await near(() => theirsOf(199, 'x'), () => v.refresh());
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+  // Two changes before the page is painted; a paragraph above deleted.
+  goTo(60, 200);
+  const ta = all()[59].querySelector('textarea')!;
+  ta.focus();
+  const y2 = y('r60');
+  await near(() => theirsOf(58, long), () => v.refresh());
+  await near(() => theirsOf(57, `${long} too`), () => v.refresh());
+  eq('Překlad: two changes before it is painted: the field stays', y('r60') - y2, 0);
+  await near(() => (p.blocks = p.blocks.filter((b) => b.id !== 'r57')), () => v.refresh());
+  eq('… a paragraph above it deleted', [y('r60') - y2, document.activeElement === ta], [0, true]);
+  ta.blur();
+  // Past the rows drawn first (300): another language, paragraphs added at the very beginning.
+  root.dispatchEvent(new Event('scroll'));
+  const placeOf = (id: string) => (root.querySelector(`.tr-row[data-id="${id}"]`) ? y(id) : null);
+  goTo(350, -5);
+  const id = all()[349].dataset.id!;
+  const y3 = placeOf(id);
+  v.setLang('de');
+  eq('Překlad: another language past the first rows drawn: the place stays', [y3 !== null, placeOf(id)], [true, y3]);
+  goTo(385, -5);
+  const last = all()[384].dataset.id!;
+  const y4 = placeOf(last);
+  await near(() => (p.blocks = [...Array.from({ length: 30 }, (_, i) => ({ id: `z${i}`, type: 'action' as const, text: 'Nový.' })), ...p.blocks]), () => v.refresh());
+  eq('… thirty paragraphs added at the beginning', [y4 !== null, placeOf(last), all().length >= 410], [true, y4, true]);
+  // The paragraph being written in deleted: nothing is drawn until it is left, the rest still comes as it is scrolled.
+  p = newProject(Array.from({ length: 315 }, (_, i) => ({ id: `q${i + 1}`, type: 'action' as const, text: `Odstavec ${i + 1}.` })));
+  v.load();
+  goTo(285, 200);
+  const gone = all()[284].querySelector('textarea')!;
+  gone.focus();
+  await near(() => (p.blocks = p.blocks.filter((b) => b.id !== 'q285')), () => v.refresh());
+  root.dispatchEvent(new Event('scroll'));
+  eq('Překlad: the paragraph written in deleted: it stays, the last ones still come', [gone.isConnected, !!root.querySelector('.tr-row[data-id="q315"]')], [true, true]);
+  gone.blur();
+  proto.getBoundingClientRect = was;
+  style.remove();
+  root.remove();
+}
+
+// ---- Rozpis scény: the first change after it was opened (#713)
+{
+  const { SceneBreakdown } = await import('../src/breakdown');
+  p = newProject(blocks());
+  let cur = 0;
+  const panel = div();
+  const v = new SceneBreakdown(panel, {
+    project: () => p, scenes, currentScene: () => cur, step: () => false, openInBible: () => {}, showPanel: () => {}, readOnly: () => ro, say: () => {}, modeActive: () => false, toggleMode: () => {}, tag: () => {}, exportSheet: () => {}, prompt: async () => null,
+  });
+  const theirs1 = (name: string) => near(() => {
+    const e = newEntity('prop', name);
+    p.bible.entities.push(e);
+    p.bible.links.push({ sceneId: scenes()[cur].id, entityId: e.id } as never);
+  }, () => v.refresh());
+  const writing = (text: string) => {
+    const x = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+    x.focus();
+    type(x, text);
+    return x;
+  };
+  v.open(true);
+  const a = writing('Rozeps');
+  await theirs1('Lucerna');
+  eq('Rozpis scény: opened, a name being written – the first item of the collaborator at once', [panel.textContent!.includes('Lucerna'), panel.contains(a), ...caret(a)], [true, true, 'Rozeps', 6, true]);
+  a.blur();
+  v.open(false);
+  cur = 1;
+  v.refresh();
+  v.open(true);
+  const b = writing('Jin');
+  await theirs1('Deštník');
+  eq('… closed and opened in another scene: the same', [panel.textContent!.includes('Deštník'), panel.contains(b), ...caret(b)], [true, true, 'Jin', 3, true]);
+  // Another scene while a name is written: still only once it is left.
+  cur = 0;
+  v.refresh();
+  await settle();
+  eq('… another scene now: the name stays with the one drawn', [panel.textContent!.includes('EXT. LES'), panel.contains(b)], [true, true]);
+  b.blur();
+  await settle();
+  eq('… drawn once it is left', panel.textContent!.includes('INT. KAVÁRNA'), true);
+  // The suggested marks of a scene are not shown when it is opened in another one.
+  p.blocks[1].text = 'Jana nastartuje auto a pije kávu.';
+  p.blocks[3].text = 'Prší na auto.';
+  v.refresh(true);
+  const shownTo: string[] = [];
+  const into = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    shownTo.push(this.className);
+  };
+  button(panel, 'Navrhnout značky ve scéně').click();
+  Element.prototype.scrollIntoView = into;
+  eq('… the suggestions asked for are brought into view', shownTo, ['bd-section bd-sugg']);
+  const offered = !!panel.querySelector('.bd-sugg');
+  v.open(false);
+  cur = 1;
+  v.open(true);
+  eq('… opened in another scene: no suggestions of the one before', [offered, !!panel.querySelector('.bd-sugg')], [true, false]);
+  panel.remove();
+}
+
 // ---- Alternativy
 {
   const { AltsView } = await import('../src/altsview');
@@ -612,9 +827,48 @@ const near = async (edit: () => void, refresh: () => void) => {
   board.refreshExternal();
   await settle();
   const at = [...ins.querySelectorAll<HTMLButtonElement>('button')].findIndex((x, i) => !x.disabled && !without.includes(labels()[i]));
-  const b = ins.querySelectorAll<HTMLButtonElement>('button')[at];
-  b?.focus();
-  eq('(a linked card has a button of its own)', [at >= 0, document.activeElement === b], [true, true]);
+  eq('(a linked card has a button of its own)', at >= 0, true);
+  // Something added above the field being written in: it stays at its height.
+  const field = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+  const linked = labels().length;
+  delete beat.sceneId;
+  board.refreshExternal();
+  await settle();
+  field.focus();
+  const box = (at: number, height: number) => ({ top: at, bottom: at + height, height, left: 0, right: 10, width: 10 }) as DOMRect;
+  ins.getBoundingClientRect = () => box(0, 500);
+  const title = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+  title.getBoundingClientRect = () => box(100 + (labels().length === linked ? 40 : 0) - ins.scrollTop, 30);
+  title.focus();
+  beat.sceneId = 's1';
+  board.refreshExternal();
+  await settle();
+  eq('Nástěnka: a row added in the inspector: the field written in stays in its place', [labels().length === linked, title.isConnected, title.getBoundingClientRect().top], [true, true, 100]);
+  // The focus elsewhere: the first row seen stays.
+  title.blur();
+  const proto = HTMLElement.prototype;
+  const was = proto.getBoundingClientRect;
+  const height = (x: Element) => 50 + 40 * x.querySelectorAll('button').length;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const rows = [...ins.querySelectorAll<HTMLElement>('.bb-row')];
+    if (!rows.includes(this)) return was.call(this);
+    return box(rows.slice(0, rows.indexOf(this)).reduce((n, x) => n + height(x), 0) - ins.scrollTop, height(this));
+  };
+  const image = () => [...ins.querySelectorAll<HTMLElement>('.bb-row')].find((x) => x.firstElementChild?.textContent === 'Obrázek')!;
+  ins.scrollTop = 0;
+  ins.scrollTop = image().getBoundingClientRect().top;
+  const top0 = ins.scrollTop;
+  delete beat.sceneId;
+  board.refreshExternal();
+  await settle();
+  eq('… no focus in it: the first row seen stays', [image().getBoundingClientRect().top, ins.scrollTop < top0], [0, true]);
+  proto.getBoundingClientRect = was;
+  beat.sceneId = 's1';
+  board.refreshExternal();
+  await settle();
+  ins.scrollTop = 0;
+  ins.querySelectorAll<HTMLButtonElement>('button')[at].focus();
+  const b = document.activeElement as HTMLButtonElement;
   delete beat.sceneId;
   beat.title = 'K1 od kolegy';
   board.refreshExternal();

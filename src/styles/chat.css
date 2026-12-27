@@ -15,7 +15,7 @@
 .chat-panel {
   position: fixed;
   z-index: 40;
-  top: calc(var(--bar-h) + 4px);
+  top: calc(var(--bar-h) * var(--bar-rows, 1) + 4px);
   right: 0;
   bottom: 28px;
   /* and its 1px border: inside the window at 320px too (#582) */

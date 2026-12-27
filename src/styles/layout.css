@@ -44,7 +44,8 @@
 }
 .bar-global {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* The tools at the end are never narrower than what is in them: nothing lies over the switcher (#712). */
+  grid-template-columns: minmax(0, 1fr) auto minmax(var(--bar-end, max-content), 1fr);
   min-height: var(--bar-h);
   padding-top: env(safe-area-inset-top);
 }
@@ -58,6 +59,13 @@
   justify-self: end;
   gap: var(--sp-1);
 }
+/* As wide as what is in it, whatever its column was a moment ago: measured so (src/barroom.ts), never squeezed. */
+@media (min-width: 961px) {
+  .bar .bar-end {
+    width: max-content;
+    white-space: nowrap;
+  }
+}
 .doc-id {
   display: flex;
   align-items: baseline;
@@ -66,9 +74,31 @@
   margin-left: var(--sp-2);
   font-size: var(--fs-mini);
 }
-.doc-id .save-status,
-.doc-id .cloud-status {
+/* „Projekty“ is always whole (#712; on a phone it gives way to the save state), its focus ring inside: the group clips what is out of it. */
+@media (min-width: 961px) {
+  .bar .bar-start > .btn {
+    flex: none;
+  }
+}
+.bar .bar-start > .btn:focus-visible {
+  outline-offset: -2px;
+}
+/* Too little room: the sharing gives way first, then the save state, the project's name last; an error is not the first one. */
+.doc-id > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.doc-id > .save-status {
+  flex-shrink: 4;
+}
+.doc-id > .cloud-status {
+  flex-shrink: 20;
+}
+.doc-id > [data-state='error'] {
+  flex-shrink: 2;
 }
 .bar .ws-switch {
   flex-wrap: nowrap;

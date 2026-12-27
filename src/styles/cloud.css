@@ -3,6 +3,12 @@
   display: flex;
   align-items: center;
 }
+/* The first one doesn't lie over „Soubor“ (#712; on a phone every pixel is needed). */
+@media (min-width: 961px) {
+  .presence {
+    padding-left: 6px;
+  }
+}
 .avatar {
   width: 32px;
   height: 32px;

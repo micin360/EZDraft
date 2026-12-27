@@ -148,6 +148,89 @@ const type = (el: HTMLElement, s: string) => {
   eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
 }
 
+// ---------------------------------------------------------------- a key in a shared project goes through the script once (#715)
+{
+  const { CloudController } = await import('../src/cloud/controller');
+  const { SyncEngine } = await import('../src/cloud/engine');
+  const { watchOverwrites } = await import('../src/cloud/overwrites');
+  const { groupMarks } = await import('../src/textmarks');
+  // The open project as main.ts gives it to the controller (main.ts can't run here: its own lines are taken).
+  const given = /\n(  project: \(\) => \{\n    if \(state\.localEdit\)[^]*?)\n  loadShared:/.exec(readProjectFile('src/main.ts').replace(/\r\n/g, '\n'))?.[1] ?? '';
+  for (const kind of ['plain', 'an alternate, formatting'] as const) {
+    const p = newProject(long(200));
+    if (kind !== 'plain') {
+      p.alts = [{ id: 'v1', b: 'p1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+      p.textMarks = [{ blockId: 'p6', start: 0, end: 5, kind: 'bold' }];
+    }
+    const state = { localEdit: false, noRevision: false, project: p };
+    const counts = { blocks: 0, tracked: 0 };
+    const engine = new SyncEngine();
+    watchOverwrites(engine, []);
+    engine.seed(p);
+    engine.pushData(p);
+    engine.read(p);
+    let localEdit = () => {};
+    const { ed, el, root } = editor(p.blocks, { change: () => ((state.localEdit = true), localEdit()) });
+    ed.load(p.blocks, p.textMarks);
+    const revisions = new Revisions({ editor: ed, paperWrap: div(), project: () => p, change() {} });
+    revisions.accept(ed.getBlocks());
+    revisions.setActive(true);
+    const track = revisions.track.bind(revisions);
+    revisions.track = (...a: Parameters<typeof track>) => (counts.tracked++, track(...a));
+    const host = { editor: ed, ...(new Function('state', 'revisions', 'editor', `return {\n${given}\n};`)(state, revisions, ed) as { project(): typeof p }) };
+    const session = { pushBlocks: engine.pushBlocks.bind(engine) };
+    const ctrl = Object.create(CloudController.prototype, { host: { value: host }, session: { value: session }, canSend: { value: true } }) as InstanceType<typeof CloudController>;
+    localEdit = () => ctrl.localEdit();
+    type(el('p1'), 'a'); // (the first key begins a step of Zpět)
+    const get = ed.getBlocks.bind(ed);
+    ed.getBlocks = () => (counts.blocks++, get());
+    const looked = new Set<string>();
+    const query = Element.prototype.querySelector;
+    for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'querySelector', { configurable: true, value: (s: string) => (looked.add(x.dataset.id!), query.call(x, s)) });
+    counts.blocks = counts.tracked = 0;
+    type(el('p1'), 'b');
+    eq(`shared key (${kind}): the script is gone through once, the revisions wait for the refresh`, counts, { blocks: 1, tracked: 0 });
+    eq(`shared key (${kind}): no other paragraph is looked into for its formatting`, [...looked].filter((id) => id !== 'p1' && id !== 'p6'), []);
+    const there = engine.read(newProject([]));
+    eq(`shared key (${kind}): what was typed is in the shared document`, [there.blocks[1].text.endsWith('domu.ab'), there.alts?.length ?? 0, there.textMarks ?? []], [true, p.alts?.length ?? 0, p.textMarks ?? []]);
+    eq(`shared key (${kind}): the formatting read for it is the editor's`, [...groupMarks(ed.getTextMarks())], [...ed.marksById()]);
+    counts.tracked = 0;
+    host.project();
+    eq(`shared key (${kind}): the project asked for carries the revision marks of it (#345)`, [counts.tracked, Object.keys(p.revisions.marks)], [1, ['p1']]);
+  }
+}
+
+// ---------------------------------------------------------------- a cue offered: the other paragraphs are not read again (#715)
+{
+  const { ed, root, el } = editor(long(100));
+  await settle();
+  ed.getBlocks();
+  const read = new Set<string>();
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.add(x.dataset.id!), text.get!.call(x)) });
+  type(el('p2'), 'A');
+  eq('cue: a letter in it reads only its paragraph', [...read], ['p2']);
+}
+
+// ---------------------------------------------------------------- one paragraph asked for (#695: with every key in a synopsis)
+{
+  const { ed, root, el } = editor(long(100));
+  await settle();
+  ed.setMeta('p0', { synopsis: 'O čem to je' });
+  type(el('p3'), '!');
+  eq('one paragraph: as in the whole script', [ed.getBlock('p0'), ed.getBlock('p3')], [ed.getBlocks()[0], ed.getBlocks()[3]]);
+  type(el('p3'), '?');
+  eq('one paragraph: what was typed is in it at once', ed.getBlock('p3')?.text, 'Ahoj, kdo je tam?!?');
+  const read = new Set<string>();
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.add(x.dataset.id!), text.get!.call(x)) });
+  type(el('p3'), '.');
+  read.clear();
+  ed.getBlock('p0');
+  eq('one paragraph: no other is read for it', [...read].filter((id) => id !== 'p0'), []);
+  eq('one paragraph: not there', ed.getBlock('nikde'), undefined);
+}
+
 // ---------------------------------------------------------------- a colleague's change: the caret stays where it stands (#715)
 {
   const { ed, root, el } = editor(long(12));

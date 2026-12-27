@@ -177,7 +177,10 @@ const textOf = (el: Element): string => el.textContent ?? '';
 const SPLIT_CLASS = 'pg-split';
 
 /** What a paragraph is on the page. */
-type Held = Pick<Block, 'id' | 'type' | 'text'>;
+type Held = Pick<Block, 'id' | 'type' | 'text'> & {
+  /** Nothing of formatting is drawn in it (`paintFormat` looked). */
+  bare?: true;
+};
 
 /** What an element keeps beside its text: a scene's synopsis and colour, a cue's dual dialogue mark (#350). */
 interface BlockMeta {
@@ -286,24 +289,30 @@ export class ScriptEditor {
   }
 
   getBlocks(): Block[] {
-    return this.els().map((el) => {
-      const { id, type, text } = this.held(el);
-      const b: Block = { id, type, text };
-      const m = this.meta.get(id);
-      if (m?.synopsis) b.synopsis = m.synopsis;
-      if (m?.color) b.color = m.color;
-      if (m?.img && b.type === 'image') b.img = m.img;
-      if (m?.dual === 1) {
-        if (b.type === 'character') b.dual = 1;
-        // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
-        // to come back when it is a cue again.
-        else {
-          delete m.dual;
-          if (!hasMeta(m)) this.meta.delete(id);
-        }
+    return this.els().map((el) => this.blockFrom(el));
+  }
+  /** One paragraph as `getBlocks` gives it. */
+  getBlock(id: string): Block | undefined {
+    const el = this.blockEl(id);
+    return el ? this.blockFrom(el) : undefined;
+  }
+  private blockFrom(el: HTMLElement): Block {
+    const { id, type, text } = this.held(el);
+    const b: Block = { id, type, text };
+    const m = this.meta.get(id);
+    if (m?.synopsis) b.synopsis = m.synopsis;
+    if (m?.color) b.color = m.color;
+    if (m?.img && b.type === 'image') b.img = m.img;
+    if (m?.dual === 1) {
+      if (b.type === 'character') b.dual = 1;
+      // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
+      // to come back when it is a cue again.
+      else {
+        delete m.dual;
+        if (!hasMeta(m)) this.meta.delete(id);
       }
-      return b;
-    });
+    }
+    return b;
   }
 
   /**
@@ -1043,27 +1052,45 @@ export class ScriptEditor {
   /** Every element's formatting fitted to its text (and drawn with `paint`); that of elements gone is forgotten. */
   private syncMarks(paint: boolean) {
     if (!this.fm.size && !this.pending && (!paint || !this.drawn)) return;
+    if (!paint) {
+      // Only fitted (#715: with every key in a shared project): the rest of the script has nothing to fit.
+      for (const id of new Set([...this.fm.keys(), ...(this.pending ? [this.pending.id] : [])])) {
+        const el = this.blockEl(id);
+        if (el) this.fitTo(el, id);
+        else if (!this.blockIds().has(id)) this.setFm(id, [], '');
+      }
+      if (this.pending && !this.blockIds().has(this.pending.id)) this.pending = null;
+      return;
+    }
     const seen = new Set<string>();
     for (const el of this.els()) {
       const id = el.dataset.id;
       if (!id) continue;
       seen.add(id);
-      if (this.fm.has(id) || this.pending?.id === id) {
-        const text = textOf(el);
-        // Changed text: what is drawn is checked again (a character typed at a span's edge).
-        if (this.fmText.get(id) !== text) delete el.dataset.fmk;
-        this.fit(id, text);
-      }
-      if (paint) this.paintFormat(el);
+      if (this.fm.has(id) || this.pending?.id === id) this.fitTo(el, id);
+      // (An element without formatting, looked at since it last changed: nothing to draw or to take away.)
+      else if (this.held(el).bare) continue;
+      this.paintFormat(el);
     }
     for (const id of [...this.fm.keys()]) if (!seen.has(id)) this.setFm(id, [], '');
     if (this.pending && !seen.has(this.pending.id)) this.pending = null;
   }
 
+  /** An element's formatting fitted to its text now. */
+  private fitTo(el: HTMLElement, id: string) {
+    const { text } = this.held(el);
+    // Changed text: what is drawn is checked again (a character typed at a span's edge).
+    if (this.fmText.get(id) !== text) delete el.dataset.fmk;
+    this.fit(id, text);
+  }
+
   /** Draws an element's formatting as spans – only when what is drawn differs (never while an input method composes in it). */
   private paintFormat(el: HTMLElement) {
     const spans = this.fm.get(el.dataset.id ?? '');
-    if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) return;
+    if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) {
+      this.held(el).bare = true;
+      return;
+    }
     const text = textOf(el);
     const key = spans?.length ? `${text.length}:${spansKey(spans)}` : '';
     if (key && el.dataset.fmk === key) return;
@@ -2952,7 +2979,7 @@ export class ScriptEditor {
     if (!SUGGEST_TYPES.includes(type) || c.offset !== text.length || text.includes('\n')) return this.popup.hide();
     const others = this.els()
       .filter((e) => e !== c.el)
-      .map((e) => ({ type: this.typeOf(e), text: textOf(e) }));
+      .map((e) => this.held(e));
     const { items, exact } = suggestions(type, text, others, type === 'character' ? (this.ev.knownNames?.() ?? []) : []);
     if (!items.length) return this.popup.hide();
     // On an empty element the list is only offered (no preselection), so Enter keeps its normal meaning.
