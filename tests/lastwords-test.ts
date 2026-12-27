@@ -3,7 +3,7 @@
 // fake IndexedDB, a fake localStorage and a fake Drive. A closed tab runs nothing after its events: what counts is what
 // the storage holds in the very step of the event, and what the next window opens from it.
 import './dom-setup';
-import './offline-setup';
+import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
@@ -13,6 +13,7 @@ import type { BackupData, BigStore } from '../src/local/backup';
 import type { DriveIO } from '../src/store';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 globalThis.fetch = (() => Promise.reject(new Error('síť je v testu zakázaná'))) as typeof fetch;
 const { connectivity } = await import('../src/local/connectivity');
 const { db, setCurrentAccount } = await import('../src/local/db');

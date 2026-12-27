@@ -488,7 +488,7 @@ export class WindowBackups {
         return project ? { ...d, project } : { ...d, missing: 'gone' };
       }
       let later = newerRow(await big.keys(), id, d.big);
-      let r = later && (await big.get(later));
+      let r = later ? await big.get(later) : null;
       // Asked for while the window was closing and not stored after all (#720): the state before it.
       if (!r && typeof d.was === 'string' && d.was.startsWith(BIG_PREFIX)) r = await big.get((later = d.was));
       const project = r && parse(r.content);
@@ -1268,7 +1268,7 @@ export class WindowBackups {
    * 'ok' = it is on the device. 'storing' = a big project's (#652): asked for and named by the backup already, `done`
    * says whether it got there. 'off' = can't be told without waiting (`write` is for that).
    */
-  writeNow(data: BackupData): { r: 'ok' | 'off' } | { r: 'storing'; done: Promise<boolean> } {
+  writeNow(data: BackupData): { r: 'ok' } | { r: 'off' } | { r: 'storing'; done: Promise<boolean> } {
     if (!this.o.storage) return { r: 'off' };
     let key = LEGACY_KEY;
     if (this.supported) {
