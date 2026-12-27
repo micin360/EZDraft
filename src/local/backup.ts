@@ -1353,6 +1353,7 @@ export class WindowBackups {
       this.nowOrder = ++this.order;
       if (this.supported) return;
       this.singleOwn = true;
+      this.unread = null;
       if (this.failed) this.hint(LEGACY_ID);
     };
     const json = JSON.stringify(data);
@@ -1439,6 +1440,7 @@ export class WindowBackups {
       const r = await this.store(LEGACY_KEY, json, place, content, () => current() && !this.supported);
       if (r !== 'ok') return r;
       this.singleOwn = true;
+      this.unread = null; // (another window took the one not read away: this is the window's own)
       // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
       if (this.failed) this.hint(LEGACY_ID);
       return 'ok';

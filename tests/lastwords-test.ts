@@ -371,6 +371,11 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const askedN = N.leave();
   await N.writer.write();
   eq('… nor one whose newer row is not named', [rn.r, askedN, ls.getItem(LEGACY_KEY) === nameless, removed], [false, true, true, []]);
+  // Another window opened or discarded it meanwhile: from then on the key is this window's own
+  ls.removeItem(LEGACY_KEY);
+  await N.writer.write();
+  N.type('a ještě');
+  eq('… gone meanwhile: backed up again, the next words too', [N.writer.writeNow(), texts((JSON.parse(ls.getItem(LEGACY_KEY) ?? '{}') as BackupData).project)], [true, ['nový', 'píše dál', 'a ještě']]);
   N.writer.cancel();
   ls.removeItem(LEGACY_KEY);
 }
