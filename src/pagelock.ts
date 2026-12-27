@@ -8,7 +8,7 @@
  * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
  * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
  */
-import { MORE_TEXT, STANDARD_RULES, contdOn, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { MORE_TEXT, STANDARD_RULES, contdOn, textLines, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
 import { inPageRange, type PageRange } from './exportopts';
 import { textDiff } from './textdiff';
@@ -153,7 +153,9 @@ function snap(text: string, o: number, width: number): number {
   let k = o;
   while (k > 0 && !/\s/.test(text[k - 1])) k--;
   // (A word longer than a line is cut between lines anyway: a page may start inside it, #745.)
-  return o - k >= width ? o : k;
+  let end = o;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  return textLines(text.slice(k, end), width) > 1 ? o : k;
 }
 
 /**

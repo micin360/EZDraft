@@ -707,15 +707,35 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     let cueLines = h[c];
     let all = cueLines;
     for (let k = j; k < end; k++) all += h[k];
+    /** The speech whole in `room` lines, its footnotes with what its text leaves (#745); false = nothing to gain by it. */
+    const fitNotes = (room: number): boolean => {
+      if (!rules.notes) return false;
+      const text: number[] = [];
+      for (let k = c; k < end; k++) text.push(rules.notes.has(blocks[k].id) ? Math.min(h[k], wrap(blocks[k].text, widthOf(k))) : h[k]);
+      let left = room - text.reduce((a, b) => a + b, 0);
+      if (left < 0) return false;
+      let cut = false;
+      text.forEach((n, x) => {
+        const keep = Math.min(h[c + x] - n, left);
+        left -= keep;
+        if (n + keep < h[c + x]) cut = true;
+        setHeight(c + x, n + keep);
+      });
+      cueLines = h[c];
+      return cut;
+    };
     if (all > LPP) {
       // Footnotes that would not fit on a page even with their element alone take the room there is.
       if (rules.notes) {
         const most = LPP - Math.max(cueLines, contdLines) - 1;
+        const over: [number, number][] = [];
         for (let k = j; k < end; k++) {
           if (!rules.notes.has(blocks[k].id) || h[k] <= most) continue;
           const text = wrap(blocks[k].text, widthOf(k));
-          if (blocks[k].type !== 'dialogue' || text <= Math.max(most, MIN_SPLIT_LINES * 2 - 1)) setHeight(k, Math.max(text, most));
+          if (blocks[k].type !== 'dialogue' || text <= Math.max(most, MIN_SPLIT_LINES * 2 - 1)) over.push([k, Math.max(text, most)]);
         }
+        const heading = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
+        if (over.length && !fitNotes(LPP - heading)) for (const [k, lines] of over) setHeight(k, lines);
       }
       if (longCue(cueLines)) {
         j = c;
@@ -737,6 +757,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       let sp = breakAt(room, j, from, anywhere);
       // On top of a page the speech can't move on: it breaks between lines when no sentence ends fit.
       if (!sp && top && !anywhere) sp = breakAt(room, j, from, true);
+      if (!sp && top && !cont && j > c && fitNotes(LPP - used - sb)) continue;
       if (!sp && top) sp = breakAt(room, j, from, true, true);
       if (!sp) {
         if (used > 0 && !cont) {
@@ -816,11 +837,10 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     const text = Math.max(height(pr.start, pr.mid) - notes, height(pr.mid, pr.end) - (h[pr.mid] - cueText[1]));
     const tall = text > LPP;
     const split = tall || !!rules.splitDual;
-    if (rules.notes && text + notes > LPP) {
-      // They take the room there is: under a pair that fits on a page; of a tall one they leave some for its text.
-      const room = Math.max(0, tall ? LPP - 1 - MIN_SPLIT_LINES - Math.max(...cueText) : LPP - text);
-      [pr.start, pr.mid].forEach((cue, k) => setHeight(cue, cueText[k] + Math.min(notes, room)));
-    }
+    /** The footnotes take at most `room` lines. */
+    const cutNotes = (room: number) => [pr.start, pr.mid].forEach((cue, k) => setHeight(cue, cueText[k] + Math.min(notes, Math.max(0, room))));
+    // Those of a tall pair leave some room for its text.
+    if (tall && notes > 0) cutNotes(LPP - 1 - MIN_SPLIT_LINES - Math.max(...cueText));
     const column = (cue: number, end: number) => {
       const contd = contdOn(blocks[cue].text, dualWidth('character'), LPP);
       const long = tall && longCue(wrap(blocks[cue].text, widthOf(cue)));
@@ -870,6 +890,12 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       const top = used === 0 || (!cont && underTopHeading(c));
       let sps = split ? plan(room, anywhere) : null;
       if (!sps && split && top && !anywhere) sps = plan(room, true);
+      if (!sps && top && !cont && !tall && notes > 0 && text <= room) {
+        // Its text fits here, only the footnotes don't: they take the room there is.
+        cutNotes(room - text);
+        for (const x of cols) x.cueLines = h[x.cue];
+        break;
+      }
       if (!sps && split && top) sps = plan(room, true, true);
       if (!sps) {
         // (Also one that fits on a page but not under the heading on top of this one: whole on the next page.)
