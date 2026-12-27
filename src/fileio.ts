@@ -333,7 +333,7 @@ export async function notify(message: string): Promise<void> {
 }
 
 export async function setWindowTitle(title: string) {
-  document.title = title;
+  if (document.title !== title) document.title = title;
   if (!isTauri()) return;
   try {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
