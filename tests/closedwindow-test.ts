@@ -703,7 +703,7 @@ for (const client of [3, 4294967290]) {
   cut(b);
   eq('… and left again, never connected', left(pid).length, 1);
   // The queue has it: nothing to leave.
-  localStorage.clear();
+  for (const k of left(pid)) localStorage.removeItem(k);
   const c = await opened(pid, server);
   await syncQueue.enqueueAll('yjs', pid, [Y.encodeStateAsUpdate(c.engine.doc)], 'u1');
   localStorage.setItem(key, state);
