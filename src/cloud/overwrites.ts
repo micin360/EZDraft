@@ -1832,9 +1832,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // (… or the collaborator's version the project here has read: the edit was written over that one.)
     // (… or one that a version waiting here has already and the one shown has not.)
     const shown = tip ? closureOf(tip).set : new Set<string>();
-    // (The very version the project here has, when the one shown has it: an older one may have the same text, a word put back.)
+    // (The one shown has the very version the project here has – or the merge its last edit went into, which has all of it:
+    // never an older one of the same text, a word put back.)
     const h = had.get(k)?.id;
-    const exact = h !== undefined && h !== tip && shown.has(h) && rawAt(h) === seen ? h : undefined;
+    const exact = h !== undefined && h !== tip && shown.has(h) ? h : undefined;
     const own = ownTip(k) ?? (exact ? null : ([...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? [...closure([...(r?.others.keys() ?? [])]).set].find((v) => !shown.has(v) && rawAt(v) === seen) ?? null));
     typed(where, seen, local, '');
     const b = burstAt(where);
