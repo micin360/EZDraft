@@ -446,6 +446,22 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   clock.run();
   eq(`an old edit of a third device, klienti ${ids.join('/')}: the words of all are in the note, nothing to decide`, [a.text, b.text === a.text, c.text === a.text, a.open.length], [`Kavárna má dva velké vchody a za barem. Do sálu se chodí zadním dvorem.${rest}`, true, true, 0]);
 }
+// ---- The collaborator takes their version of a conflict while the user has just stopped writing: a choice, not an echo
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 100);
+  write(clock, a, ' tam', 100);
+  write(clock, b, ' i okno', 100, 50);
+  clock.at(6000, () => void (a.caret = a.text.indexOf(' dvorem')));
+  let chosen = '';
+  write(clock, a, ' x', 100, 6100);
+  clock.at(6700, () => {
+    chosen = `${b.text} Zavřeno.`.replace(/ (tam|i okno)/, (w) => (w === ' tam' ? ' i okno' : ' tam'));
+    b.field.set(b.p, chosen);
+    b.push();
+  });
+  clock.run();
+  eq(`the other version taken while the user has just written, klienti ${ids.join('/')}: it stays`, [a.text, b.text], [chosen, chosen]);
+}
 // ---- What the collaborator takes back meanwhile is taken back
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const [typing, old] of [[false, false], [true, false], [false, true], [true, true]] as const) {

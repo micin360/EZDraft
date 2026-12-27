@@ -1,5 +1,5 @@
 // Several people writing at different places of one text (#695, D-248): two and three devices (real engines, D-198),
-// letter by letter, every message with a delay of its own (0.5 to 26 s, the order of the server kept), a window that
+// letter by letter, every message with a delay of its own (up to 30 s, the order of the server kept, what comes at once read at once), a window that
 // stops for a few seconds now and then. The ordinary merge has all of it: at the end the text has what every one of
 // them wrote, exactly – a word changed and put back, one taken out and letters taken back too – with no record, no
 // notice and no marker. The clock is the test's own: nothing waits.
@@ -86,7 +86,7 @@ class Device {
   private out: Uint8Array[] = [];
   private sending = false;
 
-  constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean) {
+  constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean, private any: (n: number) => number) {
     this.e.doc.clientID = client;
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
     this.together = new SamePlace({
@@ -156,10 +156,17 @@ class Device {
     this.e.pushData(this.p);
     dropReplaced?.(this.p, this.watch.replaced());
   }
+  /** What came since the last read: all of it goes into the document at once, in any order, and is read once (session.ts). */
+  private came: Uint8Array[] = [];
   receive(u: Uint8Array) {
-    Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
-    this.push();
-    this.read();
+    if (this.came.push(u) > 1) return;
+    this.clock.at(16, () => this.does(() => {
+      const list = this.came;
+      this.came = [];
+      while (list.length) Y.applyUpdate(this.e.doc, list.splice(this.any(list.length), 1)[0], REMOTE_ORIGIN);
+      this.push();
+      this.read();
+    }));
   }
   read() {
     const next = this.e.read(this.p);
@@ -193,13 +200,14 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
   const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n);
   const pick = <T>(list: readonly T[]): T => list[rnd(list.length)];
   const clock = new Clock();
-  const most = pick([1_000, 4_000, 12_000, 26_000]);
-  const delay = () => (rnd(3) ? 500 + rnd(most - 499) : 500);
+  const most = pick([300, 1_000, 4_000, 12_000, 30_000]);
+  const delay = () => (rnd(3) ? rnd(most) : Math.min(most, 500));
+  const mixed = rnd(2) > 0;
   // (Two people also with every edit a message of its own.)
   const joins = people > 2 || rnd(2) > 0;
   const field = FIELDS[Math.max(0, rnd(6) - 2)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
-  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins));
+  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
   p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
   p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
@@ -226,7 +234,8 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
   const words = [...WORDS];
   /** What the two at the same place write. */
   const both: string[] = [];
-  const word = () => words.splice(rnd(words.length), 1)[0];
+  // (Now and then a short one that the text has next to it already.)
+  const word = () => (!together && rnd(5) === 0 ? pick(['a', 'u', 'se', 'má']) : words.splice(rnd(words.length), 1)[0]);
   all.forEach((d, n) => {
     const i = places[n];
     d.caret = base.slice(0, i + 1).join(' ').length;

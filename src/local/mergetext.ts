@@ -1065,7 +1065,35 @@ export function mergeShort(base: string, local: string, remote: string): { text:
   const side = (w: 'l' | 'r') => ps.map((p) => ('s' in p ? p.s : p[w])).join('');
   const kept = side('l');
   if (ps.every((p) => 's' in p)) return { text: kept };
-  return { text: kept, conflict: { kept, other: side('r') } };
+  const both = elsewhere(base, local, remote);
+  return both === null ? { text: kept, conflict: { kept, other: side('r') } } : { text: both };
+}
+
+/**
+ * Two changes that only look like one place (#695): a word typed next to the same one („piano a a u okna“) may stand
+ * before it or after it. Where one of the ways leaves a word between the changes, the text with both; else null.
+ */
+function elsewhere(base: string, local: string, remote: string): string | null {
+  /** A change as its first and last possible place (more of them only for a text put in). */
+  const places = (to: string) => {
+    const d = textDiff(base, to);
+    const put = to.slice(d.p, d.newEnd);
+    const out = [{ s: d.p, e: d.oldEnd, t: put }];
+    if (d.oldEnd > d.p || !put.trim()) return out;
+    let [s, t] = [d.p, put];
+    while (s > 0 && base[s - 1] === t[t.length - 1]) [s, t] = [s - 1, t[t.length - 1] + t.slice(0, -1)];
+    if (s < d.p) out.push({ s, e: s, t });
+    return out;
+  };
+  const [l, r] = [places(local), places(remote)];
+  if (l.length + r.length === 2) return null;
+  const texts: string[] = [];
+  for (const x of l) for (const y of r) {
+    const [a, b] = x.s < y.s ? [x, y] : [y, x];
+    const between = base.slice(a.e, b.s);
+    if (a.e <= b.s && /\s/.test(between) && /\S/.test(between)) texts.push(base.slice(0, a.s) + a.t + between + b.t + base.slice(b.e));
+  }
+  return texts.sort()[0] ?? null;
 }
 
 /**
