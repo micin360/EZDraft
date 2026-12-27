@@ -936,13 +936,13 @@ export async function driveTrashFolder(fileId: string): Promise<string | null> {
  * still is the project's own – looked at again, another project may have come there meanwhile – else only its file.
  * `may`: asked right before each thing is sent. True = with the folder, null = not to be done any more.
  */
-export async function trashDriveProject(fileId: string, agreed: string | null, may: () => boolean = () => true): Promise<boolean | null> {
+export async function trashDriveProject(fileId: string, agreed: string | null, may: () => Promise<boolean> = async () => true): Promise<boolean | null> {
   const uid = currentAccount();
   const same = sameAccount();
   let folder = agreed && (await driveTrashFolder(fileId)) === agreed ? agreed : null;
   let refused = false;
   const at = trashTurn();
-  if (!may()) return null;
+  if (!(await may())) return null;
   same();
   if (folder)
     await patchItem(folder, { trashed: true }, 'id', nothing).catch((e: unknown) => {
@@ -952,7 +952,7 @@ export async function trashDriveProject(fileId: string, agreed: string | null, m
       same();
     });
   if (!folder) {
-    if (refused && !may()) return null;
+    if (refused && !(await may())) return null;
     await patchItem(fileId, { trashed: true }, 'id', nothing);
   }
   // Open in a window: said there at once (only an owner may do this).

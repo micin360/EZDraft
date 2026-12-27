@@ -28,10 +28,12 @@ export interface TrashAskHost {
   /** The folder that would go with it, looked up on Drive (`driveTrashFolder`). */
   folder(): Promise<string | null>;
   /** `may` is asked right before it is sent; null = it was not. */
-  trash(folder: string | null, may: () => boolean): Promise<boolean | null>;
+  trash(folder: string | null, may: () => Promise<boolean>): Promise<boolean | null>;
   ask(text: string): Promise<boolean>;
   /** The open project (or one being opened) is never put there from Projekty. */
   isOpen(): boolean;
+  /** … nor one another window edits (#749). */
+  openElsewhere(): Promise<boolean>;
   account(): string | null;
   say(text: string): void;
   errText(e: unknown): string;
@@ -49,15 +51,18 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
   try {
     const uid = h.account();
     /** Drive and the user take their time: meanwhile the project may have been opened, or another account signed in. */
-    const still = () => {
+    const still = async () => {
+      // Asked first: what this window knows is looked at after the answer, with nothing to wait for before the sending.
+      const elsewhere = await h.openElsewhere();
       if (h.isOpen()) h.say(`Projekt „${name}“ je teď otevřený, proto se do koše nepřesunul.`);
       else if (h.account() !== uid) h.say('Mezitím se změnil účet Google, proto se projekt do koše nepřesunul.');
+      else if (elsewhere) h.say(`Projekt „${name}“ je teď otevřený v jiném okně, proto se do koše nepřesunul.`);
       else return true;
       return false;
     };
     const folder = await h.folder();
-    if (!still() || !(await h.ask(trashAsk(name, !!folder))) || !still()) return false;
-    const went = await h.trash(folder, () => (sent = still()));
+    if (!(await still()) || !(await h.ask(trashAsk(name, !!folder))) || !(await still())) return false;
+    const went = await h.trash(folder, async () => (sent = await still()));
     if (went === null) return false;
     if (folder && !went) h.say(trashFileOnly(name));
     return true;
