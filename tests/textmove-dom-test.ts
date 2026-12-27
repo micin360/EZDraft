@@ -27,6 +27,7 @@ const div = () => document.body.appendChild(document.createElement('div'));
 
 let p: Project = newProject([]);
 let changes = 0;
+let moves = 0;
 const root = div();
 root.contentEditable = 'true';
 const ed = new ScriptEditor(root, {
@@ -34,6 +35,7 @@ const ed = new ScriptEditor(root, {
   caret: () => {},
   // As main.ts.
   textMoved: (move: Move) => {
+    moves++;
     let done = moveMarks(p, move);
     return { undo: () => void done.back(p), redo: () => void (done = moveMarks(p, move)) };
   },
@@ -316,7 +318,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   A.pushBlocks(p.blocks);
   A.pushData(p);
   q.notes[0].text = 'Kolega: jinak.';
-  q.notes[0].replies.push({ id: 'r1', author: 'Jan', at: '', text: 'Souhlas.' } as Project['notes'][number]['replies'][number]);
+  q.notes[0].replies.push({ id: 'r1', author: 'Jan', created: '', text: 'Souhlas.' });
   C.pushData(q);
   for (let i = 0; i < 3; i++) {
     Y.applyUpdate(C.doc, Y.encodeStateAsUpdate(A.doc, Y.encodeStateVector(C.doc)), REMOTE_ORIGIN);
@@ -332,7 +334,29 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   eq(`a colleague writes into the note while its text moves (${ca}/${cb}): both kept on both devices, no conflict`, [shown(p), shown(q)], [want, want]);
   eq('… and the text is once in the script', q.blocks.map((b) => b.text), p.blocks.map((b) => b.text));
 }
+// ---- typing moves nothing, and the app is wired as here
+await load([B('a', THREE)]);
+mark('a', 'Petr odejde.');
+moves = 0;
+elOf('a').firstChild!.nodeValue = 'Ale ' + THREE;
+input('insertText');
+root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'Ale ' }));
+await settle();
+refresh();
+eq('typing does not look for marks', [moves, texts()], [0, ['Ale ' + THREE]]);
+select('a', 0);
+enter();
+refresh();
+eq('… Enter does, once', moves, 1);
 eq('the editor told of its changes', changes > 0, true);
+{
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
+  const wired = main.slice(main.indexOf('  textMoved: (move) => {'), main.indexOf('  // Formatting (#353): the bar follows'));
+  eq('main.ts: the marks of the open project go with the text, back and again', [wired.split('moveMarks(state.project, move)').length, wired.includes('done.back(state.project)')], [3, true]);
+  const change = main.slice(main.indexOf('    cloud.localEdit();\n'), main.indexOf('    scheduleRefresh();\n', main.indexOf('    cloud.localEdit();\n')));
+  eq('main.ts: they are sent with it', change.includes('if (marksMoved) cloud.sendNow();'), true);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
