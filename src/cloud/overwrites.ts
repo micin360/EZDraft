@@ -894,16 +894,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const sameWriting = (where: Where, field: string, was: Sides, now: Sides): boolean => {
     const known = closure([now[0].v, now[1].v]).set;
     if (!was.every((x) => known.has(x.v))) return false;
-    const by = (x: Side) => {
-      const o = originOf(where, x.v, field, rawAt(x.v), x.text);
-      return isOwn(o) ? 'me' : o.slice(0, o.indexOf(':'));
-    };
     const common = (a: string, b: string) => ((d) => d.p + b.length - d.newEnd)(textDiff(a, b));
     const goesOn = (a: Side, b: Side, rest: Side): boolean => {
       if (a.text === b.text) return true;
       // (A version that has another text there says nothing about who wrote this one.)
       const known = [a, b].map((x) => fieldOf(where, rawAt(x.v), field));
-      if (known.some((t, i) => t !== undefined && t !== [a, b][i].text) || by(a) !== by(b)) return false;
+      if (known.some((t, i) => t !== undefined && t !== [a, b][i].text)) return false;
+      // (… and never an earlier one: another device would withdraw this record for that one.)
+      const [from, to] = [a, b].map((x) => originIn(where, field, x));
+      if (from[0] !== to[0] || Number(to[1]) < Number(from[1])) return false;
       const how = writtenOn(a.text, b.text);
       return how === 'whole' || (how === 'word' && known.every((t) => t !== undefined) && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
     };
