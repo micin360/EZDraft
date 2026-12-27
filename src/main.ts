@@ -4352,6 +4352,7 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
     trash: (folder, may) => trashDriveProject(f.id, folder, may),
     ask: (text) => ask(text),
     isOpen: () => store.locKey === loc || store.isOpening(loc),
+    openElsewhere: () => projectLocks.askElsewhere(loc),
     account: () => currentAccount(),
     say: (text) => void notify(text),
     errText: (e) => errMsg(e),
@@ -6233,6 +6234,8 @@ if (isTauri()) {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left (#720)
       footnotes.close(true);
       titleView.finish();
+      if (state.localEdit) refresh();
+      cloud.sendNow(); // the shared project's last edits stay in the device (#742)
       // Finish the autosave before closing: the current content, not only a save already running (#114).
       if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();

@@ -21,6 +21,18 @@
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
+/* Content taller than the paper (#745, printpages.ts finishPages): the page goes on over the next sheets, each with
+   the page's margins; the footer after the end. */
+.sr-page.sr-tall {
+  display: block;
+  padding-bottom: 12mm;
+  overflow: visible;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.sr-page.sr-tall .sr-body {
+  overflow: visible;
+}
 .sr-head {
   flex: none;
   padding-bottom: 3mm;

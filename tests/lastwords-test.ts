@@ -5,6 +5,7 @@
 import './dom-setup';
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
+import * as Y from 'yjs';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
@@ -30,6 +31,7 @@ const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
 const { DriveGone } = await import('../src/cloud/drive');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
+const { heldNow, heldOf, readHeld, toHeld } = await import('../src/cloud/heldstate');
 connectivity.report(false); // nothing is delivered on its own
 
 let fails = 0;
@@ -180,7 +182,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     await go(3000);
     await writer.write();
   };
-  return { w, win, store, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
+  return { w, win, store, attempts, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
 }
 type Win = ReturnType<typeof open>;
 const rawOf = (x: Win) => JSON.parse(ls.getItem(slotKey(x.backups.id!)) ?? 'null') as BackupData | null;
@@ -757,8 +759,30 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   await again.loadPersisted();
   again.markReady();
   eq('… and there after opening it again', texts(again.read(proj('Kolegův'))), ['jejich', 'moje slova']);
+  // How far into the shared document it goes is in the backup (#742)
+  const held = again.held()!;
+  heldNow.of = () => held;
+  G.type('a dál');
+  G.writer.writeNow();
+  heldNow.of = null;
+  eq('#742 the backup knows how far into the shared document it goes', rawOf(G)?.held, held);
   await s.stop();
   await again.stop();
+  {
+    // … an own shared project's too
+    const O = open('Own742', {});
+    await O.backups.start({ abandoned: false });
+    O.writer.projectLoaded();
+    O.w.shown = { ...proj('Vlastní', 'moje'), share: { pid: 'pO', owner: 'uT' } };
+    heldNow.of = () => 'pO|AA==|0';
+    O.type('dál');
+    O.writer.writeNow();
+    heldNow.of = null;
+    eq('#742 … an own shared project’s too', rawOf(O)?.held, 'pO|AA==|0');
+    O.writer.cancel();
+    hub.crash('Own742');
+    ls.removeItem(slotKey(O.backups.id!));
+  }
   // The queue had no room for an edit: not on the device
   const full = new CollabSession(offline, 'editor', me, ev, 'pF');
   await full.loadPersisted();
@@ -782,8 +806,46 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const content = copies[0] && JSON.parse((await db.docs.get(copies[0].key))!.content!);
   eq('a colleague’s, cut off before the queue: shown, kept as a copy, said', [texts(G2.w.shown), copies.length, texts(content), /jako kopii/.test(rg.note ?? ''), rg.stay, rg.tell === rg.note], [['jejich', 'moje slova'], 1, ['jejich', 'moje slova'], true, true, true]);
   eq('… and joined again', G2.w.joins, 'pG');
+  // … it got into the queue after all: nothing is only in the backup, no copy (#742)
+  const only = async () => db.docs.bulkDelete(((await db.docs.toCollection().primaryKeys()) as string[]).filter((k) => /copy/.test(k)));
+  const restored = async (id: string, h: string) => {
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v.replace('"unsent":true', `"held":${JSON.stringify(h)},"unsent":true`));
+    await only();
+    const x = open(id, { account: 'uT' });
+    const r = await x.opener.restoreLast();
+    const n = await x.opener.sharedWaiting('pG');
+    hub.crash(id);
+    return [texts(x.w.shown), x.w.joins, (await listDeviceCopies('uT')).length, r.tell !== undefined, heldOf(x.w.shown) === h, n];
+  };
+  hub.crash('G2');
+  eq('#742 a colleague’s, all of it in the device’s queue after all: joined again, no copy, nothing said', await restored('G2b', held), [['jejich', 'moje slova'], 'pG', 0, false, true, null]);
+  const at = readHeld(held, 'pG')!;
+  const more = { ...at, sv: new Map(at.sv).set(77, 3) };
+  eq('#742 … something is not: a copy', (await restored('G2c', toHeld('pG', more))).slice(0, 5), [['jejich', 'moje slova'], 'pG', 1, true, true]);
+  {
+    // Another project opened while it was found out: that one stays
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v.replace('"unsent":true', `"held":${JSON.stringify(held)},"unsent":true`));
+    await only();
+    const x = open('G2e', { account: 'uT' });
+    const other = proj('Jiný', 'otevřený mezitím');
+    const where = db.sync_queue.where;
+    let at = 0;
+    db.sync_queue.where = function (this: typeof db.sync_queue, ...a: unknown[]) {
+      at++;
+      x.attempts.begin();
+      x.w.shown = other;
+      return (where as (...a: unknown[]) => unknown).apply(this, a);
+    } as never;
+    await x.opener.restoreLast();
+    db.sync_queue.where = where;
+    eq('#742 … another project opened while that is found out: it stays', [at > 0, x.w.shown === other], [true, true]);
+    hub.crash('G2e');
+  }
+  eq('#742 … something was deleted in it: a copy too', (await restored('G2d', toHeld('pG', { ...at, del: at.del + 1 })))[2], 1);
   const again2 = async (id: string) => {
-    hub.crash(id === 'G3' ? 'G2' : 'G3');
+    if (id !== 'G3') hub.crash('G3');
     for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
     for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v);
     const x = open(id, { account: 'uT' });
@@ -1564,6 +1626,16 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     S.w.shown = proj('Kolegův', 'jejich');
     const n = await S.opener.sharedWaiting('pK');
     eq('#739 a colleague’s project: its changes that may not be sent are told', [n?.backup, /možná nestihly připravit/.test(n?.text ?? ''), await S.opener.sharedWaiting('pJ')], [{ id: 'kolega11', at: 7000 }, true, null]);
+    // It got into the device's shared copy after all (#742)
+    const d = new Y.Doc();
+    d.getText('t').insert(0, 'moje');
+    await putDoc({ key: 'y:uT:pK', state: Y.encodeStateAsUpdate(d) });
+    put({ held: toHeld('pK', { sv: new Map([[d.clientID, 4]]), del: 0 }) });
+    const there = await S.opener.sharedWaiting('pK');
+    put({ held: toHeld('pK', { sv: new Map([[d.clientID, 5]]), del: 0 }) });
+    eq('#742 … all of it is in the shared copy here: nothing; not all: told', [there, (await S.opener.sharedWaiting('pK'))?.backup?.id], [null, 'kolega11']);
+    await db.docs.delete('y:uT:pK');
+    put();
     // A newer one whose row says all is in the queue doesn't hide it
     const all = await bigBackups().put(`wbak:${Date.now().toString(36)}-kolega22-`, JSON.stringify(proj('Kolegův', 'vše')), { loc: { kind: 'memory' }, name: 'Kolegův', guestPid: 'pK', owner: 'uT', at: 9000, pending: false }, Date.now());
     ls.setItem(slotKey('kolega22'), JSON.stringify({ project: proj('Kolegův', 'dřív'), loc: { kind: 'memory' }, name: 'Kolegův', dirty: false, guestPid: 'pK', owner: 'uT', backupId: 'k2', at: 8000, pending: false, next: [all] }));

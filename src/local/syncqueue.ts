@@ -227,6 +227,15 @@ export class SyncQueue {
    * is added or replaced (enqueue returns false – the guard knows why), what it wrote stays.
    */
   async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string, guard?: () => Promise<boolean>): Promise<boolean> {
+    return this.add(kind, key, [payload], coalesce, uid, guard);
+  }
+
+  /** Several mutations in one write, in order (#742: what was typed while the last write ran) – all of them or none. */
+  enqueueAll(kind: QueueKind, key: string, payloads: readonly Uint8Array[], uid?: string): Promise<boolean> {
+    return this.add(kind, key, payloads, false, uid);
+  }
+
+  private async add(kind: QueueKind, key: string, payloads: readonly (Uint8Array | string)[], coalesce: boolean, uid?: string, guard?: () => Promise<boolean>): Promise<boolean> {
     let ok = true;
     try {
       const add = async () => {
@@ -237,7 +246,7 @@ export class SyncQueue {
         // The account's own older items (earlier versions' ones, of the account that takes them over,
         // go with its next delivery – the newest is uploaded, G4 C1, D-080).
         if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
-        await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
+        await Promise.all(payloads.map((payload) => db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) })));
       };
       if (guard) await db.transaction('rw', db.sync_queue, db.docs, add);
       else await db.transaction('rw', db.sync_queue, add);
@@ -248,11 +257,12 @@ export class SyncQueue {
     // (G4 M5); a coalesced save or a failure is counted again.
     if (ok) this.queued.add(`${kind}\u0000${key}`);
     if (ok && !coalesce) {
-      if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) {
-        if (kind === 'drive-version') this.status.versions++;
+      const n = payloads.length;
+      if (itemForAccount({ kind, key, payload: '', timestamp: 0, attempts: 0, uid }, currentAccount())) {
+        if (kind === 'drive-version') this.status.versions += n;
         else {
-          this.status.pending++;
-          this.status.pendingOf = { ...this.status.pendingOf, [serviceOf(kind)]: this.status.pendingOf[serviceOf(kind)] + 1 };
+          this.status.pending += n;
+          this.status.pendingOf = { ...this.status.pendingOf, [serviceOf(kind)]: this.status.pendingOf[serviceOf(kind)] + n };
         }
       }
       this.emit();

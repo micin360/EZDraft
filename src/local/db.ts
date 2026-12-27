@@ -120,6 +120,22 @@ export async function updateDoc(key: string, fn: (old: DocRow | undefined) => Om
   }
 }
 
+/**
+ * Asked for and committed in this very step: the window is closing, no later one may come (#742; as the backup's
+ * `putNow`). Not sure to get there. False at once = the database isn't open.
+ */
+export function putDocNow(row: DocRow): boolean {
+  try {
+    // (The browser's own transaction: Dexie's would begin only in a later step.)
+    const tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
+    tx.objectStore('docs').put(row);
+    tx.commit?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Deletes a row if it still is the one `is` accepts – true for one window only (whoever took it tells of it). */
 export async function takeDoc(key: string, is: (row: DocRow) => boolean): Promise<boolean> {
   try {

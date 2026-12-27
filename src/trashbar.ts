@@ -4,7 +4,7 @@
  * storage, conflicts) nor waits behind one; said once, not with every save.
  */
 import { announce } from './announce';
-import { trashState, type RestoreResult, type TrashState } from './cloud/drivetrash';
+import { trashState, type FolderStays, type RestoreResult, type TrashState } from './cloud/drivetrash';
 
 export function trashText(s: TrashState): string {
   if (s.kind === 'gone') return 'Soubor projektu na Google Disku už nejde najít (byl smazán, nebo k němu tento účet nemá přístup). Projekt máte dál otevřený, uložte ho jinam.';
@@ -28,10 +28,12 @@ export interface TrashAskHost {
   /** The folder that would go with it, looked up on Drive (`driveTrashFolder`). */
   folder(): Promise<string | null>;
   /** `may` is asked right before it is sent; null = it was not. */
-  trash(folder: string | null, may: () => boolean): Promise<boolean | null>;
+  trash(folder: string | null, may: () => Promise<boolean>): Promise<boolean | null>;
   ask(text: string): Promise<boolean>;
   /** The open project (or one being opened) is never put there from Projekty. */
   isOpen(): boolean;
+  /** … nor one another window edits (#749); null = that could not be learned. */
+  openElsewhere(): Promise<boolean | null>;
   account(): string | null;
   say(text: string): void;
   errText(e: unknown): string;
@@ -49,15 +51,19 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
   try {
     const uid = h.account();
     /** Drive and the user take their time: meanwhile the project may have been opened, or another account signed in. */
-    const still = () => {
+    const still = async () => {
+      // Asked first: what this window knows is looked at after the answer, with nothing to wait for before the sending.
+      const elsewhere = await h.openElsewhere();
       if (h.isOpen()) h.say(`Projekt „${name}“ je teď otevřený, proto se do koše nepřesunul.`);
       else if (h.account() !== uid) h.say('Mezitím se změnil účet Google, proto se projekt do koše nepřesunul.');
+      else if (elsewhere) h.say(`Projekt „${name}“ je teď otevřený v jiném okně, proto se do koše nepřesunul.`);
+      else if (elsewhere === null) h.say(`Nepodařilo se ověřit, jestli projekt „${name}“ neupravuje jiné okno, proto se do koše nepřesunul. Zkuste to znovu.`);
       else return true;
       return false;
     };
     const folder = await h.folder();
-    if (!still() || !(await h.ask(trashAsk(name, !!folder))) || !still()) return false;
-    const went = await h.trash(folder, () => (sent = still()));
+    if (!(await still()) || !(await h.ask(trashAsk(name, !!folder))) || !(await still())) return false;
+    const went = await h.trash(folder, async () => (sent = await still()));
     if (went === null) return false;
     if (folder && !went) h.say(trashFileOnly(name));
     return true;
@@ -74,13 +80,24 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
 }
 
 /** Why it is still there. */
-export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'gone'>, string> = {
+export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'moved' | 'gone' | `alone-${FolderStays}`>, string> = {
   other: 'Obnovit se nepodařilo: soubor patří jinému účtu, může to jen jeho vlastník.',
   above: 'Obnovit se nepodařilo: v koši je složka, kterou EZDraft nemění. Obnovte ji na drive.google.com, nebo o to požádejte jejího vlastníka.',
   still: 'Google Disk obnovení přijal, soubor je ale pořád v koši. Zkuste to za chvíli znovu, nebo ho obnovte na drive.google.com.',
   unsure: 'Google Disk nepotvrdil, že je soubor venku z koše. Zkuste to za chvíli znovu, nebo se podívejte na drive.google.com.',
 };
 export const RESTORED_MSG = 'Projekt už není v koši na Google Disku.';
+/** Out of the trash without its folder: where it is now and why (#749). */
+const FOLDER_STAYS: Record<FolderStays, string> = {
+  theirs: 'patří jinému účtu',
+  above: 'v koši je i složka nad ní',
+  plain: 'nezaložil ji EZDraft pro tento projekt',
+  more: 'může v ní být i něco jiného než tento projekt',
+  refused: 'Google Disk ji obnovit nedovolil',
+  hidden: 'EZDraft k ní nemá přístup',
+};
+export const MOVED_MSG = `${RESTORED_MSG} Jeho soubor je teď přímo v „Můj disk“.`;
+export const restoredAloneMsg = (why: FolderStays): string => `${MOVED_MSG} Složka, ve které byl, zůstala v koši: ${FOLDER_STAYS[why]}.`;
 /** A save of a project that is not open went there. */
 export const sentToTrashMsg = (name: string, own: boolean): string =>
   `Změny ${name ? `projektu „${name}“` : 'jednoho projektu'} se odeslaly na Google Disk, jeho soubor je tam ale v koši a Google ho po 30 dnech smaže. ${own ? 'Obnovíte ho na drive.google.com.' : 'Obnovit ho může jen jeho vlastník.'}`;
@@ -106,6 +123,8 @@ export class SentToTrash {
     for (const [id, text] of all) if (id !== this.host.file() && trashState(id)?.kind === 'trash') this.host.say(text);
   }
 }
+
+const isAlone = (r: RestoreResult): r is `alone-${FolderStays}` => r.startsWith('alone-');
 
 export interface TrashBarHost {
   /** The open project's file on Drive; null = none (saved elsewhere, a colleague's shared project). */
@@ -175,11 +194,13 @@ export class TrashBar {
     this.render();
     announce('Obnovuji…');
     let why = '';
-    let done = false;
+    let done = '';
     try {
       const r = await this.host.restore(id);
-      done = r === 'ok';
-      if (r !== 'ok' && r !== 'gone') why = RESTORE_WHY[r];
+      if (r === 'ok') done = RESTORED_MSG;
+      else if (r === 'moved') done = MOVED_MSG;
+      else if (isAlone(r)) done = restoredAloneMsg(r.slice('alone-'.length) as FolderStays);
+      else if (r !== 'gone') why = RESTORE_WHY[r];
     } catch (e) {
       why = `Obnovit se nepodařilo: ${this.host.errText(e)}`;
     }
@@ -192,7 +213,7 @@ export class TrashBar {
     }
     this.render();
     if (!done) return;
-    if (here) this.host.say(RESTORED_MSG);
+    if (here) this.host.say(done);
     this.host.restored();
   }
 }

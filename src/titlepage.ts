@@ -12,7 +12,7 @@
  *    changed one of them meanwhile (D-140).
  */
 import type { PageSize, Project, TitleMeta } from './types';
-import { lineStarts, lineWidth, linesPerPage, type Pagination } from './paginate';
+import { lineStarts, lineWidth, linesPerPage, PAGE_HEIGHT, textLines, type Pagination } from './paginate';
 import { formatDay } from './identity';
 import { lastPageNumber, pageLabel } from './pagelock';
 import { revisionLook } from './revpalette';
@@ -219,6 +219,67 @@ function div(cls: string, text?: string): HTMLDivElement {
   d.className = cls;
   if (text !== undefined) d.textContent = text;
   return d;
+}
+
+/** Characters on a line of a contact block (3" – titlepage.css). */
+const CONTACT_WIDTH = 30;
+
+interface TitleLine {
+  text: string;
+  cls: string;
+  width: number;
+}
+
+/** The title page's fields from the top down: the middle, the left contact, the right one with the date; '' = a blank line. */
+function titleParts(m: TitleMeta): [TitleLine[], TitleLine[], TitleLine[]] {
+  const f = (k: EditField) => metaField(m, k);
+  const full = lineWidth('action');
+  const blank: TitleLine = { text: '', cls: '', width: full };
+  const add = (to: TitleLine[], k: EditField, cls: string, width: number, before = 0) => {
+    if (!f(k).trim()) return;
+    if (to.length) for (let i = 0; i < before; i++) to.push(blank);
+    to.push({ text: f(k), cls, width });
+  };
+  const middle: TitleLine[] = [{ text: f('title') || 'Bez názvu', cls: 'tp-title center', width: full }];
+  add(middle, 'subtitle', 'center', full, 1);
+  add(middle, 'credit', 'center', full, 4);
+  add(middle, 'author', 'center', full, 1);
+  add(middle, 'source', 'center', full, 1);
+  const left: TitleLine[] = [];
+  add(left, 'contact', '', CONTACT_WIDTH);
+  const right: TitleLine[] = [];
+  add(right, 'contactR', 'right', CONTACT_WIDTH);
+  add(right, 'draftDate', 'right', CONTACT_WIDTH, 1);
+  return [middle, left, right];
+}
+
+/**
+ * The title page as printed: one sheet – or, when its texts don't fit under each other (#745), the same texts
+ * from the top margin down, over as many sheets as they take: nothing overlaps, nothing is cut off.
+ */
+export function titlePageEls(m: TitleMeta, size: PageSize, cls = 'print-page screenplay title-page'): HTMLElement[] {
+  const [middle, left, right] = titleParts(m);
+  const lines = (l: readonly TitleLine[]) => l.reduce((n, x) => n + textLines(x.text, x.width), 0);
+  // From the title (3.3" from the top) to the bottom margin (1"), 6 lines per inch.
+  const room = Math.floor((PAGE_HEIGHT[size] - 3.3 - 1) * 6 + 1e-6);
+  if (lines(middle) + Math.max(lines(left), lines(right)) <= room) return [titlePageEl(m, cls)];
+  const lpp = linesPerPage(size);
+  const gap: TitleLine[] = [{ text: '', cls: '', width: CONTACT_WIDTH }];
+  const sheets: HTMLElement[] = [];
+  let body!: HTMLElement;
+  const line = (cls2: string, text: string) => {
+    if (!body || body.childElementCount >= lpp) {
+      const page = div(cls);
+      page.append((body = div('tp-lines')));
+      sheets.push(page);
+    }
+    body.append(div(`tp-line ${cls2}`.trim(), text));
+  };
+  for (const x of [...middle, ...(left.length ? gap : []), ...left, ...(right.length ? gap : []), ...right]) {
+    const starts = lineStarts(x.text, x.width);
+    starts.forEach((s, i) => line(x.cls, x.text.slice(s, starts[i + 1] ?? x.text.length).replace(/\s+$/, '')));
+  }
+  return sheets;
 }
 
 /** The title page (class print-page for print; the preview uses the same content). */

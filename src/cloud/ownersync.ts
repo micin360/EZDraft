@@ -96,13 +96,16 @@ function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySe
 export interface StoredPrint {
   print: string;
   loc: string;
+  /** `wrote:` – how far into the shared document the content goes (#742); none = not known. */
+  held?: string;
 }
 
 /** Reads a stored print row; anything else (missing, unreadable, another shape) = none. */
 export function readPrint(row: unknown): StoredPrint | null {
   if (!row || typeof row !== 'object') return null;
-  const { content, version } = row as { content?: unknown; version?: unknown };
-  return typeof content === 'string' && content && typeof version === 'string' && version ? { print: content, loc: version } : null;
+  const { content, version, info } = row as { content?: unknown; version?: unknown; info?: { held?: unknown } };
+  if (typeof content !== 'string' || !content || typeof version !== 'string' || !version) return null;
+  return { print: content, loc: version, ...(typeof info?.held === 'string' ? { held: info.held } : {}) };
 }
 
 /**

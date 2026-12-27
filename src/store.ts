@@ -45,6 +45,7 @@ import {
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
 import { readPrint, workPrint } from './cloud/ownersync';
+import { heldNow, type Held } from './cloud/heldstate';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, deviceId, driveBaseKey, driveCacheKey, driveItem, getDoc, keysWithPrefix, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, requestPersistence, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
@@ -1704,7 +1705,7 @@ export function locKeyOf(loc: Location): string | null {
 }
 
 /** What this device last wrote to a location, as a work print (F6b, D-066). Unreadable content: nothing. */
-export async function recordWrote(loc: string, content: string): Promise<void> {
+export async function recordWrote(loc: string, content: string, held: Held | null = null): Promise<void> {
   // Only a shared project needs it (no parsing of every autosave of the others).
   if (!content.includes('"share":{')) return;
   let print: string;
@@ -1713,7 +1714,7 @@ export async function recordWrote(loc: string, content: string): Promise<void> {
   } catch {
     return;
   }
-  await putDoc({ key: `wrote:${loc}`, content: print, version: loc });
+  await putDoc({ key: `wrote:${loc}`, content: print, version: loc, ...(held ? { info: { held } } : {}) });
 }
 
 /** Rows stored together – all or none (D-096); false when the storage failed. */
@@ -1739,7 +1740,7 @@ export async function movePrints(from: string, to: string, pid: string | undefin
   if (from === to) return;
   const wrote = readPrint(await getDoc(`wrote:${from}`));
   if (wrote?.loc === from) {
-    if (await putDoc({ key: `wrote:${to}`, content: wrote.print, version: to })) await deleteDocs(`wrote:${from}`);
+    if (await putDoc({ key: `wrote:${to}`, content: wrote.print, version: to, ...(wrote.held ? { info: { held: wrote.held } } : {}) })) await deleteDocs(`wrote:${from}`);
   } else await deleteDocs(`wrote:${to}`);
   // Read and moved in one transaction: never over a print written meanwhile (e.g. by a save's noteFile).
   if (pid) {
@@ -2031,11 +2032,11 @@ export class ProjectStore {
   }
 
   /** The location now holds `content` (written by this device): remembered, and the host told. */
-  private fileWritten(loc: Location, content: string) {
+  private fileWritten(loc: Location, content: string, held: Held | null = null) {
     const key = locKeyOf(loc);
     if (!key) return;
     if (this.loc === loc) this.fileAt = { loc: key, content };
-    void recordWrote(key, content);
+    void recordWrote(key, content, held);
     this.host.fileWritten?.(key, content);
   }
 
@@ -2821,9 +2822,10 @@ export class ProjectStore {
         // What this window knew of the device when the content was taken (a merge shown later is not in it, D-096, #117).
         const known = this.knownOf(loc, this.driveAccount);
         const p = this.host.project();
+        const held = p.share ? (heldNow.of?.() ?? null) : null;
         p.rev = nextRev(p);
         this.host.setRev(p.rev);
-        if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
+        if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p, false, held);
         else if (loc.kind === 'drive') {
           const content = JSON.stringify(p);
           const size = noteSaveSize(loc.fileId, content);
@@ -2875,7 +2877,7 @@ export class ProjectStore {
             this.lastQueued = content;
             this.refusedNewest = null;
           }
-          this.fileWritten(loc, content);
+          this.fileWritten(loc, content, held);
           // Refused as too large (#192) and small enough now: sent at once, not after the half hour.
           if (size.smallAgain) this.queue.retryRefusedAs('drive-save', loc.fileId, 'drive-large');
         }
@@ -3523,7 +3525,9 @@ export class ProjectStore {
    * never both pass the time check before either has written. Inside only file / IndexedDB calls and
    * synchronous host calls – never a dialog awaited, never another save, write or rename (not reentrant).
    */
-  private async writeLocal(dir: string, file: string, p: Project, fresh = false) {
+  private async writeLocal(dir: string, file: string, p: Project, fresh = false, held: Held | null = null) {
+    /** The file holds what `p` does and nothing merged in: how far it goes is known (#742). */
+    let asTaken = false;
     /** A shared project's file (D-203): written only while its lock is this window's. */
     const edit = !fresh && this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.localEdit : null;
     const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
@@ -3690,6 +3694,7 @@ export class ProjectStore {
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
         const text = JSON.stringify(toWrite);
+        asTaken = toWrite === p;
         await mayWrite(); // a window frozen meanwhile
         const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
         if (version === null) {
@@ -3702,7 +3707,7 @@ export class ProjectStore {
         return text;
       }
     });
-    this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content);
+    this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content, asTaken ? held : null);
   }
 
   /**

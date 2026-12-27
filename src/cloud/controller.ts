@@ -15,7 +15,9 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
+import { forgetTails } from './tails';
+import { asTypedOn, heldNow, heldOf, typedOnHeld } from './heldstate';
+import { decideOpened, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
@@ -299,6 +301,11 @@ const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapn�
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
 
+const LATER = 'Část vašich posledních úprav se ukáže až po připojení. Nic se neztratilo.';
+
+/** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window, `held` = how far that goes (from a backup, #742). */
+type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; held: string | null };
+
 export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
 
 /**
@@ -483,6 +490,7 @@ export class CloudController {
 
   constructor(private host: CloudHost) {
     prepareWaiting();
+    heldNow.of = () => this.heldState();
     this.cursors = new CursorLayer(host.editor, host.paperWrap);
     this.dlg = h('dialog', 'cloud-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
@@ -513,7 +521,7 @@ export class CloudController {
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
-  private loadedPrint: { pid: string; print: string } | null = null;
+  private loadedPrint: { pid: string; print: string; held: string | null } | null = null;
 
   /** Its own live copy again, unless something is being opened already. */
   reconnectIdle() {
@@ -1152,11 +1160,36 @@ export class CloudController {
   changed() {
     if (!this.session || !this.canSend) return;
     clearTimeout(this.dataTimer);
-    this.dataTimer = window.setTimeout(() => this.sendNow(), 150);
+    this.dataTimer = window.setTimeout(() => this.sendData(), 150);
   }
 
   /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
   sendNow() {
+    this.sendData();
+    this.session?.storeNow();
+  }
+
+  /** How far into the shared document the open project goes, everything written in it included (#742); null = not known. */
+  private heldState(): string | null {
+    const s = this.session;
+    if (!s || !this.loaded) return this.heldWaiting();
+    if (!this.canSend || this.info?.local || this.remoteReadError !== null || !this.belongs()) return null;
+    // (All that is shown: also what a merge with the file brought in, which nothing has sent yet.)
+    clearTimeout(this.dataTimer);
+    this.dataTimer = 0;
+    this.pushScript(s);
+    s.pushData(this.host.project());
+    return s.held();
+  }
+
+  /** … while the own project waits for the server: as far as it was loaded, and what was typed since. */
+  private heldWaiting(): string | null {
+    const [p, l] = [this.host.project(), this.loadedPrint];
+    if (!l?.held || p.share?.pid !== l.pid || p.share.owner !== this.user?.uid) return null;
+    return workPrint(p) === l.print ? l.held : asTypedOn(l.held);
+  }
+
+  private sendData() {
     if (!this.dataTimer) return;
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
@@ -1435,7 +1468,7 @@ export class CloudController {
         try {
           this.host.refresh?.();
           const print = workPrint(s.peek(this.host.project()));
-          this.loadedPrint = workPrint(this.host.project()) === print ? { pid: this.info.pid, print } : null;
+          this.loadedPrint = workPrint(this.host.project()) === print ? { pid: this.info.pid, print, held: null } : null;
         } catch {
           this.loadedPrint = null;
         }
@@ -1634,8 +1667,11 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null };
-      if (persisted) {
+      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null, held: this.loadedPrint?.pid === pid ? this.loadedPrint.held : null };
+      // Edits of this device follow up on what only the server has, and the file isn't simply shown: decided once it
+      // answers, as without a copy (#742).
+      const waits = persisted && own && this.undecided(s, keepCanvas, prints);
+      if (persisted && !waits) {
         // Instant, works offline.
         s.markReady();
         this.checkWriteLevel(s);
@@ -1653,11 +1689,18 @@ export class CloudController {
           }
         }
         this.setStatus(asked && connectivity.up('firebase') ? 'online' : 'offline');
-        void s.connectInBackground().then(() => this.renderStatus());
+        // Edits that follow up on what only the server has aren't shown before it answers (#742): said, not to be written twice.
+        const later = `later:${pid}`;
+        if (s.lacks && !connectivity.up('firebase')) this.host.say?.(LATER, later);
+        const session = s;
+        void s.connectInBackground().then(() => {
+          if (!session.lacks) this.host.unsay?.(later);
+          this.renderStatus();
+        });
       } else {
         if (!connectivity.browser) {
           noAnswer = true;
-          throw notHere();
+          throw waits ? new Error('Jste offline. Část posledních změn v tomto zařízení ještě není – projekt se se sdíleným spojí sám, až server odpoví.') : notHere();
         }
         await answered(s.start(), OPEN_WAIT_MS).catch((e: unknown) => {
           noAnswer = isNetworkError(e);
@@ -1672,9 +1715,9 @@ export class CloudController {
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d1 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
+          const d1 = this.decideOwn(s, file, server, keepCanvas, prints, true);
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
-          const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
+          const typedOn = d1 === 'replay' && !this.docTooNew && (prints.loaded === workPrint(server) || waits || this.fillsIn(s, file, prints));
           if (typedOn) {
             s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
             s.pushData(file, keepCanvas);
@@ -1704,7 +1747,7 @@ export class CloudController {
             // and don't leave the local copy this opening created, or the next opening would take the
             // shared side over the file (it would count as the newer one).
             if (!kept) {
-              dropCopy = true;
+              dropCopy = !persisted; // (one this device had before stays, D-066)
               // Collaborators' changes may already be shown (read during the opening): show the own version again.
               if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
               throw copyFailed(r);
@@ -1760,7 +1803,7 @@ export class CloudController {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
       await this.leave();
-      if (dropCopy) await deleteDocs(copyKey(user.uid, pid));
+      if (dropCopy) await Promise.all([deleteDocs(copyKey(user.uid, pid)), forgetTails(user.uid, pid)]);
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
       // Another role than the cached one (the server was not reachable for the share info): reopened with it.
@@ -1825,7 +1868,7 @@ export class CloudController {
       void this.leave();
     }
     const pid = p.share?.pid;
-    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p) } : null;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p) } : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -1938,17 +1981,59 @@ export class CloudController {
       });
   }
 
+  /**
+   * `decideOpened`, made certain where it is known how far into the shared document the file goes (#742, D-264): all of
+   * it is here – shown, never copied; it has the last words typed here, which never got into the queue – they are
+   * filled in; 'wait' = only the server can tell (`asked`: it has answered).
+   */
+  private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints, asked = false): OwnerDecision | 'wait' {
+    const d = decideOpened(file, shared, keep, prints, prints.loaded);
+    if (d === 'same' || d === 'show') return d;
+    const held = this.heldBy(file, prints);
+    const r = s.relation(held, asked);
+    const typedOn = typedOnHeld(held) || (!!prints.held && prints.loaded !== workPrint(file)); // `held` is of what was loaded
+    if (r === 'older' && !typedOn) return 'show';
+    if (r === 'newer' || (r === 'level' && typedOn)) return 'replay';
+    if (r === 'server') return 'wait';
+    // Edits follow up on what only the server has: nothing is copied or written over before it answers.
+    return s.lacks && !asked ? 'wait' : d;
+  }
+
+  /** The file only has more of this device's words than the shared project (asked just now). */
+  private fillsIn(s: CollabSession, file: Project, prints: OwnPrints): boolean {
+    return ['newer', 'level'].includes(s.relation(this.heldBy(file, prints), true) ?? '');
+  }
+
+  /** How far into the shared document the file goes: from the backup it was read from, or as this device wrote it there. */
+  private heldBy(file: Project, prints: OwnPrints): string | null {
+    const { wrote } = prints;
+    return prints.held ?? (wrote?.held && wrote.loc === prints.loc && wrote.print === workPrint(file) ? wrote.held : null);
+  }
+
+  /** The file can't be decided about before the server answers. How far it goes is kept: it may be typed on meanwhile. */
+  private undecided(s: CollabSession, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints): boolean {
+    if (!s.asks([prints.held, prints.wrote?.held])) return false;
+    this.host.refresh?.();
+    const file = this.host.project();
+    if (this.decideOwn(s, file, s.peek(file), keep, prints) !== 'wait') return false;
+    if (prints.loaded === workPrint(file)) {
+      prints.held = this.heldBy(file, prints);
+      if (this.loadedPrint) this.loadedPrint.held = prints.held;
+    }
+    return true;
+  }
+
   private async reconcileOwner(
     s: CollabSession,
     keepCanvas: ReadonlySet<CanvasCollection>,
-    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null },
+    prints: OwnPrints,
     live: () => boolean,
     uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
     this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
     const file = this.host.project();
     const shared = s.peek(file);
-    const d0 = decideOpened(file, shared, keepCanvas, prints, prints.loaded);
+    const d0 = this.decideOwn(s, file, shared, keepCanvas, prints);
     // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy,
     // once per content of the file (it is not saved from the session: the next opening finds it the same).
     const memo = this.docTooNew && this.info?.pid ? `newercopy:${this.info.pid}` : null;
@@ -2018,10 +2103,11 @@ export class CloudController {
           return;
         }
         if (print !== workPrint(s.peek(this.host.project()))) return;
+        const held = s.held(); // (of this very content: writing the copy takes a while)
         if (!(await s.persistNow()) || !ok()) return;
         // The location verified to hold this content: an older file there later (a restored backup)
         // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).
-        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc })) || !ok()) return;
+        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc, ...(held ? { info: { held } } : {}) })) || !ok()) return;
         await putDoc({ key: `synced:${pid}`, content: print, version: loc });
       })
       .catch(() => undefined);
@@ -2583,7 +2669,7 @@ export class CloudController {
         return;
       }
       shared = true;
-      this.loadedPrint = { pid, print: seeded };
+      this.loadedPrint = { pid, print: seeded, held: null };
       this.host.setShare({ pid, owner: user.uid });
       this.guestOwner = null; // shared by this account now: its own project (D-204)
       done();

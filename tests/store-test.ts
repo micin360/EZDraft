@@ -6981,6 +6981,24 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.rename('Pul2').catch(() => undefined);
   failRename.clear();
   eq('#33 D5: half rename -> prints at the real location (new folder, old file name)', [store.loc.kind === 'local' && `local:${store.loc.dir}/${store.loc.file}`, await row('synced:pPul'), await row(`wrote:${lkFile('Pul2', 'Pul.aidraft.json')}`)], [lkFile('Pul2', 'Pul.aidraft.json'), { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }, { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }]);
+
+  // #742: how far into the shared document the saved content goes – kept with the print, also renamed; not of a merged file.
+  const { heldNow } = await import('../src/cloud/heldstate');
+  await openShared('Drzi', 'pDrzi');
+  heldNow.of = () => 'pDrzi|AA==|0';
+  await userEdits('Uložené.');
+  await wait(20);
+  const saved = await row(`wrote:${lk('Drzi')}`);
+  await store.rename('Drzi2');
+  const renamed = await row(`wrote:${lk('Drzi2')}`);
+  const elsewhere = JSON.parse(files.get(pathOf('Drzi2'))!) as Project;
+  elsewhere.blocks.push({ id: 'jinde', type: 'action', text: 'Z jiného programu.' });
+  writeFile(pathOf('Drzi2'), JSON.stringify(elsewhere));
+  await userEdits('Uložené podruhé.');
+  await wait(20);
+  heldNow.of = null;
+  const both = files.get(pathOf('Drzi2'))!;
+  eq('#742 the store keeps how far a shared project’s file goes, also renamed; a merged one’s is not known', [saved?.held, renamed?.held, both.includes('Z jiného programu.') && both.includes('Uložené podruhé.'), (await row(`wrote:${lk('Drzi2')}`))?.held], ['pDrzi|AA==|0', 'pDrzi|AA==|0', true, undefined]);
 }
 
 // G4 of the merge (Z1): a rename still running while another project opens – the renamed file keeps

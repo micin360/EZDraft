@@ -180,6 +180,8 @@ export interface BackupData {
    * it out). Restored, that version on the device isn't taken for another instance's.
    */
   base?: string;
+  /** How far into the shared document the content goes (`Held`, #742); missing = not known. */
+  held?: string;
   /** Without `project` (#652): the row with its content; null = only where the project is. */
   big?: string | null;
   /**

@@ -3011,6 +3011,386 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await CS.forget('pF12', 'u1');
     eq('F6b F12: forget drops the print', !!(await getDoc('synced:pF12')), false);
   }
+
+  // #742: closed right after writing – the copy in the device is behind, the queue has the edits
+  {
+    const { deviceHas, toHeld, noteHeld, heldNow, reachOf } = await import('../src/cloud/heldstate');
+    /** Edits `texts` of the second paragraph one after another, each queued; `theirs`: a collaborator's text just before them. */
+    const written = async (pid: string, texts: string[], theirs = '', from = B0()) => {
+      const w = seeded(from);
+      const seed = Y.encodeStateAsUpdate(w.doc);
+      server.set(pid, seed);
+      if (theirs) {
+        const c = new SyncEngine();
+        Y.applyUpdate(c.doc, seed);
+        const cp = c.read(B0());
+        cp.blocks[1].text = theirs;
+        c.pushBlocks(cp.blocks);
+        server.set(pid, Y.encodeStateAsUpdate(c.doc));
+        Y.applyUpdate(w.doc, server.get(pid)!);
+      }
+      const updates: Uint8Array[] = [];
+      w.doc.on('update', (u: Uint8Array) => updates.push(u));
+      const states: Project[] = [];
+      const held: string[] = [];
+      for (const t of texts) {
+        const p = w.read(B0());
+        p.blocks[1].text = t;
+        w.pushBlocks(p.blocks);
+        states.push(clone(w.peek(B0())));
+        held.push(toHeld(pid, reachOf(w.doc)));
+      }
+      return { seed, updates, states, held };
+    };
+    const T = ['Jana čeká na vlak. Prší', 'Jana čeká na vlak. Prší a', 'Jana čeká na vlak. Prší a fouká.'];
+    const open742 = async (pid: string, w: Awaited<ReturnType<typeof written>>, file: Project, prints: Parameters<typeof setup>[3], role: 'owner' | 'editor' = 'owner', keep = w.updates.length) => {
+      await setup(pid, B0(), file, prints);
+      // As the store writes it: how far the file goes is known.
+      const i = w.states.indexOf(prints.wrote as Project);
+      if (i >= 0) await putDoc({ key: `wrote:${fileLoc}`, content: wp(w.states[i]), version: fileLoc!, info: { held: w.held[i] } });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      await cacheShare(pid, role);
+      for (const payload of w.updates.slice(0, keep)) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      alerts.length = 0;
+      fileOnDisk = null;
+      if (role === 'editor') {
+        showOtherProject();
+        ctrl.noteLoaded(local);
+      }
+      const ok = await ctrl.openCloud(pid, role === 'owner');
+      const at = local.blocks[1].text;
+      await wait(80);
+      return [ok, at, local.blocks[1].text, conflictCopies.length];
+    };
+    for (const online of [false, true]) {
+      connectivity.report(online);
+      const on = online ? 'online' : 'offline';
+      const fine = [true, T[2], T[2], 0];
+      let pid = `pQ1${on}`;
+      let w = await written(pid, T);
+      eq(`#742 own project, the file saved with everything (${on}): shown whole, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }), fine);
+      eq(`#742 … nothing written again (${on})`, (await outbox(pid)) <= w.updates.length, true);
+      await ctrl.leave();
+      pid = `pQ2${on}`;
+      w = await written(pid, T);
+      eq(`#742 … not saved any more (${on}): shown whole, no copy`, await open742(pid, w, B0(), { synced: B0(), wrote: B0() }), fine);
+      eq(`#742 … and the file gets it (${on})`, (fileOnDisk as Project | null)?.blocks[1].text, T[2]);
+      await ctrl.leave();
+      pid = `pQ3${on}`;
+      w = await written(pid, T);
+      eq(`#742 … saved while it was written on (${on}): shown whole, no copy`, await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] }), fine);
+      await ctrl.leave();
+      // The same content the device didn't write there (a restored backup …) stays a conflict copy (D-066).
+      pid = `pQ4${on}`;
+      w = await written(pid, T);
+      eq(`#742 … that content from elsewhere (${on}): kept as a copy as before`, await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[2] }), [true, T[2], T[2], 1]);
+      await ctrl.leave();
+      // The last words never got into the queue (a crash, a slow computer): filled in from the file, sent like any others.
+      pid = `pQ13${on}`;
+      w = await written(pid, T);
+      eq(`#742 the last words never got into the queue (${on}): shown whole, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 1), fine);
+      eq(`#742 … in the shared project once (${on})`, priv.session!.peek(local).blocks[1].text, T[2]);
+      await ctrl.leave();
+      // … the window's backup has them, the file is older.
+      pid = `pQ14${on}`;
+      w = await written(pid, T);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      await db.sync_queue.add({ kind: 'yjs', key: pid, payload: w.updates[0], timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const backup = normalizeProject({ ...clone(w.states[2]), share: { pid, owner: 'u1' } });
+      noteHeld(backup, w.held[2]);
+      local = backup;
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      eq(`#742 … from the window's backup (${on})`, [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+      // A backup made before the last edits that did get into the queue.
+      pid = `pQ15${on}`;
+      w = await written(pid, T);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const older = normalizeProject({ ...clone(w.states[1]), share: { pid, owner: 'u1' } });
+      noteHeld(older, w.held[1]);
+      local = older;
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      eq(`#742 … an older backup: the shared copy is shown (${on})`, [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+      pid = `pQ5${on}`;
+      w = await written(pid, T);
+      eq(`#742 a colleague's project (${on}): shown whole at once`, await open742(pid, w, B0(), {}, 'editor'), fine);
+      await ctrl.leave();
+    }
+    // The edits follow up on a colleague's words the copy didn't get any more: decided once the server answers.
+    const C = 'Jana čeká na vlak. Prší';
+    const U = [`${C} a fouká`, `${C} a fouká.`];
+    for (const [name, file, wrote] of [['everything saved', 1, 1], ['saved while it was written on', 0, 0]] as const) {
+      const pid = `pQ6${file}`;
+      const w = await written(pid, U, C);
+      eq(`#742 edits after a colleague's words, ${name}: whole, no copy`, await open742(pid, w, w.states[file], { synced: B0(), wrote: w.states[wrote] }), [true, U[1], U[1], 0]);
+      await ctrl.leave();
+    }
+    for (const more of [false, true]) {
+      // Sent and gone from the queue, the copy still behind: the server is asked, nothing is written a second time.
+      const pid = `pQ16${more}`;
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      if (more) {
+        const cp = at.read(B0());
+        cp.notes[0].text = 'kolega psal dál';
+        at.pushData(cp);
+      }
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(w.updates[2]))][0] ?? [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: Math.max(clock, [...Y.parseUpdateMeta(w.updates[2]).to][0][1]) } });
+      connectivity.report(true);
+      eq(`#742 the words were sent, the copy is behind${more ? ', a colleague wrote on' : ''}: once, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [true, T[2], T[2], 0]);
+      eq('#742 … nothing sent again', [await outbox(pid), local.notes[0].text], [0, more ? 'kolega psal dál' : 'poznámka kolegy']);
+      await ctrl.leave();
+    }
+    {
+      // The file as loaded was the shared copy: never replayed before the server's content (the words would be twice).
+      const pid = 'pQ7';
+      const w = await written(pid, U, C);
+      eq('#742 … the file changed, the shared copy as last synchronised: not written twice', await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] }), [true, U[1], U[1], 0]);
+      await ctrl.leave();
+    }
+    {
+      // The server doesn't answer: the project stays as the file has it, no copy; tried again by itself.
+      const pid = 'pQ8';
+      const w = await written(pid, U, C);
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      eq('#742 … the server not answering: the file stays open whole, no copy', await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] }), [false, U[1], U[1], 0]);
+      eq('#742 … the edits wait', [await outbox(pid), (ctrl as unknown as { ownWaits(p: string): boolean }).ownWaits(pid)], [w.updates.length, true]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      eq('#742 … opened again once it answers', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, U[1], 0]);
+      await ctrl.leave();
+    }
+    for (const mid of [true, false]) {
+      // … the file saved while it was written on: still no copy the next time. A file from elsewhere: no copy before
+      // the server answers; one that cannot be kept leaves the device's copy where it is.
+      const pid = `pQ10${mid}`;
+      const w = await written(pid, U, C);
+      const other = withBlock(B0(), 'o9', 'Odjinud.');
+      const file = mid ? w.states[0] : other;
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq(`#742 the server not answering, ${mid ? 'the file saved meanwhile' : 'a file from elsewhere'}: stays open, no copy`, await open742(pid, w, file, { synced: B0(), wrote: w.states[0] }), [false, file.blocks[1].text, file.blocks[1].text, 0]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      conflictOk = mid;
+      const ok = await ctrl.openCloud(pid, true);
+      conflictOk = true;
+      if (mid) eq('#742 … shown whole once it answers, no copy', [ok, local.blocks[1].text, conflictCopies.length], [true, U[1], 0]);
+      else eq('#742 … its copy could not be kept: not opened, the shared copy stays in the device', [ok, local.blocks.some((b) => b.id === 'o9'), !!(await getDoc(`y:u1:${pid}`))?.state], [false, true, true]);
+      await ctrl.leave();
+    }
+    {
+      // Typed on while the file was being written: the shared copy is ahead of it.
+      const pid = 'pQ11';
+      const w = await written(pid, T);
+      connectivity.report(true);
+      await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] });
+      const type = (text: string) => {
+        editorBlocks = clone(editorBlocks);
+        editorBlocks[1].text = text;
+        local.blocks = editorBlocks;
+        ctrl.changed();
+      };
+      type('Uloženo.');
+      const held = (ctrl as unknown as { heldState(): string | null }).heldState();
+      eq('#742 the store can ask how far the project goes', [typeof held, typeof heldNow.of], ['string', 'function']);
+      const saved = clone(local);
+      type('Uloženo. A dál.');
+      ctrl.localEdit();
+      await ctrl.synced();
+      await ctrl.leave();
+      const { recordWrote } = await import('../src/store');
+      await recordWrote(fileLoc!, JSON.stringify(saved), held);
+      local = normalizeProject(saved);
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      conflictCopies.length = 0;
+      eq('#742 … opened again with that file: what was typed on is shown, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, 'Uloženo. A dál.', 0]);
+      await ctrl.leave();
+    }
+    {
+      const pid = 'pQ17';
+      const w = await written(pid, T);
+      connectivity.report(true);
+      await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] });
+      const typed = (text: string) => {
+        editorBlocks = clone(editorBlocks);
+        editorBlocks[1].text = text;
+        local.blocks = editorBlocks;
+      };
+      const priv742 = ctrl as unknown as { heldState(): string | null; session: { held(): string | null; peek(p: Project): Project } };
+      // Shown without a word to the shared copy (a merge with the file): it goes there before it is said to be there.
+      typed('Sloučeno se souborem.');
+      priv742.heldState();
+      eq('#742 what a merge brought in is in the shared copy before the file is said to be', priv742.session.peek(local).blocks[1].text, 'Sloučeno se souborem.');
+      // The file is told to hold what it does – not what is written while that is being stored.
+      const before = priv742.session.held();
+      ctrl.noteFile(fileLoc!, JSON.stringify(local));
+      await Promise.resolve();
+      await Promise.resolve();
+      typed('Sloučeno se souborem. Dál.');
+      ctrl.localEdit();
+      const after = priv742.session.held();
+      await ctrl.synced();
+      eq('#742 … the file goes as far as when it was taken', [((await getDoc(`wrote:${fileLoc}`))?.info as { held?: string })?.held === before, before === after], [true, false]);
+      // Closing: written in that very step.
+      const left = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).length;
+      const none = left();
+      typed('Zavírám.');
+      ctrl.changed();
+      ctrl.sendNow();
+      eq('#742 closing: what is typed is written in the device at once', [none, left()], [0, 1]);
+      await ctrl.leave();
+    }
+    {
+      // The words were sent, the copy is behind, the server not answering: what is typed on meanwhile stays, once.
+      const pid = 'pQ18';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq('#742 the words were sent, the server not answering: the file stays open', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [false, T[2], T[2], 0]);
+      editorBlocks = clone(editorBlocks);
+      editorBlocks[1].text = `${T[2]} A dál.`;
+      local.blocks = editorBlocks;
+      // Saved and loaded again, still no answer: not put into the copy, the words sent would be there twice.
+      const held = heldNow.of && (ctrl as unknown as { heldState(): string | null }).heldState();
+      await putDoc({ key: `wrote:${fileLoc}`, content: wp(local), version: fileLoc!, info: { held } });
+      eq('#742 … how far it goes, and that it was typed on, is kept with it', [held, await deviceHas('u1', pid, held)], [`${w.held[2]}+`, false]);
+      local = normalizeProject(clone(local));
+      ctrl.noteLoaded(local);
+      eq('#742 … typed on, saved and opened again, still no answer: waits', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length, await outbox(pid)], [false, `${T[2]} A dál.`, 0, 0]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      eq('#742 … typed on meanwhile: whole once it answers, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, `${T[2]} A dál.`, 0]);
+      await ctrl.leave();
+    }
+    {
+      // Sent, the copy behind, and how far the file goes isn't known: nothing is put in or copied before the server answers.
+      const pid = 'pQ24';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq('#742 the words were sent, how far the file goes not known: waits for the server', [await open742(pid, w, w.states[2], { synced: B0(), wrote: clone(w.states[2]) }, 'owner', 0), await outbox(pid)], [[false, T[2], T[2], 0], 0]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      eq('#742 … once it answers: once, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+    }
+    {
+      // The last words were lost, a colleague deleted some of the ones before: never put back.
+      const pid = 'pQ19';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates.slice(0, 2)) Y.applyUpdate(at.doc, u);
+      const text = at.doc.getArray<Y.Map<unknown>>('blocks').get(1).get('text') as Y.Text;
+      text.delete(0, 5);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[1]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      connectivity.report(true);
+      eq('#742 a colleague deleted in it meanwhile: not put back, the own version kept as a copy', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [true, T[1].slice(5), T[1].slice(5), 1]);
+      await ctrl.leave();
+    }
+    {
+      // Typed into a restored backup before the shared copy was shown: never written over without a copy.
+      const pid = 'pQ21';
+      const w = await written(pid, T);
+      connectivity.report(false);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const older = normalizeProject({ ...clone(w.states[1]), share: { pid, owner: 'u1' } });
+      noteHeld(older, w.held[1]);
+      local = older;
+      ctrl.noteLoaded(local);
+      editorBlocks = clone(local.blocks);
+      editorBlocks[1].text = 'Dopsáno do zálohy.';
+      local.blocks = editorBlocks;
+      eq('#742 typed into an older backup before the shared copy was shown: kept as a copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 1]);
+      await ctrl.leave();
+    }
+    {
+      // Quite offline: why the shared project waits is said. A colleague's project: shown, and what isn't there yet said.
+      const pid = 'pQ22';
+      const w = await written(pid, U, C);
+      const net = connectivity as unknown as { browserOnline: boolean };
+      net.browserOnline = false;
+      const said: string[] = [];
+      const host742 = (ctrl as unknown as { host: { say?: (t: string, k?: string) => void } }).host;
+      const say = host742.say;
+      host742.say = (t) => void said.push(t);
+      const own = await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] });
+      eq('#742 offline, the edits follow up on what isn\'t here: the file stays, said why', [own, alerts.some((a) => a.includes('v tomto zařízení ještě není'))], [[false, U[1], U[1], 0], true]);
+      await ctrl.leave();
+      const theirs = await open742('pQ23', await written('pQ23', U, C), B0(), {}, 'editor');
+      eq('#742 … a colleague\'s: shown without them, said', [theirs[0], said.filter((t) => t.includes('ukáže až po připojení')).length], [true, 1]);
+      net.browserOnline = true;
+      host742.say = say;
+      await ctrl.leave();
+    }
+    {
+      // Deleted last, and that didn't get into the queue: it stays deleted.
+      const pid = 'pQ20';
+      const w = await written(pid, [T[2], 'Jana čeká.']);
+      connectivity.report(false);
+      eq('#742 the last deletion never got into the queue: stays deleted, no copy', await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] }, 'owner', 1), [true, 'Jana čeká.', 'Jana čeká.', 0]);
+      await ctrl.leave();
+    }
+    {
+      // A newer app writes the shared project (#140): only shown, the own edits that wait with it; no copy, nothing sent.
+      const { APP_LEVEL } = await import('../src/caps');
+      const pid = 'pQ12';
+      const newer = B0();
+      newer.rev = { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 };
+      const w = await written(pid, T, '', newer);
+      connectivity.report(false);
+      eq('#742 a newer app writes it: shown whole, no copy', await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }), [true, T[2], T[2], 0]);
+      eq('#742 … read-only, the edits wait', [readOnly, await outbox(pid)], [true, w.updates.length]);
+      await ctrl.leave();
+    }
+    {
+      // No copy in the device at all.
+      const pid = 'pQ9';
+      const w = await written(pid, T);
+      await setup(pid, B0(), w.states[2], { synced: B0(), wrote: w.states[2] });
+      await deleteDocs(`y:u1:${pid}`);
+      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      eq('#742 no copy in the device: the edits that wait count too', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+    }
+    connectivity.report(false);
+  }
 }
 
 // ------------------------------------------------------------------ R60: sharing ended (issue #60)
