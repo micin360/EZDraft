@@ -688,8 +688,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const by = new Map(marksOf('a', item).map((m) => [m.v[0], m.v.slice(1).filter((x) => x !== 'p')]));
     return [...new Set(ids.flatMap((id) => by.get(id) ?? [id]))];
   };
-  const hold = (version: string, held: Iterable<string>) => {
-    for (const h of held) if (h !== version && !merged(version).includes(h)) mv().set(`${version}>${h}`, '1');
+  /** `by`: '1' = a merge, 'u' = the user's edit written over a version not read yet. */
+  const hold = (version: string, held: Iterable<string>, by: '1' | 'u' = '1') => {
+    for (const h of held) if (h !== version && !merged(version).includes(h)) mv().set(`${version}>${h}`, by);
+  };
+  /** Whether a version is only a merge of others: whoever has those knows all it says. */
+  const onlyMerge = (id: string): boolean => {
+    const list = merged(id);
+    return list.length > 0 && !list.some((h) => mv().get(`${id}>${h}`) === 'u');
   };
 
   /** The versions a version was made from: the one written over, and those merged into it; null = not in the document. */
@@ -1357,7 +1363,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const other = at1(id);
           const base = baseOf(r, got, id);
           const m = inWhole(where, !base ? null : b || base.other === undefined ? meet(where, b, base, value, other, (x, y, z) => mergeVersions(where, x, y, z)) : crossed(where, base, value, other), value, other);
-          if (where.col === 'rnote') { const T = (v: unknown) => String(fieldOf(where, v, 'text') ?? v).slice(66).slice(-28); (globalThis as any).LOGM?.(`FAIL T   ${doc.clientID} [${got.join(' ')}] + ${id}${b ? ' burst' : ''} base ${base ? T(base.value) + (base.other === undefined ? '' : ' OTHER ' + T(base.other)) : 'none'} | ${T(value)} | ${T(other)} -> ${m ? T(m.value) : '-'} (${m?.found.length}) from ${from(id)?.join(' ')}`); } // TEMP
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
@@ -1444,8 +1449,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
       // And when the shown one has all of the others: a version of its own says so (#695) – the shown one may have been
       // written on by its device, which had not seen them, so nothing may be said about it afterwards. (The same value may
-      // be another edit: a word changed and put back. Two merges of the same edits are the same.)
-      const unknown = more.some((id) => [...closureOf(id).set].some((x) => !held.has(x) && rawAt(x) !== shown));
+      // be another edit: a word changed and put back. A merge of edits it has says nothing new: three devices would
+      // answer each other's merges for ever.)
+      const unknown = more.some((id) => [...closureOf(id).set].some((x) => !held.has(x) && !onlyMerge(x) && rawAt(x) !== shown));
       if (value !== shown || (fresh && more.length) || unknown) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
     }
 
@@ -1680,7 +1686,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // (Cleared: no version of its own – nothing is written about what it holds; its record is about the one cleared.)
     const now = it.deleted ? null : idKey(verId(it));
     if (own) {
-      if (now) hold(now, [own]);
+      if (now) hold(now, [own], 'u');
       const r = pending.get(k);
       const v = r?.others.get(own);
       if (r && v !== undefined) anc.keep([{ id: own, k, v }]);
