@@ -468,7 +468,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   // Between two keys, not right under one – unless they come without a gap
   await A.go(60_000);
   const t0 = A.w.taken;
-  A.type('x');
+  A.writer.changed();
   await A.go(BACKUP_LIMIT_MS - 10);
   A.writer.changed();
   await A.go(20);

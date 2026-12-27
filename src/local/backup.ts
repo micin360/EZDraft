@@ -493,7 +493,7 @@ export class WindowBackups {
       if (!r && typeof d.was === 'string' && d.was.startsWith(BIG_PREFIX)) r = await big.get((later = d.was));
       const project = r && parse(r.content);
       // Whose it is and where it belongs is what was stored with it, never what the older backup says (D-204).
-      const own = project && r.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later } : null;
+      const own = project && r?.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later } : null;
       return own && !this.foreign(describe(id, own)) ? own : { ...d, missing: 'gone' };
     } catch {
       return { ...d, missing: 'unread' };
