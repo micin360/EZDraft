@@ -419,7 +419,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   for (const typing of [false, true]) {
     for (const [was, now, end] of [['dva', 'tři', true], [' Do sálu se chodí dvorem.', '', false], ['Kavárna', 'Kavárna U Jelena', true]] as const) {
       const { clock, a, b } = pair(ids, 300);
-      if (end) a.caret = NOTE.length;
+      a.caret = end ? NOTE.length : 'Kavárna'.length;
       write(clock, a, ' Vrchní spí.', 250);
       const edit = (text: string) => {
         if (typing) b['at'](NOTE_PLACE);
@@ -431,7 +431,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
       clock.at(200, () => edit(b.text.replace(was, now)));
       clock.at(1900, () => edit(now ? b.text.replace(now, was) : `${b.text}${was}`));
       clock.run();
-      eq(`„${was}“ changed and put back, klienti ${ids.join('/')}${typing ? ', written' : ''}: it is there as it was, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length], [end ? `${NOTE} Vrchní spí.` : `${NOTE.slice(0, AT)} Vrchní spí.${NOTE.slice(AT)}`, true, 0, 0]);
+      eq(`„${was}“ changed and put back, klienti ${ids.join('/')}${typing ? ', written' : ''}: it is there as it was, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length], [end ? `${NOTE} Vrchní spí.` : NOTE.replace('Kavárna', 'Kavárna Vrchní spí.'), true, 0, 0]);
     }
   }
 }

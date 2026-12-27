@@ -987,6 +987,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, over, own, v, back: 0 };
     }
   };
+  /** Whether the place has an open record. */
+  const clashed = (p: ConflictPlace): boolean => {
+    if (!recorded().has(`${p.col}/${p.item}`)) return false;
+    for (const [id, raw] of doc.getMap<string>('conflicts').entries())
+      if (!doc.getMap('cgone').has(id) && !doc.getMap('cres').has(id) && samePlace(recordOf(raw)?.place, p)) return true;
+    return false;
+  };
   /**
    * The user's text stays in the place they are writing in: the item `into` with it, the collaborator's (`there`: an
    * item with it) as the other version of a record; what they changed elsewhere in the text is there too. null = the
@@ -1006,8 +1013,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const number = /^-?[\d.]*$/;
     const m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
     // Nothing to decide either way: against the last version both know – only that one tells what each of them took
-    // back or out since the writing began.
-    if (clean && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
+    // back or out since the writing began. (Not once there was a conflict: a text left out for the record looks
+    // taken out there.)
+    if (clean && !clashed(b.place) && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
     if (m.text === other) {
       // Theirs has all of the user's too: written on from there.
       const value = withField(where, into, f, there);
