@@ -627,12 +627,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       keepLost(other, shoot(m, null));
     }
     const r = other ? [] : r0;
-    // (Still not merged nor told: the text of one is not known here, or the merging failed. Merged in this very step: only
+    // (Still not merged: the text of one is not known here, or the merging failed. Merged in this very step: only
     // the document says so yet. More versions than are looked through: not known.)
     const isWhole = !a && !many && [...MERGED].every((x) => {
       const it = m._map.get(x);
-      const merged = (y: string) => doc.getMap(MERGED_MAP).has(`${verOf(it!)}>${y}`);
-      return !it || !madeOf(m, x, id, it, () => true).h?.some((y) => !merged(y) && !isListed({ now: '', ch: [] }, { id: y, now: str(anc.get(y)) }));
+      // (Said by whoever wrote that version: an older app said so of another one's it had never seen, #695.)
+      const merged = (y: string) => ((x) => !!x && !x.deleted && x.id.client === it!.id.client)(doc.getMap(MERGED_MAP)._map.get(`${verOf(it!)}>${y}`));
+      return !it || !madeOf(m, x, id, it, () => true).h?.some((y) => !merged(y));
     });
     // (A text in too many pieces: only what was known, not where they went.)
     put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}), ...(isWhole ? { w: 1 as const } : {}), ...(other ? {} : { o: keyOf(m._map.get('text')!.id) }) });
@@ -1668,9 +1669,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const [c, k] = id.split(':').map(Number);
       if (!unread(e, c, k) && (!its || its.has(id) || !isOurs(v, its, id))) continue;
       const now = id === shown ? v.now : valueAt(v, id);
-      // (Only a merge of what the other one had and merged too: nothing new, whatever became of it there.)
-      const line = links.onlyMerge(id) && (its || e.w) ? heldBy(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x)))) : null;
-      if (line && [...line].every((x) => (its ? its.has(x) : !unread(e, ...idOf(x))) || links.onlyMerge(x))) continue;
       // (Written, and nothing changed by it since the version both know.)
       const base = commonValue(s, e, key, id, null, () => false);
       if (now && base?.value !== now) out.push({ now, id, base: null, free: false });
@@ -1691,32 +1689,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     let known = [...line].filter(isKnown);
     if (!known.length) return { value: '', free: !e.v[key] };
     if (known.includes(e.v[key] ?? '') && !known.some(put)) known = [e.v[key]!];
-    // (One held by another of them is no last one.)
-    if (known.length > 1) known = known.filter((x) => !known.some((y) => y !== x && heldBy(v, y)?.has(x)));
     if (known.length === 1) return { value: valueAt(v, known[0]), free: known[0] === e.v[key], put: put(known[0]) };
     // (Merged on both sides already: the new one goes on from the very text that stands there.)
     const same = now !== null && !!e.v[key] && links.onlyMerge(e.v[key]) && known.some((x) => valueAt(v, x) === now);
     return { value: same ? now : null, free: false };
   };
-  /** Whether a conflict record tells the version `v` of a value (whatever became of it since), as `watchOverwrites` writes them. */
-  const isListed = (x: Had, v: Pick<News, 'id' | 'now'>): boolean => {
-    const same = new Set([...(heldBy(x, v.id) ?? [v.id])].filter((id) => id === v.id || valueAt(x, id) === v.now));
-    const mv = doc.getMap<string>(MERGED_MAP);
-    for (const [k, raw] of mv.entries()) {
-      if (!k.startsWith('r:') || !str(raw).split(' ').some((id) => same.has(id))) continue;
-      const id = k.slice(2);
-      if (mv.has(`x:${id}`)) continue;
-      if (['conflicts', 'cgone', 'cres'].some((x) => doc.getMap(x).has(id))) return true;
-    }
-    return false;
-  };
-  /** The versions of the paragraph's values nobody has merged with the ones shown nor told yet, whoever wrote them (#769). */
+  /** The versions of the paragraph's values nobody has merged with the ones shown yet, whoever wrote them (#769). */
   const apartAt = (m: Y.Map<unknown>, id: string): { key: string; others: Map<string, string> }[] =>
     [...MERGED].flatMap((key) => {
       const it = m._map.get(key);
       if (!it || it.deleted || !it.left) return [];
       const v: Had = { now: str(lastOf(it)), ch: [], ...madeOf(m, key, id, it, () => true) };
-      const others = new Map((v.h ?? []).flatMap((x): [string, string][] => ((now) => (now && !isListed(v, { id: x, now }) ? [[x, now]] : []))(valueAt(v, x))));
+      const others = new Map((v.h ?? []).flatMap((x): [string, string][] => ((now) => (now ? [[x, now]] : []))(valueAt(v, x))));
       return others.size ? [{ key, others }] : [];
     });
 
