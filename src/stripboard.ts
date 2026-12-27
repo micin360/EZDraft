@@ -465,16 +465,19 @@ export class Stripboard {
           label: BANNER_LABELS[kind],
           action: () => {
             const day = this.dayNow(d.id);
-            if (!day) return;
+            if (!day || this.host.readOnly()) return; // (switched under the open menu)
             addBanner(day, kind);
             this.changed(false);
             // The focus stays: in the field written in, or on this button (#763).
             this.render(true);
-            if (!this.pending) return;
-            // That field is in a day a collaborator deleted meanwhile: the new strip shows all the same.
-            this.left.mark();
-            if (!this.left.go()) this.render();
-            this.root.querySelector<HTMLElement>(`.sched-day[data-day="${CSS.escape(d.id)}"] [aria-haspopup="menu"]`)?.focus({ preventScroll: true });
+            const gone = this.pending;
+            if (gone) {
+              // That field is in a day a collaborator deleted meanwhile: the new strip shows all the same.
+              this.left.mark();
+              if (!this.left.go()) this.render();
+            }
+            // (The button drawn again under its menu, too: the focus is nowhere.)
+            if (gone || !document.activeElement || document.activeElement === document.body) this.root.querySelector<HTMLElement>(`.sched-day[data-day="${CSS.escape(d.id)}"] [aria-haspopup="menu"]`)?.focus();
           },
         });
         showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')], { opener: more });

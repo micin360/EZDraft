@@ -278,23 +278,24 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
   p.schedule.days.unshift({ ...day(5), id: 'dM' });
   v.setVisible(true);
   await underMenu('Natáčení', f('dM'), () => dropDay('dM'), () => !!q$(root, '[data-day="dM"]'));
-  // … an item of a day's menu chosen instead: the new strip shows, said too.
-  {
+  // … an item of a day's menu chosen instead: the new strip shows, said too. Deleted under the menu, or before it.
+  for (const before of [false, true]) {
     p.schedule.days.unshift({ ...day(5), id: 'dN' });
     v.setVisible(true);
     await wait(SAY_REPEAT);
     const n = saidCount();
     const more = () => q$(root, '[data-day="d7"] [aria-haspopup="menu"]');
     f('dN')[0].focus();
+    if (before) dropDay('dN');
     more().dispatchEvent(new Event('pointerdown', { bubbles: true }));
     more().focus();
     more().dispatchEvent(new Event('pointerup', { bubbles: true }));
     more().click();
     await settle();
-    dropDay('dN');
+    if (!before) dropDay('dN');
     q$(document, '[role="menuitem"]').click();
     await settle();
-    eq('… an item chosen in the menu: the strip shows, the deleted day gone, the focus on the button, said once', [root.querySelectorAll('[data-day="d7"] .banner').length, !!q$(root, '[data-day="dN"]'), document.activeElement === more(), await saidSince(n)], [1, false, true, 1]);
+    eq(`… an item chosen in the menu (deleted ${before ? 'before' : 'under'} it): the strip shows, the deleted day gone, the focus on the button, said once`, [root.querySelectorAll('[data-day="d7"] .banner').length, !!q$(root, '[data-day="dN"]'), document.activeElement === more(), await saidSince(n)], [1, false, true, 1]);
     p.schedule.days.find((x) => x.id === 'd7')!.items = [];
     v.setVisible(true);
   }

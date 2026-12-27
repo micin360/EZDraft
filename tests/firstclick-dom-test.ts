@@ -385,7 +385,8 @@ for (const colleague of [false, true]) {
   const p: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
   p.schedule.days = [{ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'st1', sceneId: 's1' }] }] as Project['schedule']['days'];
   const root = div();
-  const v = new Stripboard(root, { project: () => p, scenes: () => getScenes(p.blocks), change: () => {}, openScene: () => {}, readOnly: () => false, exportPdf: () => {} });
+  let ro = false;
+  const v = new Stripboard(root, { project: () => p, scenes: () => getScenes(p.blocks), change: () => {}, openScene: () => {}, readOnly: () => ro, exportPdf: () => {} });
   v.setVisible(true);
   const pages = () => root.querySelector<HTMLElement>('.sched-day .strip-pages')!;
   const edit = async (text: string) => {
@@ -446,6 +447,12 @@ for (const colleague of [false, true]) {
   v.refresh();
   await pick('Oběd');
   eq('… a day deleted under the menu: its field gone, the item shown, the focus on the button', [root.querySelectorAll('.sched-day').length, root.querySelectorAll('.sched-day .banner').length, document.activeElement === of1()], [1, 3, true]);
+  more().click();
+  await settle();
+  ro = true;
+  await pick('Oběd');
+  ro = false;
+  eq('… read-only since the menu was opened: nothing added', strips(), before + 3);
   p.schedule.days[0].items.splice(before);
   v.refresh();
   await settle();
