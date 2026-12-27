@@ -509,8 +509,7 @@ export class WindowBackups {
         if (own) return missed ? { ...own, older: true } : own;
       } catch {
         // Can't be read now: it waits, an older content never takes its place.
-        const { project: _p, ...place } = base;
-        return { ...place, missing: 'unread' };
+        return { ...base, project: undefined, missing: 'unread' };
       }
       missed = true;
     }

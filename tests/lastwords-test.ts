@@ -667,6 +667,8 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   eq('a footnote’s bubble: closed and kept', [A.leave(), texts(rawOf(A)?.project)], [false, ['původní', 'z pole', 'poznámka pod čarou']]);
   A.w.title = () => A.type('titulní strana');
   A.leave();
+  A.hide();
+  A.hide('visible');
   const asked = texts(rawOf(A)?.project).length;
   A.gone();
   eq('the title page’s dialog: only once the tab is really going', [asked, texts(rawOf(A)?.project).slice(-1)], [3, ['titulní strana']]);
@@ -706,7 +708,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   sel.removeAllRanges();
   sel.addRange(r);
   A.leave();
-  eq('a text edited in place: written, the focus and the caret stay', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich, sel.rangeCount && sel.getRangeAt(0).startOffset], [['na místě'], true, 2]);
+  eq('a text edited in place: written, the focus and the caret stay', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich, sel.rangeCount && sel.anchorOffset], [['na místě'], true, 2]);
   rich.remove();
   // One step failing never takes the backup with it
   for (const step of ['settle', 'forms']) {

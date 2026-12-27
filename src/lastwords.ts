@@ -33,13 +33,15 @@ function leaveField(doc: Document, script: Element) {
   const rich = !el.matches('input, textarea');
   if (rich && !el.matches('[contenteditable=""], [contenteditable="true"]')) return;
   const sel = rich ? doc.getSelection() : null;
-  const at = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+  const at = sel?.rangeCount ? ([sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] as const) : null;
   el.blur();
   if (!el.isConnected) return;
   el.focus({ preventScroll: true });
-  if (at && el.contains(at.startContainer)) {
-    sel!.removeAllRanges();
-    sel!.addRange(at);
+  if (!at || !at[0] || !at[2] || !el.contains(at[0]) || !el.contains(at[2])) return;
+  try {
+    sel!.setBaseAndExtent(at[0], at[1], at[2], at[3]);
+  } catch {
+    /* its text was shortened when left: the caret stays where the focus put it */
   }
 }
 
