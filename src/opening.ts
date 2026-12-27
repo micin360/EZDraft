@@ -11,8 +11,9 @@ import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSou
 import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, legacyOwner } from './local/db';
-import { addProjectCopy } from './local/devicecopies';
+import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
+import { follows } from './caps';
 import { sameContent } from './local/merge';
 import { BackupData, type BackupInfo, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
@@ -116,7 +117,7 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave'>>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow'>>;
   store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
@@ -137,7 +138,20 @@ export interface BackupWriterHost {
   quotaFull(what: Unkept): void;
   attempts: Pick<OpenAttempts, 'midSwitch' | 'generation'>;
   timers?: { set(fn: () => void, ms: number): number; clear(id: number): void };
+  /** A colleague's project shown: changes made here aren't all in the device's queue of edits (#720). */
+  unsent?(): boolean;
+  /** ms (tests). */
+  now?(): number;
 }
+
+/** Writing on without a pause (#720): what was typed is in the backup after this long at the latest … */
+export const BACKUP_LIMIT_MS = 5000;
+/** … or, where storing it takes long (a big project), after this many times as long, up to BACKUP_LIMIT_MAX_MS. */
+const COST_TIMES = 50;
+export const BACKUP_LIMIT_MAX_MS = 20_000;
+/** Stored between two keys, not under one: this long after the last change – waited for at most CALM_WAIT_MS. */
+const CALM_MS = 50;
+const CALM_WAIT_MS = 1500;
 
 export type Unkept = 'unsaved' | 'failed';
 
@@ -199,6 +213,131 @@ export class BackupWriter {
 
   cancel() {
     this.timers.clear(this.timer);
+    this.untimed();
+  }
+
+  /** Own changes so far / those the device holds (a change is only what the user did here, never what was opened). */
+  private changes = 0;
+  private loadedAt = 0;
+  private stored = 0;
+  /** The first change no write has taken yet, 0 = none; the timer of the limit; the last change. */
+  private since = 0;
+  private limitTimer = 0;
+  private changedAt = 0;
+  /** How long the last write took. */
+  private cost = 0;
+  /** The change a big project's content is being stored with (`writeNow`). */
+  private storing = -1;
+  private now(): number {
+    return this.h.now ? this.h.now() : performance.now();
+  }
+
+  /** The user changed something: in the backup within the limit, however long they write on (#720). */
+  changed() {
+    this.changes++;
+    this.changedAt = this.now();
+    if (this.since) return;
+    this.since = this.changedAt || 1;
+    this.limitTimer = this.timers.set(() => this.limit(), Math.min(BACKUP_LIMIT_MAX_MS, Math.max(BACKUP_LIMIT_MS, this.cost * COST_TIMES)));
+    this.limitAt = 0;
+  }
+  private limitAt = 0;
+  private limit() {
+    const now = this.now();
+    this.limitAt ||= now;
+    const calm = now - this.changedAt;
+    if (calm < CALM_MS && now - this.limitAt < CALM_WAIT_MS) {
+      this.limitTimer = this.timers.set(() => this.limit(), CALM_MS - calm);
+      return;
+    }
+    this.since = 0;
+    void this.write();
+  }
+  /** The content is being taken: the limit counts from the next change. */
+  private untimed() {
+    this.timers.clear(this.limitTimer);
+    this.since = 0;
+  }
+
+  /**
+   * The tab is being hidden or closed (#720): what the user changed goes into the backup in this very step. True = all
+   * of it is on the device; false = not (yet) – a big project's is on its way.
+   */
+  writeNow(): boolean {
+    if (this.stored === this.changes) return true;
+    if (this.storing === this.changes) return false;
+    const h = this.h;
+    if (!h.backups.writeNow || this.blocked() || h.attempts.midSwitch()) return false;
+    const at = this.changes;
+    const { data, key, pending } = this.content();
+    const w = h.backups.writeNow(data);
+    if (w.r === 'off') return false;
+    this.timers.clear(this.timer);
+    this.untimed();
+    const id = this.id;
+    const kept = () => {
+      this.stored = at;
+      this.unkept = false;
+      this.quotaWarned = false;
+      this.writtenPending = pending;
+      this.noteHeld(key, data.project as Project);
+    };
+    if (w.r === 'ok') {
+      kept();
+      if (data.unsent) this.schedule(); // the tab stays: soon they are in the queue, and the backup says so
+      return true;
+    }
+    this.storing = at;
+    void w.done.then((ok) => {
+      if (this.storing === at) this.storing = -1;
+      if (id !== this.id) return;
+      if (ok) kept();
+      if (!ok || data.unsent) this.schedule();
+    });
+    return false;
+  }
+
+  /** Nothing is backed up now: a read-only window (D-071) never replaces the backup of the window that edits the project
+   * (one locked only by the account keeps its own – what was typed before the change, G4 C7); a newer app's version shown
+   * (#128) isn't this app's to keep (own work over one found later, 'found', is); the sample never touched. */
+  private blocked(): boolean {
+    const { store } = this.h;
+    return store.lockReadOnly || store.newer === 'opened' || (this.showingSample && !this.h.dirty()) || this.holds > 0;
+  }
+
+  /** What the backup is to hold now. */
+  private content() {
+    const h = this.h;
+    const project = h.project();
+    const pending = h.store.pending;
+    // Taken with the content: the version of the local file it was made from (#490).
+    const base = h.store.loc.kind === 'local' ? h.store.baseMark?.() : undefined;
+    const data: BackupData = {
+      project,
+      loc: h.store.loc,
+      name: h.store.name,
+      dirty: h.dirty(),
+      guestPid: h.guestPid() ?? null,
+      // A colleague's project (also after its session or sharing ended) is its account's only (D-204).
+      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner() } : {}),
+      ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
+      backupId: this.id,
+      at: Date.now(),
+      pending,
+      ...(base ? { base } : {}),
+      ...(this.changes !== this.loadedAt && h.unsent?.() ? { unsent: true } : {}),
+    };
+    return { data, key: this.key(), pending };
+  }
+
+  /** For a shared project without a file, the backup now holds this content (the same project still). */
+  private noteHeld(key: string | null, project: Project): boolean {
+    if (!key || key !== this.key()) return false;
+    const content = JSON.stringify(project);
+    this.held = { loc: key, content };
+    void recordWrote(key, content);
+    this.h.noteFile(key, content);
+    return true;
   }
 
   /** Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073). */
@@ -311,6 +450,9 @@ export class BackupWriter {
     this.quotaWarned = false;
     this.taken = null;
     this.mayGo = false;
+    this.untimed();
+    this.stored = this.loadedAt = this.changes;
+    this.storing = -1;
     this.id = newBackupId();
     this.showingSample = false;
   }
@@ -347,15 +489,8 @@ export class BackupWriter {
    */
   async write(): Promise<boolean> {
     const h = this.h;
-    // A read-only window (D-071) never replaces the backup of the window that edits the project (one
-    // locked only by the account keeps its own backup – what was typed before the change, G4 C7).
-    if (h.store.lockReadOnly) return false;
-    // A newer app's version shown (#128): not this app's to keep (it can't hold all of it). Own work shown
-    // over one found later ('found') is backed up as before – it may be the only place it is in.
-    if (h.store.newer === 'opened') return false;
-    if (this.showingSample && !h.dirty()) return false;
-    if (this.holds) {
-      this.skipped = true;
+    if (this.blocked()) {
+      if (this.holds) this.skipped = true;
       return false;
     }
     // #36: an opening bound the store elsewhere while the previous project is still shown – never
@@ -366,25 +501,13 @@ export class BackupWriter {
     }
     const gen = h.attempts.generation;
     const id = this.id;
-    const project = h.project();
-    const key = this.key();
-    const pending = h.store.pending;
-    // Taken with the content: the version of the local file it was made from (#490).
-    const base = h.store.loc.kind === 'local' ? h.store.baseMark?.() : undefined;
-    const r = await h.backups.write({
-      project,
-      loc: h.store.loc,
-      name: h.store.name,
-      dirty: h.dirty(),
-      guestPid: h.guestPid() ?? null,
-      // A colleague's project (also after its session or sharing ended) is its account's only (D-204).
-      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner() } : {}),
-      ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
-      backupId: this.id,
-      at: Date.now(),
-      pending,
-      ...(base ? { base } : {}),
-    });
+    const began = this.now();
+    const at = this.changes;
+    this.untimed();
+    const { data, key, pending } = this.content();
+    const r = await h.backups.write(data);
+    this.cost = this.now() - began;
+    if (r === 'ok' && id === this.id) this.stored = Math.max(this.stored, at);
     // Another project loaded meanwhile: nothing is said (or taken back) about it.
     if (id === this.id && r !== 'off') {
       this.unkept = r === 'quota';
@@ -397,14 +520,7 @@ export class BackupWriter {
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
-    if (key && key === this.key()) {
-      const content = JSON.stringify(project);
-      this.held = { loc: key, content };
-      void recordWrote(key, content);
-      h.noteFile(key, content);
-      return gen === h.attempts.generation;
-    }
-    return false;
+    return this.noteHeld(key, data.project as Project) && gen === h.attempts.generation;
   }
 }
 
@@ -424,6 +540,37 @@ export function lostNote(title: string): string {
 export const contentMissing = (why: 'place' | 'gone' | 'unread'): string =>
   why === 'unread' ? 'Obsah zálohy teď nejde z úložiště tohoto zařízení přečíst. Zkuste to za chvíli znovu.' : 'Obsah zálohy v tomto zařízení už není.';
 
+/** The last changes from the backup went on into the project (#720). */
+export function aheadNote(title: string, older = false): string {
+  if (older) return `Poslední změny projektu „${title || 'Bez názvu'}“ se před zavřením nestihly uložit celé. Doplnil jsem, co je v záloze – zkontrolujte poslední úpravy.`;
+  return `Poslední změny projektu „${title || 'Bez názvu'}“ se před zavřením nestihly uložit. Doplnil jsem je ze zálohy.`;
+}
+
+/** What is said beside it when the backup holds the state before the last one (#720). */
+export const OLDER_NOTE = ' Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.';
+
+/** A colleague's project whose last changes may not have got into the queue: its shared version is shown soon (#720). */
+export function copiedNote(title: string, kept = true): string {
+  if (!kept) return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání a v zařízení není místo na jejich kopii. Otevřel jsem je jako neuložený projekt – uložte ho přes Soubor → Uložit jako.`;
+  return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
+}
+
+/** What stays said once the shared version of a colleague's project takes the place of its backup (#720); null = nothing. */
+export function sharedTell(o: Pick<BackupOpen, 'detached' | 'copied' | 'older'>, title: string): string | null {
+  if (o.detached || o.copied === false) return null; // not joined
+  return o.copied ? copiedNote(title) + (o.older ? OLDER_NOTE : '') : o.older ? OLDER_NOTE.trim() : null;
+}
+
+/**
+ * The backup goes on from exactly what the project holds (#720): made over this very save, or over one that comes from
+ * it (its own save cut off by the closing). A shared project isn't: its shared copy has the changes, put in twice they could double.
+ */
+export function goesOn(file: Project, backup: Project): boolean {
+  if (file.share || backup.share || !file.rev || !backup.rev) return false;
+  if (file.rev.id || backup.rev.id) return file.rev.id === backup.rev.id || follows(file, backup);
+  return file.rev.version === backup.rev.version && file.rev.updatedAt === backup.rev.updatedAt;
+}
+
 export function restoreMessage(t: Taken): string {
   return t.info.locKey
     ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
@@ -435,7 +582,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720); false = no room for it: opened unsaved, not joined. */ copied?: boolean };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -671,7 +818,7 @@ export class ProjectOpener {
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
    * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242).
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; go?: true }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; go?: true }> {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
@@ -681,7 +828,7 @@ export class ProjectOpener {
     }
   }
 
-  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -757,16 +904,20 @@ export class ProjectOpener {
       const title = taken.data.name || taken.info.title;
       const note =
         o.r !== true ? (o.why ?? null)
-        : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud)
-        : taken.foreign ? detachedMessage('foreign', title)
-        : o.kept ? keptNote(title)
+        : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
+        : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
+        : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
+        : o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
         : o.lost ? lostNote(title)
+        : o.ahead ? (taken.own && !o.older ? null : aheadNote(title, o.older))
+        : o.older ? (o.used ? restoreMessage(taken) + OLDER_NOTE : lostNote(title))
         : !taken.own && o.used ? restoreMessage(taken)
         : null;
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
+      const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost) ? { r: o.r, note, stay: true } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}) } : { r: o.r, note };
     } finally {
       off();
       release();
@@ -851,7 +1002,10 @@ export class ProjectOpener {
     let kept = false;
     let detached: Detached | null = null;
     let lost = false;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}) });
+    /** A Drive project's changes that only wait to be saved into it (#720). */
+    let ahead: Project | null = null;
+    let copied: boolean | null = null;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied !== null ? { copied } : {}) });
     /**
      * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
      * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
@@ -871,7 +1025,9 @@ export class ProjectOpener {
         lost = !kept;
       } else if (data.pending) {
         try {
-          kept = !sameContent(p, normalizeProject(data.project));
+          const own = normalizeProject(data.project);
+          kept = !sameContent(p, own);
+          if (kept && loc.kind === 'drive' && goesOn(p, own)) ahead = own;
         } catch {
           kept = true;
         }
@@ -887,7 +1043,8 @@ export class ProjectOpener {
       opts.onDiffers === 'unsaved' && data.pending && data.project
         ? (content: string) => {
             try {
-              return sameContent(normalizeProject(JSON.parse(content)), normalizeProject(data.project));
+              const [file, own] = [normalizeProject(JSON.parse(content)), normalizeProject(data.project)];
+              return sameContent(file, own) || (loc.kind === 'drive' && goesOn(file, own));
             } catch {
               return true;
             }
@@ -951,6 +1108,14 @@ export class ProjectOpener {
           o.done = true;
         }, accept, undefined, opts.start && { ...opts.start, folderId: loc.folderId ?? null });
         if (!o.still()) return res('stale');
+        // Bound, its lock held, nothing ran since it was shown: the user's changes go on in it (read-only: the backup stays, D-073).
+        if (ahead && !store.readOnly) {
+          kept = false;
+          this.h.load(ahead);
+          store.changed();
+          this.h.writer.changed();
+          return { ...res(true), ahead: true };
+        }
         return res(true);
       }
     } catch (e) {
@@ -1015,6 +1180,14 @@ export class ProjectOpener {
       // A backup another window may still write (#66): the same – a copy.
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
+      // A colleague's project is replaced by its shared version once joined: changes that may be in the backup only
+      // are kept as a copy of that account (#720). Never sent again – they could double.
+      if (data.unsent && owner && data.guestPid && !copy) {
+        const { share: _s, ...rest } = p;
+        const content = JSON.stringify(rest);
+        copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;
+        if (!o.still()) return res('stale');
+      }
       this.h.load(p);
       this.h.setCopyOwner?.(owner);
       if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
@@ -1057,9 +1230,10 @@ export class ProjectOpener {
         }
       } else if (!copy) this.h.writer.continueFrom(data);
       o.done = true;
-      this.h.setPendingShared(copy ? null : (data.guestPid ?? null));
+      // (No room for the copy: not joined – the shared version would replace the only place that has them.)
+      this.h.setPendingShared(copy || copied === false ? null : (data.guestPid ?? null));
       // A copy (#66) is unsaved work of this window.
-      this.h.setDirty(copy || !!data.dirty);
+      this.h.setDirty(copy || copied === false || !!data.dirty);
       return res(true, true);
     } catch {
       // Neither the file nor the backup could be opened: never stay bound to the file (the sample

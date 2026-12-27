@@ -23,6 +23,8 @@ import { lockApiFrom, lockBusFrom, lockName, type LockApi, type LockBus } from '
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
+import { dropReplaced } from '../conflicts';
+import { writingNow } from '../writingplace';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -388,14 +390,20 @@ export class CollabSession {
     this.uid = me.uid;
     // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
     // The versions its edits write over are kept on the device with the queue of edits (#571, D-199).
-    if (this.canWrite) this.ancestors = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore()).ancestors;
+    // What is being written in stays there while it is written (#695, D-248).
+    if (this.canWrite) this.watch = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore(), { writing: writingNow });
+    this.ancestors = this.watch?.ancestors ?? null;
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
           if (this.canWrite) {
             this.queuedCount++;
+            this.queuing++;
             others.tell('wrote', this.pid!, this.uid);
-            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => void (ok || this.unqueued++));
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => ok, () => false).then((ok) => {
+              this.queuing--;
+              if (!ok) this.unqueued++;
+            });
             this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
@@ -405,6 +413,7 @@ export class CollabSession {
     });
   }
 
+  private watch: ReturnType<typeof watchOverwrites> | null = null;
   private ancestors: Ancestors | null = null;
 
   /** Where the versions this device's edits write over are stored (rows of the local database); none for a local session. */
@@ -534,6 +543,12 @@ export class CollabSession {
   /** How many edits this session has queued (sent meanwhile or not). */
   queuedCount = 0;
   private queueing: Promise<void> = Promise.resolve();
+  private queuing = 0;
+
+  /** Every edit made here is in the device's queue (#720): closed now, it is sent the next time. */
+  get stored(): boolean {
+    return this.queued && !this.queuing && !this.unqueued;
+  }
 
   private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
@@ -855,7 +870,9 @@ export class CollabSession {
   }
 
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
-    if (this.ready && this.canWrite) this.engine.pushData(p, keepCanvas);
+    if (!this.ready || !this.canWrite) return;
+    this.engine.pushData(p, keepCanvas);
+    dropReplaced(p, this.watch?.replaced() ?? []);
   }
 
   /** Plot lines / dual marks set here whose line a collaborator joined or deleted meanwhile (#624); each told once. */

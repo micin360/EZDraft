@@ -69,6 +69,13 @@ export interface ConcurrentHooks {
    * new on both sides): merged. `done` = called once `value` is written (its records, what the version holds).
    */
   merge(col: string, key: string, seen: string | undefined, local: string, there: string): { value: string; done(): void } | null;
+  /**
+   * Whether a version of a place waits to be merged with the one shown (no read since): a local edit is merged then even
+   * when the value there is the very one this session saw – another version may have the same (a word put back, #695).
+   */
+  waits(place: string): boolean;
+  /** The same for a text of an element (`field`, plain): changes at different places of it are both kept (#695). */
+  mergeText(m: Y.Map<unknown>, id: string, field: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
   /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
   clash(m: Y.Map<unknown>, id: string, field: string, local: string, there: string): () => void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
@@ -1326,11 +1333,21 @@ export class SyncEngine {
         this.orphans = false;
       }
       const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks, ctx) : { joins: [], added: new Set<string>() };
-      const byId = new Map<string, Y.Map<unknown>>();
-      for (const m of arr.toArray()) {
-        const id = blockId(m);
-        if (id) byId.set(id, m as Y.Map<unknown>);
-      }
+      // Looked up only when a paragraph changed here (#715: this runs with every key).
+      let byId: Map<string, Y.Map<unknown>> | null = null;
+      const inDoc = (id: string) => {
+        if (!byId) {
+          byId = new Map();
+          for (const m of arr.toArray()) {
+            const x = blockId(m);
+            if (x) byId.set(x, m as Y.Map<unknown>);
+          }
+        }
+        return byId.get(id);
+      };
+      /** The paragraphs with a dual mark: always looked at (one left on an element that is no cue is removed). */
+      const dual = new Set<string>();
+      for (const m of arr.toArray()) if (m instanceof Y.Map && m.has('dual')) dual.add(blockId(m));
       const clashes: (() => void)[] = [];
       const newAlts = paras ? this.newAlts(alts) : null;
       /** Alternates put away again under the id they had (Zpět). */
@@ -1338,7 +1355,8 @@ export class SyncEngine {
       let scene = '';
       for (const b of dom) {
         if (b.type === 'scene') scene = b.text;
-        const m = byId.get(b.id);
+        if (!dual.has(b.id) && !newAlts?.has(b.id) && this.asShadow(b, marks)) continue;
+        const m = inDoc(b.id);
         if (!m) {
           // Written into a paragraph a collaborator deleted, not read yet (#577): never dropped without a word.
           const had = this.shadowText.get(b.id);
@@ -1379,10 +1397,16 @@ export class SyncEngine {
         const typeAt = clashes.length;
         clash(0, 'type', b.type, m.get('type'));
         const typeTold = clashes.length > typeAt;
-        clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
+        // (The synopsis is a text: merged, also when the two are the same now – a version of its own then, as an item's;
+        // one of the two cleared is a value written over the other.)
+        const [syn, synThere] = [b.synopsis ?? '', m.get('synopsis')];
+        const met = this.concurrent && was && syn && typeof synThere === 'string' && synThere && was[1] !== syn && (was[1] !== synThere || this.concurrent.waits(`blocks/${b.id}/synopsis`)) ? this.concurrent.mergeText(m, b.id, 'synopsis', was[1], syn, synThere) : null;
+        if (met) clashes.push(met.done);
+        else clash(1, 'synopsis', syn, synThere);
         clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
-        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
+        if (met) m.set('synopsis', met.value);
+        else if (mine(1, syn, synThere)) syn ? m.set('synopsis', syn) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
         // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
         if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
@@ -1450,7 +1474,7 @@ export class SyncEngine {
           if (yt instanceof Y.Text) {
             // A text cleared or written over whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
             const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
-            if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
+            if (cut) paras!.split(m, b.id, cut.at, inDoc(cut.id)?.get('text'));
             const wrapped = bracketed(shadow, b.text);
             const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
@@ -1504,7 +1528,7 @@ export class SyncEngine {
           this.swapAlts(sw, returned);
         }
       }
-      for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
+      for (const [g, id] of joins) paras!.joined(g, inDoc(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
       if (fresh.length) this.writeScriptImages(fresh, undefined, true);
       if (tr.changed.size) {
@@ -1527,6 +1551,14 @@ export class SyncEngine {
     }
     for (const id of now.keys()) this.awayNotes.delete(id);
     this.shadowNotes = now;
+  }
+
+  /** The paragraph is here exactly as at the last sync – its text, meta and formatting: there is nothing to push (#715). */
+  private asShadow(b: Block, marks?: ReadonlyMap<string, readonly Span[]>): boolean {
+    if (this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b)) return false;
+    if (!marks) return true;
+    const was = this.shadowFmt.get(b.id);
+    return !!was && was.t === b.text && sameSpans(was.s, marks.get(b.id));
   }
 
   /** The characters of the shared text the project here has not read yet (`shadow` = what it has). */
@@ -1948,7 +1980,7 @@ export class SyncEngine {
         const there = this.map(col).get(key);
         // (A metadata field from the old one value, #419: seen there.)
         const seen = this.docSeen.get(k) ?? this.goneSeen.get(k) ?? join?.get(k);
-        const m = this.concurrent && typeof there === 'string' && there !== seen && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
+        const m = this.concurrent && typeof there === 'string' && (there !== seen || this.concurrent.waits(col === 'meta' ? `f/meta/${key}` : `${k}/`)) && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
           this.map(col).set(key, m.value);
           m.done();
@@ -2222,7 +2254,7 @@ export class SyncEngine {
     let own = mine;
     const there = this.map(col).get(key);
     const seen = this.docSeen.get(k) ?? this.goneSeen.get(k);
-    const m = this.concurrent && typeof there === 'string' && there !== seen ? this.concurrent.merge(col, key, seen, own, there) : null;
+    const m = this.concurrent && typeof there === 'string' && (there !== seen || this.concurrent.waits(`${k}/`)) ? this.concurrent.merge(col, key, seen, own, there) : null;
     if (m) own = m.value;
     this.map(col).set(key, own);
     m?.done();

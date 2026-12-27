@@ -1,7 +1,10 @@
 import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
+import { arrange, itemKey, takeAttributes } from './sameparts';
 import { inPair, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
+import { parseAmount } from './budget';
+import { wrote } from './writingplace';
 
 /**
  * Fields of a view whose redraw waits while the focus is inside it (#572): a collaborator's edit is in the
@@ -44,7 +47,7 @@ export function movedCaret(was: string, is: string, at: number, right = false): 
 
 /** Where the text of a field is in the project (as in a conflict's record); unknown = the user is told the other version. */
 const places = new WeakMap<Element, ConflictPlace>();
-export function fieldPlace<T extends LiveField>(el: T, col: string, item: string, field: string): T {
+export function fieldPlace<T extends Element>(el: T, col: string, item: string, field: string): T {
   places.set(el, { col, item, field });
   return el;
 }
@@ -81,6 +84,24 @@ if (typeof document !== 'undefined') for (const t of ['input', 'change']) docume
 
 /** Whether something in `root` is being composed (its redraw would break it off). */
 export const composingIn = (root: Element): boolean => !!composing?.isConnected && root.contains(composing);
+
+// What is typed and saved: where the user is writing (writingplace.ts) – after the field's own save, on the way up.
+if (typeof document !== 'undefined') {
+  let was: { place: ConflictPlace; value?: string } | undefined;
+  for (const type of ['input', 'change']) {
+    document.addEventListener(type, (e) => {
+      const place = places.get(e.target as Element);
+      was = place && { place, value: sink?.value(place) };
+    }, true);
+    document.addEventListener(type, (e) => {
+      const place = places.get(e.target as Element);
+      if (!place) return;
+      const [value, before] = [sink?.value(place), was?.place === place ? was.value : undefined];
+      // (`change`: the fields saved only once they are left.)
+      if (type === 'input' || value !== before) wrote(place, value, before);
+    });
+  }
+}
 
 /** A field of plain text: a change of another part of it can be merged into it. */
 const isText = (el: LiveField): el is HTMLInputElement | HTMLTextAreaElement =>
@@ -124,7 +145,9 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
   /** A value's record of this visit (it goes on with the value until the field is left). */
   let told: Clash | null = null;
 
-  const dirty = () => (text ? el.value !== clean && el.value !== (base ?? '') : el.value.trim() !== clean.trim() && el.value.trim() !== (base ?? '').trim());
+  /** Another way to write the project's number („1000“ for „1 000“): nothing of the user's to keep. */
+  const sameNumber = () => (el.inputMode === 'decimal' || el.inputMode === 'numeric') && ((n) => n !== null && n === parseAmount(base ?? ''))(parseAmount(el.value));
+  const dirty = () => (text ? el.value !== clean && el.value !== (base ?? '') : el.value.trim() !== clean.trim() && el.value.trim() !== (base ?? '').trim() && !sameNumber());
   const put = (v: string, entering = false) => {
     if (el.value === v || el instanceof HTMLSelectElement) return;
     const was = el.value;
@@ -287,9 +310,10 @@ const signOf = (el: Element): string => {
  * Everything in `root` drawn again as `fresh` has it, except `field`, which stays in the page untouched – its text,
  * caret and an open list or an unfinished composition with it (#572: a text being written never keeps what is
  * around it out of date). false = the new drawing has no such field: nothing done. `known` = the field of the new
- * drawing that stands for it, when the view knows it (src/redraw.ts).
+ * drawing that stands for it, when the view knows it (src/redraw.ts). `parts`: what is drawn the same stays too
+ * (src/sameparts.ts).
  */
-export function redrawAround(root: Element, fresh: Element, field: Element, known?: Element): boolean {
+export function redrawAround(root: Element, fresh: Element, field: Element, known?: Element, parts?: string): boolean {
   const sign = signOf(field);
   const same = (r: Element) => [...r.querySelectorAll(field.tagName)].filter((x) => signOf(x) === sign);
   const [was, now] = known ? [[field], [known]] : [same(root), same(fresh)];
@@ -306,17 +330,20 @@ export function redrawAround(root: Element, fresh: Element, field: Element, know
   const [mine, theirs] = [kits.get(field) ?? [], kits.get(twin) ?? []];
   theirs.forEach((x, i) => mine[i] && fresh.contains(x) && x.replaceWith(mine[i]));
   let parent = root;
+  // Kept with what is in another item now (a banner moved to another day): the controls around it are of that one – new.
+  let reuse = parts;
   keep.forEach((stay, i) => {
     const model = next[i];
     const beside = [...(model.parentNode?.childNodes ?? [])];
-    const at = beside.indexOf(model);
-    for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
-    stay.before(...beside.slice(0, at));
-    stay.after(...beside.slice(at + 1));
-    if (stay !== field) {
-      for (const n of stay.getAttributeNames()) if (!model.hasAttribute(n)) stay.removeAttribute(n);
-      for (const n of model.getAttributeNames()) if (stay.getAttribute(n) !== model.getAttribute(n)) stay.setAttribute(n, model.getAttribute(n)!);
+    if (reuse) arrange(parent, beside, reuse, { el: stay, model });
+    else {
+      const at = beside.indexOf(model);
+      for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
+      stay.before(...beside.slice(0, at));
+      stay.after(...beside.slice(at + 1));
     }
+    if (itemKey(stay) !== itemKey(model)) reuse = undefined;
+    if (stay !== field) takeAttributes(stay, model);
     parent = stay;
   });
   return true;

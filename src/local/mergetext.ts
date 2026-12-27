@@ -8,6 +8,7 @@
 import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
 import { citeTokenRe } from '../citemark';
 import { textLinks } from '../notelinks';
+import { textDiff } from '../textdiff';
 
 // ------------------------------------------------------------------ text
 
@@ -1077,6 +1078,35 @@ export function mergeTyped(base: string, mine: string, theirs: string, marks = f
   if (mine === base) return { text: theirs };
   const r = marks ? withWholeMarks(() => mergeShort(base, mine, theirs)) : mergeShort(base, mine, theirs);
   return r.conflict ? { text: r.text, other: r.conflict.other } : { text: r.text };
+}
+
+/**
+ * Whether `now` is `was` written on (#695): 'whole' = nothing of `was` is missing; 'word' = at most the one word (or
+ * number) being typed is another one; null = more of it is gone.
+ */
+export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
+  if (was === now) return 'whole';
+  const one = textDiff(was, now);
+  if (one.oldEnd === one.p) return 'whole';
+  let words = 0;
+  for (const x of hunks(tokens(was), tokens(now), 0, false)) {
+    const gone = tokens(was).slice(x.s, x.e).join('');
+    const d = textDiff(gone, x.t.join(''));
+    const cut = gone.slice(d.p, d.oldEnd);
+    if (!cut.trim()) continue;
+    if (/\s/.test(cut.trim())) return null;
+    words++;
+  }
+  return words === 0 ? 'whole' : words === 1 ? 'word' : null;
+}
+
+/** How many letters are not the same in two texts, their words matched (#695). */
+export function lettersApart(a: string, b: string): number {
+  const t = tokens(a);
+  return hunks(t, tokens(b), 0, false).reduce((n, h) => {
+    const d = textDiff(t.slice(h.s, h.e).join(''), h.t.join(''));
+    return n + d.oldEnd - d.p + d.newEnd - d.p;
+  }, 0);
 }
 
 /**

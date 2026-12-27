@@ -12,7 +12,10 @@
  *    changed one of them meanwhile (D-140).
  */
 import type { PageSize, Project, TitleMeta } from './types';
-import { lineStarts, lineWidth, linesPerPage } from './paginate';
+import { lineStarts, lineWidth, linesPerPage, type Pagination } from './paginate';
+import { formatDay } from './identity';
+import { lastPageNumber, pageLabel } from './pagelock';
+import { revisionLook } from './revpalette';
 
 /** The fields of the title page, in the dialog's order. */
 export const TITLE_FIELDS = ['title', 'subtitle', 'credit', 'author', 'source', 'draftDate', 'contact', 'contactR'] as const;
@@ -56,6 +59,17 @@ export interface HfValues {
   draft: string;
   /** The date of printing. */
   date: string;
+}
+
+/**
+ * What the placeholders stand for on each page (print and the dialog's preview, #726). With locked pages {{pg}} is
+ * the page's label and {{pages}} the last page number; {{rev}} is the revision's name in the project's colour order
+ * (#345, D-169). `meta` = as being written in the dialog.
+ */
+export function hfValuesOf(p: Project, pag: Pick<Pagination, 'labels' | 'pageCount'>, meta: TitleMeta = p.meta): (pg: number) => HfValues & { label: string } {
+  const rs = p.revisions;
+  const rev = revisionLook(rs, rs.list.find((r) => r.id === rs.current)).name;
+  return (pg) => ({ pg, label: pageLabel(pag, pg), pages: lastPageNumber(pag), title: meta.title, rev, draft: meta.draftDate, date: formatDay(new Date().toISOString()) });
 }
 
 /** Fills the placeholders in; an unknown one stays as written. Only text – never markup. */

@@ -18,7 +18,7 @@ import * as Y from 'yjs';
 import { cleanSpans, clearMarks, diffText, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, sameSpans, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, lineLabel, unionConflicts, valueConflictId, valueHash } from '../conflicts';
-import { alignVersions, mergeMarked, mergeShort } from './mergetext';
+import { alignVersions, mergeMarked, mergeShort, mergeTyped } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
@@ -153,6 +153,8 @@ interface JsonCtx {
    * a value (never a marker in the text).
    */
   whole?: boolean;
+  /** Two people writing at once (#695, D-248): a longer text without markers, the other text whole in a value record. */
+  unmarked?: boolean;
 }
 /** A field's value as a record holds it ('' = none). */
 export const fieldText = (v: unknown): string => (v === undefined || v === NONE ? '' : typeof v === 'string' ? v : stableStringify(v));
@@ -181,6 +183,16 @@ function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind
   if (key === 'o' || key === 'rank' || key === 'updatedAt') return 'silent';
   return typeof v === 'string' ? 'short' : 'value';
 }
+
+/** The kind of a record's field: the innermost list or section and the name in it. */
+const kindAt = (p: ConflictPlace): FieldKind | undefined => {
+  const m = /(?:([^.[\]]+)\[[^\]]*\]\.)?([^.[\]]+)$/.exec(p.field);
+  return m ? FIELDS[m[1] ?? (p.col === 'f' ? p.item : p.col)]?.[m[2]] : undefined;
+};
+/** Whether the place holds a text merged by words (`other` = when its kind isn't known). */
+export const isTextPlace = (p: ConflictPlace, other: boolean): boolean => ((k) => (k ? k === 'long' || k === 'short' : other))(kindAt(p));
+/** … one where citations and links are whole pieces. */
+export const isMarkPlace = (p: ConflictPlace): boolean => MARK_FIELDS.has(`${p.col}.${p.field}`);
 
 /** Max new conflict records per merge (D-062); the rest is one summary record. */
 export const CONFLICT_RECORD_LIMIT = 200;
@@ -239,6 +251,10 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
       const s = fk === 'short' ? mergeShort(b, local, remote) : null;
       if (m && !m.found.length) return m.text;
       if (s && !s.conflict) return s.text;
+      // The same place changed: the local text there, what the other one changed elsewhere in it too (#695).
+      const t = mergeTyped(b, local, remote, marks);
+      if (t.other !== undefined) report('value', t.text, t.other);
+      return t.text;
     }
     report('value', fieldText(local), fieldText(remote));
     return local;
@@ -253,6 +269,11 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
         marks: !!ctx && MARK_FIELDS.has(`${ctx.col}.${ctx.path || key}`),
         seen: ctx?.seen && place ? (k, o) => ctx.seen!('text', place, k, o) : undefined,
       });
+      if (ctx?.unmarked && m.found.length) {
+        const t = mergeTyped(b, local, remote, MARK_FIELDS.has(`${ctx.col}.${ctx.path || key}`));
+        if (t.other !== undefined) report('value', t.text, t.other);
+        return t.text;
+      }
       for (const f of m.found) if (ctx) ctx.out.push({ kind: 'text', place: { col: ctx.col, item: ctx.item, field: ctx.path || key }, kept: f.kept, other: f.other });
       return m.text;
     }
@@ -308,11 +329,11 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
  * A 3-way merge of one item of the shared document (#562): a local edit pushed over a collaborator's edit not read
  * yet, against the version this session saw – as a file merge merges an entry (`key`: the setting's name in `f`, else
  * ''). The conflicts found (the local value kept) as candidates of records. `base` undefined = the item is new on
- * both sides; `whole`: two versions of the shared document (JsonCtx.whole).
+ * both sides; `whole`: two versions of the shared document (JsonCtx.whole); `unmarked`: JsonCtx.unmarked.
  */
-export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown, whole = false): { value: unknown; found: Candidate[] } {
+export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown, whole = false, unmarked = false): { value: unknown; found: Candidate[] } {
   const found: Candidate[] = [];
-  const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report', whole };
+  const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report', whole, unmarked };
   const value = mergeJson(base === undefined ? NONE : base, local, remote, key, ctx);
   // A research note's formatting follows its merged text, as in a file merge.
   if (col === 'rnote' && isObj(value)) noteMarks(value, base ?? null, local, remote);
