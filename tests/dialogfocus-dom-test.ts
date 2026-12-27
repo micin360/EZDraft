@@ -294,5 +294,5 @@ eq('given back once only', document.activeElement === ta, false);
 giveBack(noteFocus());
 eq('nothing noted: nothing done', document.activeElement === ta, false);
 
-console.log(fails ? `\n${fails} FAILED` : '\nall ok');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

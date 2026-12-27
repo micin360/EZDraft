@@ -68,8 +68,16 @@
   visibility: visible;
 }
 
-/* The corner's buttons: Jen piš dál, Lišty and Ukončit; quiet while typing. Below a revealed top bar and
-   left of a revealed right panel (focusview.ts measures them). */
+/* A panel whose head would be under the corner's buttons (a window too narrow for both) or the find bar starts below them
+   (#781, focusview.ts). */
+#app.focus-mode .side-panel,
+#app.focus-mode #notes-panel,
+.chat-panel {
+  margin-top: var(--focus-drop, 0px);
+}
+
+/* The corner's buttons: Jen piš dál, Lišty and Ukončit; quiet while typing. Below a revealed top bar (the find bar) and
+   left of the panels shown on the right (focusview.ts measures them). */
 .focus-float {
   position: fixed;
   top: calc(max(8px, env(safe-area-inset-top)) + max(var(--focus-tb-h, 0px), var(--focus-lb-h, 0px)));
