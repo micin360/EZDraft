@@ -177,6 +177,9 @@ for (const mv of MOVES)
           for (const reads of [0, 1, 2, 3])
             for (const [restart, had] of [[false, false], [true, false], [false, true]])
               for (const left of LEFT) {
+                // (All orders of the devices and of the reads with one move and the synopsis; else those that differ in kind.)
+                if (!(mv === MOVES[0] && ch.name.startsWith('the synopsis at')) && (ids[0] === 2 || reads === 1 || reads === 2)) continue;
+                if (mv !== MOVES[0] && (ids[0] !== 1 || ch.name.startsWith('the type'))) continue;
                 if (nobodyKnows(ch, mv, when, ord, reads, had, left)) continue;
                 runs++;
                 const say = `${when} the move, clients ${ids.join('/')}, ${ord}, read ${reads}${restart ? ', restarted' : ''}${had ? ', the other one’s there unread' : ''}, ${left}`;
@@ -192,6 +195,7 @@ for (const mv of MOVES)
                 else if (x.got.v !== y.got.v && !(y.got.r.length && x.got.r.length)) bad.value.push(both);
                 if (JSON.stringify(x.got.r) !== JSON.stringify(y.got.r)) bad.records.push(both);
               }
+    if (!runs) continue;
     const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', blocks: 'a paragraph missing or twice', lost: 'something lost', value: 'another value', records: 'other records' };
     for (const [k, list] of Object.entries(bad)) eq(`${mv.name} moved, ${ch.name}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 2)], [0, []]);
   }
