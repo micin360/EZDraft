@@ -1236,7 +1236,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     let by = false;
     for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
       // (Taken back by a merge: as the one it took over.)
-      const back = renewed.has(v) || (by && onlyMerge(v));
+      const back: boolean = renewed.has(v) || (by && onlyMerge(v));
       if (back && !onlyMerge(v)) return { back, gone: null, path };
       v = back ? merged(v)[0] : writtenOver(v);
       by = back;
