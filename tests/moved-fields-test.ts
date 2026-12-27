@@ -207,6 +207,8 @@ for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type')
 // into the stash and back (every other run), gets what the others sent, reads. Nothing
 // is ever taken away: every word is there at the end, in the scene or in a record (or the run without moving lost it too).
 const RUNS = 400;
+/** … and orders found by more runs: each lost a word once. */
+const AGAIN = [1927, 2581];
 const put = (p: Project) => (p.stash?.paras ?? []) as unknown as Block[];
 const inStash = (p: Project) => put(p).find((b) => b.id === 's1');
 /** The scene into the stash, or back from there. */
@@ -317,7 +319,7 @@ const random = (seed: number, real: boolean, choices = false) => {
 for (const choices of [false, true]) {
   // (Moved by one and put away by another one at once, the scene is in both places: neither is thrown away.)
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
-  for (let seed = 1; seed <= RUNS; seed++) {
+  for (const seed of [...Array(RUNS).keys()].map((i) => i + 1).concat(AGAIN)) {
     const r = random(seed, true, choices);
     const fine = r.ends && r.same && r.blocks && !r.lost.length && !r.twice.length;
     if (fine) continue;

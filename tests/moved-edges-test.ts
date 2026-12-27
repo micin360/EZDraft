@@ -61,6 +61,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     x.edit((p) => ((scene(p).synopsis = 'První'), (scene(p).color = '#00aa00')));
     y.edit(move(other));
     ends(n(`written after the move, moved by two to ${at} and ${other}`), x, y);
+    eq(n(`… no record, ${at} and ${other}`), open(x).length, 0);
     eq(n(`… it is there, ${at} and ${other}`), [field(x, 'synopsis'), field(x, 'color')], ['První', '#00aa00']);
   }
   // The first one written after the move, another one's where the scene was.
@@ -219,6 +220,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     a.get(all(c));
     ends(n('written, cleared, another one wrote; moved'), a, c);
     eq(n('… what was not cleared is there'), missing(a, 'synopsis', ['venku']), []);
+    eq(n('… what was cleared does not come back'), field(a, 'synopsis').includes('Dnes'), false);
   }
 }
 
