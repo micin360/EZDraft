@@ -215,6 +215,9 @@ export class PageTargetView {
   private commit() {
     if (!this.still()) {
       this.host.say(OTHER_PROJECT);
+      this.err.hidden = true;
+      this.err.textContent = '';
+      this.input.removeAttribute('aria-invalid');
       return this.shown();
     }
     const raw = this.input.value.trim();

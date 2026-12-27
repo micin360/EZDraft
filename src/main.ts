@@ -4542,7 +4542,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     });
     if (!leaveGuest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
-    if (store.newer === 'opened' && (!(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' })) || !here()) return;
+    if (store.newer === 'opened' && (!(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' })) || !here())) return;
     const fromKey = versionProj();
     const saved = await saveAsStep({
       save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
