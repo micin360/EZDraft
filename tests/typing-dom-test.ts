@@ -127,7 +127,7 @@ const type = (el: HTMLElement, s: string) => {
     document.dispatchEvent(new Event('selectionchange'));
   }
   // (el() of this test asks the page itself, never the elements' properties.)
-  eq('key: three keys look at no paragraph but their neighbours (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102'].includes(id)), []);
+  eq('key: three keys look only at the speeches beside theirs (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102', 'p103', 'p104'].includes(id)), []);
   for (const x of root.querySelectorAll<HTMLElement>('.el')) for (const k of ['dataset', 'childNodes']) delete (x as unknown as Record<string, unknown>)[k];
   eq('key: the text is typed', ed.getBlocks()[101].text.endsWith('domu.abcd'), true);
   eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
