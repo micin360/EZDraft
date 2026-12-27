@@ -152,6 +152,9 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     onLoad: null as null | (() => void),
     /** #683: what the Projects page was told about the project being opened. */
     phases: [] as string[],
+    /** #761: before leaving and at each load – is it the project shown already (what is written and not sent stays)? */
+    asked: [] as boolean[],
+    loads: [] as boolean[],
   };
   const lockApi = gapLocks(hub.client(id));
   const queue = new SyncQueue();
@@ -196,7 +199,8 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
       clear: (t) => void timers.delete(t),
     },
   });
-  const load = (p: Project) => {
+  const load = (p: Project, same = false) => {
+    w.loads.push(same);
     if (w.loadFails) {
       w.loadFails = false;
       throw new Error('vykreslení selhalo');
@@ -218,7 +222,8 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
       w.dirty = false;
       writer.schedule();
     },
-    beforeSwitch: async () => {
+    beforeSwitch: async (same = false) => {
+      w.asked.push(same);
       if (w.beforeSwitchHook) await w.beforeSwitchHook();
       return w.switchOk;
     },
@@ -2876,6 +2881,48 @@ eq('no network request was made', network, 0);
     eq('#683 no project: looked for, then nothing is being opened', [during, r.r, E.opener.starting, E.opener.continueStart?.()], ['finding', false, null, false]);
     hub.crash('XE');
   }
+}
+
+// ==================================================================== #761 – which openings show another project, and which the same one again
+{
+  const A = win('S761');
+  await A.backups.start();
+  for (const n of ['1', '2', '3']) onDrive(`d761${n}`, proj(`P${n}`, `obsah ${n}`));
+  /** [asked before leaving as the same one?, loaded as the same one?] */
+  const done = async (f: () => Promise<unknown> | void) => {
+    A.w.asked.length = A.w.loads.length = 0;
+    await f();
+    return [[...A.w.asked], [...A.w.loads]];
+  };
+  const drive1 = { id: 'd7611', name: 'P1.aidraft.json' };
+  eq('#761 Drive: another project', await done(() => A.opener.openDrive(drive1)), [[false], [false]]);
+  eq('#761 … the same file again', await done(() => A.opener.openDrive(drive1)), [[true], [true]]);
+  A.store.set({ kind: 'memory' }, 'P1');
+  eq('#761 … again after a merge that failed (shown, not bound any more)', await done(() => A.opener.openDrive(drive1, true)), [[true], [true]]);
+  A.store.set({ kind: 'memory' }, 'P1');
+  eq('#761 … by its card then: not known to be the same, asked', await done(() => A.opener.openDrive(drive1)), [[false], [false]]);
+  eq('#761 a new project', await done(() => A.opener.newProject(proj('Nový', 'nový'), 'Nový', 'local')), [[false], [false]]);
+  eq('#761 a file chosen in the browser', await done(() => A.opener.openChosen(async () => ({ path: null, name: 'Jiny.aidraft.json', content: JSON.stringify(proj('Jiný', 'jiný')) }))), [[false], [false]]);
+  eq('#761 a screenplay', await done(() => A.opener.openChosen(async () => ({ path: null, name: 'jiny.fountain', content: 'INT. B - DEN\n\nJiný.\n' }))), [[false], [false]]);
+  eq('#761 an import', await done(() => A.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Imp', 'imp'), name: 'Imp', note: null }))), [[false], [false]]);
+  eq('#761 a colleague’s project (asked by who opens it)', [await done(() => A.opener.loadShared(proj('S', 's'), 'S')), await done(() => A.opener.loadShared(proj('S', 's2'), 'S', true))], [[[], [false]], [[], [true]]]);
+  // A backup from the Projects page; its changes that go on in the file just opened are the same project
+  const id = await crashedWith('S761c', 'd7612', 'neuloženo');
+  const r = await done(() => A.opener.restoreBackup(id));
+  eq('#761 a backup: asked once, its changes put back into the project just opened are no other project', [r[0], r[1][0], r[1].slice(1).every((x) => x)], [[false], false, true]);
+  // Refused: nothing is loaded
+  A.w.switchOk = false;
+  eq('#761 refused: nothing loaded', [await done(() => A.opener.openDrive({ id: 'd7613', name: 'P3.aidraft.json' })), await done(() => A.opener.newProject(proj('Nový', 'nový'), 'Nový', 'local')), texts(A.w.shown)[0]], [[[false], []], [[false], []], 'obsah 2']);
+  A.w.switchOk = true;
+  // Editing taken over from another window: a newer version of the same project, nothing asked
+  await A.opener.openDrive(drive1);
+  const B = win('S761b');
+  await B.opener.openDrive(drive1);
+  await B.store.takeOver();
+  B.w.asked.length = B.w.loads.length = 0;
+  await B.opener.reloadTakenOver('d7611', 'P1');
+  eq('#761 editing taken over: the same project, nothing asked', [B.w.asked, B.w.loads.length > 0 && B.w.loads.every((x) => x)], [[], true]);
+  await db.sync_queue.clear();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

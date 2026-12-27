@@ -164,6 +164,8 @@ const conflictCopies: Project[] = [];
 const copyAccounts: (string | null | undefined)[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
+/** #761: was the project loaded said to be the one shown already (loadShared, keepUnsaved)? */
+const sameLoads: boolean[] = [];
 /** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
 const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
@@ -227,7 +229,8 @@ const host = {
           },
         } as Project)
       : local,
-  loadShared: (pp: Project) => {
+  loadShared: (pp: Project, _title: string, same: boolean) => {
+    sameLoads.push(same);
     if (failLoad) throw new Error('načtení selhalo');
     onLoad?.(pp); // main.ts loadProject: cloud.noteLoaded before the open project changes
     loadSharedCalls++;
@@ -261,7 +264,8 @@ const host = {
   setShare() {},
   openHub() {},
   // main.ts: the content stays open, unsaved (#60).
-  keepUnsaved(pp: Project, _title: string, replace: boolean) {
+  keepUnsaved(pp: Project, _title: string, replace: boolean, same: boolean) {
+    sameLoads.push(same);
     keptUnsaved.push({ replace, text: JSON.stringify(pp) });
     if (!replace) {
       onLoad?.(pp);
@@ -3821,6 +3825,55 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('F1: account changed during the opening – stale, nothing opened', [ok, priv.session === null, local.meta.title], [false, true, 'Můj jiný projekt']);
   setUser(A);
   await wait(20);
+}
+
+// #761. A colleague's project loaded again is the same project: what is written and not sent stays there. Another one is not.
+{
+  const locBefore = fileLoc;
+  fileLoc = null;
+  const pid = 'pG761';
+  const seed = async (p: string) => {
+    await cacheShare(p, 'editor');
+    await putDoc({ key: `y:u1:${p}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+  };
+  await seed(pid);
+  await switchTo(projectB());
+  const said = async (f: () => Promise<unknown>) => {
+    sameLoads.length = 0;
+    await f();
+    return [...sameLoads];
+  };
+  const before = ctrl.shows(pid);
+  eq('#761 a colleague’s project opened: another project', [before, await said(() => ctrl.openCloud(pid)), ctrl.shows(pid)], [false, [false], true]);
+  eq('#761 … opened again: the same one', await said(() => ctrl.openCloud(pid)), [true]);
+  await ctrl.leaveForSwitch();
+  eq('#761 … left for an opening that was refused, joined again by the app: the same one', [ctrl.shows(pid), await said(() => ctrl.reconnect())], [true, [true]]);
+  const gone = ctrl as unknown as { sharedGone(pid: string, uid: string, own: boolean, title: string, showing: boolean, still: () => boolean): Promise<void> };
+  await ctrl.leaveForSwitch();
+  eq('#761 … its sharing ended meanwhile: the version kept here is of the same one', [await said(() => gone.sharedGone(pid, 'u1', false, '', false, () => true)), ctrl.shows(pid)], [[true], false]);
+  // Loaded from its backup, then joined; another project loaded since
+  await seed('pG761b');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG761b');
+  eq('#761 restored from its backup, then joined: the same one', await said(() => ctrl.reconnect()), [true]);
+  await switchTo(projectB());
+  eq('#761 another project loaded since: not the same', [ctrl.shows('pG761b'), await said(() => ctrl.openCloud('pG761b'))], [false, [false]]);
+  // Only being opened, never shown: what is shown is still another project
+  await seed('pG761c');
+  await switchTo(projectB());
+  const g = pauseLoadPersisted();
+  const opening = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g.open();
+  await opening;
+  eq('#761 left before it was shown: not the same one yet', [ctrl.pendingShared, ctrl.shows('pG761c'), await said(() => ctrl.reconnect())], ['pG761c', false, [false]]);
+  // Saved as an own file since: the shared one is another project
+  fileLoc = 'drive:vlastni761';
+  eq('#761 made an own file since: another project', ctrl.shows('pG761c'), false);
+  fileLoc = null;
+  await switchTo(projectB());
+  fileLoc = locBefore;
 }
 
 // #584 (D-204). A colleague's project open when its account signs out: closed in the same step, its work kept for

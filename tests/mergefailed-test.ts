@@ -16,7 +16,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 function win(answers: boolean[], during: (n: number, p: Project) => void = () => {}, reopen?: (p: Project) => void) {
   /** Written in a field, not in the project yet. */
   const field = { text: '' };
-  const broken = { is: false, commit: false, draft: false };
+  const broken = { is: false, commit: false };
   const p = newProject([{ id: 'a', type: 'action', text: 'Text.' }]);
   const log: string[] = [];
   let n = 0;
@@ -37,7 +37,6 @@ function win(answers: boolean[], during: (n: number, p: Project) => void = () =>
       p.blocks[0].text += field.text;
       field.text = '';
     },
-    unsent: () => broken.draft,
     saveAs: async () => log.push('saveAs'),
     reopen: async (id, name) => {
       reopen?.(p);
@@ -136,19 +135,15 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
   c.broken.commit = true;
   await c.m.offer('d1', false);
   eq('a field that can not be written: offered, said that the window has more', c.log.slice(0, 2), ['Uložit jako…', 'Otevřít znovu z Disku']);
-  const d = win([true, false]);
-  d.broken.draft = true;
-  await d.m.offer('d1', false);
-  eq('a comment not sent (the question did not mention it): asked before the window is left', d.log, ['Otevřít znovu z Disku', 'open d1 Film', 'close?', 'stays']);
   const x = win([false, true, false], undefined, () => void (x.broken.is = true));
   await x.m.offer('d1', true);
   eq('… not any more: asked', x.log.slice(-2), ['close?', 'stays']);
 }
 {
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
-  eq('main.ts: leaving an unsaved project asks through it', main.includes("if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {\n    if (!(await mergeFailed.discard())) return false;"), true);
+  eq('main.ts: leaving an unsaved project asks through it', main.includes("async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) || mergeFailed.discard(),"), true);
   eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts\n      footnotes.close(true);\n    } finally {')], [true, true]);
-  eq('main.ts: the field is left (it writes its text) and entered again, what is not sent counted', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes('  unsent: () => unsentTexts().length > 0,\n  saveAs') && /comment: unsentDraft\([^\n]*\n\s*message: !!chatApp\?\.chat\.unsent,\n\s*item: breakdown\.unsent,/.test(main), true);
+  eq('main.ts: the field is left (it writes its text) and entered again, what is not sent stays (#761)', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes("  reopen: (id, name) => opener.openDrive({ id, name: `${name}.aidraft.json` }, true),") && /comment: unsentDraft\([^\n]*\n\s*message: !!chatApp\?\.chat\.unsent,\n\s*item: breakdown\.unsent,/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

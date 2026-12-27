@@ -100,6 +100,10 @@ export class SceneBreakdown {
   get unsent(): boolean {
     return this.newNames?.project === this.host.project() && [...this.newNames.of.values()].some((n) => !!n.trim());
   }
+  /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
+  projectChanged(same: boolean) {
+    this.newNames = same && this.newNames ? { ...this.newNames, project: this.host.project() } : null;
+  }
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
   private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 

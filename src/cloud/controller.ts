@@ -82,8 +82,10 @@ export interface CloudHost {
   project(): Project;
   /** Its alternates only, nothing tracked (asked for with every key, #715). Missing = `project()`'s. */
   alts?(): Project['alts'];
-  /** A colleague's shared project was opened (it has no location of its own yet). */
-  loadShared(p: Project, title: string): void;
+  /** A colleague's shared project was opened (it has no location of its own yet). `same` = it is the one shown already. */
+  loadShared(p: Project, title: string, same: boolean): void;
+  /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
+  openShared?(pid: string): Promise<void>;
   /**
    * Merge collaborators' changes into the open document. `live`: a change of the session shown (the
    * script's Zpět / Znovu stay, #248); otherwise another history of the document is shown (cleared).
@@ -100,9 +102,9 @@ export interface CloudHost {
   /**
    * Sharing of a colleague's project ended: `p` (with the edits that were never sent) stays open as an
    * unsaved project – `replace` = it is the open project already (only marked unsaved), otherwise it is
-   * loaded.
+   * loaded (`same` = over another version of the same project).
    */
-  keepUnsaved(p: Project, title: string, replace: boolean): void;
+  keepUnsaved(p: Project, title: string, replace: boolean, same: boolean): void;
   /**
    * The colleague's project shown is being closed – its account signed out (D-204): what is shown is taken at
    * once and kept for that account on this device. False = it could not be kept.
@@ -417,7 +419,7 @@ export class CloudController {
   private loadSharedOwn(p: Project, title: string) {
     this.ownLoad = true;
     try {
-      this.host.loadShared(p, title);
+      this.host.loadShared(p, title, !!this.info?.pid && this.shows(this.info.pid));
     } finally {
       this.ownLoad = false;
     }
@@ -471,6 +473,17 @@ export class CloudController {
     this.tellConnecting();
   }
   private pending: string | null = null;
+  /** The colleague's project whose content was loaded last – also from a backup, after its session ended, or while it waits to be joined. */
+  private shownPid: string | null = null;
+  /** A colleague's project was loaded from its backup: joined again once possible (null = never). */
+  restoredShared(pid: string | null) {
+    this.pendingShared = this.shownPid = pid;
+  }
+  /** The colleague's project `pid` is the one shown: opened again, it is no other project (#761). Not an own file made of it since. */
+  shows(pid: string): boolean {
+    const at = this.host.locKey();
+    return this.shownPid === pid && (!at || at.startsWith('backup:'));
+  }
 
   /** The shared project being opened now (`openCloud`; the latest one asked for – an earlier one still running is stale). */
   private openingNow: { pid: string } | null = null;
@@ -770,7 +783,7 @@ export class CloudController {
     const stored = this.storeShown();
     const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
     const left = this.leave();
-    this.guestOwner = this.shownGuest = null;
+    this.guestOwner = this.shownGuest = this.shownPid = null;
     if (this.dlg.open) this.dlg.close(); // the project's people
     this.host.closeShared?.();
     await left;
@@ -1581,7 +1594,9 @@ export class CloudController {
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
     // A colleague's project open now: joined again if the link's question is declined (D-191).
-    const wasGuest = this.isGuest && this.info?.pid && this.info.pid !== pid ? this.info.pid : null;
+    // (Left already by who opens this one: it waits to be joined again.)
+    const guest = this.isGuest ? this.info?.pid : this.pendingShared;
+    const wasGuest = guest && guest !== pid ? guest : null;
     // Before leave(): it waits for the server too (the presence), and what is waited for is said on time (#597).
     const WAITS = 'Otevírám sdílený projekt – čekám na server…';
     // Tried again by itself: the status says it all the time.
@@ -1861,7 +1876,7 @@ export class CloudController {
     // A colleague's project belongs to the account that opened it (D-204).
     const guest = this.ownLoad && this.isGuest;
     this.guestOwner = guest ? (this.user?.uid ?? null) : null;
-    this.shownGuest = guest ? (this.info?.pid ?? null) : null;
+    this.shownGuest = this.shownPid = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
@@ -2162,7 +2177,7 @@ export class CloudController {
     let shown = false;
     if (kept && still()) {
       try {
-        this.host.keepUnsaved(kept, name, showing);
+        this.host.keepUnsaved(kept, name, showing, this.shows(pid));
         this.guestOwner = cached?.role === 'owner' ? null : uid; // a colleague's: still the account's only (D-204)
         shown = true;
       } catch {
@@ -3044,7 +3059,7 @@ export class CloudController {
         const pid = parseShareLink(input.value);
         if (!pid) return input.focus();
         this.dlg.close();
-        void this.openCloud(pid);
+        void (this.host.openShared ? this.host.openShared(pid) : this.openCloud(pid));
       });
       // Enter in the link field opens it (both buttons are plain buttons).
       input.addEventListener('keydown', (e) => {

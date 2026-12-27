@@ -1,6 +1,7 @@
 /**
  * What is being written and is no part of the project yet – one rule for the web and the desktop app (#758, D-256) – and
- * the closing of a desktop window, which asks about it (the browser asks by itself: lastwords.ts).
+ * the closing of a desktop window, which asks about it (the browser asks by itself: lastwords.ts), and the opening of
+ * another project (#761).
  */
 
 /** Dialogs whose text counts only once confirmed (a note, a question for a text, a citation); the others save what is written when a field is left. */
@@ -16,8 +17,14 @@ function dialogName(d: Element): string {
   return (d.getAttribute('aria-label') ?? (by && d.ownerDocument.getElementById(by)?.textContent) ?? '').trim();
 }
 
-/** Watches the dialogs whose text would be lost: the names of the open ones the user wrote in (not yet confirmed). */
-export function watchForms(doc: Document): () => string[] {
+/** The dialogs whose text would be lost: the open ones the user wrote in (not yet confirmed). */
+export interface WrittenForms {
+  (): string[];
+  /** Given up with their project. */
+  close(): void;
+}
+
+export function watchForms(doc: Document): WrittenForms {
   /** Fields the user wrote in, and what was in a field before (never what they wrote, coming back to it). */
   const written = new WeakSet<EventTarget>();
   const before = new WeakMap<EventTarget, string>();
@@ -40,11 +47,12 @@ export function watchForms(doc: Document): () => string[] {
       }),
     true,
   );
-  return () => {
-    const dialogs = new Set<Element>();
+  const open = () => {
+    const dialogs = new Set<HTMLDialogElement>();
     for (const f of doc.querySelectorAll<Field>(FORM_TEXT)) if (written.has(f) && f.value.trim() && f.value !== before.get(f)) dialogs.add(f.closest('dialog')!);
-    return [...dialogs].map(dialogName);
+    return [...dialogs];
   };
+  return Object.assign(() => open().map(dialogName), { close: () => open().forEach((d) => d.close()) });
 }
 
 /** What is written and not sent, added or confirmed, as the user knows it. */
@@ -63,12 +71,61 @@ export const lossText = (names: string[], intro = 'Zavřením okna se ztratí ro
 /** The one question about all of it. */
 export const lossQuestion = (names: string[]): string => `${lossText(names)}\n\nOpravdu chcete okno zavřít?`;
 
+export const switchQuestion = (names: string[]): string => `${lossText(names, 'Otevřením jiného projektu se ztratí rozepsaný text')}\n\nOpravdu chcete jiný projekt otevřít?`;
+
+type Ask = (message: string, labels?: { ok: string; cancel: string }) => Promise<boolean>;
+
+/** The user goes on where they were writing (left on the way, or by the question). */
+function backTo(at: Element | null) {
+  if (at instanceof HTMLElement && at.isConnected && (!document.activeElement || document.activeElement === document.body)) at.focus({ preventScroll: true });
+}
+
+export interface SwitchHost {
+  /** What is written and would be lost (`unsentNames`). */
+  unsent(): string[];
+  ask: Ask;
+}
+
+/** Another project is to be opened: may what is written in this one be lost? Asked once, before anything else. */
+export async function mayLose(h: SwitchHost): Promise<boolean> {
+  const names = h.unsent();
+  if (!names.length) return true;
+  const at = document.activeElement;
+  if (await h.ask(switchQuestion(names), { ok: 'Otevřít a zahodit', cancel: 'Zrušit' })) return true;
+  backTo(at);
+  return false;
+}
+
+/**
+ * Before the open project is replaced (#761): `steps` in order (the Bible, a project saved nowhere, the save and the
+ * leaving), each may refuse. `same` = the same project is only loaded again: what is written stays, nothing is asked.
+ */
+export async function maySwitch(h: SwitchHost, same: boolean, steps: (() => Promise<boolean>)[]): Promise<boolean> {
+  const at = document.activeElement;
+  if (!same && !(await mayLose(h))) return false;
+  for (const step of steps) {
+    if (await step()) continue;
+    backTo(at);
+    return false;
+  }
+  return true;
+}
+
+/** A project was loaded: what is written stays when it is the same one again, and goes with another one. */
+export function projectReplaced(same: boolean, w: { clearDrafts(): void; forms: WrittenForms; views: ({ projectChanged(same: boolean): void } | null | undefined)[] }): void {
+  if (!same) {
+    w.clearDrafts();
+    w.forms.close();
+  }
+  for (const v of w.views) v?.projectChanged(same);
+}
+
 export interface ClosingHost {
   /** „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225). */
   signingOut(): boolean;
   /** What is written and would be lost (`unsentNames`). */
   unsent(): string[];
-  ask(message: string, labels?: { ok: string; cancel: string }): Promise<boolean>;
+  ask: Ask;
   /** Unsaved edits of a Bible entry: saved or discarded; false = the window stays. */
   leaveBible(): Promise<boolean>;
   /** What is written in fields, the title page's dialog and a footnote's bubble goes into the project. */
@@ -101,8 +158,7 @@ export class WindowClosing {
       if (this.going) return;
       e.preventDefault();
       this.h.refused();
-      // The user goes on where they were writing (left on the way, or by the question).
-      if (at instanceof HTMLElement && at.isConnected && (!document.activeElement || document.activeElement === document.body)) at.focus({ preventScroll: true });
+      backTo(at);
     } finally {
       this.asking = false;
     }
