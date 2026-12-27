@@ -1506,7 +1506,29 @@ export class ScriptEditor {
   /** Turns „Jen piš dál“ on – written from the caret's element on – or off; that element stays where it is on the screen (#794). */
   setWriteLock(on: boolean) {
     if (!on && this.lockFrom === null) return;
-    this.keepPlace(() => this.lockTo(on));
+    this.keepPlace(() => {
+      const room = on ? this.roomAbove() : 0;
+      this.lockTo(on);
+      if (room > 0) this.setSpace(room);
+    });
+  }
+  /**
+   * How much room the caret's element will miss above it with everything but the one before it hidden – measured while all is
+   * shown, so that the page is laid out only once (`keepPlace` corrects what is left).
+   */
+  private roomAbove(): number {
+    const view = this.root.closest('.scroll');
+    const el = view?.clientHeight ? this.getCaret()?.el : undefined;
+    const prev = el?.previousElementSibling;
+    if (!view || !el || !prev) return 0;
+    const zoom = cssZoomOf(this.root);
+    const px = (of: Element, name: 'paddingTop' | 'marginTop') => (parseFloat(getComputedStyle(of)[name]) || 0) * zoom;
+    const above = this.root.getBoundingClientRect().top + view.scrollTop + px(this.root, 'paddingTop') + px(prev, 'marginTop') - prev.getBoundingClientRect().top;
+    return -above / zoom;
+  }
+  private setSpace(px: number) {
+    this.space = px;
+    this.root.style.setProperty('--kw-space', `${px}px`);
   }
 
   /**
@@ -1534,8 +1556,7 @@ export class ScriptEditor {
     // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
     const short = -off();
     if (short < 1 || this.lockFrom === null) return;
-    this.space += short / cssZoomOf(this.root);
-    this.root.style.setProperty('--kw-space', `${this.space}px`);
+    this.setSpace(this.space + short / cssZoomOf(this.root));
     view.scrollTop += off();
   }
   private space = 0;
