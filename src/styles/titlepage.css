@@ -8,6 +8,27 @@
   right: calc(var(--page-w) - 7.5in);
   text-align: center;
 }
+/* A word longer than its line is cut into lines, as the lines of the sheet are counted (#745). */
+.title-page {
+  overflow-wrap: break-word;
+}
+/* A title page too long for one sheet (#745, titlePageEls): its lines from the top margin down */
+.title-page .tp-lines {
+  position: absolute;
+  top: 1in;
+  left: 1.5in;
+  right: calc(var(--page-w) - 7.5in);
+}
+.tp-line {
+  min-height: var(--line);
+  white-space: pre-wrap;
+}
+.tp-line.center {
+  text-align: center;
+}
+.tp-line.right {
+  text-align: right;
+}
 .tp-title {
   font-weight: 700;
   text-transform: uppercase;

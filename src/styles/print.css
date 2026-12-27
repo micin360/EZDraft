@@ -212,8 +212,16 @@
   .print-wnotes .pn-head {
     color: var(--paper-note-ink);
   }
+  .print-fnotes .pn-item {
+    --tag: #999;
+  }
+  .print-fnotes .pn-head {
+    color: #111;
+  }
+  .print-fnotes .pn-text,
   .print-wnotes .pn-text {
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   /* Footnotes (#359, D-177): at the bottom of the text column of their page, under a short line – in the
      script's face and lines, as the pagination reserved them (paginate.ts footnoteLines). */
@@ -232,6 +240,13 @@
     border-top: 1px solid #000;
     box-sizing: border-box;
     transform: translateY(50%);
+  }
+  /* A page full of text (#745): only where its footnotes are, in the bottom margin right under the text. */
+  .pfoot.low {
+    bottom: calc(var(--mb) - var(--line));
+  }
+  .pfoot.low::before {
+    display: none;
   }
   /* The number in the first line (4 characters), the text after it and under it at the full width – as counted. */
   .pfoot-note {

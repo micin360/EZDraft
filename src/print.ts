@@ -19,13 +19,16 @@
  * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
  * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  * Title page, intro pages, header and footer templates (#344, D-168): titlepage.ts.
+ * Nothing is cut off at the paper's edge without saying so (#745, D-261): the pagination leaves nothing below a
+ * page, footnotes with no room on their page are printed in full on a page after the script.
  */
 import { inPair } from './textdiff';
 import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader } from './revpalette';
 import { inLabelRange, pageLabel, pagesOf } from './pagelock';
 import { type PageRange } from './exportopts';
-import { MORE_TEXT, pageRules, type DualPlace, type Pagination } from './paginate';
+import { fitFootnotes, lineWidth, MORE_TEXT, pageRules, spaceBefore, textLines, type DualPlace, type PageRules, type Pagination } from './paginate';
+import { dualWidth } from './dual';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
@@ -40,7 +43,7 @@ import { sourcesPage } from './researchreport';
 import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
-import { headerFooter, headerFooterEls, hfValuesOf, introPageEls, metaField, titlePageEl } from './titlepage';
+import { headerFooter, headerFooterEls, hfValuesOf, introPageEls, metaField, titlePageEls } from './titlepage';
 import { imageBox, rememberedImage, type BlockImage } from './scriptimages';
 
 export interface PrintOptions {
@@ -246,6 +249,47 @@ function marginNotes(
   return wrap;
 }
 
+/** What a page's text takes, element by element: the blank lines before it and its lines (a dual dialogue: of each column). */
+interface PageUse {
+  dual?: number;
+  space: number;
+  cols: [number, number];
+}
+
+/** Lines a page's text takes: a dual dialogue is as tall as its taller column. */
+const usedLines = (use: readonly PageUse[]): number => use.reduce((n, u, k) => n + (k ? u.space : 0) + Math.max(...u.cols), 0);
+
+interface Footnote {
+  n: number;
+  text: string;
+  el: HTMLElement;
+}
+
+/** Footnotes that don't fit under the text of their page leave it (#745); a line there says where they are. Returns them. */
+function crowdedNotes(box: HTMLElement, notes: readonly Footnote[], room: number, rules: PageRules): Footnote[] {
+  const { out, say, low } = fitFootnotes(notes, room, rules);
+  if (!out.length) return out;
+  for (const f of out) f.el.remove();
+  const note = div('pfoot-note');
+  note.append(div('pfoot-n', '→'), div('pfoot-t', say));
+  box.appendChild(note);
+  // On a page full of text: in the bottom margin.
+  if (low) box.classList.add('low');
+  return out;
+}
+
+/** The page after the script with the footnotes that had no room on theirs. */
+function footnotesPage(list: readonly { n: number; text: string; page: string }[]): HTMLElement {
+  const wrap = div('print-notes print-fnotes');
+  wrap.append(div('pn-title', `Poznámky pod čarou – celé znění (${list.length})`), div('pn-sub', 'Poznámky, které se pod text své strany nevešly.'));
+  for (const f of list) {
+    const item = div('pn-item');
+    item.append(div('pn-head', `Poznámka pod čarou ${f.n} · strana ${f.page}`), div('pn-text', f.text));
+    wrap.append(item);
+  }
+  return wrap;
+}
+
 export function printProject(project: Project, opts: PrintOptions, ctx: PrintContext) {
   const root = document.getElementById('print-root')!;
   root.replaceChildren();
@@ -265,11 +309,12 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
   const sides = ctx.sides;
   let appendix: HTMLElement | null = null;
+  const crowded: { n: number; text: string; page: string }[] = [];
   if (sides || opts.notes !== 'only') {
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
     const current = rs.current;
-    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePageEl(project.meta));
+    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.append(...titlePageEls(project.meta, size));
     // Intro pages (#344): unnumbered, before page 1.
     if (!sides && opts.intro && !opts.onlyRevised) root.append(...introPageEls(metaField(project.meta, 'intro'), size));
 
@@ -279,7 +324,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const pag = pagesOf(project, project.blocks, geo, rules, size);
     // Header and footer templates (#344): the placeholders' values; no template = the page number as before.
     const hfValues = hfValuesOf(project, pag);
-    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]>; notes?: HTMLElement }[] = [];
+    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]>; notes?: HTMLElement; foot: Footnote[]; use: PageUse[] }[] = [];
     /** Footnotes (#359, D-177): numbered through the script; each at the bottom of the page its mark is on. */
     let footnoteNo = 0;
     // Dual dialogues (#350, D-170): the pair each element is in.
@@ -305,7 +350,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);
-        pages.push({ el: page, body, rev: null, cut: null });
+        pages.push({ el: page, body, rev: null, cut: null, foot: [], use: [] });
       }
       return pages[p - 1];
     };
@@ -338,6 +383,14 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.body.appendChild(el);
       }
     };
+    /** Counts the lines of element `i` (its piece) on a page, as the pagination does – the footnotes get the rest (#745). */
+    const count = (page: (typeof pages)[number], i: number, lines: number, space: number) => {
+      const d = pairOf[i];
+      if (!d) return void page.use.push({ space, cols: [lines, 0] });
+      let u = page.use.find((x) => x.dual === d.start);
+      if (!u) page.use.push((u = { dual: d.start, space: spaceBefore('character', rules), cols: [0, 0] }));
+      u.cols[i < d.mid ? 0 : 1] += lines;
+    };
     /** Working notes to print in the margin (#341, D-165): index, page and line. */
     const margin: { i: number; page: number; line: number }[] = [];
     // Formatting of the text (#353): highlights only when asked for.
@@ -357,6 +410,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       /** One piece of the block on one page (a block broken across pages has several – #298). */
       const piece = (p: number, from: number, to = b.text.length) => {
         const page = pageAt(p);
+        const width = pairOf[i] ? dualWidth(b.type) : lineWidth(b.type, rules);
+        // A piece that goes on on the next page: the spaces and the line break at its end take no line.
+        const text = to < b.text.length ? b.text.slice(from, to).replace(/ +$/, '').replace(/\n$/, '') : b.text.slice(from);
+        count(page, i, (b.type === 'image' && !from ? imageBox(b.img).lines : 0) + textLines(text, width), from ? 0 : spaceBefore(b.type, rules));
         const el = div('el');
         const spans = sliceSpans(fmt.get(b.id) ?? [], from, to);
         const shown = b.text.slice(from, to);
@@ -379,9 +436,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
             const note = div('pfoot-note');
             note.append(div('pfoot-n', `${no}`), div('pfoot-t', m.n!.text));
             page.notes.appendChild(note);
+            page.foot.push({ n: footnoteNo, text: m.n!.text, el: note });
           });
         // An image paragraph (#359, D-177): the picture in its box (the lines the pagination counted), the caption under it.
-        if (b.type === 'image') {
+        if (b.type === 'image' && !from) {
           // An empty caption keeps its line, as the pagination counts it.
           if (from >= to) el.textContent = '\u00a0';
           el.prepend(imageEl(b.img, project.scriptImages));
@@ -392,7 +450,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
           el.style.setProperty('--hl-mark', hl);
         }
         // An omitted scene is always numbered – „12 OMITTED 12“ (#355, D-173 Q2 a).
-        if (b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b))) {
+        if (b.type === 'scene' && !from && (opts.sceneNumbers || isOmittedHeading(b))) {
           const label = ctx.labels.get(b.id) ?? '';
           el.append(div('psn psn-l', label), div('psn psn-r', label));
         }
@@ -408,6 +466,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       const mark = (p: number, text: string, cls: string) => {
         const el = div(`el ${cls}`, text);
         el.dataset.type = 'character';
+        count(pageAt(p), i, textLines(text, pairOf[i] ? dualWidth('character') : lineWidth('character', rules)), 0);
         put(pageAt(p), el, out, i);
       };
       let start = 0;
@@ -431,6 +490,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
     pages.forEach((page, i) => {
       if (!shown(page, i)) return;
+      if (page.notes)
+        for (const f of crowdedNotes(page.notes, page.foot, pag.linesPerPage - usedLines(page.use), rules)) crowded.push({ n: f.n, text: f.text, page: pageLabel(pag, i + 1) });
       if (page.rev) {
         // The page's latest revision in its header, in its colour (#345, D-169).
         const head = revisionHeader(rs, page.rev, formatDay);
@@ -443,6 +504,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
   }
 
+  if (crowded.length) root.appendChild(footnotesPage(crowded));
   if (appendix) root.appendChild(appendix);
   if (!sides && opts.notes !== 'only' && opts.sources) {
     // Locked pages (#345): the page labels („12A“) as printed.

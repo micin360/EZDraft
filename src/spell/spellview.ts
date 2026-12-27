@@ -2,7 +2,8 @@
  * Spelling of the script (#303): misspelled words underlined in the editor (CSS Custom Highlight – the text
  * and its DOM are never touched), the panel „Pravopis“ stepping through them one by one (F7 / Shift+F7:
  * next / previous; Enter replace, Alt+I ignore, Alt+U learn), suggestions on a right-click, the learned
- * words of this device. The checker runs in a worker started on the first check (client.ts); without it
+ * words of this device. After the last one the focus is in the script behind the word (#746): who goes on writing
+ * writes there, while the panel's keys (Enter once more, Tab, Esc) still never reach the text. The checker runs in a worker started on the first check (client.ts); without it
  * (no dictionary for the language, no Highlight API, the worker failed, switched off) the WebView's own
  * spell check underlines as before.
  */
@@ -38,6 +39,11 @@ export const SPELL_KEYS = { next: 'F7', prev: 'Shift+F7', replace: 'Enter', igno
 export const SPELL_ON_KEY = 'aidraft.spell.on';
 /** Delay of the re-check after an edit (typing goes on undisturbed). */
 export const RECHECK_MS = 400;
+/** Enter pressed again this soon after the last one still belongs to the panel (#746); the first one after the last fix longer. */
+const ENTER_AGAIN_MS = 1000;
+const ENTER_FIRST_MS = 5000;
+/** Keys that alone write nothing and go nowhere. */
+const MODIFIERS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'Fn']);
 /** How long a right-click waits for suggestions before the menu opens without them. */
 const MENU_WAIT_MS = 1000;
 
@@ -113,6 +119,13 @@ export class SpellCheck {
    * (#724): once every word has its verdict, the script is written in or the panel is closed, it is over.
    */
   private pendingGo: { dir: 1 | -1; from: Place; moves: number; lang: ScriptLang } | null = null;
+  /**
+   * The last misspelling was put right from the panel and the focus went to the script (#746) – until something is
+   * written there, or done elsewhere. `at`: when; `place`: where to; `enterAt`: the last Enter that was the panel's;
+   * `first`: none since.
+   */
+  private handed: { at: number; place: { blockId: string; offset: number }; enterAt: number; first: boolean } | null = null;
+  private handBack: { blockId: string; offset: number } | null = null;
   // The panel's parts.
   private status!: HTMLElement;
   private context!: HTMLElement;
@@ -150,6 +163,21 @@ export class SpellCheck {
       host.script.addEventListener(type, (e) => {
         if (!/^F\d/.test((e as KeyboardEvent).key ?? '')) this.pendingGo = null;
       }, true);
+    // The panel's keys after its last misspelling (#746): before the script and the app see them.
+    document.addEventListener('keydown', (e) => this.handedKey(e), true);
+    document.addEventListener('beforeinput', (e) => this.handedInput(e), true);
+    for (const type of ['compositionstart', 'mousedown', 'paste', 'drop']) host.script.addEventListener(type, () => (this.handed = null), true);
+    host.script.addEventListener('focusout', (e) => {
+      const was = this.handed;
+      this.handed = null;
+      // One click too many on a button switched off meanwhile: the browser gives the focus to the panel around it.
+      if (was && e.relatedTarget === host.panel && performance.now() - was.at < ENTER_AGAIN_MS) this.handBack = was.place;
+    });
+    host.panel.addEventListener('focus', () => {
+      const place = this.handBack;
+      this.handBack = null;
+      if (place) this.handOver(place);
+    });
     // Shown again (another workspace before), a narrower window: the visible part changed.
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(later).observe(host.viewport());
   }
@@ -253,7 +281,8 @@ export class SpellCheck {
       const i = stepMiss(this.misses, want.from, want.dir);
       this.current = this.misses[i] ?? null;
       if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      const inPanel = this.host.panel.contains(document.activeElement);
+      // (In the script only because nothing seemed to be left, and nothing written there: the panel goes on.)
+      const inPanel = this.host.panel.contains(document.activeElement) || !!this.handed;
       this.markCurrent();
       this.render();
       if (inPanel) this.focusPanel();
@@ -367,9 +396,9 @@ export class SpellCheck {
     this.learnBtn = btn('btn', 'Naučit', `Přidat slovo mezi naučená slova v tomto zařízení (${SPELL_KEYS.learn})`);
     const prev = btn('btn', '‹ Předchozí', `Předchozí chyba (${SPELL_KEYS.prev})`);
     const next = btn('btn', 'Další ›', `Další chyba – tuto přeskočit (${SPELL_KEYS.next})`);
-    this.replaceBtn.addEventListener('click', () => this.replace());
-    this.ignoreBtn.addEventListener('click', () => this.ignore());
-    this.learnBtn.addEventListener('click', () => this.learn());
+    this.replaceBtn.addEventListener('click', () => this.act(() => this.replace()));
+    this.ignoreBtn.addEventListener('click', () => this.act(() => this.ignore()));
+    this.learnBtn.addEventListener('click', () => this.act(() => this.learn()));
     prev.addEventListener('click', () => this.step(-1));
     next.addEventListener('click', () => this.step(1));
     acts.append(this.replaceBtn, this.ignoreBtn, this.learnBtn, prev, next);
@@ -465,6 +494,7 @@ export class SpellCheck {
 
   open(v: boolean) {
     this.isOpen = v;
+    this.handed = null;
     this.host.showPanel(v);
     if (!v) {
       this.current = null;
@@ -502,7 +532,28 @@ export class SpellCheck {
     this.focusPanel();
   }
 
+  /** Nothing left to put right: the focus and the caret go to the script; false = it takes no writing. */
+  private handOver(place: { blockId: string; offset: number }): boolean {
+    if (!this.host.editor.writeAt(place.blockId, place.offset)) return false;
+    const now = performance.now();
+    this.handed = { at: now, place, enterAt: now, first: true };
+    return true;
+  }
+
+  /** What a button of the panel does – with the focus in the panel also where a click gives a button none. */
+  private act(f: () => void) {
+    if (!this.host.panel.contains(document.activeElement)) this.host.panel.focus();
+    f();
+  }
+
+  /** What the script's right-click menu does to a word: the panel stays out of it, writing goes on behind the word. */
+  private fromMenu(m: Miss, length: number, f: () => void) {
+    f();
+    this.host.editor.writeAt(m.blockId, m.start + length);
+  }
+
   private focusPanel() {
+    this.handed = null;
     if (!this.input.disabled) this.input.focus();
     else this.host.panel.focus();
   }
@@ -512,7 +563,8 @@ export class SpellCheck {
     this.go(dir, from);
   }
 
-  private go(dir: 1 | -1, from: Place) {
+  /** `done`: the place behind the word just put right (or left as it is) – written on there when none is left. */
+  private go(dir: 1 | -1, from: Place, done?: { blockId: string; offset: number }) {
     const inPanel = this.host.panel.contains(document.activeElement);
     this.repaintNow();
     const i = stepMiss(this.misses, from, dir);
@@ -523,8 +575,56 @@ export class SpellCheck {
     this.markCurrent();
     if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     this.render();
+    if (inPanel && !this.current && done && this.handOver(done)) return;
     // The field is disabled when nothing is left: the panel keeps the focus (Esc still closes it).
-    if (inPanel && !this.host.panel.contains(document.activeElement)) this.focusPanel();
+    const at = document.activeElement;
+    if (inPanel && (!this.host.panel.contains(at) || (at as HTMLButtonElement).disabled)) this.focusPanel();
+  }
+
+  /** Enter after the last misspelling: held, pressed once more or in quick succession, it is still the panel's. */
+  private enterIsPanels(repeat = false): boolean {
+    const h = this.handed;
+    if (!h) return false;
+    const now = performance.now();
+    if (!repeat && now - h.enterAt > (h.first ? ENTER_FIRST_MS : ENTER_AGAIN_MS)) return false;
+    if (!repeat) h.first = false;
+    h.enterAt = now;
+    return true;
+  }
+
+  /** A key in the script right after the panel's last misspelling (#746). */
+  private handedKey(e: KeyboardEvent) {
+    // (Unidentified: a software keyboard – what it writes says `handedInput`.)
+    if (!this.handed || MODIFIERS.has(e.key) || e.key === 'Unidentified') return;
+    const mine = () => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    const k = e.key.toLowerCase();
+    if (!this.host.script.contains(e.target as Node) || e.isComposing) this.handed = null;
+    else if (e.key === 'Escape') {
+      mine();
+      this.close();
+    } else if (e.key === 'Enter' && this.enterIsPanels(e.repeat)) mine();
+    // Any other key held since the panel (its press was not the script's).
+    else if (e.repeat) mine();
+    else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyI' || e.code === 'KeyU' || k === 'i' || k === 'u')) mine();
+    else if (e.key === 'Tab' && plain) {
+      mine();
+      const stops = [...this.host.panel.querySelectorAll<HTMLElement>('button, input, select, summary')].filter((x) => !(x as HTMLButtonElement).disabled);
+      this.handed = null;
+      (e.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
+    } else this.handed = null;
+  }
+
+  /** … and what a software keyboard sends without a usable key. */
+  private handedInput(e: InputEvent) {
+    if (!this.handed) return;
+    if ((e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') && this.enterIsPanels()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    } else this.handed = null;
   }
 
   /** The misses recomputed now (after a replacement, an ignored or learned word). */
@@ -676,7 +776,8 @@ export class SpellCheck {
     void this.client(this.host.lang())
       ?.check([checkForm(repl)])
       .then((got) => got && this.repaintNow());
-    if (m === this.current) this.go(1, { index: m.index, offset: m.start + repl.length });
+    const end = m.start + repl.length;
+    if (m === this.current) this.go(1, { index: m.index, offset: end }, { blockId: m.blockId, offset: end });
   }
 
   ignore(m: Miss | null = this.current) {
@@ -685,14 +786,14 @@ export class SpellCheck {
     let set = this.ignored.get(lang);
     if (!set) this.ignored.set(lang, (set = new Set()));
     set.add(ignoreKey(m.word));
-    if (m === this.current) this.go(1, { index: m.index, offset: m.start });
+    if (m === this.current) this.go(1, { index: m.index, offset: m.start }, { blockId: m.blockId, offset: m.end });
     else this.repaintNow();
   }
 
   learn(m: Miss | null = this.current) {
     if (!m) return;
     this.setLearned(withLearned(this.learned, m.word));
-    if (m === this.current) this.go(1, { index: m.index, offset: m.start });
+    if (m === this.current) this.go(1, { index: m.index, offset: m.start }, { blockId: m.blockId, offset: m.end });
     else this.repaintNow();
   }
 
@@ -737,13 +838,13 @@ export class SpellCheck {
     const timeout = new Promise<null>((r) => setTimeout(() => r(null), MENU_WAIT_MS));
     const words = c ? await Promise.race([c.suggest(checkForm(m.word)), timeout]) : [];
     const ro = this.host.readOnly();
-    const items: MenuItem[] = [...new Set((words ?? []).map((w) => matchCase(m.word, w, lang)))].slice(0, 5).map((w) => ({ label: w, disabled: ro, action: () => this.replace(w, m) }));
+    const items: MenuItem[] = [...new Set((words ?? []).map((w) => matchCase(m.word, w, lang)))].slice(0, 5).map((w) => ({ label: w, disabled: ro, action: () => this.fromMenu(m, w.length, () => this.replace(w, m)) }));
     // Not found in time (a long word): the panel shows them once they are.
     if (!items.length) items.push({ label: words ? 'Žádné návrhy' : 'Návrhy se ještě hledají – ukáže je Projít pravopis', disabled: true });
     items.push(
       { label: '', separator: true },
-      { label: `Naučit „${m.word}“`, action: () => this.learn(m) },
-      { label: `Ignorovat „${m.word}“`, action: () => this.ignore(m) },
+      { label: `Naučit „${m.word}“`, action: () => this.fromMenu(m, m.word.length, () => this.learn(m)) },
+      { label: `Ignorovat „${m.word}“`, action: () => this.fromMenu(m, m.word.length, () => this.ignore(m)) },
       { label: 'Projít pravopis…', hint: SPELL_KEYS.next, action: () => this.start(1) },
     );
     return items;
@@ -752,6 +853,7 @@ export class SpellCheck {
   /** Another project: its own ignored words start empty, the panel goes to its start. */
   projectChanged() {
     this.ignored.clear();
+    this.handed = null;
     this.current = null;
     this.pendingGo = null;
     this.refresh(true);

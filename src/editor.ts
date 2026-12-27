@@ -775,6 +775,21 @@ export class ScriptEditor {
   }
 
   /**
+   * Writing goes on at a place a panel was at (#746): the focus and the caret there, without scrolling. With „Jen piš
+   * dál“ (#343) on, a place in another element than the one written in would end or move the lock – the caret goes
+   * back to where it was. False = the script takes no writing (read-only, not on screen), nothing changed.
+   */
+  writeAt(blockId: string, offset: number): boolean {
+    if (this.root.contentEditable === 'false') return false;
+    const el = this.blockEl(blockId);
+    if (!el || (this.lockFrom !== null && this.els().indexOf(el) !== this.lockIndex())) return this.restoreCaret() && document.activeElement === this.root;
+    this.focusEl(el, Math.min(offset, textOf(el).length), false);
+    // The browser tells of the caret's move later, maybe after the first letters: they are one step of Zpět with the rest.
+    this.onSelectionChange();
+    return document.activeElement === this.root;
+  }
+
+  /**
    * Back to a saved selection (the script's context menu closed by Esc / „Kopírovat“, D-099): the
    * focus and exactly that range; if the text under it was re-rendered meanwhile (a collaborator),
    * only the last caret. Focus first – focusing may move the caret.
