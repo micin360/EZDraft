@@ -1707,7 +1707,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (const key of tags) {
       const where: Where = { col: 'bmark', item: key, json: true };
       const map = doc.getMap<unknown>('bmark');
-      const tip = map.has(key) ? versionId(map, key) : null;
+      // (Most of them nobody ever deleted.)
+      const cleared = [...doc.store.clients.keys()].some((client) => mv().has(`c:${placeKey(where)}|${client}`));
+      const tip = cleared && map.has(key) ? versionId(map, key) : null;
       let v = tip;
       for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
       // (Taken back by the one who deleted it: it stays.)

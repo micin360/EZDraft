@@ -278,7 +278,7 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   x.type(`${text(' a za barem')} Tma.`);
   x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} T`, `${text(' a za barem')} Ticho.`]);
   x.rest();
-  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open().sort(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]]);
+  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open().sort(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]].sort());
 }
 {
   const x = after();
