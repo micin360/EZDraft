@@ -5,15 +5,17 @@ import './offline-setup';
 import { settle } from './dom-setup';
 import { readProjectFile } from './css-util';
 import { FakeDrive } from './fakes/drive';
+import { FakeBusHub, FakeLockHub } from './fakes/locks';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { db, setCurrentAccount } = await import('../src/local/db');
 const { connectivity } = await import('../src/local/connectivity');
 const { SyncQueue, NotReady, syncQueue } = await import('../src/local/syncqueue');
 const { ProjectStore } = await import('../src/store');
+const { ProjectLocks } = await import('../src/local/projectlock');
 const { newProject, normalizeProject } = await import('../src/types');
 const D = await import('../src/cloud/drive');
 const T = await import('../src/cloud/drivetrash');
-const { RESTORE_WHY, RESTORED_MSG, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
+const { MOVED_MSG, RESTORE_WHY, RESTORED_MSG, restoredAloneMsg, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -202,8 +204,141 @@ const press = async () => {
   await open(id);
   dir.trashed = file.trashed = true;
   await save(id);
+  said.length = 0;
   await press();
-  eq('both: the file and its folder', [drive.inTrash(file), patches(), view()], [false, [id, dir.id], null]);
+  eq('both, each by itself: the folder first, then the file – it stays in its folder (#749)', [drive.inTrash(file), dir.trashed, file.parents, patches(), view(), said.splice(0)], [false, false, [dir.id], [dir.id, id], null, [RESTORED_MSG]]);
+}
+// The folder stays, the file is there by itself: it comes out alone, where it is and why is said (#749)
+type Fresh = ReturnType<typeof fresh>;
+const project = (id: string, parent: string, more: object = {}) => drive.add({ id, name: `${id}.aidraft.json`, parents: [parent], appProperties: { aidraft: 'project' }, content: content(id), ...more });
+const refuse = (path: string, status: number) => (m: string, u: URL) => (m === 'PATCH' && u.pathname === `/drive/v3/files/${path}` ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: status === 404 ? 'notFound' : 'insufficientFilePermissions' }] } }), { status }) : undefined);
+for (const [why, set, asked] of [
+  ['more', (x: Fresh) => void project(`more${n}`, x.dir.id), false],
+  ['theirs', (x: Fresh) => void (x.dir.ownedByMe = false), false],
+  ['plain', (x: Fresh) => void (x.dir.appProperties = {}), false],
+  ['above', (x: Fresh) => void ((x.dir.trashed = false), (x.root.trashed = true)), false],
+  ['above', (x: Fresh) => void (x.root.trashed = true), false],
+  ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 403)), true],
+  ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 404)), true],
+] as const) {
+  const x = fresh();
+  await open(x.id);
+  x.file.trashed = x.dir.trashed = true;
+  set(x);
+  await save(x.id);
+  const was = retried;
+  await press();
+  drive.intercept = null;
+  eq(`the folder stays (${why}): the file alone, said where and why`, [x.file.trashed, x.file.parents, drive.inTrash(x.dir), patches(), view(), said.splice(0), retried - was], [false, ['root'], true, asked ? [x.dir.id, x.id] : [x.id], null, [restoredAloneMsg(why)], 1]);
+  await save(x.id);
+  eq('… it is saved there, nothing more said', [has(x.id), view(), said.splice(0)], [true, null, []]);
+}
+{
+  // A folder the app is not shown: the file comes out, moved by Drive
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${x.dir.id}` ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: 'notFound' }] } }), { status: 404 }) : undefined);
+  eq('a folder that can’t be seen: the file alone', [await D.restoreDriveProject(x.id), x.file.parents], ['alone-hidden', ['root']]);
+  // Out of the trash, but the user moved it into a folder meanwhile: nothing about My Drive
+  const y = fresh();
+  drive.add({ id: `mine${n}`, name: 'Moje', mimeType: FOLDER, parents: ['root'] });
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${y.id}` && !y.file.trashed && void (y.file.parents = [`mine${n}`]), undefined);
+  eq('moved to a folder meanwhile: only that it is out', await D.restoreDriveProject(y.id), 'ok');
+  // The folder's server failed: nothing is known, the file is not taken out of it
+  const z = fresh();
+  z.file.trashed = z.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(z.dir.id) ? new Response('{}', { status: 503 }) : undefined);
+  eq('no answer about the folder: the file is left with it', [await D.restoreDriveProject(z.id), patches(), z.file.trashed, z.file.parents], ['unsure', [z.dir.id], true, [z.dir.id]]);
+  drive.intercept = null;
+}
+{
+  // My Drive as an app may see it: not at all
+  const x = fresh();
+  const top = drive.files.get('root')!;
+  drive.files.delete('root');
+  x.file.trashed = x.dir.trashed = true;
+  x.dir.ownedByMe = false;
+  drive.log.length = 0;
+  eq('My Drive itself not shown to the app: the same', [await D.restoreDriveProject(x.id), drive.log.some((l) => l.includes('/files/root'))], ['alone-theirs', true]);
+  // … or without a word about parents
+  const y = fresh();
+  drive.files.set('root', top);
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  const look = drive.view.bind(drive);
+  drive.view = (f) => (f.id === 'root' ? { ...look(f), parents: undefined as unknown as string[] } : look(f));
+  eq('… shown without parents: the same', await D.restoreDriveProject(y.id), 'alone-theirs');
+  drive.view = look;
+}
+const refusal = (status: number, reason: string) => new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status });
+{
+  // Too many requests is no refusal of the folder: the file stays in it
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.dir.id}`) ? refusal(429, 'rateLimitExceeded') : undefined);
+  eq('the folder: too many requests – the file is left with it', [await D.restoreDriveProject(x.id).catch(() => 'failed'), patches().includes(x.id), x.file.parents], ['failed', false, [x.dir.id]]);
+  // The folder refused, then no answer about the file
+  const y = fresh();
+  y.file.trashed = y.dir.trashed = true;
+  drive.intercept = (m, u) => (m !== 'PATCH' ? undefined : u.pathname.endsWith(`/${y.dir.id}`) ? refusal(403, 'insufficientFilePermissions') : refusal(503, 'backendError'));
+  eq('the folder refused, the file without an answer: not said to have failed', await D.restoreDriveProject(y.id), 'unsure');
+  // Only the folder is there, and Drive refuses it
+  const z = fresh();
+  z.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = refuse(z.dir.id, 403);
+  eq('only the folder there, refused: why, nothing sent about the file', [await D.restoreDriveProject(z.id).catch((e: Error) => e.message), patches()], ['Google Disk: no', [z.dir.id]]);
+  // Another account meanwhile
+  const w = fresh();
+  w.file.trashed = w.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m) => (m === 'PATCH' && signIn('u2'), undefined);
+  eq('another account while the folder is taken out: nothing more is sent', [await D.restoreDriveProject(w.id).catch(() => 'failed'), patches()], ['failed', [w.dir.id]]);
+  drive.intercept = null;
+  signIn('u1');
+}
+{
+  // The folder is shown out, Drive still moves the file: said where it is
+  const x = fresh();
+  await open(x.id);
+  x.file.trashed = x.dir.trashed = true;
+  await save(x.id);
+  said.length = 0;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname === `/drive/v3/files/${x.id}` && void (x.file.parents = ['root']), undefined);
+  await press();
+  eq('moved to My Drive all the same: said', [x.dir.trashed, view(), said.splice(0)], [false, null, [MOVED_MSG]]);
+  // No answer after the file was taken out: the next try still says where it is (why is not known for sure any more)
+  const z = fresh();
+  z.file.trashed = z.dir.trashed = true;
+  z.dir.ownedByMe = false;
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${z.id}` && !z.file.trashed ? refusal(503, 'backendError') : undefined);
+  const lost = await D.restoreDriveProject(z.id);
+  drive.intercept = null;
+  eq('no answer, tried again: where it is, once', [lost, await D.restoreDriveProject(z.id), await D.restoreDriveProject(z.id)], ['unsure', 'moved', 'ok']);
+  // The file taken out alone, but Drive goes on showing it under its folder
+  const y = fresh();
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${y.id}`) ? ((y.file.trashed = false), new Response('{}')) : undefined);
+  eq('taken out but still under its folder: only the folder is left there', await D.restoreDriveProject(y.id), 'above');
+  drive.intercept = null;
+}
+for (const lag of [4, 99]) {
+  // Drive takes a moment to show the folder out: the file waits for it
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  const look = drive.view.bind(drive);
+  let shownIn = 0;
+  let fileIn = 0;
+  drive.view = (f) => (f === x.file && !f.trashed && ++fileIn <= 4 ? { ...look(f), trashed: true, explicitlyTrashed: true } : f === x.dir && !f.trashed && ++shownIn <= lag ? { ...look(f), trashed: true, explicitlyTrashed: true } : look(f));
+  drive.log.length = 0;
+  const r = await D.restoreDriveProject(x.id);
+  drive.view = look;
+  eq(`the folder is out ${lag === 4 ? 'a moment later' : 'nowhere to be seen'}: the file only after it`, [r, patches(), x.file.parents], lag === 4 ? ['ok', [x.dir.id, x.id], [x.dir.id]] : ['still', [x.dir.id], [x.dir.id]]);
 }
 {
   // The file says it is out, its folder is still there: not taken for done
@@ -284,15 +419,15 @@ for (const [name, set, state] of [
   await press();
 }
 {
-  // The file itself and a folder that is not the app's: the file comes out, the text goes on about the folder only
+  // The folder alone in the trash is not the app's to take out; then the file is another owner's
   const { file, dir, id } = fresh();
   await open(id);
-  file.trashed = dir.trashed = true;
+  dir.trashed = true;
   dir.ownedByMe = false;
   await save(id);
   const first = view();
   await press();
-  eq('only the folder is left there: said so', [first, view()], [seen(OWN, true), [`${RESTORE_WHY.above} ${trashText(DIR)}`, true, true, trashShort(DIR)]]);
+  eq('only the folder is there: said so', [first, view()], [seen(DIR, true), [`${RESTORE_WHY.above} ${trashText(DIR)}`, true, true, trashShort(DIR)]]);
   // Another owner's meanwhile: the button goes, its focus moves on
   file.ownedByMe = false;
   file.trashed = true;
@@ -522,7 +657,6 @@ for (const how of ['this window asked', 'another window told it'] as const) {
 }
 
 // ------------------------------------------------------------------ 5b. whose the folder is (#737, D-262)
-const project = (id: string, parent: string, more: object = {}) => drive.add({ id, name: `${id}.aidraft.json`, parents: [parent], appProperties: { aidraft: 'project' }, content: content(id), ...more });
 /** Into the trash as main.ts does it: what is asked, then done. */
 const bin = async (id: string) => {
   const folder = await D.driveTrashFolder(id);
@@ -588,7 +722,7 @@ for (const [name, set] of FILE_ONLY) {
   project(`next${n}`, x.dir.id);
   x.dir.trashed = true;
   drive.log.length = 0;
-  eq('a folder with another project in the trash: not touched', [await D.restoreDriveProject(x.id), patches(), x.dir.trashed], ['above', [], true]);
+  eq('a folder with another project in the trash: not touched, said at once', [await D.restoreDriveProject(x.id), patches(), x.dir.trashed, drive.log.length], ['above', [], true, 3]);
   // Another project came there while the question was up; and the other way round
   const y = fresh();
   const asked = await D.driveTrashFolder(y.id);
@@ -650,6 +784,10 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   const asks: string[] = [];
   const says: string[] = [];
   let openNow = false;
+  const [tabs, bus] = [new FakeLockHub(), new FakeBusHub()];
+  const [here, there] = ['here', 'there'].map((w) => new ProjectLocks(tabs.client(w), bus.client(w)));
+  let locks = here;
+  let asked = () => {};
   let answer: (() => Promise<boolean> | boolean) = () => true;
   const go = (id: string) =>
     trashProject(id, 'Film', {
@@ -657,6 +795,11 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
       trash: (folder, may) => D.trashDriveProject(id, folder, may),
       ask: async (t) => (asks.push(t), answer()),
       isOpen: () => openNow,
+      openElsewhere: async () => {
+        const yes = await locks.askElsewhere(`drive:${id}`);
+        asked();
+        return yes;
+      },
       account: () => (localStorage.getItem('aidraft.google.tokens') ?? '').includes('u2') ? 'u2' : 'u1',
       say: (t) => void says.push(t),
       errText: (e) => (e instanceof Error ? e.message : String(e)),
@@ -690,6 +833,50 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   eq('… opened after the answer: left alone, said', [await go(w.id), patches(), says.splice(0).join().includes('je teď otevřený')], [false, [], true]);
   openNow = false;
   drive.intercept = null;
+  // Another window has it open (#749): before the question, during it, after the answer – and closed again
+  const key = `drive:${w.id}`;
+  const ELSEWHERE = 'Projekt „Film“ je teď otevřený v jiném okně, proto se do koše nepřesunul.';
+  answer = () => true;
+  out();
+  await there.acquire(key);
+  eq('… open in another window: not even asked, said', [await go(w.id), patches(), out()], [false, [], [[], [ELSEWHERE]]]);
+  there.release(key);
+  await wait(5);
+  answer = () => there.acquire(key);
+  eq('… opened there while it was asked: left alone, said', [await go(w.id), patches(), out()], [false, [], [[trashAsk('Film', true)], [ELSEWHERE]]]);
+  there.release(key);
+  await wait(5);
+  answer = () => {
+    drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && void there.acquire(key), undefined);
+    return true;
+  };
+  eq('… opened there after the answer: left alone, said', [await go(w.id), patches(), out()], [false, [], [[trashAsk('Film', true)], [ELSEWHERE]]]);
+  drive.intercept = null;
+  there.release(key);
+  await wait(5);
+  locks = new ProjectLocks({ request: () => new Promise(() => {}), query: () => Promise.reject(new Error('no')) }, bus.client('odd'));
+  const unknown = [await go(w.id), patches(), out()];
+  locks = here;
+  eq('… the other windows can’t be asked: left alone, that is said', unknown, [false, [], [[], ['Nepodařilo se ověřit, jestli projekt „Film“ neupravuje jiné okno, proto se do koše nepřesunul. Zkuste to znovu.']]]);
+  // The folder refused, opened there meanwhile: the file is not sent either
+  answer = () => {
+    drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${w.dir.id}`) ? (void there.acquire(key), refusal(403, 'insufficientFilePermissions')) : undefined);
+    return true;
+  };
+  const refusedThere = [await go(w.id), patches(), out()];
+  eq('… opened there as Drive refused the folder: the file stays, said', refusedThere, [false, [w.dir.id], [[trashAsk('Film', true)], [ELSEWHERE]]]);
+  drive.intercept = null;
+  there.release(key);
+  await wait(5);
+  drive.log.length = 0;
+  // Opened in this window just as the other windows answer the last time
+  let times = 0;
+  answer = () => true;
+  asked = () => void (++times === 3 && (openNow = true));
+  eq('… opened here while the other windows are asked: left alone, said', [await go(w.id), patches(), says.splice(0).join().includes('je teď otevřený, proto'), times], [false, [], true, 3]);
+  asks.length = 0;
+  asked = () => {};
+  openNow = false;
   // … another account just then
   answer = () => {
     drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && signIn('u2'), undefined);
@@ -764,7 +951,7 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   eq('main.ts: drawn when the title is, when it changes and with another account', [/trashBar\?\.render\(\);[^\n]*\n {2}cloud\.titleCheck\(\)/.test(m), m.includes('onTrashChange(() => trashBar?.render());'), m.includes('onAccountChange(() => trashBar?.render());')], [true, true, true]);
   eq('main.ts: „Uložit jako…“ on the web makes a project on Drive (a download would leave this one in the trash)', m.includes("saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),"), true);
   eq('main.ts: what went to the trash waits for a shown project', [/function sprintSayPending\(\) \{[^}]*sentToTrash\.show\(\);/.test(m), m.includes("covered: () => sprintStarting || document.body.classList.contains('hub-open'),")], [true, true]);
-  eq('main.ts: Projekty use it with the real Drive', m.includes('folder: () => driveTrashFolder(f.id),') && m.includes('trash: (folder, may) => trashDriveProject(f.id, folder, may),') && m.includes('isOpen: () => store.locKey === loc || store.isOpening(loc),'), true);
+  eq('main.ts: Projekty use it with the real Drive', m.includes('folder: () => driveTrashFolder(f.id),') && m.includes('trash: (folder, may) => trashDriveProject(f.id, folder, may),') && m.includes('isOpen: () => store.locKey === loc || store.isOpening(loc),\n    openElsewhere: () => projectLocks.askElsewhere(loc),'), true);
   eq('main.ts: Projekty wait for the end of the other windows', /backups: \(\) => \{\n[^\n]*\n {4}void backups\.watchWindows\(\(\) => hub\.backupsChanged\(\)\);\n {4}return backups\.list\(\);/.test(m) && m.includes("began: () => projectLocks.news('backup'),"), true);
 }
 await db.delete();

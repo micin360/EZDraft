@@ -4354,6 +4354,7 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
     trash: (folder, may) => trashDriveProject(f.id, folder, may),
     ask: (text) => ask(text),
     isOpen: () => store.locKey === loc || store.isOpening(loc),
+    openElsewhere: () => projectLocks.askElsewhere(loc),
     account: () => currentAccount(),
     say: (text) => void notify(text),
     errText: (e) => errMsg(e),
