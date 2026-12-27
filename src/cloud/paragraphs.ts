@@ -149,6 +149,8 @@ interface Shot {
   at: number;
   /** Told already: the record's ids. */
   told?: string[];
+  /** Its words put into a copy that went meanwhile are kept by themselves (`passedOn`). */
+  passed?: true;
   /** Its footnotes (`<id> <text>`) told and then standing somewhere again: never told once more (#631). */
   back?: string[];
   /** Written here into a paragraph gone from the document: what it was, and its text now. */
@@ -697,7 +699,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const h = valueHash(text);
     return [...(byId.get(id) ?? [])].some((key) => {
       const e = known.get(key)!.e!;
-      return !e.a && e.h === h && total(e.r) === text.length;
+      return !e.a && !e.n && e.h === h && total(e.r) === text.length;
     });
   };
   /**
@@ -743,30 +745,45 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const yt = m?.get('text');
     if (!m || !(yt instanceof Y.Text)) return false;
     const letters = (it: Y.Item) => !it.deleted && it.content instanceof Y.ContentString;
-    const texts = new Map<number, string>();
-    for (const key of byMap.get(s.m) ?? []) {
-      const e = known.get(key)!.e!;
-      const [c, k] = writerOf(key);
-      const own = e.a === 2 && e.h === valueHash(OMITTED) ? itemsOf(yt).filter((it) => it.id.client === c && it.id.clock > k) : [];
-      // The heading itself: put there at once, each of its characters after the one before it.
-      let end = -1;
-      let lives = false;
-      for (const it of [...own].sort((x, y) => x.id.clock - y.id.clock)) {
-        if (end >= 0 && (it.id.clock !== end || it.origin?.client !== c || it.origin.clock !== end - 1)) break;
-        end = it.id.clock + it.length;
-        lives ||= letters(it);
+    const all = [...(byMap.get(s.m) ?? [])].filter((key) => known.get(key)!.e!.a === 2).map((key) => ({ at: writerOf(key), left: known.get(key)!.e!.h === valueHash(OMITTED) }));
+    /** Of each writer: the heading there, whether something of it is deleted; where its characters are (clocks). */
+    const texts = new Map<number, { text: string; short: boolean }>();
+    const put = new Map<number, [number, number]>();
+    for (const c of new Set(all.filter((x) => x.left).map((x) => x.at[0]))) {
+      const starts = all.filter((x) => x.at[0] === c).map((x) => x.at[1]).sort((x, y) => x - y);
+      const since = Math.min(...all.filter((x) => x.left && x.at[0] === c).map((x) => x.at[1]));
+      const own = itemsOf(yt).filter((it) => it.id.client === c && it.id.clock > since);
+      const inOrder = [...own].sort((x, y) => x.id.clock - y.id.clock);
+      // The heading itself: put there at once, each of its characters after the one before it – or another one over it.
+      for (const k of starts.filter((x) => x >= since)) {
+        const next = starts.find((x) => x > k) ?? Infinity;
+        const run: Y.Item[] = [];
+        for (const it of inOrder) {
+          const last = run[run.length - 1];
+          if (it.id.clock < k || it.id.clock > next) continue;
+          if (last && (it.id.clock !== last.id.clock + last.length || it.origin?.client !== c || it.origin.clock !== it.id.clock - 1)) break;
+          run.push(it);
+        }
+        if (!run.length) continue;
+        const end = run[run.length - 1];
+        put.set(c, [run[0].id.clock, end.id.clock + end.length]);
+        if (run.some(letters)) texts.set(c, { text: own.filter(letters).map((it) => (it.content as Y.ContentString).str).join(''), short: run.some((it) => it.deleted) });
       }
-      if (lives) texts.set(c, own.filter(letters).map((it) => (it.content as Y.ContentString).str).join(''));
     }
     const [stays, ...rest] = [...texts].sort(([x], [y]) => x - y);
     if (!stays) return false;
-    const goes = each(idsOf(yt)).filter(([c]) => rest.some(([x]) => x === c));
     const mine = s.run.some((p) => p.c === stays[0]) ? undefined : s.run.find((p) => isOwn(p.c))?.c;
-    if (mine !== undefined && !texts.has(mine)) goes.push(...each(idsOf(yt)).filter(([c, k]) => c === mine && s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)));
+    const inShot = (c: number, k: number) => mine !== undefined && s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length);
+    const goes = each(idsOf(yt)).filter(([c, k]) => rest.some(([x]) => x === c) || inShot(c, k));
     if (goes.length) erase(goes);
     const kept = yt.toString();
-    for (const other of [...rest.filter(([c]) => c !== mine).map(([, x]) => x), ...(mine === undefined ? [] : [text])]) {
-      if (kept.includes(other)) continue;
+    const others = rest.filter(([c]) => c !== mine).map(([, x]) => x);
+    if (mine !== undefined) {
+      const [from, to] = put.get(mine) ?? [0, 0];
+      others.push({ text, short: Array.from({ length: to - from }, (_, i) => from + i).some((k) => !inShot(mine, k)) });
+    }
+    for (const { text: other, short } of others) {
+      if (!other.trim() || kept === other || (!short && kept.includes(other))) continue;
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: str(m.get('id')), field: 'text' }, kept, other }, new Date().toISOString());
       engine.addRecords(new Map([[id, rec]]));
     }
@@ -2588,12 +2605,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (lostKey && !known.get(lostKey)?.e?.s) return end();
     const after = lostKey ? [asThrown(lostKey, s.to)] : s.over === undefined ? newTo(s).filter((e) => !!e.a === thrown) : entriesOf(s.m);
     const list = after.filter((e) => (!thrown || e.a) && has(s, e));
-    const passed = !list.length && !thrown && !s.told && s.over === undefined ? after.map((e) => passedOn(s, e)).find(Boolean) : null;
+    const passed = !thrown && !s.told && !s.passed && s.over === undefined ? after.map((e) => passedOn(s, e)).find(Boolean) : null;
     if (passed) {
-      const to = anc.keptAt(`s${passed.m}`) ? key : `s${passed.m}`;
-      if (to !== key) anc.dropAt(key);
+      const to = `s${passed.m}${anc.keptAt(`s${passed.m}`) ? `+${s.m}` : ''}`;
       anc.keepAt(to, passed);
-      return settleOne(to, passed, live) || wrote;
+      if (settleOne(to, passed, live)) wrote = true;
+      if (!list.length) return end();
+      // (Something else of it is new too: that goes on from here.)
+      s.passed = true;
+      anc.keepAt(key, s);
     }
     if (!list.length && s.over === undefined) {
       if (after.length) return end();
@@ -3049,6 +3069,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     // (Kept as an alternate before it was written over: the edit belongs there too.)
     if (thrown && e) {
+      if (there && e.a === 2 && !s.told && e.h === valueHash(OMITTED) && oneHeading(s, text)) {
+        const loose = notes.filter(([id]) => !isPlaced(noteOf.get(id)!.id));
+        if (loose.length) set(loose); // (else it stands there)
+        wrote = true;
+        return end();
+      }
       const put = inAlt();
       if (put === 'wait') return wait();
       if (put) {
@@ -3079,12 +3105,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!own && isCutOut(places)) tellBesides(home.col, s.id, homeText());
     }
     if (home) {
-      if (there && e?.a === 2 && !s.told && e.h === valueHash(OMITTED) && oneHeading(s, text)) {
-        const loose = notes.filter(([id]) => !isPlaced(noteOf.get(id)!.id));
-        if (loose.length) set(loose); // (else it stands there)
-        wrote = true;
-        return end();
-      }
       // Cleared or written over: the paragraph has the other text, this one is in the list.
       // (Told as deleted, and it is there – in the stash, written a moment later: told as what it is.)
       if (s.told && !s.told.some((id) => isDeleted(conflicts.get(id)))) return wrote;

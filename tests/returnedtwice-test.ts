@@ -337,6 +337,39 @@ for (const clients of permutations([1, 2, 3])) {
     }
   }
 }
+// … whoever wrote them wrote on meanwhile, or changed only a colour; the copy moved, or deleted
+for (const clients of permutations([1, 2, 3])) {
+  for (const more of ['words', 'a colour'] as const) {
+    for (const away of ['moved', 'deleted'] as const) {
+      const [a, b, d] = people(clients, ['k1']);
+      back(a);
+      back(b);
+      b.write('k1', (t) => `${t} Prší.`);
+      give(a, d);
+      give(b, d);
+      d.read();
+      const k = a.p.blocks.find((x) => x.id === 'k1')!;
+      a.p.blocks = a.p.blocks.filter((x) => x !== k);
+      if (away === 'moved') a.p.blocks.push(k);
+      a.push();
+      if (more === 'words') b.write('k1', (t) => `${t} Víc.`);
+      else {
+        b.p.blocks.find((x) => x.id === 'k1')!.color = 'l1';
+        b.push();
+      }
+      Y.applyUpdate(b.e.doc, Y.mergeUpdates([a, d].map((x) => Y.encodeStateAsUpdate(x.e.doc))), REMOTE_ORIGIN);
+      b.read();
+      const real = Date.now;
+      Date.now = () => real() + 120_000;
+      const end = settle([a, b]);
+      const has = (w: string) => JSON.stringify([a.p.blocks, records(a.p)]).includes(w);
+      const there = [has('Prší.'), more !== 'words' || has('Víc.')];
+      const later = settle([a, b, d]);
+      Date.now = real;
+      eq(`taken over, then ${more} of the same one, the copy ${away} (${clients}): all of it there`, [end, there, later, has('Prší.'), a.p.blocks.filter((x) => x.id === 'k1').length], ['', [true, true], '', true, away === 'moved' ? 1 : 0]);
+    }
+  }
+}
 // … a line written over by one, the same word written there by another one: nothing of it goes
 for (const clients of permutations([1, 2, 3])) {
   const all = people(clients, []);
@@ -469,6 +502,69 @@ for (const clients of permutations([1, 2, 3])) {
       const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
       eq(`an omitted scene restored by two, its heading written into (${clients}, ${how}): ${f('INT. DŮM')}`, [end, ['INT. DŮM - NOC', f('INT. DŮM - NOC')].includes(there[0]), there.includes(f('INT. DŮM - NOC')), there.length <= 2], ['', true, true, true]);
     }
+  }
+}
+
+// … written on in the heading that stayed, then a third one's restored scene comes
+for (const clients of permutations([1, 2, 3])) {
+  const all = people(clients, []);
+  const [a, b, c] = all;
+  a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+  a.push();
+  for (const x of all) {
+    if (x !== a) give(a, x);
+    x.read();
+  }
+  for (const x of all) {
+    x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+    x.push();
+  }
+  const one = settle([a, b]);
+  b.write('s1', (t) => `${t}!`);
+  const end = settle([a, b]) + settle([c, b, a]);
+  const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+  eq(`the heading written on in, then a third one's comes (${clients})`, [one, end, there.includes('INT. DŮM - NOC!'), ['INT. DŮM - NOC!', 'INT. DŮM - NOC'].includes(there[0])], ['', '', true, true]);
+}
+
+// … a heading with a letter of „OMITTED“; written over whole since by both; shortened; an alternate with the same text
+for (const clients of [[1, 2], [2, 1]]) {
+  const restored = (change?: (p: Person) => void) => {
+    const all = people(clients, [], change);
+    const [a, b] = all;
+    a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+    a.push();
+    give(a, b);
+    for (const x of all) {
+      x.read();
+      x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+      x.push();
+    }
+    return all;
+  };
+  const named = (text: string) => (p: Person) => void p.write('s1', () => text);
+  for (const text of ['INT. SKLAD', 'OBCHOD', 'EXT. HRAD']) {
+    const all = restored(named(text));
+    eq(`the heading ${text} restored by two (${clients})`, [settle(all), all[0].text('s1'), records(all[0].p)], ['', text, []]);
+  }
+  {
+    const all = restored();
+    all[0].write('s1', () => 'EXT. LES');
+    all[1].write('s1', () => 'V autě');
+    const end = settle(all);
+    eq(`the heading written over by both (${clients})`, [end, [all[0].text('s1'), ...records(all[0].p).map((r) => r[1])].sort()], ['', ['EXT. LES', 'V autě']]);
+  }
+  for (const w of [0, 1]) {
+    const all = restored();
+    all[w].write('s1', () => 'INT. DŮM');
+    const end = settle(all);
+    eq(`the heading shortened by one (${clients}, ${w})`, [end, [all[0].text('s1'), ...records(all[0].p).map((r) => r[1])].includes('INT. DŮM')], ['', true]);
+  }
+  {
+    const all = restored((p) => {
+      p.p.alts = [{ id: 'v1', b: 's1', type: 'scene', text: 'INT. DŮM - NOC', at: 1, o: 0 }];
+      p.push();
+    });
+    eq(`the heading in an alternate too (${clients})`, [settle(all), all[0].text('s1'), records(all[0].p)], ['', 'INT. DŮM - NOC', []]);
   }
 }
 

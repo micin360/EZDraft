@@ -18,6 +18,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
+import { OMITTED } from '../scenes';
 import type { Gone, PutAway, watchParagraphs } from './paragraphs';
 import { putAlts, type PutFrom } from './putalts';
 import { boardWorkPartial, workPartial } from '../workdata';
@@ -1342,8 +1343,7 @@ export class SyncEngine {
       const start = paras.asReturned(still, other);
       const edits = start === null ? null : editsSince(other.get('text') as Y.Text, start);
       if (start === null || !edits) continue;
-      const all = !edits.at.includes(-1) && !edits.more && !editsSince(still.get('text') as Y.Text, start)?.more;
-      const sure = all || paras.hadText(id, start);
+      const sure = !edits.at.includes(-1) || paras.hadText(id, start);
       if (sure || Math.max(start.length, edits.now.length) <= CONFLICT_LIMITS.value) return { copy, sure, start, edits };
     }
     return null;
@@ -2576,7 +2576,8 @@ function writtenOver(was: string, now: string): boolean {
   if (!was.trim()) return false;
   const L = textDiff(was, now);
   const stays = L.p + was.length - L.oldEnd;
-  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length);
+  // (A scene restored: a heading may have a letter of „OMITTED“ at its end, #772.)
+  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length) || (was === OMITTED && stays * 2 < was.length);
 }
 
 /**
