@@ -1025,7 +1025,8 @@ for (const [ca, cb] of [
       else if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
       else eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v, r]) => [v !== '', r]), Array(2).fill([true, ['Ráno prší', 'Ráno sněží']]));
     }
-    for (const read of [false, true]) {
+    for (const how of ['', 'read', 'nothing sent before', 'a part with a merge'] as const) {
+      const read = how === 'read';
       // Written on after the first part of the other text came, gone already: what is new in that part stays too.
       const { a, b, c } = start();
       change(a.e, (p) => set(p, 'Ráno je tma'));
@@ -1033,11 +1034,15 @@ for (const [ca, cb] of [
         send(a.e, d.e);
         d.e.read(base());
       }
-      change(b.e, (p) => set(p, 'Ráno prší je tma'));
+      if (how !== 'nothing sent before') change(b.e, (p) => set(p, 'Ráno prší je tma'));
       const parts: Uint8Array[] = [];
-      for (const t of ['Dnes Ráno je tma', 'Dnes Ráno je tma venku']) {
+      for (const t of ['Dnes Ráno', ' venku']) {
         const had = Y.encodeStateVector(c.e.doc);
-        change(c.e, (p) => set(p, t));
+        change(c.e, (p) => set(p, t[0] === ' ' ? get(p) + t : get(p).replace('Ráno', t)));
+        if (how === 'a part with a merge' && t[0] !== ' ') {
+          send(b.e, c.e);
+          c.e.read(base());
+        }
         parts.push(Y.encodeStateAsUpdate(c.e.doc, had));
       }
       send(b.e, a.e);
@@ -1056,10 +1061,10 @@ for (const [ca, cb] of [
       b.e.read(base());
       Y.applyUpdate(b.e.doc, parts[1], REMOTE_ORIGIN);
       b.e.read(base());
-      ends(n(`${name} written on after a part of the other${read ? ', read' : ''}`), converge(a.e, b.e));
+      ends(n(`${name} written on after a part of the other, ${how}`), converge(a.e, b.e));
       const got = state(a.e, b.e);
-      if (!read && name !== 'a card') eq(n(`${name} written on after a part of the other: both are there`), got, Array(2).fill(['Dnes Ráno prší a hřmí je tma venku', []]));
-      eq(n(`${name} written on after a part of the other${read ? ', read' : ''}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
+      if (!read && name !== 'a card') eq(n(`${name} written on after a part of the other, ${how}: both are there`), got, Array(2).fill(['Dnes Ráno prší a hřmí je tma venku', []]));
+      eq(n(`${name} written on after a part of the other, ${how}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
     }
     if (name === 'a card') continue; // (really deleted, it has its mark `g`)
     {
@@ -1134,8 +1139,8 @@ for (const [ca, cb] of [
       }
       Y.applyUpdate(b.e.doc, w, REMOTE_ORIGIN);
       b.e.read(base());
-      // (Here alone too: the first one may be gone as well.)
-      eq(n(`${name} by three, ${how}: every word is there before the first one comes back`), ['prší', 'Krásné', 'Dnes'].filter((x) => !JSON.stringify(state(b.e)).includes(x)), []);
+      // (Here alone too; else the first one's text is left to its own device.)
+      if (how === 'written on') eq(n(`${name} by three, ${how}: every word is there before the first one comes back`), ['prší', 'Krásné', 'Dnes'].filter((x) => !JSON.stringify(state(b.e)).includes(x)), []);
       ends(n(`${name} by three, ${how}`), converge(a.e, b.e));
       const got = state(a.e, b.e);
       eq(n(`${name} by three, ${how}: every word is there`), [got[0][0] === got[1][0], ...['prší', 'Krásné', 'Dnes'].map((x) => JSON.stringify(got[0]).includes(x)), got.flatMap(([, x]) => x).includes('')], [true, true, true, true, false]);

@@ -584,6 +584,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const isAway = (where: Where, id: string) => away.has(id) && isField(where) && !isCleared(where, id);
   /** Records about a field that seemed deleted, by its place: taken back once the text written over it comes (#748). */
   const untold = new Map<string, { r: Replaced; was: string; ids: Set<string> }>();
+  /** The version of a field the project here has, by its place – where the document has another one since the last read. */
+  const had = new Map<string, string>();
   const renewed = new Set<string>();
   let marks: Record<Mark, Map<string, Set<string>>> = { g: new Map(), b: new Map(), a: new Map() };
   /** Versions merges wrote on this device in this session (their marks are written over). */
@@ -1845,6 +1847,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return out;
     },
     settle: () => {
+      had.clear();
       readKeys();
       const script = paras.settle();
       if (!pending.size && !untold.size && !revived.size && !parts.size && !arrived.size && !marked) return paras.tellCuts() || script;
@@ -2006,20 +2009,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const o = overDeleted(cur);
           if (!o) continue;
           if (isAway(where, idKey(o))) {
-            // Not cleared: what is being written goes on from it – unless the project here had this device's version still
-            // waiting (then from that one, and it has nothing of `o`: merged with it too).
+            // Not cleared: what is being written goes on from it – unless the project here has another version, or this
+            // device's one still waits (then from that one, and it has nothing of `o`: merged with it too).
             const k = placeKey(where);
             const own = ownTip(k);
-            if (!own) continue;
+            const from = [had.get(k), own].filter((x): x is string => !!x && x !== idKey(o));
+            if (!from.length || had.get(k) === idKey(o)) continue;
             let first = cur;
             for (let x: Y.Item | null = cur; x?.origin && isNew(x.origin); ) if ((x = structAt(doc, x.origin))) first = x;
             const now = idKey(first.id);
             mv().set(`${now}!${idKey(o)}`, '1');
-            hold(now, [own], '1');
-            const { others } = pending.get(k)!;
-            others.delete(own);
+            hold(now, from, '1');
+            const { others } = pending.get(k) ?? { others: new Map<string, unknown>() };
+            if (own) others.delete(own);
             const v = rawAt(idKey(o));
             if (v !== undefined) others.set(idKey(o), v); // (the text to come may have nothing of it either)
+            pending.set(k, { type: type as unknown as Y.AbstractType<unknown>, key, where, others });
             continue;
           }
           readKeys();
@@ -2146,6 +2151,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (!where) return;
       if (!tr.local && doc.store.pendingStructs) early.add(idKey(verId(x)));
       if (!tr.local && (isField(where) || TOLD.has(where.col))) away.add(idKey(verId(x)));
+      if (!tr.local && isField(where) && !isNew(x) && !had.has(placeKey(where))) had.set(placeKey(where), idKey(verId(x)));
       if (where.json && TOLD.has(where.col)) goneItems.set(`${where.col}/${where.item}`, idKey(verId(x)));
       keep.push({ id: idKey(verId(x)), k: placeKey(where), v: valueOf(x) });
       if (tr.local && where.json) anc.deleted(idKey(verId(x)));
@@ -2194,9 +2200,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const id = idKey(verId(it));
           // (… or it is gone, but nobody deleted it: written over by one that had not come yet.)
           const lost = () => (isField(where) ? !writtenAfter(curId, id) : (early.has(id) || away.has(id)) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id));
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || lost()) prev = it;
+          const here = !it.deleted || Y.isDeleted(tr.deleteSet, it.id);
+          if (here && !tr.local && isField(where) && !had.has(k)) had.set(k, id);
+          if (here || lost()) prev = it;
           break;
         }
+        if (tr.local && had.has(k)) had.set(k, curId);
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
