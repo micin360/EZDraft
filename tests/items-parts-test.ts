@@ -178,6 +178,27 @@ for (const f of FIELDS) {
             }
   for (const [k, list] of Object.entries(bad)) eq(`${f.name}, ${runs} runs: ${{ ends: 'an exchange that never ends', differ: 'the two devices differ', lost: 'a word is lost', text: 'not all in the text', records: 'a record', order: 'an item missing or elsewhere' }[k]}`, [list.length, list.slice(0, 4)], [0, []]);
 
+  // While the other text is on its way: the project shows what it had; taken out meanwhile, it stays out after a read.
+  for (const [ca, cb, cc] of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
+    const { a, b, c } = start(ca, cb, cc);
+    b.edit((p) => f.set(p, 'Ráno prší je tma'));
+    c.edit((p) => f.set(p, 'Dnes Ráno je tma'));
+    a.get(all(b));
+    a.read();
+    a.get(all(c));
+    a.read();
+    b.get(gone(a));
+    const say = `${f.name}, clients ${ca}/${cb}/${cc}, the other text on its way`;
+    eq(`${say}: what was written stays shown`, [b.read(), b.read(), f.get(b.p)][2], 'Ráno prší je tma');
+    b.edit((p) => (f.del ? f.del(p) : f.set(p, '')));
+    b.read();
+    eq(`${say}: taken out here, it stays out`, f.get(b.p) || '', '');
+    b.get(all(c));
+    b.read();
+    eq(`${say}: the exchange ends`, converge(a, b), true);
+    eq(`${say}: the other's word is not lost`, [a, b].map((z) => JSON.stringify([f.get(z.p) ?? '', records(z.p)]).includes('Dnes')), [true, true]);
+  }
+
   if (!f.del) continue;
   // Really deleted by the first one, who had seen this device's text: gone in every order, also after a restart.
   const back: string[] = [];

@@ -2170,7 +2170,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    */
   const waited = (it: Y.Item, id: string): string[] => {
     const { set, whole } = closure([id]);
-    const out: string[] = [];
+    let out: string[] = [];
     let n = 0;
     for (let x = whole ? it.left : null; x?.deleted && n < CHAIN_MAX; x = x.left, n++) {
       const v = idKey(verId(x));
@@ -2182,8 +2182,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (const [k, raw] of mv().entries()) {
       if (!k.startsWith('r:') && !k.startsWith('t:')) continue;
       const about = String(raw).split(' ');
-      const at = out.findIndex((v) => about.includes(v));
-      if (at >= 0) out.splice(at, 1);
+      out = out.filter((v) => !about.includes(v));
     }
     return out;
   };
