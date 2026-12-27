@@ -1100,15 +1100,6 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
   return words === 0 ? 'whole' : words === 1 ? 'word' : null;
 }
 
-/** How many letters are not the same in two texts, their words matched (#695). */
-export function lettersApart(a: string, b: string): number {
-  const t = tokens(a);
-  return hunks(t, tokens(b), 0, false).reduce((n, h) => {
-    const d = textDiff(t.slice(h.s, h.e).join(''), h.t.join(''));
-    return n + d.oldEnd - d.p + d.newEnd - d.p;
-  }, 0);
-}
-
 /**
  * `l` already has every edit `r` made to `base` (#134): its own edits (r -> l) never touch r's
  * (r -> base) – something more than white space between them (as one place in `pieces`).
