@@ -1473,6 +1473,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const id = `${v.ch[0][0]}:${v.ch[0][2]}`;
     if (v.del) {
       const was = v.ch.find(holds);
+      // (Cleared without knowing that one: the change stays, #769.)
+      if (was && heldBy(v, id)?.has(e.v[key]!) === false) return null;
       return was ? { now: '', id, base: was[3], free: true } : null;
     }
     if (!unread(e, v.ch[0][0], v.ch[0][2])) return null;

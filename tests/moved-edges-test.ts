@@ -84,7 +84,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     c.edit(syn('Dnes Ráno je tma'));
     c.edit(move(3));
     ends(n(`a conflict ${how} before the move`), a, b, c);
-    eq(n(`… ${how}: what was shown and what came are both in the scene`), ['Dnes', shown].filter((w) => !field(a, 'synopsis').includes(w)), []);
+    eq(n(`… ${how}: what was shown and what came are both in the scene`), ['Dnes', shown].filter((w) => !(how === 'open' ? field(a, 'synopsis') : texts(a, 'synopsis')).includes(w)), []);
   }
   // Moved while the text written over the one shown is still to come.
   {

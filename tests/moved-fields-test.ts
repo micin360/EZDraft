@@ -106,6 +106,7 @@ for (const mv of MOVES)
   for (const ch of CHANGES) {
     const bad: Record<string, string[]> = { ends: [], differ: [], blocks: [], lost: [], value: [], records: [] };
     let runs = 0;
+    const clears = ch.name.includes('cleared');
     for (const when of ch.mover ? WHEN : (['before'] as const))
       for (const ids of IDS)
         for (const ord of ORDERS)
@@ -127,9 +128,13 @@ for (const mv of MOVES)
                 const words = (z: typeof x) => [...new Set(JSON.stringify(z.got).match(/[\p{L}#\d]+/gu))];
                 const there = words(x);
                 if (words(y).some((w) => !there.includes(w) && !['r', 'v', 'value', 'deleted'].includes(w))) bad.lost.push(both);
-                else if (x.got.v !== y.got.v && !(y.got.r.length && x.got.r.length)) bad.value.push(both);
+                else if (x.got.v !== y.got.v && !(y.got.r.length && x.got.r.length) && !(clears && mv.also && x.got.r.length)) bad.value.push(both);
+                // (Cleared by one, changed by the other: the clearing may be told besides – a record too many, never a text lost.)
+                if (clears) {
+                  if (x.got.r.length > y.got.r.length + 1 || (!mv.also && y.got.r.some((r) => !x.got.r.includes(r)))) bad.records.push(both);
+                }
                 // (Both moved it and both wrote: which version the two copies come from is not known – the two to choose from.)
-                if (mv.also && ch.name === 'the synopsis at two places') {
+                else if (mv.also && ch.name === 'the synopsis at two places') {
                   bad.value = [];
                   if (x.got.r.length > 2) bad.records.push(both);
                 } else if (JSON.stringify(x.got.r) !== JSON.stringify(y.got.r)) bad.records.push(both);
