@@ -37,6 +37,10 @@ const dialogs: string[] = [];
 /** The next matching write waits until released (test-only: another window runs meanwhile, #52). */
 /** Holds the next local rename (native command) until released. */
 let renameGate: { reached: () => void; release: Promise<void> } | null = null;
+/** The app may not look here (until the user confirms the folder). */
+let noAccess: string | null = null;
+/** The next rename happens (whole, or only the folder) and the app ends before it hears of it (#765). */
+let endsInRename: 'whole' | 'folder' | null = null;
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
 /** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
 let onStat: ((path: string) => void) | null = null;
@@ -108,8 +112,19 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         const dir = norm(decodeURIComponent(h['ezd-dir']));
         const target = norm(`${dir}/${decodeURIComponent(h['ezd-file'])}`);
         const text = dec.decode(args as unknown as Uint8Array);
-        const expect = decodeURIComponent(h['ezd-expect']);
-        return osLock(target, async () => {
+        let expect = decodeURIComponent(h['ezd-expect']);
+        if (expect === 'newfolder') {
+          // As the command (#765): the folder and its file in one step, no empty folder after a failure.
+          if (failMkdir) throw new Error('disk je jen pro čtení');
+          if (mkdirGate) await mkdirGate;
+          if (dirs.has(dir) || [...files.keys()].some((f) => f.startsWith(dir + '/'))) return { kind: 'exists' };
+          dirs.add(dir);
+          expect = 'absent';
+          const undo = () => void (![...files.keys()].some((f) => f.startsWith(dir + '/')) && dirs.delete(dir));
+          return osLock(target, write).then((r) => ((r as { kind: string }).kind !== 'written' && undo(), r), (e) => (undo(), Promise.reject(e)));
+        }
+        return osLock(target, write);
+        async function write() {
           if (forceOutcome) {
             const o = forceOutcome;
             forceOutcome = null;
@@ -160,12 +175,19 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
           files.set(target, text);
           mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
           return { kind: 'written', mtime: String(mtimes.get(target)), atomic: true, copy };
-        });
+        }
       }
       case 'local_rename': {
         if (!nativeFs) return { kind: 'unsupported' };
         const a = args as unknown as { dir: string; file: string; toDir: string | null; toFile: string };
         const old = norm(`${a.dir}/${a.file}`);
+        if (endsInRename) {
+          const nd = norm(a.toDir!);
+          renamePath(norm(a.dir), nd);
+          if (endsInRename === 'whole') renamePath(`${nd}/${a.file}`, `${nd}/${a.toFile}`);
+          endsInRename = null;
+          return new Promise(() => undefined);
+        }
         return osLock(old, async () => {
           const rg = renameGate;
           if (rg) {
@@ -199,6 +221,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         });
       }
       case 'plugin:fs|exists':
+        if (noAccess && p.startsWith(noAccess)) throw new Error(`forbidden path: ${p}, maybe it is not allowed on the scope for \`allow-exists\` permission in your capability file`);
         return files.has(p) || dirs.has(p);
       case 'plugin:fs|stat': {
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
@@ -4175,11 +4198,253 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // #71: two conflict copies / new projects with the same name at the same moment – two folders, nothing overwritten
   {
     const K = win('KC');
-    const [a, b] = await Promise.all([K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)'), K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)')]);
+    const copy = () => K.store.createLocalDetached('Kopie (konflikt 1. 12. 2026 10-00-00)', ROOT, projectNamed('Kopie', 'Kopie.'));
+    const [a, b] = await Promise.all([copy(), copy()]);
     eq('#71: the same name claimed twice at once -> two different folders', [a.name !== b.name, [a.name, b.name].sort()], [true, ['Kopie (konflikt 1. 12. 2026 10-00-00) (2)', 'Kopie (konflikt 1. 12. 2026 10-00-00)'].sort()]);
     let stale = false;
-    const r = await K.store.claimDir(ROOT, 'Zastarale', () => !(stale = true)).catch((e) => e?.constructor?.name);
+    const r = await K.store.createLocal('Zastarale', ROOT, () => !(stale = true)).catch((e) => e?.constructor?.name);
     eq('#71: an overtaken opening (F8) creates no folder', [r, dirs.has(`${ROOT}/Zastarale`), stale], ['StaleOpen', false, true]);
+  }
+
+  // #765: a new file being made, a rename: the store knows, whoever closes the window waits – also for a failure
+  for (const native of [true, false]) {
+    nativeFs = native;
+    const how = native ? '' : ' (without the native command)';
+    const K = win(`KP${native}`);
+    K.shown = projectNamed('Rozdelane', 'Text.');
+    const name = `Rozdelane${native ? '' : 2}`;
+    const path = `${ROOT}/${name}/${name}.aidraft.json`;
+    const seen: unknown[] = [];
+    const g = gateWrite((p) => p === path);
+    const made = K.store.createLocal(name, ROOT).then(() => void seen.push('made'));
+    let placed = K.store.placed().then((ok) => void seen.push(ok));
+    await g.atWrite;
+    await wait(5);
+    seen.push(K.store.placing);
+    g.release();
+    await Promise.all([made, placed]);
+    eq(`#765: a new file: waited for until it is there and bound${how}`, [seen, files.has(path), K.store.locKey, K.store.placing], [[true, 'made', true], true, `local:${path}`, false]);
+    // Whoever asked for it goes on first; two of the same name at once, one of more failing
+    const steps: string[] = [];
+    const q = `Zaroven${native ? '' : 2}`;
+    const goesOn = async (u: { name: string }) => {
+      for (let i = 0; i < 30; i++) await null;
+      steps.push('went on');
+      return u.name;
+    };
+    const after = K.store.createLocalDetached(q, ROOT, K.shown).then(goesOn);
+    const second = K.store.createLocalDetached(q, ROOT, K.shown).then(goesOn);
+    steps.push(String(K.store.placing));
+    const ended = await K.store.placed();
+    steps.push(String(ended));
+    eq(`#765: who asked for it goes on before the window closes; two at once get two folders${how}`, [steps, [await after, await second].sort()], [['true', 'went on', 'went on', 'true'], [q, `${q} (2)`]]);
+    let endFirst!: () => void;
+    const firstBad = K.store.place(async () => {
+      throw new Error('test');
+    }).catch(() => endFirst());
+    let next: Promise<void> | null = null;
+    const chained = new Promise<void>((r) => (endFirst = r)).then(() => (next = K.store.place(() => wait(5).then(() => undefined))));
+    eq('#765: a failure is told also when something else ended well after it', await K.store.placed(), false);
+    await Promise.all([firstBad, chained, next]);
+    // … and it fails: said, no folder left, the project where it was
+    const bad = `${ROOT}/Nejde/Nejde.aidraft.json`;
+    failWrites.add(bad);
+    const failed = K.store.createLocal('Nejde', ROOT).catch(() => 'failed');
+    const f = K.store.placed();
+    // (Without the native command the page may not remove the folder: the next one takes another name.)
+    const shared = native ? K.store.createLocalDetached('Nejde', ROOT, K.shown).catch(() => 'failed') : 'failed';
+    eq(`#765: … it fails: told so${how}`, [await f, await failed, await shared, K.store.locKey, files.has(bad), ...(native ? [dirs.has(`${ROOT}/Nejde`)] : [])], [false, 'failed', 'failed', `local:${path}`, false, ...(native ? [false] : [])]);
+    failWrites.delete(bad);
+    if (native) {
+      eq('#765: … then it works under the same name', [await K.store.createLocal('Nejde', ROOT).then(() => K.store.name), files.has(bad)], ['Nejde', true]);
+      let go!: () => void;
+      let at!: () => void;
+      const reached = new Promise<void>((r) => (at = r));
+      renameGate = { reached: at, release: new Promise<void>((r) => (go = r)) };
+      const renamed = K.store.rename('Prejmenovane');
+      await reached;
+      const now = K.store.placing;
+      placed = K.store.placed().then((ok) => void seen.push(ok, K.store.name));
+      go();
+      await Promise.all([renamed, placed]);
+      eq('#765: a rename is waited for', [now, seen.slice(-2), K.store.placing], [true, [true, 'Prejmenovane'], false]);
+      // Overtaken by another opening is no failure; nothing under way: at once
+      const over = K.store.createLocal('Predbehnuto', ROOT, () => false).catch((e) => e?.constructor?.name);
+      eq('#765: overtaken: nothing to say', [await K.store.placed(), await over, await K.store.placed()], [true, 'StaleOpen', true]);
+    }
+  }
+  nativeFs = true;
+
+  // #765: renamed and the window closed: its backup says the new place; the app ended in the middle: found by the next start
+  {
+    const note = async (name: string) => !!(await db.docs.get(`move:${localLockKey(`${ROOT}/${name}`, `${name}.aidraft.json`)}`));
+    const K = win('KM');
+    writeFile(pathOf('Predtim'), JSON.stringify(projectNamed('Predtim', 'Text.')));
+    await openIn(K, pathOf('Predtim'));
+    let kept: { loc?: unknown; name?: unknown } = {};
+    const w = new BackupWriter({ backups: { write: async (d) => ((kept = d), 'ok') }, store: K.store, project: () => K.shown, shown: () => K.shown, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts: { midSwitch: () => false, generation: 0 } as never, timers: { set: () => 0, clear() {} } });
+    await w.write();
+    const before = kept.loc;
+    const renamed = K.store.rename('Potom');
+    await K.store.placed();
+    await renamed;
+    const noted = await note('Predtim');
+    await w.settle();
+    eq('#765: renamed and closed: the backup names the new file, another one naming the old place finds it too', [before, kept.loc, kept.name, noted, (await K.store.movedOff(before as never))?.loc], [{ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' }, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }, 'Potom', true, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }]);
+    // A rename that fails leaves no note
+    writeFile(pathOf('Obsazeno'), '{}');
+    eq('#765: a rename that fails: where it was, no note', [await K.store.rename('Obsazeno').then(() => 'ok', () => 'failed'), K.store.name, await note('Potom')], ['failed', 'Potom', false]);
+    // The app ended in the middle: a backup taken before it (small with content, saved; big as a place only; with changes)
+    const h = (opener as unknown as { h: { backups: unknown; access?: unknown; moved?: unknown } }).h;
+    const b0 = h.backups;
+    const went: string[] = [];
+    h.moved = (a: string, b: string) => void went.push(a, b);
+    for (const [i, how] of (['whole', 'folder', 'whole', 'whole', 'whole'] as const).entries()) {
+      const [from, to] = [`Pad${i}`, `Pad${i} novy`];
+      const E = win(`KE${i}`);
+      const text = JSON.stringify(projectNamed(from, 'Obsah.'));
+      writeFile(pathOf(from), text);
+      await openIn(E, pathOf(from));
+      endsInRename = how;
+      void E.store.rename(to);
+      for (let n = 0; n < 200 && files.has(pathOf(from)); n++) await wait(5);
+      const data = { ...(i === 2 ? { missing: 'place' } : { project: JSON.parse(text) }), loc: { kind: 'local', dir: `${ROOT}/${from}`, file: `${from}.aidraft.json` }, name: from, dirty: false, pending: i === 3, guestPid: null, backupId: 'k', at: 1 };
+      let adopted = 0;
+      h.backups = { ...noBackups, list: async () => [{ id: 'k', at: 1, locKey: 'x' }], take: async () => ({ info: { at: 1, id: 'k', locKey: 'x' }, data, abandon() {}, adopt: () => void adopted++ }) };
+      // Outside the permitted folders after a new start: asked for the folder around it once
+      const wanted: string[] = [];
+      if (i === 4) {
+        noAccess = ROOT;
+        h.access = { file: async () => ({ kind: 'same' }), folder: async (d: string) => (wanted.push(d), (noAccess = null), true) };
+      }
+      went.length = 0;
+      const r = await opener.restoreBackup('k');
+      noAccess = null;
+      delete h.access;
+      eq('#765: … what is kept by its place goes with it; access asked for only when missing', [went, wanted], [[`local:${ROOT}/${from}/${from}.aidraft.json`, `local:${ROOT}/${to}/${how === 'whole' ? to : from}.aidraft.json`], i === 4 ? [ROOT] : []]);
+      const file = how === 'whole' ? to : from;
+      eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[1]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
+    }
+    // The end before anything was renamed: opened where it is, the note goes
+    const at = { kind: 'local' as const, dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' };
+    await db.docs.put({ key: `move:${localLockKey(at.dir, at.file)}`, content: JSON.stringify([{ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }]), updatedAt: 1 });
+    eq('#765: … before the rename: nothing moved, no note left; no note at all', [await store.movedOff(at), await note('Potom'), await store.movedOff({ ...at, file: 'x.json' })], [null, false, null]);
+    h.backups = b0;
+    delete h.moved;
+    // Renamed twice; another project of that name in its place is never taken for it
+    await K.store.rename('Potretí');
+    const twice = await store.movedOff({ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' });
+    type(K, 'Uloženo.');
+    await K.store.save();
+    const saved = await store.movedOff(at);
+    await K.store.rename('Poctvrte');
+    const same = (await store.movedOff(at))?.name;
+    type(K, 'Uloženo potom.');
+    await K.store.save();
+    const later = (await store.movedOff(at))?.name;
+    writeFile(pathOf('Poctvrte'), JSON.stringify({ ...projectNamed('Poctvrte', 'Cizí.'), rev: { version: 9, updatedAt: 9, id: 'cizicizici.9', anc: {} } }));
+    eq('#765: renamed more than once, saved since; another project of that name: not it', [twice?.name, saved?.name, same, later, await store.movedOff(at)], ['Potretí', 'Potretí', 'Poctvrte', 'Poctvrte', null]);
+    // The path as Windows writes it is the same place
+    await db.docs.put({ key: `move:${localLockKey('C:/Filmy/A', 'A.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'Pad0 novy' }]), updatedAt: 1 });
+    eq('#765: … a path written the long way of Windows', (await store.movedOff({ kind: 'local', dir: '\\\\?\\C:\\Filmy\\A', file: 'A.aidraft.json' }))?.name, 'Pad0 novy');
+    // Another project made (or opened) at the old place, then moved away by the user: the renamed one isn't it
+    const J = win('KJ');
+    writeFile(pathOf('Film'), JSON.stringify(projectNamed('Film', 'Starý.')));
+    await openIn(J, pathOf('Film'));
+    await J.store.rename('Film stary');
+    const L = win('KL');
+    L.shown = projectNamed('Film', 'Nový.');
+    await L.store.createLocal('Film', ROOT);
+    const film = { kind: 'local' as const, dir: `${ROOT}/Film`, file: 'Film.aidraft.json' };
+    const old = [(await store.movedOff(film, 5))?.name, await store.movedOff(film, Date.now() + 1)];
+    files.delete(pathOf('Film'));
+    dirs.delete(`${ROOT}/Film`);
+    eq('#765: another project made at the old place: a backup made before finds the renamed one, one made after never', [old, (await store.movedOff(film, 5))?.name, await store.movedOff(film, Date.now() + 1), (await store.movedOff(film, 5))?.own], [['Film stary', null], 'Film stary', null, false]);
+    // … that other project renamed from there too (failing first): each backup finds its own
+    const Q = win('KQ');
+    Q.shown = projectNamed('Film', 'Druhý.');
+    await Q.store.createLocal('Film', ROOT);
+    await wait(3);
+    const mid = Date.now();
+    await wait(3);
+    const no = await Q.store.rename('Obsazeno').then(() => 'ok', () => 'failed');
+    const kept1 = (await store.movedOff(film, 5))?.name;
+    await Q.store.rename('Film novy');
+    eq('#765: two projects renamed from one place: each backup finds its own', [no, kept1, (await store.movedOff(film, 5))?.name, (await store.movedOff(film, mid))?.name], ['failed', 'Film stary', 'Film stary', 'Film novy']);
+    // Another project at a place in the middle of the way
+    const V = win('KV');
+    writeFile(pathOf('Cesta'), JSON.stringify(projectNamed('Cesta', 'První.')));
+    await openIn(V, pathOf('Cesta'));
+    type(V, 'Dál.');
+    await V.store.save();
+    await V.store.rename('Cesta2');
+    await V.store.rename('Cesta3');
+    const R = win('KR');
+    R.shown = projectNamed('Cesta2', 'Cizí.');
+    await R.store.createLocal('Cesta2', ROOT);
+    const way = { kind: 'local' as const, dir: `${ROOT}/Cesta`, file: 'Cesta.aidraft.json' };
+    eq('#765: … another one in the middle of the way: it goes on to the right one', (await store.movedOff(way, 5))?.name, 'Cesta3');
+    // Put at the old place by another program: not this project
+    writeFile(pathOf('Cesta'), JSON.stringify({ ...projectNamed('Cesta', 'Zvenku.'), rev: { version: 3, updatedAt: 3, id: 'zvenkuzven.3', anc: {} } }));
+    const outside = await store.movedOff(way, 5);
+    eq('#765: another file put at the old place outside the app: still the renamed one, nothing of the place goes with it', [outside?.name, outside?.own], ['Cesta3', false]);
+    // Through a place another project was renamed from before
+    const [X, Y, Z] = [win('KX'), win('KY'), win('KZ')];
+    for (const [w, title] of [[Y, 'Uzel'], [Z, 'Zacatek'], [X, 'Vlak']] as const) {
+      writeFile(pathOf(title), JSON.stringify(projectNamed(title, title)));
+      await openIn(w, pathOf(title));
+      type(w, 'Dál.');
+      await w.store.save();
+    }
+    await Y.store.rename('Uzel stary');
+    await Z.store.rename('Uzel');
+    await Z.store.rename('Konec');
+    eq('#765: through a place another project was renamed from before', (await store.movedOff({ kind: 'local', dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' }, 5))?.name, 'Konec');
+    // … and a longer part of the way in common; an unreadable file in the middle
+    await X.store.rename('Trat');
+    await X.store.rename('Most');
+    await X.store.rename('Depo');
+    await Z.store.rename('Trat');
+    await Z.store.rename('Most');
+    await Z.store.rename('Cil');
+    writeFile(pathOf('Uzel'), 'nečitelné');
+    const start = { kind: 'local' as const, dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' };
+    const vlak = { kind: 'local' as const, dir: `${ROOT}/Vlak`, file: 'Vlak.aidraft.json' };
+    eq('#765: … two projects by the same places, an unreadable file on the way', [(await store.movedOff(start, 5))?.name, (await store.movedOff(vlak, 5))?.name], ['Cil', 'Depo']);
+    await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Bez rev`, 'Bez rev.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Uzel`, file: 'Uzel.aidraft.json', name: 'Uzel' }]), updatedAt: 1 });
+    const blind = { kind: 'local' as const, dir: `${ROOT}/Bez rev`, file: 'Bez rev.aidraft.json' };
+    const unread = await store.movedOff(blind, 5);
+    files.delete(pathOf('Uzel'));
+    eq('#765: … nothing known of what the project held: not past a file that can not be read, past a missing one yes', [unread, (await store.movedOff(blind, 5))?.name], [null, 'Uzel stary']);
+    // Opened again where it was before the end: the note is void, a copy at the new place is not taken for it
+    await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Cesta3`, 'Cesta3.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'x', rev: V.shown.rev }]), updatedAt: 1 });
+    await openIn(win('KU'), pathOf('Cesta3'));
+    eq('#765: opened where it was: the note about a rename that never happened goes', await note('Cesta3'), false);
+    // Its last save failed: the file is older than the window, still the same project
+    type(J, 'Uložené.');
+    await J.store.save();
+    failWrites.add(pathOf('Film stary'));
+    type(J, 'Nejde uložit.');
+    await J.store.save();
+    failWrites.delete(pathOf('Film stary'));
+    J.store.saveCurrent = async () => false;
+    endsInRename = 'whole';
+    void J.store.rename('Film jinak');
+    for (let k = 0; k < 200 && files.has(pathOf('Film stary')); k++) await wait(5);
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film stary/Film stary.aidraft.json`, content: 'otisk', version: `local:${ROOT}/Film stary/Film stary.aidraft.json`, updatedAt: 1 });
+    eq('#765: renamed after a save that failed: found, the sync print goes with it', [(await store.movedOff({ kind: 'local', dir: `${ROOT}/Film stary`, file: 'Film stary.aidraft.json' }))?.name, (await db.docs.get(`wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`))?.content], ['Film jinak', 'otisk']);
+    // … a newer print there stays
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`, content: 'novější', version: 'x', updatedAt: 1 });
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film stary/Film stary.aidraft.json`, content: 'otisk', version: `local:${ROOT}/Film stary/Film stary.aidraft.json`, updatedAt: 1 });
+    await store.movedOff({ kind: 'local', dir: `${ROOT}/Film stary`, file: 'Film stary.aidraft.json' });
+    eq('#765: … a newer sync print there stays', (await db.docs.get(`wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`))?.content, 'novější');
+    // A failure inside what tells it by itself (a rename from the menu) is known
+    const told = K.store.place(async () => {
+      await wait(5);
+      await K.store.rename('Obsazeno').catch(() => undefined);
+    });
+    eq('#765: a rename that failed and was told: closing asks', [await K.store.placed(), await told.then(() => K.store.placed())], [false, true]);
+    store.set({ kind: 'memory' }, 'Bez názvu');
   }
 
   // #72: the folder renamed, its file not – the folder goes back, nothing changed

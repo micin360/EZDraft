@@ -4,6 +4,7 @@
  * the question is open. Kept out of main.ts so that it can be tested.
  */
 import { askDelete, goesOn, OTHER_PROJECT } from './askdelete';
+import { sameProjectStill } from './projectturn';
 import { deleteScene, getScenes } from './scenes';
 import { iso } from './shorttext';
 import { deleteSceneNote } from './stash';
@@ -28,11 +29,11 @@ const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.sr
 
 /** Asks and deletes the scene; true = deleted. */
 export async function removeScene(host: RemoveSceneHost, id: string): Promise<boolean> {
-  const project = host.project();
+  const still = sameProjectStill();
   const find = () => {
-    if (host.project() !== project) return null; // another project opened while asking
+    if (!still()) return null; // another project opened while asking
     const blocks = host.blocks();
-    const s = getScenes(blocks, project.sceneLock).find((x) => x.id === id);
+    const s = getScenes(blocks, host.project().sceneLock).find((x) => x.id === id);
     return s ? { s, blocks } : null;
   };
   const answer = await askDelete({
@@ -45,11 +46,11 @@ export async function removeScene(host: RemoveSceneHost, id: string): Promise<bo
     },
     text: () => {
       const { s, blocks } = find()!;
-      return `Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: project.stash, blocks }, id)} Vrátit to jde přes Zpět (Ctrl+Z).`;
+      return `Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: host.project().stash, blocks }, id)} Vrátit to jde přes Zpět (Ctrl+Z).`;
     },
     readOnly: () => host.readOnly(),
   });
-  if (!goesOn(answer, (t) => host.say(t), host.project() === project ? SCENE_GONE : OTHER_PROJECT)) return false;
+  if (!goesOn(answer, (t) => host.say(t), still() ? SCENE_GONE : OTHER_PROJECT)) return false;
   const f = find();
   if (!f) return false;
   host.replace(deleteScene(f.blocks, f.s.index));

@@ -418,6 +418,22 @@ function setup() {
     eq('… also just after „Uložit“: saved, that way out ends', [await p2, t.saved()], [false, 'HANA G']);
     t.root.remove();
   }
+  for (const same of [true, false]) {
+    // #767: the same project loaded again (another object) without the entry being edited: its text is kept
+    const t = await writing();
+    const kept: unknown[] = [];
+    const next = JSON.parse(JSON.stringify(t.q)) as typeof t.q;
+    next.bible.entities.shift();
+    const h = (t.bv as unknown as { host: { lost?: unknown; project: unknown } }).host;
+    h.lost = (...a: unknown[]) => void kept.push(a[3]);
+    h.project = () => next;
+    if (same) t.bv.loadedAgain(t.q);
+    t.name.blur();
+    t.bv.refresh();
+    await settle(20);
+    eq(`#767 ${same ? 'loaded again without the entry: its edited text is kept in the conflicts' : 'another project: nothing of this one goes into it'}`, kept, same ? ['HANA B'] : []);
+    t.root.remove();
+  }
   {
     // Deleted by a collaborator while asked.
     for (const answer of ['Uložit', 'Zrušit'] as const) {

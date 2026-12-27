@@ -37,6 +37,7 @@ const { localWrite } = await import('../src/local/localfile');
 const dir = 'C:\\Users\\Jana\\Dokumenty\\Scénáře 2026';
 for (const expect of [
   { kind: 'absent' },
+  { kind: 'newfolder' },
   { kind: 'exists' },
   { kind: 'mtime', mtime: '1797894668925' },
   { kind: 'damaged', mtime: '1797894668925', len: 12, hash: '00ff00ff00ff00ff', label: '2026-12-01 14-03-22' },

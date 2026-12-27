@@ -263,6 +263,7 @@ export class ResearchView {
   /** Whether it was drawn read-only. */
   private drawnRo = false;
   tab: 'notes' | 'refs' = 'notes';
+  private drawnTab = this.tab;
   private selNote: string | null = null;
   private selRef: string | null = null;
   private query = '';
@@ -716,7 +717,8 @@ export class ResearchView {
       return;
     }
     // Never under the button being pressed or an open menu.
-    afterClick(() => this.pending && this.visible && this.render(!this.own));
+    // (Marked once more: a field gets the focus back only when a menu is closed, #763.)
+    afterClick(() => this.pending && this.visible && !this.left.mark() && this.render(!this.own));
   }
 
   /**
@@ -1184,7 +1186,11 @@ export class ResearchView {
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const fEd = editorOf(f);
     const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : fEd ? [fEd.selectionStart, fEd.selectionEnd] : null;
-    const back = f ? { id: f.dataset.id, field: f.dataset.field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
+    // (Notes and sources have fields of the same name: a caret in one never goes into the other's, #763.)
+    const moved = this.drawnTab !== this.tab;
+    const field = moved ? undefined : f?.dataset.field;
+    this.drawnTab = this.tab;
+    const back = f ? { id: f.dataset.id, field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
     if (this.selNote2 && (!noteById(p, this.selNote2) || this.selNote2 === this.selNote || this.tab !== 'notes')) this.selNote2 = this.tab === 'notes' ? null : this.selNote2;
 
     // Bar
@@ -1369,7 +1375,8 @@ export class ResearchView {
       const el =
         (back.field ? scope.querySelector<HTMLElement>(`[data-field="${esc(back.field)}"]`) : null) ??
         (back.id ? this.root.querySelector<HTMLElement>(`.rs-item[data-id="${esc(back.id)}"]`) : null) ??
-        (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
+        (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null) ??
+        (moved ? this.root.querySelector<HTMLElement>(`.rs-tabs [data-tab="${this.tab}"]`) : null);
       // A tool of the bar now in „Další ▾“: the focus to „Další ▾“; „Další ▾“ no longer needed: to the tool
       // it held last, back in the bar (#520) – never lost on the page.
       const gone = !!el && (el.hidden || el.hasAttribute('data-overflow'));
@@ -1419,7 +1426,8 @@ export class ResearchView {
           const ro = this.host.readOnly();
           const x = noteById(this.host.project(), n.id) ?? n; // as it is now
           const items: MenuItem[] = [
-            { label: 'Otevřít', action: () => (this.show(n.id), this.render()) },
+            // (The row as after a click – a field written in would hand its caret to the same field of this note, #763.)
+            { label: 'Otevřít', action: () => (b.focus(), this.show(n.id), this.render()) },
             { label: 'Otevřít vedle', hint: RESEARCH_KEYS.beside, action: () => this.openBeside(n.id) },
           ];
           if (x.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: x.title, text: x.text, kind: x.kind, fm: x.fm }) });

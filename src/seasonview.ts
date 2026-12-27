@@ -34,6 +34,8 @@ export interface SeasonHost {
   pickFile(): Promise<{ content: string; key?: string } | null>;
   /** Saves `p` as a new project next to the location `near` without opening it: its location key, or why not. */
   createNear(p: Project, title: string, near: string): Promise<{ key: string } | { error: string }>;
+  /** Runs the making of them all: closing the window waits for it (#765). */
+  during?(run: () => Promise<void>): Promise<void>;
   /** Shows a changed copy of the open project as a colleague's change (never a step of Zpět), saved. */
   apply(next: Project): void;
   /** The Beat Board with a card selected (after opening the other file). */
@@ -404,6 +406,10 @@ export class SeasonView {
     if (this.host.refused()) return this.report(NOW_READONLY);
     if (this.busy) return;
     this.busy = true;
+    const run = () => this.makeAll(todo, near);
+    await (this.host.during?.(run) ?? run());
+  }
+  private async makeAll(todo: ReturnType<typeof columnsToMake>, near: string) {
     const made: Project[] = [];
     const failed: string[] = [];
     try {

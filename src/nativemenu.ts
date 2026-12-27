@@ -5,9 +5,7 @@
  * highlighted text, printing and tools there (#694). On the web the browser's menu is the user's and stays.
  */
 import { showContextMenu } from './contextmenu';
-
-/** Input types that hold no text (their native menu is the page's). */
-const NO_TEXT = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
+import { NO_TEXT } from './focusreturn';
 
 /** The native menu may open here: a text field or editable text. */
 export function hasTextMenu(target: EventTarget | null): boolean {

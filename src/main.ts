@@ -104,6 +104,8 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
+import { anotherProject, sameProjectStill } from './projectturn';
+import { keepGuestCopy } from './local/guestcopy';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
@@ -129,7 +131,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
+import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
 import { SentToTrash, TrashBar, trashProject } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -154,8 +156,8 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
-import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -1251,6 +1253,7 @@ const seasonView: SeasonView = new SeasonView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
+  during: (run) => store.place(run),
   createNear: (p, title, near) => createProjectNear(p, title, near),
   // Taken from the other file as a colleague's change would be: never a step of this window's Zpět.
   apply: (next) => {
@@ -2354,7 +2357,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
  */
 async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | null> {
   if (isReadOnly()) return 'Projekt je jen pro čtení.';
-  const shown = state.project;
+  const still = sameProjectStill();
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
   if (!c || c.state !== 'open' || !c.place) return 'Konflikt už je vyřešený.';
   const fit = deviceOtherFits(currentProject(), c, dev);
@@ -2377,7 +2380,7 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
     const go = await ask('Současný obrázek se nepodařilo uložit v zařízení (úložiště je plné nebo nedostupné). Když teď použijete druhou verzi, původní obrázek nepůjde vrátit. Pokračovat?', { ok: 'Použít druhou', cancel: 'Zrušit' });
     if (!go) return 'Nic se nezměnilo.';
   }
-  if (state.project !== shown) return 'Mezitím se otevřel jiný projekt – nic se nezměnilo.';
+  if (!still()) return OTHER_PROJECT;
   return resolveFromPanel(id, 'other', dev);
 }
 
@@ -2855,6 +2858,13 @@ const cloud = new CloudController({
     lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
     finishEditing();
   },
+  keepGuestCopy: async (uid, pid) => {
+    const p = normalizeProject(JSON.parse(JSON.stringify(currentProject())));
+    const title = sanitizeName(store.name || p.meta.title || 'Sdílený projekt');
+    if (!(await keepGuestCopy(uid, pid, title, p))) return false;
+    copiedTell = unjoinedCopyNote(title);
+    return true;
+  },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
@@ -2867,6 +2877,7 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
+  beforeSignOut: (signal) => placedBefore(store, signal),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
@@ -3190,7 +3201,7 @@ async function openShared(pid: string): Promise<void> {
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
-  await agreed.during(() => cloud.openCloud(pid));
+  await agreed.during(() => cloud.openCloud(pid, false, false, true));
   if (cloud.isGuest) afterOpen();
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
@@ -3298,7 +3309,9 @@ async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
  */
 function keepUnsaved(p: Project, title: string, replace: boolean, same = false) {
   if (!replace) {
+    const tell = same ? copiedTell : null; // where the version it replaces is (#767)
     opener.loadShared(p, title, same);
+    if (tell) showUrgent(tell, true);
     hub.hide();
     showView(state.view);
   }
@@ -3692,7 +3705,7 @@ const writer: BackupWriter = new BackupWriter({
   isGuest: () => cloud.isGuest,
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
-  unsent: () => cloud.isGuest && !cloud.guestStored,
+  unsent: () => cloud.guestUnsent(state.localEdit),
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: (what) => showUrgent(unkeptMessage(what), true),
   attempts,
@@ -3706,6 +3719,10 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
   beforeSwitch: (same) => beforeSwitch(same),
+  moved: (from, to) => {
+    carryVersions(from, to);
+    moveCheckIgnored(from, to);
+  },
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
@@ -3777,6 +3794,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied) + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
+  else if (neverJoined(opened)) showUrgent(UNJOINED + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
@@ -3867,7 +3885,7 @@ function loadProject(p: Project, same = false) {
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
-  conflictPanel.discardPending();
+  conflictPanel.discardPending(same);
   // Typing into an alternate belongs to the previous project (#346): ended before the project changes.
   altsView.endTyping();
   stashView.endTyping();
@@ -3875,7 +3893,10 @@ function loadProject(p: Project, same = false) {
   footnotes.close(true);
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
+  const was = state.project;
   state.project = p;
+  if (!same) anotherProject();
+  else bibleView.loadedAgain(was);
   forgetWritten();
   sameplace.reset();
   projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });
@@ -3920,11 +3941,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
     if (isTauri() && !guest) {
-      const { join } = await import('@tauri-apps/api/path');
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
-      const u = await store.claimDir(await store.localBase(), sanitizeName(name));
-      await writeTextFile(await join(u.dir, u.name + '.aidraft.json'), JSON.stringify(copy), { createNew: true });
+      const u = await store.createLocalDetached(name, await store.localBase(), copy);
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
       return { name: u.name, content: JSON.stringify(copy) };
     } else {
@@ -3981,7 +3999,7 @@ const beforeSwitch = (same = false): Promise<boolean> => {
   agreed.start();
   return maySwitch(agreed.host, same, [
     () => bibleView.confirmLeave(),
-    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) || mergeFailed.discard(),
+    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || mergeFailed.discard(),
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
     // storage full): asked, as when closing the app.
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
@@ -4170,11 +4188,11 @@ const versionsDialog = new VersionsDialog({
     }
     // A new project: never bound to the sharing it came from.
     delete p.share;
-    const before = state.project;
+    const same = sameProjectStill();
     if (scriptImport.busy) return IMPORT_BUSY; // #536
     const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
     // Not switched (the user kept the open project): '' – the dialog stays.
-    return why ?? (state.project === before ? '' : null);
+    return why ?? (same() ? '' : null);
   },
   // Named now: to Drive like every named version of the owner's Drive project; one there gets the name (#184, 2A).
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount(), Date.now(), versionsToDrive(v.proj)),
@@ -4295,10 +4313,10 @@ async function readByKey(key: string, auto = false): Promise<string> {
  * beside the main version's folder, a Drive project on Drive. null = the user kept the open project.
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
-  const before = state.project;
+  const same = sameProjectStill();
   const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
   if (why) return { error: why };
-  if (state.project === before) return null;
+  if (same()) return null; // (also loaded again while asked: its file never becomes the branch's, #767)
   const fromKey = versionProj();
   const still = attempts.stillFn();
   try {
@@ -4322,7 +4340,7 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
   if (!still() || !store.locKey) return { error: 'Okno mezitím otevřelo jiný projekt.' };
   setDirty(false);
   scheduleAutosave();
-  void moveVersions(fromKey, store.locKey);
+  carryVersions(fromKey, store.locKey);
   return { key: store.locKey };
 }
 
@@ -4337,14 +4355,13 @@ async function createProjectNear(p: Project, title: string, near: string): Promi
   try {
     if (near.startsWith('drive:')) {
       if (!cloud.hasDrive) return { error: 'Google Disk teď není dostupný (přihlaste se).' };
-      const made = await createDriveProject(sanitizeName(title), content);
-      return { key: `drive:${made.file.id}` };
+      return { key: `drive:${await store.createDriveDetached(title, content)}` };
     }
     if (!isTauri()) return { error: 'projekt na lokálním disku jde založit jen v desktopové aplikaci' };
     const { dirname } = await import('@tauri-apps/api/path');
     const parent = await dirname(await dirname(pathOfKey(near)));
     // Its own new folder and a new file: an existing project is never overwritten (#71).
-    const write = () => store.createLocalDetached(title, parent, copy);
+    const write = async () => (await store.createLocalDetached(title, parent, copy)).path;
     let path: string;
     try {
       path = await write();
@@ -4535,7 +4552,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
       if (fromKey.startsWith('mem:') && store.locKey) {
-        void moveVersions(fromKey, store.locKey);
+        carryVersions(fromKey, store.locKey);
         moveCheckIgnored(fromKey, store.locKey); // the hidden findings too (D-123)
       }
     }
@@ -4550,18 +4567,27 @@ async function cmdRename() {
   if (cloud.isGuest) return void cloud.renameShared(); // a Správce: only the shared title (D-183)
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
-  const asked = state.project;
+  const still = sameProjectStill();
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
-  if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
+  if (!still()) return showNotice(OTHER_PROJECT, 0); // (#575; loaded again meanwhile it is the same one, #767)
+  if (cloud.isGuest) return void cloud.renameShared(); // (joined to its sharing meanwhile)
+  if (store.readOnly) return flashLockBanner();
+  if (isReadOnly()) return showNotice(NOW_READONLY, 0);
   await renameProject(name);
 }
 
-async function renameProject(name: string) {
+/** The versions go with their project; the window isn't closed before (#765). */
+const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
+
+/** … with the question about access and what follows it (#765). */
+const renameProject = (name: string) => store.place(() => renameNow(name));
+async function renameNow(name: string) {
   const old = store.name;
   try {
+    const still = sameProjectStill();
     await store.flush();
-    const renamed = state.project;
+    if (!still()) return;
     const fromKey = versionProj();
     try {
       await store.rename(name);
@@ -4571,20 +4597,20 @@ async function renameProject(name: string) {
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
         return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
       }
-      if (state.project !== renamed) return;
+      if (!still()) return;
       await store.rename(name);
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
-    if (state.project === renamed && toKey) {
-      void moveVersions(fromKey, toKey);
+    if (still() && toKey) {
+      carryVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, state.project === renamed ? toKey : null);
+    moveConsent(fromKey, still() ? toKey : null);
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (state.project !== renamed) return;
+    if (!still()) return;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
     void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
@@ -6255,7 +6281,7 @@ if (!isTauri() || mobileApp) {
     backup: () => writer.writeNow() || cloud.guestStored,
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
-    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0,
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0 || store.placing,
     // An entry of the Bible finished on leaving: its fields write into a new draft.
     back: () => bibleView.discard(),
   });
@@ -6284,7 +6310,10 @@ if (isTauri()) {
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
     save: async () => !store.pending || store.saveCurrent(),
+    placed: () => store.placed(),
     unsaved: () => state.dirty,
+    busy: () => store.placing || store.pending,
+    backup: () => writer.settle(),
     closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
@@ -6293,7 +6322,7 @@ if (isTauri()) {
     },
     refused: closeRefused,
   });
-  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0);
+  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0 || store.placing);
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested((e) => closing.request(e)));
 }
 
