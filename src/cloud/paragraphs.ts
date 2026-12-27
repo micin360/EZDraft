@@ -2816,7 +2816,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (theirs.length) tellOver(col, item, was, c.text);
         if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
         // (A new text no record tells, #750: another device may be writing the same alternate without it.)
-        else if (col === 'alt' && written.some((p) => isOwn(p.c)) && s.run.every((p) => !p.s || unread(e, p.c, p.k))) emptied(s.id, s.type, item, [text]);
+        else if (col === 'alt' && written.some((p) => isOwn(p.c)) && s.run.some((p) => p.s && unread(e, p.c, p.k))) emptied(s.id, s.type, item, [text]);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
