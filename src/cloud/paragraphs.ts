@@ -1433,9 +1433,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     // (Merged by two devices at once: one of the two same merges stays aside, nothing in it is missing in the other.)
     const v: Had = { now: '', ch: [], by };
-    let held: Set<string> | null | undefined;
-    const isAside = (x: string) => links.onlyMerge(x) && !!(held ??= heldBy(v, verOf(shown))) && isOnlyMerge(v, x, (y) => held!.has(y));
-    const h = tops.filter((x) => !over.has(x) && !links.isCleared(id, key, x) && !(key === 'type' && isSwitchType(m, x)) && !isAside(x));
+    const held = heldBy(v, verOf(shown));
+    const h = tops.filter((x) => !over.has(x) && !links.isCleared(id, key, x) && !(key === 'type' && isSwitchType(m, x)) && !(held && isOnlyMerge(v, x, (y) => held.has(y))));
     return { by, ...(h.length ? { h } : {}) };
   };
   /** What the version `id` was made from; null = not known. */
@@ -1678,9 +1677,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const [c, k] = id.split(':').map(Number);
       if (!unread(e, c, k) && (!its || its.has(id) || !isOurs(v, its, id))) continue;
       const now = id === shown ? v.now : valueAt(v, id);
-      // (Only a merge of what the other one had and merged too: nothing new, whatever became of it there. One made from the
-      // very version that went on is a later one: a text put back over it, #695.)
-      if ((its || e.w) && !heldBy(v, id)?.has(e.v[key] ?? '') && isOnlyMerge(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x))))) continue;
+      // (Only a merge of what the other one had and merged too: nothing new, whatever became of it there.)
+      if ((its || e.w) && isOnlyMerge(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x))))) continue;
       // (Written, and nothing changed by it since the version both know.)
       const base = commonValue(s, e, key, id, null, () => false);
       if (now && base?.value !== now) out.push({ now, id, base: null, free: false });
