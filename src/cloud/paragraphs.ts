@@ -204,6 +204,8 @@ interface Held {
 interface Rewrites {
   all: Map<Entry, string>;
   hold: Map<Entry, string>;
+  /** What a run of characters written at once (its first one) stands in (`textAt`). */
+  in: Map<string, Entry | null>;
 }
 /** A split of a paragraph, a text taken back: which of its characters went on, and where. */
 interface Split {
@@ -501,7 +503,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }));
     const list = all.filter(({ key, e }) => e.a === 2 && !e.n && (!e.o || !y || e.o === y) && !undone.has(key));
     const knows = (x: (typeof list)[number], z: (typeof list)[number]) => x !== z && (x.by === z.by ? x.at > z.at : (x.e.k[z.by] ?? 0) > z.at);
-    const out: Rewrites = { all: new Map(list.map((x) => [x.e, x.key])), hold: new Map() };
+    const out: Rewrites = { all: new Map(list.map((x) => [x.e, x.key])), hold: new Map(), in: new Map() };
     list.sort((x, z) => (x.e.w ?? 0) - (z.e.w ?? 0) || x.by - z.by || x.at - z.at);
     /** Of how many of those left each one knew. */
     const n = new Map(list.map((x) => [x, list.filter((z) => knows(x, z)).length]));
@@ -530,6 +532,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    */
   const textAt = (m: string, re: Rewrites, client: number, clock: number): Entry | null => {
     let [c, k] = [client, clock];
+    const first = itemAt(c, k)?.id;
+    const run = first && `${first.client}:${first.clock}`;
+    const had = run ? re.in.get(run) : undefined;
+    if (had !== undefined) return had;
     for (let n = 0; ; n++) {
       let own: Entry | null = null;
       let at = -1;
@@ -537,7 +543,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Characters typed one after another are one item: the next step is before all of them.)
       const it = itemAt(c, k);
       const on = [it?.origin, it?.rightOrigin].find((x) => x && !(own && x.clock < (x.client === c ? at : own.k[x.client] ?? 0)));
-      if (!on || n > 1000) return own;
+      if (!on || n > 1000) {
+        if (run) re.in.set(run, own);
+        return own;
+      }
       [c, k] = [on.client, on.clock];
     }
   };
