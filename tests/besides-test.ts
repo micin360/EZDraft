@@ -688,6 +688,18 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [10, 9, 100], [2, 3, 1]]) for (const t 
   const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((x) => x.includes(t));
   eq(`${ids.join('')}/${first}: two leave a scene out × its heading is now ${t}`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(3).fill(['OMITTED', true]));
 }
+// The word written twice by one person into a heading written over before (#778): it is their text, it stays.
+{
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, [1, 2, 3], false);
+  devs[0].text('EXT. LES - NOC', 's');
+  round(devs);
+  devs[1].text('OMITTED (OMITTED)', 's');
+  round(devs);
+  devs[2].restart();
+  round(devs);
+  settle(devs);
+  eq('OMITTED written twice by one person', devs.map((d) => d.p.blocks.find((b) => b.id === 's')!.text), Array(3).fill('OMITTED (OMITTED)'));
+}
 // Two (three) leave the same scene out at once (#778): „OMITTED“ stands there once, whatever comes first; nothing is told.
 for (const n of [2, 3]) for (const ids of [[1, 2, 3], [3, 2, 1], [10, 9, 100]]) for (const first of [0, 1, 2]) for (const reads of [false, true]) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);

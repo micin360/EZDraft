@@ -2432,7 +2432,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const left = text.length > OMITTED.length ? each(idsOf(yt)).map((id, i) => ({ id, s: text[i] })).filter((x) => !twice.has(x.id.join(':'))) : [];
       // (Also beside what somebody else wrote into the heading: that goes to the stash, or it stays.)
       const words = [...left.map((x) => x.s).join('').matchAll(new RegExp(OMITTED, 'g'))].map((x) => left.slice(x.index, x.index + OMITTED.length).map((y) => y.id)).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]);
-      for (const w of words.slice(1)) w.forEach((at, i) => twice.set(at.join(':'), { at, stays: words[0][i] }));
+      // (Written twice by one device, it is that person's text.)
+      for (const w of words.slice(1)) if (w[0][0] !== words[0][0][0]) w.forEach((at, i) => twice.set(at.join(':'), { at, stays: words[0][i] }));
     }
     crossed.clear();
     if (twice.size) {
