@@ -2045,8 +2045,10 @@ export class ProjectsHub {
     const gen = ++this.backupsGen;
     try {
       const next = await this.host.backups().catch(() => null); // an error: the cards stay
-      if (!next || gen !== this.backupsGen || !this.visible || this.loading || this.backupBusy) return;
+      if (!next || gen !== this.backupsGen || !this.visible || this.loading) return;
       if (sameBackups(this.backups, next)) return;
+      // Pressed, or an action started, while it was being read (#706): once that is over.
+      if (this.pressed || this.backupBusy) return this.backupsChanged();
       if (this.body.querySelector('.hub-backup-confirm')) return this.backupsLater();
       const lists = this.body.querySelector<HTMLElement>('.hub-lists');
       const sec = this.body.querySelector<HTMLElement>('#hub-recovery-h')?.closest('section') ?? null;

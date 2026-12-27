@@ -579,6 +579,24 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   mine((current = B));
   await noted();
   eq('#672 the dialog closed before: taken over, it stays closed, nobody signed in or out by this window', [w3.user?.uid, d3.open, log], ['u-b', false, []]);
+
+  // #706: Drive connected in another window only after the sign-in – Projekty and the account button follow by themselves
+  let drawn = 0;
+  w3.subscribe(() => drawn++);
+  const tokens = async (next: string | null) => {
+    const oldValue = localStorage.getItem(TOKENS);
+    if (next) localStorage.setItem(TOKENS, next);
+    else localStorage.removeItem(TOKENS);
+    drawn = 0;
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: TOKENS, oldValue, newValue: next }));
+    await wait();
+    return [drawn, w3.hasDrive];
+  };
+  const access = (ms: number) => JSON.stringify({ access: 'x', exp: Date.now() + ms, uid: 'u-b' });
+  await tokens(null);
+  eq('#706 Drive connected in another window: told once, the access is known', await tokens(access(3_500_000)), [1, true]);
+  eq('#706 … the token only renewed: nothing is read again', await tokens(access(3_600_000)), [0, true]);
+  eq('#706 … the access lost there: told', await tokens(null), [1, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

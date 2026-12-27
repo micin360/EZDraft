@@ -1106,6 +1106,22 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     eq(`#706 told while ${k}: read once it is over`, [during, reads], [0, 1]);
   }
   eq('#706 … and shown', names(), ['n2', 'n3']);
+  // Pressed, or an action of another card started, only while the backups are being read: nothing moves, drawn once it is over
+  const h2 = hub as unknown as { pressed: boolean; backupBusy: boolean };
+  for (const [k, next] of [['pressed', [b706('n3')]], ['backupBusy', [b706('n2'), b706('n3')]]] as const) {
+    const had = names();
+    list = [...next];
+    host.backups = async () => ((h2[k] = true), list);
+    hub.backupsChanged();
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    const during = names();
+    host.backups = async () => (reads++, list);
+    h2[k] = false;
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    eq(`#706 ${k} while it is being read: nothing moves, shown once it is over`, [during, names()], [had, next.map((b) => b.id)]);
+  }
   // A question open in a card: nothing is drawn under it, afterwards it is
   const ask = document.createElement('div');
   ask.className = 'hub-backup-confirm';

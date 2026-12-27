@@ -356,7 +356,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('LA16: … and forced once the user confirms it', [await l6.forceTakeOver('kLA15'), l6.holds('kLA15')], [{ ok: true }, true]);
 
   // Forced here while an earlier request of this window still waits: that one ends too, and leaves nothing behind
-  void hub.client('la17h').request(lockName.edit('kLA17'), {}, () => new Promise(() => undefined));
+  hub.client('la17h').request(lockName.edit('kLA17'), {}, () => new Promise(() => undefined)).catch(() => undefined); // (forced away)
   await until('another window holds it', () => hub.holder(lockName.edit('kLA17')) === 'la17h');
   const l7 = raw('la17', { ackMs: 10, lateMs: 5 }, hub.client('la17'));
   l7.setGenStore({ read: async () => null, write: async () => undefined }, () => undefined);

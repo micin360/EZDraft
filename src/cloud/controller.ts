@@ -19,7 +19,7 @@ import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
-import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onDriveAccessElsewhere, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
@@ -578,6 +578,8 @@ export class CloudController {
       const follow = () => void (told && wasSignedIn() && this.watch(false, true));
       onSignedInElsewhere(() => ((told = true), follow()));
       connectivity.onChange('firebase', (on) => on && follow()); // (Firebase couldn't be loaded then)
+      // Drive connected (or lost) in another window (#706): the account button and Projekty follow.
+      onDriveAccessElsewhere(() => this.user && this.renderAccount());
     }
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).

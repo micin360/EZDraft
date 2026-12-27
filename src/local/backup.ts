@@ -1364,7 +1364,7 @@ export class WindowBackups {
    * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup (the
    * old single key changed lately excepted: startup leaves it, the Hub shows it – #103). Also a project this
    * window could not open (#656) – a Drive project's only to its account, and not once it is open here.
-   * `judge` false: as they are, the ones sent meanwhile not looked for (#706 – the user just chose one of them).
+   * `judge` false (#706 – the user just chose one of them): all of them as they are, also one whose changes were sent meanwhile.
    */
   async list(judge = true): Promise<BackupInfo[]> {
     if (!this.supported) return [];
@@ -1380,7 +1380,7 @@ export class WindowBackups {
     return (await this.abandoned())
       .map((e) => (leftHere(e.info) ? { ...e, info: { ...e.info, here: false } } : e))
       .map((e) => (again(e) ? { ...e.info, unopened: true as const, ...(this.leftIds.has(e.info.id) ? { left: true as const } : {}) } : e.info))
-      .filter((i) => (!i.locKey || i.unsaved || i.recent || i.unopened) && !this.foreign(i));
+      .filter((i) => (!judge || !i.locKey || i.unsaved || i.recent || i.unopened) && !this.foreign(i));
   }
 
   /**
