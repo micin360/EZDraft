@@ -796,7 +796,8 @@ export class TranslationView {
     const p = this.host.project();
     // Appended, never drawn again: a field being typed in keeps its focus and text. What is left is what the filter has
     // after the last drawn paragraph, by the script's order – never by counts: the drawn rows may have left the filter
-    // since (translated – the last one too), and a collaborator may have changed the script (#718).
+    // since (translated – the last one too), and a collaborator may have changed the script (#718). While a redraw waits
+    // (`pending`), paragraphs added above or moved wait for it.
     let last = -1;
     for (let x = list.lastElementChild as HTMLElement | null; x && last < 0; x = x.previousElementSibling as HTMLElement | null) {
       const id = x.dataset.id;

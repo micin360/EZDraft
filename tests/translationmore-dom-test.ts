@@ -112,6 +112,19 @@ for (const filter of ['todo', 'stale'] as const) {
   x.done();
 }
 
+// The number after a change from elsewhere, the paragraph written in translated by now: it stays drawn, never counted.
+{
+  const x = open(305, 'todo');
+  x.field(2).focus();
+  x.translate([1, 2]);
+  x.v.refresh();
+  await settle();
+  eq('drawn again around a translated paragraph: the number is what is left', [x.ids().slice(0, 2), x.rows().length, x.left()], [[2, 3], 300, 4]);
+  x.scroll();
+  eq('… and the rest comes', [x.ids().join() === range(2, 305).join(), x.left()], [true, null]);
+  x.done();
+}
+
 // Far from the end a scroll costs nothing: the project is not even looked at.
 {
   const x = open(305, 'todo');
