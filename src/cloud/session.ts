@@ -16,7 +16,7 @@ import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type Ances
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { ancestorPrefix, copyKey, currentAccount, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, putDocNow, tailPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
+import { ancestorPrefix, copyKey, currentAccount, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { lockApiFrom, lockBusFrom, lockName, type LockApi, type LockBus } from '../local/projectlock';
@@ -26,6 +26,7 @@ import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
 import { writingNow } from '../writingplace';
 import { beyond, deletedIn, reachOf, readHeld, toHeld, type Held, type Reach } from './heldstate';
+import { dropTails, forgetTails, putTail, readTails, tailKey } from './tails';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -295,15 +296,17 @@ const others = new OtherWindows(live, clientId, locks, syncQueue, lockBusFrom('a
 // Any write confirmed: the daily limit is not used up (#649).
 writes.onSettled(() => syncQueue.limitOver());
 
-/** How far the server has this account's edits, by client (info): told before they leave the queue (#742). */
+/** How far the server has this account's edits, by client (info; `d` = when it got the last deletion): told before they leave the queue (#742). */
 const sentKey = (uid: string, pid: string) => `ysent:${uid}:${pid}`;
 const sentOf = (row: { info?: unknown } | undefined): Map<number, number> =>
-  new Map(Object.entries(row?.info && typeof row.info === 'object' ? row.info : {}).flatMap(([c, n]) => (typeof n === 'number' ? [[Number(c), n] as const] : [])));
+  new Map(Object.entries(row?.info && typeof row.info === 'object' ? row.info : {}).flatMap(([c, n]) => (typeof n === 'number' && c !== 'd' ? [[Number(c), n] as const] : [])));
 async function noteSent(uid: string, pid: string, sent: readonly { update: Uint8Array }[]): Promise<boolean> {
   if (!sent.length) return true;
   const to = new Map<number, number>();
+  let deleted = false;
   for (const { update } of sent) {
     try {
+      deleted ||= Y.decodeUpdate(update).ds.clients.size > 0;
       for (const [c, n] of Y.parseUpdateMeta(update).to) to.set(c, Math.max(n, to.get(c) ?? 0));
     } catch {
       /* unreadable */
@@ -312,7 +315,8 @@ async function noteSent(uid: string, pid: string, sent: readonly { update: Uint8
   return updateDoc(sentKey(uid, pid), (old) => {
     const had = sentOf(old);
     for (const [c, n] of to) had.set(c, Math.max(n, had.get(c) ?? 0));
-    return { info: Object.fromEntries(had) };
+    const d = deleted ? Date.now() : (old?.info as { d?: unknown } | undefined)?.d;
+    return { info: { ...Object.fromEntries(had), ...(d ? { d } : {}) } };
   });
 }
 
@@ -554,6 +558,8 @@ export class CollabSession {
 
   /** What the server is known to have of this account's edits (`noteSent`). */
   private sent = new Map<number, number>();
+  /** A deletion was sent after the local copy was written: it may lack it. */
+  private sentDeletion = false;
 
   /**
    * Content kept with `held` against the shared document here: 'level' = the very same; 'older' = all of it is here, and
@@ -568,15 +574,25 @@ export class CollabSession {
     const more = beyond(has.sv, here.sv);
     const onlyHere = beyond(here.sv, has.sv).length > 0 || here.del > has.del;
     if (!more.length && has.del <= here.del) return onlyHere ? 'older' : 'level';
-    // (`more` is empty: only deletions of this device were lost, or made again.)
-    const lost = !this.incomplete && more.every((c) => !!this.ancestors?.isMine(`${c}:0`) && (here.sv.get(c) ?? 0) >= (this.sent.get(c) ?? 0));
+    // (`more` is empty: only deletions of this device were lost.)
+    const lost = !this.incomplete && !(this.sentDeletion && has.del > here.del) && more.every((c) => !!this.ancestors?.isMine(`${c}:0`) && (here.sv.get(c) ?? 0) >= (this.sent.get(c) ?? 0));
     if (!asked && !lost) return 'server';
     return onlyHere ? 'apart' : 'newer';
   }
 
+  /** Some of this device's edits are only on the server: sent, while the copy here was not written any more (a crash). */
+  private get behind(): boolean {
+    return [...this.sent].some(([c, n]) => n > Y.getState(this.engine.doc.store, c));
+  }
+
+  /** Not all this device wrote is here before the server answers. */
+  get lacks(): boolean {
+    return this.incomplete || this.behind;
+  }
+
   /** Whether the server has to be asked about content kept with `held`, or about edits that wait for it (cheap). */
   asks(held: readonly (Held | null | undefined)[]): boolean {
-    return this.incomplete || held.some((h) => !!h && this.relation(h, false) === 'server');
+    return this.lacks || held.some((h) => !!h && this.relation(h, false) === 'server');
   }
 
   /** Some queued edits follow up on what only the server has: they show once it answers (#742). */
@@ -615,9 +631,10 @@ export class CollabSession {
     if (!this.pid) return false;
     // (The queue before the copy: an edit sent meanwhile is in what was read here.)
     const [queued] = await Promise.all([this.ownQueue(), this.loadAncestors()]);
-    this.sent = sentOf(await getDoc(sentKey(this.uid, this.pid))); // (after the queue: told before edits leave it)
+    const sent = await getDoc(sentKey(this.uid, this.pid)); // (after the queue: told before edits leave it)
+    this.sent = sentOf(sent);
     // (Before the copy too: a window removes its one once the copy has it.)
-    const tails = (await db.docs.where('key').startsWith(tailPrefix(this.uid, this.pid)).toArray().catch(() => [])).sort((a, b) => a.updatedAt - b.updatedAt);
+    const tails = await readTails(this.uid, this.pid);
     this.tails = tails.map((r) => r.key);
     let row = await getDoc(copyKey(this.uid, this.pid));
     if (!row && ownsLegacy(this.uid)) {
@@ -642,14 +659,16 @@ export class CollabSession {
       Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
       this.rowTag = row.version ?? null;
       this.persistedAt = row.updatedAt;
+      this.sentDeletion = Number((sent?.info as { d?: unknown } | undefined)?.d ?? 0) > row.updatedAt;
       this.savedSv = Y.encodeStateVector(this.engine.doc);
     }
     // What a window closed since hadn't written into the copy yet (#742). Going on from this very copy it is as if it had;
     // when another window wrote the copy meanwhile, what the two edited at once is found.
+    let first = true; // (of two windows' only one goes on from it, the other one was written at the same time)
     for (const tail of tails) {
-      const next = (tail.info as { next?: unknown } | undefined)?.next;
-      const goesOn = row?.state ? !!row.version && !(row.info as { own?: unknown } | undefined)?.own && [tail.version, next].includes(row.version) : tail === tails[0];
-      if (tail.state && applyQueued(this.engine.doc, [tail.state], goesOn ? TAIL_ORIGIN : PERSIST_ORIGIN) && !goesOn) this.unread = true;
+      const goesOn = row?.state ? !!row.version && !(row.info as { own?: unknown } | undefined)?.own && tail.bases.includes(row.version) : true;
+      if (applyQueued(this.engine.doc, [tail.state], goesOn && first ? TAIL_ORIGIN : PERSIST_ORIGIN) && !(goesOn && first)) this.unread = true;
+      if (goesOn) first = false;
     }
     if (tails.length) this.schedulePersist();
     // What was kept when this project's sharing looked ended (#60) goes back into it – the project is
@@ -697,7 +716,7 @@ export class CollabSession {
     if (!this.stopped) this.ready = true;
   }
 
-  /** The rows of `tailPrefix` read here: removed once the copy has them. */
+  /** Those read or written here: removed once the copy has them. */
   private tails: string[] = [];
   /** What the stored copy has for sure (a state vector). */
   private savedSv: Uint8Array | undefined;
@@ -706,13 +725,14 @@ export class CollabSession {
   private tailAt = -1;
 
   /**
-   * The window is closing and the copy is behind: what it lacks – also what collaborators wrote, and edits sent already,
-   * which are in the queue no more – is written beside it in this very step.
+   * The window is hidden or closing and the copy is behind: what it lacks – edits that didn't get into the queue, those
+   * sent already, which are in it no more, and what collaborators wrote – is written beside it in this very step.
    */
-  private storeTail() {
+  storeNow() {
     if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || !(this.persistBy || this.persisting)) return;
-    const key = tailPrefix(this.uid, this.pid) + this.tagBase;
-    if (!putDocNow({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), version: this.rowTag ?? undefined, info: this.persisting ? { next: this.writing } : undefined, updatedAt: Date.now() })) return;
+    const key = tailKey(this.uid, this.pid, this.tagBase);
+    const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
+    if (!putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at: Date.now() })) return;
     this.tailAt = this.updates;
     if (!this.tails.includes(key)) this.tails.push(key);
   }
@@ -739,15 +759,9 @@ export class CollabSession {
   /** Edits on their way into the queue, in order; the first `storing` of them are being written now. */
   private unstored: Uint8Array[] = [];
   private storing = 0;
-  /** Those being written were written once more, the window closing. */
-  private twice = false;
-  /** Writes begun while the window was closing (`storeNow`). */
-  private closing = 0;
-  private closed: Promise<void> = Promise.resolve();
   /** How many edits this session has queued (sent meanwhile or not). */
   queuedCount = 0;
-  /** The write running (or the last one): did it get into the queue? */
-  private queueing: Promise<boolean> = Promise.resolve(true);
+  private queueing: Promise<void> = Promise.resolve();
 
   /**
    * Edits go into the queue one write after another, each with all that came meanwhile (#742): on a busy computer a
@@ -757,49 +771,23 @@ export class CollabSession {
     if (this.storing || !this.unstored.length) return;
     const now = this.unstored.slice();
     this.storing = now.length;
-    this.twice = false;
     others.tell('wrote', this.pid!, this.uid);
     this.queueing = syncQueue.enqueueAll('yjs', this.pid!, now, this.uid).then((ok) => ok, () => false).then((ok) => {
       this.unstored.splice(0, now.length);
       this.storing = 0;
       if (!ok) this.unqueued += now.length;
       this.store();
-      return ok;
     });
   }
 
   /** Every edit made so far is in the queue, or there is no room for it. */
   private async allStored() {
-    while (this.unstored.length || this.closing) await Promise.all([this.queueing, this.closed]);
-  }
-
-  /**
-   * The window is being hidden or closed: the edits not in the queue yet are written in this very step, as the backup is
-   * (#720, #742). The write running may not get there any more – its edits are written again (taken out if they are there twice).
-   */
-  storeNow() {
-    this.storeTail();
-    if (!this.queued || !this.canWrite || !this.unstored.length) return;
-    const running = this.twice ? [] : this.unstored.slice(0, this.storing);
-    const rest = this.unstored.slice(this.storing);
-    if (!rest.length && !running.length) return; // written so already
-    const stored = syncQueue.enqueueNow('yjs', this.pid!, [...running, ...rest], this.uid);
-    if (!stored) return;
-    this.closing++;
-    this.twice ||= running.length > 0;
-    this.unstored.length = this.storing;
-    this.closed = Promise.all([stored, this.queueing, this.closed]).then(async ([seqs, ran]) => {
-      if (!seqs) this.unstored.splice(this.storing, 0, ...rest);
-      else if (!ran) this.unqueued -= running.length; // (only what was written now is there)
-      else if (running.length) await syncQueue.drop(seqs.slice(0, running.length));
-      this.closing--;
-      this.store();
-    });
+    while (this.unstored.length) await this.queueing;
   }
 
   /** Every edit made here is in the device's queue (#720): closed now, it is sent the next time. */
   get stored(): boolean {
-    return this.queued && !this.unstored.length && !this.closing && !this.unqueued;
+    return this.queued && !this.unstored.length && !this.unqueued;
   }
 
   /** Never two writes at once: the second would take the first one for another window's. */
@@ -850,7 +838,7 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       // (One written meanwhile has more than the copy: it stays for the next write.)
-      if (this.tails.length && this.tailAt <= at) await deleteDocs(...this.tails.splice(0));
+      if (this.tails.length && this.tailAt <= at) await dropTails(this.tails.splice(0));
     }
     return ok;
   }
@@ -871,6 +859,7 @@ export class CollabSession {
   static async rescue(pid: string, uid: string, title: string): Promise<Uint8Array | null> {
     let state: Uint8Array | null = null;
     const legacy = ownsLegacy(uid);
+    const tails = (await readTails(uid, pid)).map((t) => t.state);
     await db.transaction('rw', db.docs, db.sync_queue, async () => {
       const parts: Uint8Array[] = [];
       const kept = await db.docs.get(goneKey(uid, pid));
@@ -881,7 +870,7 @@ export class CollabSession {
       if (old?.state) parts.push(old.state);
       const queued = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs' && mine(i, uid)).sort((a, b) => a.seq! - b.seq!);
       for (const it of queued) if (it.payload instanceof Uint8Array) parts.push(it.payload);
-      for (const r of await db.docs.where('key').startsWith(tailPrefix(uid, pid)).toArray()) if (r.state) parts.push(r.state);
+      parts.push(...tails);
       if (!parts.length) return;
       let merged: Uint8Array;
       try {
@@ -915,7 +904,8 @@ export class CollabSession {
   static async forget(pid: string, uid: string) {
     await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
     const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
-    for (const prefix of [ancestorPrefix(uid, pid), tailPrefix(uid, pid)]) await deleteDocs(...(await keysWithPrefix(prefix).catch(() => [])));
+    await deleteDocs(...(await keysWithPrefix(ancestorPrefix(uid, pid)).catch(() => [])));
+    await forgetTails(uid, pid);
     await deleteDocs(copyKey(uid, pid), sentKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, `newercopy:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'), canvasMarkKey(pid, 'bscn'), canvasMarkKey(pid, 'bchr'), canvasMarkKey(pid, 'bseq'), canvasMarkKey(pid, 'btag'), titleToldKey(uid, pid));
   }
 

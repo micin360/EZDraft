@@ -15,7 +15,8 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { heldNow, heldOf } from './heldstate';
+import { forgetTails } from './tails';
+import { asTypedOn, heldNow, heldOf, typedOnHeld } from './heldstate';
 import { decideOpened, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
@@ -66,7 +67,7 @@ import {
   type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, tailPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity, isNetworkError } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -300,7 +301,7 @@ const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapn�
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
 
-const LATER = 'Část vašich posledních úprav navazuje na změny, které v tomto zařízení ještě nejsou. Nic se neztratilo, ukážou se po připojení.';
+const LATER = 'Část vašich posledních úprav se ukáže až po připojení. Nic se neztratilo.';
 
 /** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window, `held` = how far that goes (from a backup, #742). */
 type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; held: string | null };
@@ -1171,13 +1172,21 @@ export class CloudController {
   /** How far into the shared document the open project goes, everything written in it included (#742); null = not known. */
   private heldState(): string | null {
     const s = this.session;
-    if (!s || !this.loaded || !this.canSend || this.info?.local || this.remoteReadError !== null || !this.belongs()) return null;
+    if (!s || !this.loaded) return this.heldWaiting();
+    if (!this.canSend || this.info?.local || this.remoteReadError !== null || !this.belongs()) return null;
     // (All that is shown: also what a merge with the file brought in, which nothing has sent yet.)
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     this.pushScript(s);
     s.pushData(this.host.project());
     return s.held();
+  }
+
+  /** … while the own project waits for the server: as far as it was loaded, and what was typed since. */
+  private heldWaiting(): string | null {
+    const [p, l] = [this.host.project(), this.loadedPrint];
+    if (!l?.held || p.share?.pid !== l.pid || p.share.owner !== this.user?.uid) return null;
+    return workPrint(p) === l.print ? l.held : asTypedOn(l.held);
   }
 
   private sendData() {
@@ -1682,16 +1691,16 @@ export class CloudController {
         this.setStatus(asked && connectivity.up('firebase') ? 'online' : 'offline');
         // Edits that follow up on what only the server has aren't shown before it answers (#742): said, not to be written twice.
         const later = `later:${pid}`;
-        if (s.incomplete && !connectivity.up('firebase')) this.host.say?.(LATER, later);
+        if (s.lacks && !connectivity.up('firebase')) this.host.say?.(LATER, later);
         const session = s;
         void s.connectInBackground().then(() => {
-          if (!session.incomplete) this.host.unsay?.(later);
+          if (!session.lacks) this.host.unsay?.(later);
           this.renderStatus();
         });
       } else {
         if (!connectivity.browser) {
           noAnswer = true;
-          throw waits ? new Error('Jste offline. Poslední úpravy navazují na změny, které v tomto zařízení ještě nejsou – projekt se se sdíleným spojí sám, až server odpoví.') : notHere();
+          throw waits ? new Error('Jste offline. Část posledních změn v tomto zařízení ještě není – projekt se se sdíleným spojí sám, až server odpoví.') : notHere();
         }
         await answered(s.start(), OPEN_WAIT_MS).catch((e: unknown) => {
           noAnswer = isNetworkError(e);
@@ -1794,7 +1803,7 @@ export class CloudController {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
       await this.leave();
-      if (dropCopy) await deleteDocs(copyKey(user.uid, pid), ...(await keysWithPrefix(tailPrefix(user.uid, pid)).catch(() => [])));
+      if (dropCopy) await Promise.all([deleteDocs(copyKey(user.uid, pid)), forgetTails(user.uid, pid)]);
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
       // Another role than the cached one (the server was not reachable for the share info): reopened with it.
@@ -1980,13 +1989,14 @@ export class CloudController {
   private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints, asked = false): OwnerDecision | 'wait' {
     const d = decideOpened(file, shared, keep, prints, prints.loaded);
     if (d === 'same' || d === 'show') return d;
-    const r = s.relation(this.heldBy(file, prints), asked);
-    const typedOn = !!prints.held && prints.loaded !== workPrint(file); // `held` is of what was loaded
+    const held = this.heldBy(file, prints);
+    const r = s.relation(held, asked);
+    const typedOn = typedOnHeld(held) || (!!prints.held && prints.loaded !== workPrint(file)); // `held` is of what was loaded
     if (r === 'older' && !typedOn) return 'show';
     if (r === 'newer' || (r === 'level' && typedOn)) return 'replay';
     if (r === 'server') return 'wait';
     // Edits follow up on what only the server has: nothing is copied or written over before it answers.
-    return s.incomplete && !asked ? 'wait' : d;
+    return s.lacks && !asked ? 'wait' : d;
   }
 
   /** The file only has more of this device's words than the shared project (asked just now). */

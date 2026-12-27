@@ -3014,7 +3014,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
 
   // #742: closed right after writing – the copy in the device is behind, the queue has the edits
   {
-    const { toHeld, noteHeld, heldNow, reachOf } = await import('../src/cloud/heldstate');
+    const { deviceHas, toHeld, noteHeld, heldNow, reachOf } = await import('../src/cloud/heldstate');
     /** Edits `texts` of the second paragraph one after another, each queued; `theirs`: a collaborator's text just before them. */
     const written = async (pid: string, texts: string[], theirs = '', from = B0()) => {
       const w = seeded(from);
@@ -3247,19 +3247,13 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const after = priv742.session.held();
       await ctrl.synced();
       eq('#742 … the file goes as far as when it was taken', [((await getDoc(`wrote:${fileLoc}`))?.info as { held?: string })?.held === before, before === after], [true, false]);
-      // Closing: written into the queue in that very step.
-      const { syncQueue: sq } = await import('../src/local/syncqueue');
-      const now = sq.enqueueNow;
-      let closing = 0;
-      sq.enqueueNow = function (this: typeof sq, ...a: Parameters<typeof now>) {
-        closing += a[2].length;
-        return now.apply(this, a);
-      } as typeof now;
+      // Closing: written in that very step.
+      const left = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).length;
+      const none = left();
       typed('Zavírám.');
       ctrl.changed();
       ctrl.sendNow();
-      sq.enqueueNow = now;
-      eq('#742 closing: what is typed goes into the queue at once', closing > 0, true);
+      eq('#742 closing: what is typed is written in the device at once', [none, left()], [0, 1]);
       await ctrl.leave();
     }
     {
@@ -3280,6 +3274,13 @@ async function colleagueChange(edit: (cp: Project) => void) {
       editorBlocks = clone(editorBlocks);
       editorBlocks[1].text = `${T[2]} A dál.`;
       local.blocks = editorBlocks;
+      // Saved and loaded again, still no answer: not put into the copy, the words sent would be there twice.
+      const held = heldNow.of && (ctrl as unknown as { heldState(): string | null }).heldState();
+      await putDoc({ key: `wrote:${fileLoc}`, content: wp(local), version: fileLoc!, info: { held } });
+      eq('#742 … how far it goes, and that it was typed on, is kept with it', [held, await deviceHas('u1', pid, held)], [`${w.held[2]}+`, false]);
+      local = normalizeProject(clone(local));
+      ctrl.noteLoaded(local);
+      eq('#742 … typed on, saved and opened again, still no answer: waits', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length, await outbox(pid)], [false, `${T[2]} A dál.`, 0, 0]);
       ftGate.delete(pid);
       connectivity.report(true);
       eq('#742 … typed on meanwhile: whole once it answers, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, `${T[2]} A dál.`, 0]);
@@ -3330,10 +3331,10 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const say = host742.say;
       host742.say = (t) => void said.push(t);
       const own = await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] });
-      eq('#742 offline, the edits follow up on what isn\'t here: the file stays, said why', [own, alerts.some((a) => a.includes('navazují na změny'))], [[false, U[1], U[1], 0], true]);
+      eq('#742 offline, the edits follow up on what isn\'t here: the file stays, said why', [own, alerts.some((a) => a.includes('v tomto zařízení ještě není'))], [[false, U[1], U[1], 0], true]);
       await ctrl.leave();
       const theirs = await open742('pQ23', await written('pQ23', U, C), B0(), {}, 'editor');
-      eq('#742 … a colleague\'s: shown without them, said', [theirs[0], said.filter((t) => t.includes('ukážou se po připojení')).length], [true, 1]);
+      eq('#742 … a colleague\'s: shown without them, said', [theirs[0], said.filter((t) => t.includes('ukáže až po připojení')).length], [true, 1]);
       net.browserOnline = true;
       host742.say = say;
       await ctrl.leave();

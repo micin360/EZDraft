@@ -823,6 +823,26 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const at = readHeld(held, 'pG')!;
   const more = { ...at, sv: new Map(at.sv).set(77, 3) };
   eq('#742 … something is not: a copy', (await restored('G2c', toHeld('pG', more))).slice(0, 5), [['jejich', 'moje slova'], 'pG', 1, true, true]);
+  {
+    // Another project opened while it was found out: that one stays
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v.replace('"unsent":true', `"held":${JSON.stringify(held)},"unsent":true`));
+    await only();
+    const x = open('G2e', { account: 'uT' });
+    const other = proj('Jiný', 'otevřený mezitím');
+    const where = db.sync_queue.where;
+    let at = 0;
+    db.sync_queue.where = function (this: typeof db.sync_queue, ...a: unknown[]) {
+      at++;
+      x.attempts.begin();
+      x.w.shown = other;
+      return (where as (...a: unknown[]) => unknown).apply(this, a);
+    } as never;
+    await x.opener.restoreLast();
+    db.sync_queue.where = where;
+    eq('#742 … another project opened while that is found out: it stays', [at > 0, x.w.shown === other], [true, true]);
+    hub.crash('G2e');
+  }
   eq('#742 … something was deleted in it: a copy too', (await restored('G2d', toHeld('pG', { ...at, del: at.del + 1 })))[2], 1);
   const again2 = async (id: string) => {
     if (id !== 'G3') hub.crash('G3');

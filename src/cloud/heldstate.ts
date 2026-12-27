@@ -5,9 +5,10 @@
  * are filled in). Kept beside the content, never in the project; a file from elsewhere has none.
  */
 import * as Y from 'yjs';
-import { copyKey, db, getDoc, itemOwner, tailPrefix } from '../local/db';
+import { copyKey, db, getDoc, itemOwner } from '../local/db';
+import { readTails } from './tails';
 
-/** `<project id>|<state vector, base64>|<how much is deleted>` */
+/** `<project id>|<state vector, base64>|<how much is deleted>`; `+` after it: typed on since, before the shared copy was open. */
 export type Held = string;
 
 /** Edits by client, and how much of them is deleted (a state vector alone says nothing about deletions). */
@@ -32,7 +33,7 @@ export function toHeld(pid: string, { sv, del }: Reach): Held {
 
 /** What `held` says when it is of this shared project; null = another one's, unreadable. */
 export function readHeld(held: Held | null | undefined, pid: string): Reach | null {
-  const m = held?.startsWith(`${pid}|`) ? /^([^|]*)\|(\d+)$/.exec(held.slice(pid.length + 1)) : null;
+  const m = held?.startsWith(`${pid}|`) ? /^([^|]*)\|(\d+)\+?$/.exec(held.slice(pid.length + 1)) : null;
   if (!m) return null;
   try {
     return { sv: Y.decodeStateVector(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0))), del: Number(m[2]) };
@@ -40,6 +41,10 @@ export function readHeld(held: Held | null | undefined, pid: string): Reach | nu
     return null;
   }
 }
+
+/** The content has more, typed while the shared copy wasn't open (only the content has it). */
+export const typedOnHeld = (held: Held | null | undefined): boolean => !!held?.endsWith('+');
+export const asTypedOn = (held: Held): Held => (typedOnHeld(held) ? held : `${held}+`);
 
 /** How much one set of deletions deletes. */
 export function deletedIn(ds: ReturnType<typeof Y.snapshot>['ds']): number {
@@ -58,12 +63,12 @@ export const beyond = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, nu
 
 /** The account's shared copy on this device with its queue has everything `held` says (nothing needs to be kept aside). */
 export async function deviceHas(uid: string, pid: string, held: Held | null | undefined): Promise<boolean> {
-  const want = readHeld(held, pid);
+  const want = typedOnHeld(held) ? null : readHeld(held, pid);
   if (!want) return false;
   const doc = new Y.Doc();
   try {
     const items = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs' && itemOwner(i) === uid).sort((a, b) => a.seq! - b.seq!);
-    const tails = await db.docs.where('key').startsWith(tailPrefix(uid, pid)).toArray();
+    const tails = await readTails(uid, pid);
     const row = await getDoc(copyKey(uid, pid));
     if (!row?.state && !tails.length) return false;
     doc.transact(() => {

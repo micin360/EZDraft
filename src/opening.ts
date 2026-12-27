@@ -1362,7 +1362,9 @@ export class ProjectOpener {
       // A colleague's project is replaced by its shared version once joined: changes that may be in the backup only
       // are kept as a copy of that account (#720). Never sent again – they could double. (Not when all of it got into the
       // device's queue or shared copy after all, #742.)
-      if (data.unsent && owner && data.guestPid && !copy && !(await deviceHas(owner, data.guestPid, data.held))) {
+      const here = !!data.unsent && !!owner && !!data.guestPid && !copy && (await deviceHas(owner, data.guestPid, data.held));
+      if (!o.still()) return res('stale');
+      if (data.unsent && owner && data.guestPid && !copy && !here) {
         const { share: _s, ...rest } = p;
         const content = JSON.stringify(rest);
         copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;

@@ -235,43 +235,6 @@ export class SyncQueue {
     return this.add(kind, key, payloads, false, uid);
   }
 
-  /**
-   * … asked for and committed in this very step: the window is closing (#742, as the backup's `putNow`). Resolves with
-   * their numbers, null = not stored; null at once = the database isn't open.
-   */
-  enqueueNow(kind: QueueKind, key: string, payloads: readonly Uint8Array[], uid?: string): Promise<number[] | null> | null {
-    try {
-      const tx = (db.backendDB() as IDBDatabase).transaction('sync_queue', 'readwrite');
-      const asked = payloads.map((payload) => tx.objectStore('sync_queue').add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) }));
-      const stored = new Promise<boolean>((r) => {
-        tx.oncomplete = () => r(true);
-        tx.onabort = () => r(false);
-      });
-      tx.commit?.();
-      return stored.then((ok) => {
-        if (!ok) return null;
-        void this.changedElsewhere();
-        return asked.map((a) => a.result as number);
-      });
-    } catch {
-      return null;
-    }
-  }
-
-  /** Counted again, and what is new delivered. */
-  private async changedElsewhere() {
-    await this.refreshCount();
-    this.wakes++;
-    this.dirty = true;
-    this.schedule(150);
-  }
-
-  /** Takes items out again (they are in the queue twice). */
-  async drop(seqs: readonly number[]) {
-    await db.sync_queue.bulkDelete([...seqs]).catch(() => undefined);
-    await this.refreshCount();
-  }
-
   private async add(kind: QueueKind, key: string, payloads: readonly (Uint8Array | string)[], coalesce: boolean, uid?: string, guard?: () => Promise<boolean>): Promise<boolean> {
     let ok = true;
     try {

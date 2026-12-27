@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import { CollabSession, PERSIST_MAX_MS, windowRuns } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { deviceHas, reachOf, readHeld, toHeld } from '../src/cloud/heldstate';
+import { forgetTails, putTail, readTails, tailKey } from '../src/cloud/tails';
 import type { Role } from '../src/cloud/firestore';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { syncQueue } from '../src/local/syncqueue';
@@ -100,6 +101,8 @@ async function gone(s: CollabSession) {
   x.stopped = true;
   x.hasState = false;
 }
+/** What closed windows left in localStorage. */
+const kept = (pid: string) => Object.fromEntries(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).map((k) => [k, localStorage.getItem(k)]));
 const text = (s: CollabSession) => s.peek(p0).blocks.find((b) => b.id === 'a1')?.text;
 const day = (s: CollabSession) => s.peek(p0).schedule.days[0];
 const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => [c.kind, c.other]);
@@ -407,6 +410,12 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   const { s: s2 } = await opened(pid, server);
   eq('… the words were sent: the server is asked first', [s2.relation(h2, false), s2.relation(h2, true)], ['server', 'newer']);
   await gone(s2);
+  // A deletion was sent since the copy was written: not made again before the server answers.
+  await putDoc({ key: `ysent:u1:${pid}`, info: { d: Date.now() + 1_000 } } as never);
+  const { s: s4 } = await opened(pid, server);
+  const more4 = { ...reachOf(s4.engine.doc), del: 99 };
+  eq('… a deletion was sent: the server is asked first', [s4.relation(toHeld(pid, more4), false), s4.relation(toHeld(pid, more4), true)], ['server', 'newer']);
+  await gone(s4);
   await db.docs.delete(`ysent:u1:${pid}`);
   // Somebody else's words this device doesn't have; edits of both sides.
   const { s: s3 } = await opened(pid, server);
@@ -444,55 +453,52 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   for (const t of 'abcdef') type(t);
   await until(() => s.stored);
   eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid), waiting() - before], [[1, 5], 6, 6]);
-  // The window closed with edits not in the queue: written in that very step; nothing after it may run.
-  writes.length = 0;
-  for (const t of 'ghi') type(t);
-  s.storeNow();
-  s.storeNow(); // (the next event of the closing)
-  eq('… closed: not said to be stored before it is', s.stored, false);
-  await until(() => s.stored);
-  eq('… the tab stayed after all: nothing is there twice', [writes, await queued(pid)], [[1], 9]);
-  // … the running write is cut off with the window.
+  // The window closed with edits not in the queue: what they are is written in that very step, nothing after it may run.
+  const cutOff = (x: CollabSession) => {
+    const c = x as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
+    clearTimeout(c.persistTimer);
+    c.stopped = true;
+    c.hasState = false;
+  };
   syncQueue.enqueueAll = () => new Promise(() => undefined);
-  for (const t of 'jkl') type(t);
+  for (const t of 'ghi') type(t);
+  const none = Object.keys(kept(pid)).length;
   s.storeNow();
-  await until(async () => (await queued(pid)) === 12);
-  eq('… counted among those that wait', [await until(() => waiting() - before === 12), waiting() - before], [true, 12]);
-  (s as unknown as { unstored: unknown[]; closing: number }).unstored = [];
-  (s as unknown as { closing: number }).closing = 0;
-  const x = s as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
-  clearTimeout(x.persistTimer);
-  x.stopped = true;
-  x.hasState = false;
-  syncQueue.enqueueAll = all;
+  const [there, at] = [Object.keys(kept(pid)).length, JSON.stringify(kept(pid))];
+  s.storeNow(); // (the next event of the closing)
+  eq('… closed: not said to be stored, written beside the copy at once', [s.stored, none, there, JSON.stringify(kept(pid)) === at], [false, 0, 1, true]);
+  cutOff(s);
   const { s: z } = await opened(pid, server);
-  eq('… under the account', [...new Set((await db.sync_queue.where('key').equals(pid).toArray()).map((i) => i.uid))], ['u1']);
-  eq('… cut off: everything is there the next time', [text(z), z.incomplete], ['Petr jde.abcdefghijkl', false]);
-  // Not possible now (no room): they stay on their way as before.
-  const now = syncQueue.enqueueNow;
-  syncQueue.enqueueNow = () => Promise.resolve(null);
+  eq('… cut off: everything is there the next time', [text(z), z.incomplete, await queued(pid)], ['Petr jde.abcdefghi', false, 6]);
+  // No room in localStorage: in the database at least.
   z.read(p0);
-  for (const t of 'mno') write(z, (p) => (p.blocks[1].text += t));
+  await z.persistNow();
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('plno');
+  };
+  for (const t of 'jkl') write(z, (p) => (p.blocks[1].text += t));
   z.storeNow();
-  await until(() => z.stored);
-  syncQueue.enqueueNow = now;
-  eq('… no room in that step: written as before, in order', [await queued(pid), z.stored], [15, true]);
-  // The write that was running fails after all, the one of the closing didn't: nothing is taken out.
+  localStorage.setItem = set;
+  await until(async () => (await db.docs.where('key').startsWith(`ytail:u1:${pid}:`).count()) === 1);
+  cutOff(z);
+  syncQueue.enqueueAll = all;
+  const { s: q } = await opened(pid, server);
+  eq('… no room there: from the database', [Object.keys(kept(pid)).length, text(q)], [0, 'Petr jde.abcdefghijkl']);
+  // The queue has no room: said, and what comes later is written.
+  q.read(p0);
   let failed!: (ok: boolean) => void;
   syncQueue.enqueueAll = () => new Promise((r) => (failed = r));
-  write(z, (p) => (p.blocks[1].text += 'p'));
-  z.storeNow();
-  write(z, (p) => (p.blocks[1].text += 'q'));
-  z.storeNow(); // (once more, the first write still running)
-  await until(async () => (await queued(pid)) === 17);
+  write(q, (p) => (p.blocks[1].text += 'm'));
+  write(q, (p) => (p.blocks[1].text += 'n'));
   syncQueue.enqueueAll = all;
   failed(false);
-  eq('… the write before it failed: they are there once, all stored', [await until(() => z.stored), await queued(pid), (z as unknown as { unqueued: number }).unqueued], [true, 17, 0]);
-  await gone(z);
-  const { s: q } = await opened(pid, server);
-  eq('… all of it', text(q), 'Petr jde.abcdefghijklmnopq');
+  eq('… the queue refused one: not stored, the next one is there', [await until(async () => (await queued(pid)) === 7), q.stored], [true, false]);
   await q.start();
   await until(async () => (await queued(pid)) === 0);
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(server.doc));
+  eq('… connected: the server gets all of it, once', e.read(p0).blocks[1].text, 'Petr jde.abcdefghijklmn');
   const sent = (await getDoc(`ysent:u1:${pid}`))?.info as Record<string, number>;
   eq('sent: how far the server has it is noted', [Object.keys(sent).length >= 2, q.relation(toHeld(pid, { sv: new Map(Object.entries(sent).map(([c, n]) => [Number(c), n])), del: 0 }), false)], [true, 'older']);
   await q.stop();
@@ -500,7 +506,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
 
 // ------------------------------------------------------------------ closed, the copy behind: what it lacks beside it
 {
-  const tailsOf = (pid: string) => db.docs.where('key').startsWith(`ytail:u1:${pid}:`).toArray();
+  const tailsOf = (pid: string) => readTails('u1', pid);
   type In = { stopped: boolean; persistTimer: number; lookTimer: number; hasState: boolean };
   /** Written into the shared document, the copy not yet: its timer is off. */
   const only = (s: CollabSession, change: (p: Project) => void) => {
@@ -586,6 +592,29 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     await db.sync_queue.clear();
     }
   }
+  for (const client of [3, 4294967290]) {
+    // Two windows closed at once, the copy written by neither: the same field in both is still found.
+    const pid = `p742d${client}`;
+    await copy(pid);
+    const left: CollabSession[] = [];
+    for (const [id, notes] of [[50_000, 'První okno'], [client, 'Druhé okno']] as const) {
+      const { s } = await opened(pid, new Server());
+      s.engine.doc.clientID = id;
+      s.read(p0);
+      left.push(s);
+      only(s, (p) => (p.schedule.days[0].notes = notes));
+    }
+    await until(async () => (await db.docs.where('key').startsWith(`anc:u1:${pid}:c`).count()) >= 2);
+    for (const s of left) s.storeNow();
+    await until(async () => (await tailsOf(pid)).length === 2);
+    await until(() => left.every((s) => s.stored));
+    left.forEach(cut);
+    const { s: a } = await opened(pid, new Server());
+    a.read(p0);
+    eq('two windows closed at once, the same field: one shown, the other told once', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Druhé okno', 'První okno'], 1]);
+    await gone(a);
+    await db.sync_queue.clear();
+  }
   {
     // No copy yet (a project just joined): from what was left at closing alone; never another account's.
     const pid = 'p742w';
@@ -601,12 +630,13 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     await until(() => s.stored);
     cut(s);
     await db.sync_queue.clear();
-    await db.docs.put({ key: `ytail:u2:${pid}:x`, state: Y.encodeStateAsUpdate(first.doc), updatedAt: 1 });
+    putTail({ key: tailKey('u2', pid, 'x'), state: Y.encodeStateAsUpdate(first.doc), bases: [], at: 1 });
+    await db.docs.where('key').startsWith(`y:u1:${pid}`).delete();
     const { s: a, there } = await opened(pid, new Server());
     eq('no copy yet: opened from what was left at closing', [there, text(a)], [true, 'Bez kopie.']);
     await a.persistNow();
-    eq('… another account\'s stays', (await db.docs.get(`ytail:u2:${pid}:x`))?.updatedAt, 1);
-    await db.docs.delete(`ytail:u2:${pid}:x`);
+    eq('… another account\'s stays', (await readTails('u2', pid)).length, 1);
+    await forgetTails('u2', pid);
     await a.stop();
   }
 }
