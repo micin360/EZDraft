@@ -3287,6 +3287,26 @@ async function colleagueChange(edit: (cp: Project) => void) {
       await ctrl.leave();
     }
     {
+      // Sent, the copy behind, and how far the file goes isn't known: nothing is put in or copied before the server answers.
+      const pid = 'pQ24';
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } });
+      const no = Promise.reject(Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' }));
+      no.catch(() => undefined);
+      ftGate.set(pid, no);
+      connectivity.report(true);
+      eq('#742 the words were sent, how far the file goes not known: waits for the server', [await open742(pid, w, w.states[2], { synced: B0(), wrote: clone(w.states[2]) }, 'owner', 0), await outbox(pid)], [[false, T[2], T[2], 0], 0]);
+      ftGate.delete(pid);
+      connectivity.report(true);
+      eq('#742 … once it answers: once, no copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+    }
+    {
       // The last words were lost, a colleague deleted some of the ones before: never put back.
       const pid = 'pQ19';
       const w = await written(pid, T);

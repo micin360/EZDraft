@@ -423,8 +423,15 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   const theirs = { ...r1, sv: new Map(r1.sv).set(4242, 7) };
   eq('… a collaborator\'s: the server is asked', s3.relation(toHeld(pid, theirs), false), 'server');
   const h3 = toHeld(pid, reachOf(s3.engine.doc));
-  const less = toHeld(pid, { ...r1, del: r1.del + 3 });
-  eq('… only a deletion it lacks; deleted here meanwhile', [s3.relation(less, false), s3.relation(toHeld(pid, { ...reachOf(s3.engine.doc), del: 0 }), false), s3.relation(h3, false)], ['newer', r1.del ? 'older' : 'level', 'level']);
+  // A collaborator deletes something: not in what is shown before it is read.
+  s3.read(p0);
+  const seen = readHeld(s3.held(), pid)!.del;
+  Y.applyUpdate(s3.engine.doc, new Server(Y.encodeStateAsUpdate(s3.engine.doc)).edits((p) => (p.blocks[1].text = 'Petr.')), REMOTE_ORIGIN);
+  const unseen = readHeld(s3.held(), pid)!.del;
+  s3.read(p0);
+  eq('… what a collaborator deleted counts once it is shown', [unseen - seen, readHeld(s3.held(), pid)!.del > seen], [0, true]);
+  const less = toHeld(pid, { ...reachOf(s3.engine.doc), del: reachOf(s3.engine.doc).del + 3 });
+  eq('… only a deletion it lacks; deleted here meanwhile', [s3.relation(less, true), s3.relation(toHeld(pid, { ...reachOf(s3.engine.doc), del: 0 }), false), s3.relation(h3, false), s3.relation(toHeld(pid, reachOf(s3.engine.doc)), false)], ['newer', 'older', 'older', 'level']);
   eq('… the device doesn\'t have that deletion', [await deviceHas('u1', pid, h1), await deviceHas('u1', pid, less)], [true, false]);
   write(s3, (p) => (p.schedule.days[0].notes = 'dál'));
   eq('… each has something the other one doesn\'t', [s3.relation(h2, false), s3.relation(toHeld(pid, theirs), true)], ['apart', 'apart']);
@@ -479,9 +486,9 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   };
   for (const t of 'jkl') write(z, (p) => (p.blocks[1].text += t));
   z.storeNow();
+  cutOff(z);
   localStorage.setItem = set;
   await until(async () => (await db.docs.where('key').startsWith(`ytail:u1:${pid}:`).count()) === 1);
-  cutOff(z);
   syncQueue.enqueueAll = all;
   const { s: q } = await opened(pid, server);
   eq('… no room there: from the database', [Object.keys(kept(pid)).length, text(q)], [0, 'Petr jde.abcdefghijkl']);
