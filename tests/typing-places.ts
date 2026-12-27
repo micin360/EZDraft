@@ -99,7 +99,7 @@ class Device {
       later: (f, ms) => clock.at(ms, () => this.does(f)),
     });
     if (TRACE.on) this.e.doc.getMap('conflicts').observe((ev, tr) => {
-      if (tr.local) for (const id of ev.keysChanged) console.log(`  @${Math.round(clock.now)} d${client} ${this.e.doc.getMap('conflicts').has(id) ? 'REC' : 'del'} ${id} ${String(this.e.doc.getMap('conflicts').get(id) ?? '').slice(0, 500)} mv=${String(this.e.doc.getMap('mv').get(`r:${id}`))} :: ${new Error().stack!.split('\n').map((x) => /at (\S+)/.exec(x)?.[1]).filter((x) => x && !/observe|call|Object|transact|clean/.test(x)).slice(0, 9).join('<')}`);
+      if (tr.local) for (const id of ev.keysChanged) console.log(`FAIL @${Math.round(clock.now)} d${client} ${this.e.doc.getMap('conflicts').has(id) ? 'REC' : 'del'} ${id} ${String(this.e.doc.getMap('conflicts').get(id) ?? '').slice(0, 500)} mv=${String(this.e.doc.getMap('mv').get(`r:${id}`))} :: ${new Error().stack!.split('\n').map((x) => /at (\S+)/.exec(x)?.[1]).filter((x) => x && !/observe|call|Object|transact|clean/.test(x)).slice(0, 9).join('<')}`);
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === REMOTE_ORIGIN) return;
@@ -435,8 +435,8 @@ export const meeting = (n: number) => {
 };
 export const trace = (people: number, kind: Kind, old: Old, k: number) => {
   TRACE.on = true;
-  console.log('--------', kind, old, k);
-  console.log(run(oldSeed(people, kind, old, k), people, kind, false, false, old));
+  console.log('FAIL --------', kind, old, k);
+  console.log('FAIL', JSON.stringify(run(oldSeed(people, kind, old, k), people, kind, false, false, old)));
   TRACE.on = false;
 };
 export const end = () => {
