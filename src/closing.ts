@@ -4,6 +4,7 @@
  * another project (#761).
  */
 import { waitingModal } from './cloud/waiting';
+import { giveBack, noteFocus } from './focusreturn';
 import { chooseAction } from './promptdialog';
 
 /** Dialogs whose text counts only once confirmed (a note, a question for a text, a citation); the others save what is written when a field is left. */
@@ -77,11 +78,6 @@ export const switchQuestion = (names: string[]): string => `${lossText(names, 'O
 
 type Ask = (message: string, labels?: { ok: string; cancel: string }) => Promise<boolean>;
 
-/** The user goes on where they were writing (left on the way, or by the question). */
-function backTo(at: Element | null) {
-  if (at instanceof HTMLElement && at.isConnected && (!document.activeElement || document.activeElement === document.body)) at.focus({ preventScroll: true });
-}
-
 export interface SwitchHost {
   /** What is written and would be lost (`unsentNames`). */
   unsent(): string[];
@@ -92,9 +88,9 @@ export interface SwitchHost {
 export async function mayLose(h: SwitchHost): Promise<boolean> {
   const names = h.unsent();
   if (!names.length) return true;
-  const at = document.activeElement;
+  const at = noteFocus();
   if (await h.ask(switchQuestion(names), { ok: 'Otevřít a zahodit', cancel: 'Zrušit' })) return true;
-  backTo(at);
+  giveBack(at, false);
   return false;
 }
 
@@ -103,11 +99,11 @@ export async function mayLose(h: SwitchHost): Promise<boolean> {
  * leaving), each may refuse. `same` = the same project is only loaded again: what is written stays, nothing is asked.
  */
 export async function maySwitch(h: SwitchHost, same: boolean, steps: (() => Promise<boolean>)[]): Promise<boolean> {
-  const at = document.activeElement;
+  const at = noteFocus(); // refused: the user goes on where they were writing (left on the way)
   if (!same && !(await mayLose(h))) return false;
   for (const step of steps) {
     if (await step()) continue;
-    backTo(at);
+    giveBack(at, false);
     return false;
   }
   return true;
@@ -285,13 +281,13 @@ export class WindowClosing {
       return e.preventDefault();
     }
     this.asking = true;
-    const at = document.activeElement;
+    const at = noteFocus();
     try {
       this.going = await this.may();
       if (this.going) return;
       e.preventDefault();
       this.h.refused();
-      backTo(at);
+      giveBack(at, false);
     } finally {
       this.asking = false;
     }

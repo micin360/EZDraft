@@ -3,6 +3,7 @@
  * and iPadOS. When the frontend runs in a plain browser (`npm run dev` without Tauri),
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
+import { holdFocus } from './focusreturn';
 import { errText } from './local/access';
 import { decodeText } from './textdecode';
 import { dialogText, stripHidden } from './shorttext';
@@ -307,29 +308,42 @@ export async function saveFile(suggestedName: string, content: string | Blob, fi
   return true;
 }
 
+/**
+ * A question of the system: the page keeps the focus under it. Who pressed a button for it goes on in the field they were
+ * writing in, and a field drawn again meanwhile (from the first moment: the dialog may still be loading) has the focus again (#781); one that has it still keeps its caret itself.
+ */
+async function withFocus<T>(ask: () => Promise<T>): Promise<T> {
+  const back = holdFocus(undefined, false);
+  try {
+    return await ask();
+  } finally {
+    back();
+  }
+}
+
 export async function ask(message: string, labels?: { ok: string; cancel: string }): Promise<boolean> {
   // Names in it may come from other devices: no bidi controls outside the isolates of iso() (D-120).
   message = dialogText(message);
-  if (isTauri()) {
+  return withFocus(async () => {
+    if (!isTauri()) return window.confirm(message);
     return inTurn(async () => {
       await showWindow(); // a question during the start: never over a hidden window (D-214)
       const { ask: tauriAsk } = await import('@tauri-apps/plugin-dialog');
       return tauriAsk(message, { title: 'AIDraft', kind: 'warning', okLabel: labels?.ok, cancelLabel: labels?.cancel });
     });
-  }
-  return window.confirm(message);
+  });
 }
 
 export async function notify(message: string): Promise<void> {
   message = dialogText(message);
-  if (isTauri()) {
+  return withFocus(async () => {
+    if (!isTauri()) return window.alert(message);
     return inTurn(async () => {
       await showWindow();
       const { message: tauriMessage } = await import('@tauri-apps/plugin-dialog');
       await tauriMessage(message, { title: 'AIDraft' });
     });
-  }
-  window.alert(message);
+  });
 }
 
 export async function setWindowTitle(title: string) {

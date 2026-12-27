@@ -4,6 +4,7 @@
  * (the team's – a project option, a step of the editor's Zpět / Znovu); the writing reminder of this device
  * (days, time, today's goal of words – only while the app runs).
  */
+import { openModal } from './focusreturn';
 import { pluralForm } from './workspacestatus';
 import { DAY_NAMES, dayStart, GOAL_MAX, PERIOD_LABELS, periodRange, type Period, type ReminderPrefs } from './progress';
 
@@ -167,7 +168,7 @@ export class ProgressView {
     this.remTime.value = r.time;
     this.remGoal.value = String(r.goal);
     this.render();
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     this.period.focus();
   }
 

@@ -4,6 +4,7 @@
  * canvas (non-modal, no time limit).
  */
 import { announce } from './announce';
+import { openModal } from './focusreturn';
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { NO_CLOUD } from './cloud/nocloud';
 import { authorSlot, getAuthor, setAuthor } from './identity';
@@ -346,7 +347,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
     }
     x.s.refresh?.();
   }
-  d.showModal();
+  openModal(d);
   if (focus === 'pages') d.querySelector<HTMLInputElement>('input[name="pageLayout"]:checked')?.focus();
   else if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
   else d.querySelector<HTMLInputElement>('input[name="author"]')?.focus();

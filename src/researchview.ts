@@ -77,7 +77,7 @@ import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberN
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
-import { typingTarget } from './focusreturn';
+import { openModal, typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { wrote } from './writingplace';
 import { clashed, fieldPlace, followProject, keepWith, movedCaret, syncActive } from './livefield';
@@ -526,7 +526,7 @@ export class ResearchView {
       d.remove();
       if (v === 'open') void Promise.resolve(this.host.showWorkspace?.()).then(() => this.focusNote(n.id));
     });
-    if (typeof d.showModal === 'function') d.showModal();
+    if (typeof d.showModal === 'function') openModal(d);
     else d.setAttribute('open', '');
     open.focus();
   }

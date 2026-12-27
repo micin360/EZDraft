@@ -3,6 +3,7 @@
  * and footer – with a live preview of the page. Saving is one step of Zpět / Znovu (the host records it,
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
+import { openModal } from './focusreturn';
 import { sameProjectStill } from './projectturn';
 import { showNote } from './announce';
 import { holdsHere } from './askdelete';
@@ -357,7 +358,7 @@ export class TitlePageView {
     this.saveBtn.disabled = !!locked;
     this.hfTarget = null;
     this.initial = { values: this.values(), stored: Object.fromEntries(EDIT_FIELDS.map((f) => [f, metaField(p.meta, f)])), size: this.size(), lang: this.lang() };
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     this.select(tab, false);
     this.panels.get(tab)?.querySelector<HTMLElement>('input, textarea, button')?.focus();
   }

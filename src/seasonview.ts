@@ -9,6 +9,7 @@
  */
 import { announce } from './announce';
 import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { openModal } from './focusreturn';
 import { errText, FS_MISSING } from './local/access';
 import { damagedFileText } from './neterror';
 import { getDoc, putDoc } from './local/db';
@@ -254,7 +255,7 @@ export class SeasonView {
     if (!this.el.isConnected) document.body.append(this.el);
     this.sayHere('');
     this.render();
-    if (!this.el.open) this.el.showModal();
+    if (!this.el.open) openModal(this.el);
   }
 
   private render() {

@@ -41,7 +41,7 @@ import {
 } from './translation';
 import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
-import { typingTarget } from './focusreturn';
+import { openModal, typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
 import { holdHeights, holdScroll, redrawBar, redrawKeeping, seenItems } from './redraw';
 import { afterClick, focusView } from './leftbehind';
@@ -872,7 +872,7 @@ function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: stri
       d.remove();
       resolve(result);
     });
-    d.showModal();
+    openModal(d);
     // „Zrušit“ first (Enter on a checkbox would send the text) unless a field is to be filled in.
     (focus ?? cancel).focus();
   });

@@ -8,6 +8,7 @@
  */
 import { announce, describeDialog } from './announce';
 import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { openModal } from './focusreturn';
 import { sameProjectStill } from './projectturn';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts, tooLong } from './alts';
@@ -270,7 +271,7 @@ export class BranchView {
     if (!this.el.isConnected) document.body.append(this.el);
     this.say('');
     this.render();
-    if (!this.el.open) this.el.showModal();
+    if (!this.el.open) openModal(this.el);
   }
 
   /** Redraws the dialog when it is open (the project changed). */
@@ -517,7 +518,7 @@ export class BranchView {
     if (this.el.open) this.el.close();
     this.drawPreview();
     if (!this.preview.isConnected) document.body.append(this.preview);
-    if (!this.preview.open) this.preview.showModal();
+    if (!this.preview.open) openModal(this.preview);
     this.focusFirst();
   }
 

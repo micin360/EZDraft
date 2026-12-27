@@ -6,6 +6,7 @@
  * The dialog only collects and checks the options; the export itself is the caller's (`run`).
  */
 import { announce } from './announce';
+import { openModal } from './focusreturn';
 import type { PageSize } from './types';
 import {
   cleanExportOptions,
@@ -252,7 +253,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
       renderPresets();
       deps.prepare?.(form);
       fill(f ? { ...last, format: f } : last);
-      dlg.showModal();
+      openModal(dlg);
     },
   };
 }

@@ -6,7 +6,7 @@
  */
 import { announce, showNote } from './announce';
 import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
-import { typingTarget } from './focusreturn';
+import { openModal, typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
 import { LeftBehind, onceLeft } from './leftbehind';
@@ -176,7 +176,7 @@ export class WorkView {
     this.shown = '';
     this.newText = '';
     this.render();
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     this.focus(tab === 'tasks' ? 'new-task' : 'add-status');
   }
 
@@ -265,7 +265,7 @@ export class WorkView {
     // A text being written is never interrupted by a collaborator's change: its field stays, all around it is
     // drawn again. A field only focused is drawn too – its text, focus and caret are put back (#572).
     // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
-    const active = typingTarget() as HTMLElement | null;
+    const active = typingTarget(this.dlg) as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
     // The text being written takes in a colleague's change of it (#679); what of it isn't saved is against theirs then.
     syncActive(this.body);

@@ -335,7 +335,7 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('V3 the right edge: not at once (the scroll bar is there)', app.classList.contains('peek-right'), false);
   await settle(400);
   eq('V3 the right edge after a moment: the tucked Kontrola', [app.classList.contains('peek-right'), app.classList.contains('peek-left')], [true, false]);
-  eq('V3 … the corner buttons move beside the panel (measured), the panel between the bars', [app.style.getPropertyValue('--focus-rp-w') !== '', app.style.getPropertyValue('--focus-tb-h')], [true, '0px']);
+  eq('V3 … the corner buttons move beside the panel (measured), the panel between the bars', [float.style.getPropertyValue('--focus-rp-w') !== '', app.style.getPropertyValue('--focus-tb-h')], [true, '0px']);
   move(400, window.innerHeight - 1);
   eq('V3 the bottom edge: the status bar and scenes', app.classList.contains('peek-bottom'), true);
   move(400, 300, root);
@@ -355,6 +355,94 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   await settle();
   eq('V4b a panel opened in the mode: not tucked', document.getElementById('breakdown-panel')!.classList.contains('focus-tucked'), false);
   document.getElementById('breakdown-panel')!.hidden = true;
+
+  // The corner's buttons and a panel shown (#781): beside each other, and in a narrow window one under the other.
+  {
+    const W = window.innerWidth;
+    const px = (v: string) => parseFloat(v) || 0;
+    const box = (el: HTMLElement, at: () => { left: number; top: number; width: number; height: number }) =>
+      (el.getBoundingClientRect = () => {
+        const { left, top, width, height } = at();
+        return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => '' } as DOMRect;
+      });
+    const v = (name: string) => px(float.style.getPropertyValue(name));
+    const drop = (el: HTMLElement) => px(el.style.getPropertyValue('--focus-drop'));
+    box(float, () => ({ left: W - 12 - v('--focus-rp-w') - 300, top: 8 + px(app.style.getPropertyValue('--focus-tb-h')), width: 300, height: 30 }));
+    // The find bar, as findbar.ts makes it: in the corner of the text, 560 px wide.
+    const find = document.createElement('div');
+    find.className = 'find-bar';
+    find.hidden = true;
+    document.getElementById('editor-view')!.append(find);
+    box(find, () => ({ left: W - 12 - 560, top: 8 + drop(find), width: 560, height: 40 }));
+    const right = document.getElementById('breakdown-panel')!;
+    const left = document.getElementById('notes-panel')!;
+    let wide = 320;
+    box(right, () => ({ left: W - wide, top: drop(right), width: wide, height: 500 }));
+    left.classList.remove('focus-tucked');
+    left.hidden = true;
+    box(left, () => ({ left: 0, top: drop(left), width: 320, height: 500 }));
+    const over = (p: HTMLElement) => {
+      const [a, b] = [float.getBoundingClientRect(), p.getBoundingClientRect()];
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    };
+    right.hidden = false;
+    await settle();
+    eq('V9 a panel opened on the right: the buttons beside it, the panel where it was', [v('--focus-rp-w'), drop(right), over(right)], [320, 0, false]);
+    find.hidden = false;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … with the find bar: it starts below the buttons, the panel stays', [over(find), find.getBoundingClientRect().top, drop(right), over(right)], [false, 46, 0, false]);
+    right.hidden = true;
+    await settle();
+    eq('V9 the find bar alone: below the buttons in their corner', [over(find), find.getBoundingClientRect().top, float.style.getPropertyValue('--focus-rp-w')], [false, 46, '']);
+    find.hidden = true;
+    right.hidden = false;
+    await settle();
+    // The top bar revealed: over the panels otherwise.
+    const bar = document.getElementById('toolbar')!;
+    let tall = 86;
+    box(bar, () => ({ left: 0, top: 0, width: W, height: tall }));
+    move(400, 0);
+    eq('V9 the top bar revealed: the panel below it, the buttons beside the panel', [right.getBoundingClientRect().top, v('--focus-rp-w'), over(right)], [86, 320, false]);
+    tall = 130;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … its rows wrapped (the window turned): both below it still', [float.getBoundingClientRect().top, right.getBoundingClientRect().top], [138, 130]);
+    move(400, 300, root);
+    await settle(700);
+    eq('V9 … hidden again: the panel where it was', [app.classList.contains('peek-top'), drop(right)], [false, 0]);
+    delete (bar as Partial<HTMLElement>).getBoundingClientRect;
+    wide = W - 100;
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 no room beside it: the panel starts below the buttons', [v('--focus-rp-w'), right.getBoundingClientRect().top, over(right)], [0, 46, false]);
+    // Placed again with nothing changed: nothing is taken away meanwhile (a panel scrolled to its end would jump).
+    const { style } = right;
+    let writes = 0;
+    const [set, remove] = [style.setProperty, style.removeProperty];
+    style.setProperty = (...a) => (writes++, set.apply(style, a));
+    style.removeProperty = (n) => (writes++, remove.call(style, n));
+    window.dispatchEvent(new Event('resize'));
+    eq('V9 … placed again: the same, untouched', [right.getBoundingClientRect().top, writes], [46, 0]);
+    delete (style as Partial<CSSStyleDeclaration>).setProperty;
+    delete (style as Partial<CSSStyleDeclaration>).removeProperty;
+    wide = W - 320 - 200;
+    left.hidden = false;
+    await settle();
+    eq('V9 between two panels without room: none of them is under the buttons', [over(left), over(right), right.getBoundingClientRect().top], [false, false, 46]);
+    left.hidden = true;
+    right.hidden = true;
+    await settle();
+    eq('V9 closed: the buttons back in the corner', [float.style.getPropertyValue('--focus-rp-w'), drop(right)], ['', 0]);
+    wide = W - 100;
+    right.hidden = false;
+    await settle();
+    fv.exit();
+    eq('V9 the mode ended: nothing stays on the panel', right.style.getPropertyValue('--focus-drop'), '');
+    fv.enter();
+    eq('V9 a panel open before the mode: tucked, the buttons in the corner', [right.classList.contains('focus-tucked'), float.style.getPropertyValue('--focus-rp-w')], [true, '']);
+    right.hidden = true;
+    await settle();
+    for (const el of [float, right, left]) delete (el as Partial<HTMLElement>).getBoundingClientRect;
+    find.remove();
+  }
 
   // A saving error while the bars are hidden: said in the notice bar, staying; once per error text.
   const saveSt = document.getElementById('save-status')!;
@@ -390,7 +478,7 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('V5 the touch button shows the bars', [app.classList.contains('peek-top'), app.classList.contains('peek-bottom'), bars.getAttribute('aria-pressed')], [true, true, 'true']);
   document.getElementById('editor-view')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   eq('V5 a tap into the script hides them', app.classList.contains('peek-top'), false);
-  eq('V5 … and the measures are gone', app.style.getPropertyValue('--focus-rp-w'), '');
+  eq('V5 … and the measures are gone', float.style.getPropertyValue('--focus-rp-w'), '');
 
   // Jen piš dál from the corner; read-only refuses it.
   select('d1', 2);

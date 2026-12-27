@@ -78,10 +78,10 @@ ta.focus();
 ta.setSelectionRange(9, 14);
 const t2 = captureFocus();
 palette.focus();
-ta.value = 'Krátký text';
-ta.setSelectionRange(2, 2);
+ta.value = 'Tedy: Doslovný citát ze zdroje';
+ta.setSelectionRange(0, 0); // (where a browser closing the dialog leaves it, #781)
 restoreFocus(t2);
-eq('… a value changed meanwhile (a collaborator\'s text taken in): the field\'s own selection stays, not the old numbers', [document.activeElement === ta, ta.selectionStart, ta.selectionEnd], [true, 2, 2]);
+eq('… a value changed meanwhile (a collaborator\'s text taken in): the same words selected, not the old numbers', [document.activeElement === ta, ta.selectionStart, ta.selectionEnd], [true, 15, 20]);
 
 // Fields without a selection: no error, focused again.
 const num = Object.assign(document.createElement('input'), { type: 'number' });

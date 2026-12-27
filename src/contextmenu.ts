@@ -133,11 +133,14 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   opts.opener?.setAttribute('aria-expanded', 'true');
   if (!listening) {
     listening = true;
+    // At once: a click or Esc right after may come before any timer (#781). (The opening event is past them already.)
+    document.addEventListener('pointerdown', onOutside, true);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('click', onClick, true);
     // Register after the opening event has finished propagating.
     setTimeout(() => {
-      document.addEventListener('pointerdown', onOutside, true);
+      if (!listening) return;
       document.addEventListener('scroll', onScroll, true);
-      window.addEventListener('keydown', onKey, true);
       window.addEventListener('resize', onResize);
       window.addEventListener('blur', onBlur);
     }, 0);
@@ -311,6 +314,7 @@ function close(reason: CloseReason): FocusReturn | null {
   if (listening) {
     listening = false;
     document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('click', onClick, true);
     document.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
@@ -328,9 +332,22 @@ function close(reason: CloseReason): FocusReturn | null {
 const onResize = () => close('resize');
 const onBlur = () => close('blur');
 
+/** The menu whose own button is being pressed. */
+let own: HTMLElement | null = null;
+function onClick() {
+  const menu = own;
+  own = null;
+  if (menu) setTimeout(() => stack[0] === menu && close('outside'), 0);
+}
+
 function onOutside(e: Event) {
-  // A press on the menu's own button is left to its click, which closes the menu (a toggle).
-  if (openers[0]?.contains(e.target as Node)) return;
+  own = null;
+  // A press on the menu's own button is left to its click, which closes the menu (a toggle) – or does something else
+  // when the menu is that of a right click on it (a note's row in the Rešerše, #781): closed once that is done.
+  if (openers[0]?.contains(e.target as Node)) {
+    own = stack[0];
+    return;
+  }
   if (!stack.some((m) => m.contains(e.target as Node))) close('outside');
 }
 
@@ -352,6 +369,7 @@ function onScroll(e: Event) {
 }
 
 function onKey(e: KeyboardEvent) {
+  own = null; // (that press ended with no click)
   if (!stack.length) return;
   touch = false;
   const active = document.activeElement as HTMLElement | null;

@@ -86,7 +86,7 @@ export class FootnoteBubble {
       }
     });
     document.addEventListener('pointerdown', (e) => {
-      if (!this.cur || this.el.contains(e.target as Node)) return;
+      if (!this.cur || this.el.contains(e.target as Node) || (e.target as Element).closest?.('dialog')) return; // (a dialog over it is no place outside)
       // A click on another mark opens that one (the script's click handler) – this one is closed first.
       this.close(false);
     }, true);

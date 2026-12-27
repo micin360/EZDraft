@@ -10,6 +10,7 @@ import { announce } from './announce';
 import type { DriveListing, DriveVersionItem, DriveVersionRead } from './cloud/driveversions';
 import { holdsHere } from './askdelete';
 import { armDownload, type Prepared } from './fileio';
+import { openModal } from './focusreturn';
 import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionEntry, VersionReason } from './local/versions';
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
@@ -246,7 +247,7 @@ export class VersionsDialog {
     this.say('');
     this.selected = null;
     await this.reload();
-    if (!this.el.open) this.el.showModal();
+    if (!this.el.open) openModal(this.el);
   }
 
   private say(text: string) {
@@ -809,7 +810,7 @@ export class VersionsDialog {
         d.remove();
         resolve(out);
       });
-      d.showModal();
+      openModal(d);
       cancel.focus();
     });
   }

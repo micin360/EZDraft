@@ -12,7 +12,7 @@ import { notify, saveTextFile } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
-import { typingTarget } from './focusreturn';
+import { aroundField, typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
 import { holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { drawnFrom } from './sameparts';
@@ -429,7 +429,7 @@ export class BudgetView {
         const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
         if (e) delete e.dayRate;
         this.host.change();
-        this.render();
+        aroundField(() => this.render());
       });
       act.append(x);
     }
