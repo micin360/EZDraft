@@ -870,6 +870,8 @@ const lookAt = (id: string): Promise<Item | null> =>
     if (e instanceof DriveError && e.status === 404) return null;
     throw e;
   });
+/** … a folder that may not be looked at is one more that can't be seen. */
+const lookAtFolder = (id: string): Promise<Item | null> => lookAt(id).catch((e: unknown) => (outOfReach(e) ? null : Promise.reject(e)));
 const patchItem = <T>(id: string, body: { name?: string; trashed?: boolean }, fields: string, read: Read<T>): Promise<T> =>
   gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${fields}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, read);
 
@@ -878,13 +880,14 @@ const outOfReach = (e: unknown): boolean => ['gone', 'denied'].includes(driveLas
 
 /**
  * The one rule about the folder above a project's file (#737, D-262) – for the trash, renaming and taking out of it:
- * it goes with the project only when it is the account's own, made by this app for a project (`projectFolder`) and
- * nothing of another project is in it. „AIDraft“ itself (also a second one), a folder of the user's or another
- * project's is left alone. Asked of Drive, never while saving. `dir`: looked at already.
+ * it goes with the project only when both are the account's own, it was made by this app for a project (`projectFolder`)
+ * and nothing of another project is seen in it (what this app was never given isn't shown to it). „AIDraft“ itself (also a second one), a folder of the user's or another
+ * project's is left alone. Asked of Drive, never while saving. `file`: the project's; `dir`: looked at already.
  */
-async function ownFolder(fileId: string, parent: string | undefined, dir?: Item | null): Promise<string | null> {
-  if (!parent) return null;
-  const d = dir === undefined ? await lookAt(parent).catch((e: unknown) => (outOfReach(e) ? null : Promise.reject(e))) : dir;
+async function ownFolder(fileId: string, file: Item, dir?: Item | null): Promise<string | null> {
+  const parent = file.parents?.[0];
+  if (!parent || file.ownedByMe !== true) return null;
+  const d = dir === undefined ? await lookAtFolder(parent) : dir;
   if (!d || d.ownedByMe !== true || d.mimeType !== FOLDER_MIME || d.appProperties?.aidraft !== 'projectFolder') return null;
   // Also what is in the trash by itself, and a folder this app made (another project moved there with its own).
   const r = await gfetch(
@@ -894,7 +897,8 @@ async function ownFolder(fileId: string, parent: string | undefined, dir?: Item 
   );
   if (r.nextPageToken || !Array.isArray(r.files)) return null;
   const others = r.files.some((f) => f.id !== fileId && (f.mimeType === FOLDER_MIME || f.appProperties?.aidraft === 'project' || !!f.name?.endsWith(PROJECT_EXT)));
-  return others ? null : parent;
+  // The project itself has to be there (moved away meanwhile?).
+  return !others && r.files.some((f) => f.id === fileId) ? parent : null;
 }
 
 /**
@@ -907,7 +911,7 @@ export async function renameDriveProject(fileId: string, newName: string) {
   const f = await notingTrash(fileId, () => patchItem<Item>(fileId, { name: newName + PROJECT_EXT }, `id,parents,${TRASH_FIELDS}`, (r) => json<Item>(r).catch(() => ({}))));
   try {
     same();
-    const folder = await ownFolder(fileId, f.parents?.[0]);
+    const folder = await ownFolder(fileId, f);
     same();
     if (folder) await patchItem(folder, { name: newName }, 'id', nothing);
   } catch (e) {
@@ -919,17 +923,18 @@ export async function renameDriveProject(fileId: string, newName: string) {
 export async function driveTrashFolder(fileId: string): Promise<string | null> {
   const f = await lookAt(fileId);
   if (!f) throw new DriveGone();
-  return ownFolder(fileId, f.parents?.[0]);
+  return ownFolder(fileId, f);
 }
 
 /**
- * Moves the project to the Drive trash: with its folder when `withFolder` (what the user agreed to) and it still is the
- * project's own – looked at again, another project may have come there meanwhile – else only its file. True = with the folder.
+ * Moves the project to the Drive trash: with `agreed`, the folder the user was asked about (`driveTrashFolder`), when it
+ * still is the project's own – looked at again, another project may have come there meanwhile – else only its file.
+ * True = with the folder.
  */
-export async function trashDriveProject(fileId: string, withFolder: boolean): Promise<boolean> {
+export async function trashDriveProject(fileId: string, agreed: string | null): Promise<boolean> {
   const uid = currentAccount();
   const same = sameAccount();
-  let folder = withFolder ? await driveTrashFolder(fileId) : null;
+  let folder = agreed && (await driveTrashFolder(fileId)) === agreed ? agreed : null;
   const at = trashTurn();
   same();
   if (folder)
@@ -986,7 +991,7 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
         return 'gone';
       }
       const parent = f.parents?.[0];
-      const dir = parent ? await lookAt(parent) : null;
+      const dir = parent ? await lookAtFolder(parent) : null;
       same();
       if (typeof f.trashed !== 'boolean' || (dir && typeof dir.trashed !== 'boolean')) return 'unsure';
       // What is seen on the way is noted too: the file out and only its folder left there is said so.
@@ -998,7 +1003,7 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
         await takeOut(id);
       } else if (parent && dir?.trashed && !sent.has(parent)) {
         // A folder above it, someone else's, the user's own, or one with another project: not this project's to touch.
-        if (dir.explicitlyTrashed === false || !(await ownFolder(id, parent, dir))) return 'above';
+        if (dir.explicitlyTrashed === false || !(await ownFolder(id, f, dir))) return 'above';
         await takeOut(parent);
       } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
       else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));

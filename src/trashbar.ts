@@ -20,9 +20,46 @@ export const trashShort = (s: TrashState): string => (s.kind === 'gone' ? '⚠ S
 
 /** Asked before a project goes there from Projekty: what really goes (#737) – the project's own folder, or its file only. */
 export const trashAsk = (name: string, withFolder: boolean): string =>
-  `${withFolder ? `Přesunout projekt „${name}“ do koše na Google Disku i s jeho složkou?` : `Přesunout soubor projektu „${name}“ do koše na Google Disku?\n\nSložka, ve které leží, zůstane na místě i s ostatními soubory.`}\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce „AIDraft – verze projektů“ zůstávají.`;
+  `${withFolder ? `Přesunout projekt „${name}“ do koše na Google Disku i se složkou a vším, co v ní je?` : `Přesunout soubor projektu „${name}“ do koše na Google Disku?\n\nSložka, ve které leží, zůstane na místě i s ostatními soubory.`}\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce „AIDraft – verze projektů“ zůstávají.`;
 /** The folder agreed to stayed where it was. */
 export const trashFileOnly = (name: string): string => `Do koše se přesunul jen soubor projektu „${name}“. Jeho složka na Google Disku zůstala na místě.`;
+
+export interface TrashAskHost {
+  /** The folder that would go with it, looked up on Drive (`driveTrashFolder`). */
+  folder(): Promise<string | null>;
+  trash(folder: string | null): Promise<boolean>;
+  ask(text: string): Promise<boolean>;
+  /** The open project is never put there from Projekty. */
+  isOpen(): boolean;
+  account(): string | null;
+  say(text: string): void;
+  errText(e: unknown): string;
+}
+const asking = new Set<string>();
+/** „Přesunout do koše“ in Projekty: looked up, asked, done. True = it is there. */
+export async function trashProject(id: string, name: string, h: TrashAskHost): Promise<boolean> {
+  if (asking.has(id)) return false;
+  asking.add(id);
+  try {
+    const uid = h.account();
+    /** Drive and the user take their time: meanwhile the project may have been opened, or another account signed in. */
+    const still = () => {
+      if (h.isOpen()) h.say(`Projekt „${name}“ je teď otevřený, proto se do koše nepřesunul.`);
+      else if (h.account() !== uid) h.say('Mezitím se změnil účet Google, proto se projekt do koše nepřesunul.');
+      else return true;
+      return false;
+    };
+    const folder = await h.folder();
+    if (!still() || !(await h.ask(trashAsk(name, !!folder))) || !still()) return false;
+    if (!(await h.trash(folder)) && folder) h.say(trashFileOnly(name));
+    return true;
+  } catch (e) {
+    h.say(`Projekt se nepodařilo přesunout do koše.\n${h.errText(e)}`);
+    return false;
+  } finally {
+    asking.delete(id);
+  }
+}
 
 /** Why it is still there. */
 export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'gone'>, string> = {

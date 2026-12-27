@@ -724,7 +724,7 @@ eq('and stops it', main.active, false);
   eq('the title page dialog changes only its own fields (meta.pid stays)', /applyMetaStep\(state\.project, s, 'redo'\)/.test(src) && /const meta: Meta = \{ \.\.\.p\.meta \};/.test(readProjectFile('src/titlepage.ts')), true);
   eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),/.test(src), true);
   eq('the player in the status bar; the project\'s place known', /location: \(\) => locKeyOf\(store\.loc\),\n\}, undefined, \$\('#statusbar'\)\);/.test(src), true);
-  eq('a project moved to the Drive trash: its voices on the device forgotten', /await trashDriveProject\([^;]*;\n[^\n]*\n    forgetVoicesAt\(locKeyOf\(\{ kind: 'drive', fileId: f\.id/.test(src), true);
+  eq('a project moved to the Drive trash: its voices on the device forgotten', /const loc = locKeyOf\(\{ kind: 'drive', fileId: f\.id, folderId: null \}\)!;\n  const done = await trashProject\([\s\S]*?\n  \}\);\n[^\n]*\n  if \(done\) forgetVoicesAt\(loc\);/.test(src), true);
   const css2 = readStyle('tableread.css');
   eq('the player is never a floating layer (no fixed / absolute position)', /\.tr-bar \{[^}]*position:/.test(css2), false);
   const css = readStyle('tableread.css');

@@ -131,7 +131,7 @@ import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProje
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, driveTrashFolder, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
-import { SentToTrash, trashAsk, TrashBar, trashFileOnly } from './trashbar';
+import { SentToTrash, TrashBar, trashProject } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
@@ -4325,26 +4325,20 @@ async function openFromDrive(f: DriveFile) {
   await opener.openDrive(f);
 }
 
-/** Projects being asked about: what would go to the trash is looked up first. */
-const trashing = new Set<string>();
 async function trashDrive(f: DriveFile): Promise<boolean> {
-  if (trashing.has(f.id)) return false;
-  trashing.add(f.id);
-  try {
-    const name = iso(projectNameFromFile(f.name));
-    const withFolder = !!(await driveTrashFolder(f.id));
-    if (!(await ask(trashAsk(name, withFolder)))) return false;
-    const folderToo = await trashDriveProject(f.id, withFolder);
-    // The voices of its table read on this device go too (D-163).
-    forgetVoicesAt(locKeyOf({ kind: 'drive', fileId: f.id, folderId: null })!);
-    if (withFolder && !folderToo) void notify(trashFileOnly(name));
-    return true;
-  } catch (e) {
-    void notify(`Projekt se nepodařilo smazat.\n${errMsg(e)}`);
-    return false;
-  } finally {
-    trashing.delete(f.id);
-  }
+  const loc = locKeyOf({ kind: 'drive', fileId: f.id, folderId: null })!;
+  const done = await trashProject(f.id, iso(projectNameFromFile(f.name)), {
+    folder: () => driveTrashFolder(f.id),
+    trash: (folder) => trashDriveProject(f.id, folder),
+    ask: (text) => ask(text),
+    isOpen: () => store.locKey === loc,
+    account: () => currentAccount(),
+    say: (text) => void notify(text),
+    errText: (e) => errMsg(e),
+  });
+  // The voices of its table read on this device go too (D-163).
+  if (done) forgetVoicesAt(loc);
+  return done;
 }
 
 /** A file picked in the browser for Otevřít…, asked about above 200 MB (#219) like openScript. */
