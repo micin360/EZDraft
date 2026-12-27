@@ -1066,6 +1066,29 @@ for (const [ca, cb] of [
       if (!read) eq(n(`${name} written on after a part of the other, ${how}: both are there`), got, Array(2).fill(['Dnes Ráno prší a hřmí je tma venku', []]));
       eq(n(`${name} written on after a part of the other, ${how}: every word is there`), [got[0][0] === got[1][0], ...(read ? [how === 'read' ? 'Večer' : 'je tma', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
     }
+    if (name !== 'a card') {
+      // Two windows of one device: the text of the other one, gone and never shown here, is no part of what is typed here.
+      const { a, b, c } = start();
+      change(b.e, (p) => void (p.meta.contact = 'B'));
+      send(b.e, a.e);
+      const w = restart(b, cb + 20);
+      const step = (e: SyncEngine, v: string) => {
+        const had = Y.encodeStateVector(e.doc);
+        change(e, (p) => set(p, v));
+        return Y.encodeStateAsUpdate(e.doc, had);
+      };
+      const one = step(b.e, 'Ráno prší');
+      const parts = [step(c.e, 'Dnes Ráno'), step(c.e, 'Dnes je Ráno')];
+      for (const u of [one, ...parts]) Y.applyUpdate(a.e.doc, u, REMOTE_ORIGIN);
+      a.e.read(base());
+      for (const u of [gone(a.e), one, parts[0]]) Y.applyUpdate(w.e.doc, u, REMOTE_ORIGIN);
+      change(w.e, (p) => set(p, 'Nový'));
+      w.e.read(base());
+      Y.applyUpdate(w.e.doc, parts[1], REMOTE_ORIGIN);
+      w.e.read(base());
+      eq(n(`${name} typed in another window: every word is there`), ['prší', 'Nový', 'Dnes'].filter((x) => !JSON.stringify(state(w.e)).includes(x)), []);
+      ends(n(`${name} typed in another window`), converge(a.e, w.e));
+    }
     if (name === 'a card') continue; // (really deleted, it has its mark `g`)
     {
       // Really cleared: an edit made without knowing it is there alone.

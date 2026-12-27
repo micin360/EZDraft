@@ -2021,7 +2021,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             // the project here has and this device's one still waiting, and it has nothing of `o`: merged with it too.
             if (!unseen.has(idKey(o))) continue;
             const k = placeKey(where);
-            const own = ownTip(k);
+            const tip = ownTip(k);
+            const own = tip && !unseen.has(tip) ? tip : null; // (another window's one waits on)
             const from = [had.get(k), own].filter((x): x is string => !!x);
             let first = cur;
             for (let x: Y.Item | null = cur; x?.origin && isNew(x.origin); ) if ((x = structAt(doc, x.origin))) first = x;
