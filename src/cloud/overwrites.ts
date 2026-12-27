@@ -1487,6 +1487,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const on = merge ? writtenOn(x, now) : 'whole';
           if (on !== 'whole' && !(on === 'word' && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: x, v: hk ? kv : ov }))) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
+          (globalThis as any).__T?.(() => `LOOP d${doc.clientID} rec ${id} kv ${kv}=${JSON.stringify(rec.kept)} ov ${ov}=${JSON.stringify(rec.other)} hk=${hk} cur=${curId} others=${[...r.others.keys()]} t=${t.id} on=${on} merge=${merge} chain: ${(() => { const s: string[] = []; for (let v: string | null = t.id, n = 0; v && n < 60; v = writtenOver(v), n++) s.push(v + (merged(v).length ? '>' + merged(v).join('>') : '') + (without.has(v) ? '!' + without.get(v) : '') + (renewed.has(v) ? 'N' : '') + '=' + JSON.stringify(String(rawAt(v)).slice(-26))); return s.join(' '); })()} || missing written over by: ${[...mv().keys()].filter((k) => k.includes(hk ? ov : kv)).join(' ')}`);
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;

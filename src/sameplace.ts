@@ -252,6 +252,7 @@ export class SamePlace {
         if (!x.same) put(x.kept, x.other, x.c);
       }
     }
+    if (changed) (globalThis as any).__T?.(() => `TIDY now=${JSON.stringify(now)} base=${JSON.stringify(w.base)} texts=${JSON.stringify(w.texts.map((x) => x.last))} pairs=${JSON.stringify(pairs)}`);
     if (!changed) return;
     w.tidied++;
     this.host.changed();
@@ -274,6 +275,7 @@ export class SamePlace {
     const had = this.said.get(key);
     const ago = had ? this.host.now() - had.at : 0;
     if (had && (had.text === text ? !w.fresh || ago < RECENT_MS : !w.fresh && ago > LATE_MS)) return;
+    (globalThis as any).__T?.(() => `SAY ${text} ids=${[...w.ids]}`);
     w.fresh = false;
     this.said.set(key, { at: this.host.now(), text });
     this.host.say(text);

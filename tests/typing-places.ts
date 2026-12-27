@@ -435,9 +435,11 @@ export const meeting = (n: number) => {
 };
 export const trace = (people: number, kind: Kind, old: Old, k: number) => {
   TRACE.on = true;
+  (globalThis as any).__T = (f: () => string) => console.log('FAIL ' + f());
   console.log('FAIL --------', kind, old, k);
   console.log('FAIL', JSON.stringify(run(oldSeed(people, kind, old, k), people, kind, false, false, old)));
   TRACE.on = false;
+  (globalThis as any).__T = undefined;
 };
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
