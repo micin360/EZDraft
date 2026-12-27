@@ -624,13 +624,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       keepLost(other, shoot(m, null));
     }
     const r = other ? [] : r0;
-    // (Still not merged nor told: the text of one is not known here, or the merging failed.)
-    const isWhole = !a && [...MERGED].every((x) => {
-      const it = m._map.get(x);
-      return !it || !madeOf(m, x, id, it, () => true).h?.some((y) => !isListed({ now: '', ch: [] }, { id: y, now: str(anc.get(y)) }));
-    });
     // (A text in too many pieces: only what was known, not where they went.)
-    put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}), ...(isWhole ? { w: 1 as const } : {}), ...(other ? {} : { o: keyOf(m._map.get('text')!.id) }) });
+    put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}), ...(a ? {} : { w: 1 as const }), ...(other ? {} : { o: keyOf(m._map.get('text')!.id) }) });
     trim();
     return { key, text, ...(other ? { lost: true as const } : {}) };
   };
@@ -1413,17 +1408,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const { client, clock } = y.id;
       const to = clock + y.length - 1;
       if ((n += y.length) > VERSIONS) break; // (older ones: as if not known)
-      // (One of versions not here before `had` says takes nobody's place: what it went over was still waiting.)
-      const counts = had(y);
-      if (counts && y.origin) over.add(keyOf(y.origin));
+      if (y.origin) over.add(keyOf(y.origin));
       for (let k = clock, from = clock; k <= to; k++) {
         const made = links.from(`${client}:${k}`);
         if (!made) break;
-        if (counts) for (const x of made) over.add(x);
+        for (const x of made) over.add(x);
         if (k > clock && made.length === 1 && made[0] === `${client}:${k - 1}`) by[by.length - 1][2] = k;
         else by.push([client, (from = k), from, made]);
       }
-      if (counts && y !== shown) tops.push(`${client}:${to}`);
+      if (had(y) && y !== shown) tops.push(`${client}:${to}`);
     }
     const h = tops.filter((x) => !over.has(x) && !links.isCleared(id, key, x) && !(key === 'type' && isSwitchType(m, x)));
     return { by, ...(h.length ? { h } : {}) };
@@ -1644,8 +1637,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Whether this device wrote one of the versions `its` and the version `id` do not share: the others are seen to by who did. */
   const isOurs = (v: Had, its: ReadonlySet<string>, id: string): boolean => {
     const held = heldBy(v, id);
-    // (Which versions are this device's is not known: as if all were.)
-    if (anc.unknown) return true;
     return !!held && ([...held].some((x) => !its.has(x) && anc.isMine(x)) || [...its].some((x) => !held.has(x) && anc.isMine(x)));
   };
   /**
