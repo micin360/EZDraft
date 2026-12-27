@@ -1131,7 +1131,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (xNew !== yNew) return { value: xNew ? x : y, found: [] as Candidate[] };
     const [m, n] = [base.value, base.other].map((z) => merge(z, x, y));
     if (!m || !n || (m.found.length && n.found.length)) return m;
-    if (m.found.length || n.found.length) return m.found.length ? n : m;
+    // (Both written on: one of the two ways is a conflict – told rather than guessed.)
+    if (m.found.length || n.found.length) return m.found.length > 0 === xNew ? m : n;
     // (Both written on: the one of the two they had before them.)
     const far = (z: unknown) => lettersApart(fieldText(z), fieldText(x)) + lettersApart(fieldText(z), fieldText(y));
     const by = xNew ? far(base.value) - far(base.other) : 0;
@@ -1423,12 +1424,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
           if (now.length > CONFLICT_LIMITS.value) continue; // (its record has only a part of it)
-          // (A merge since then may have put the other side's text there: then nothing continues this one, which is in
-          // the record only – #695.)
+          // (A merge since then may have put another side's text there: then nothing continues this one, which may be in
+          // the record only – unless all of it is there, #695.)
           const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
           const before = closureOf(hk ? kv : ov).set;
           const merge = [...t.set].some((v) => !before.has(v) && (ownMerges.has(v) || made.has(v) || merged(v).length > 0));
-          if (merge && lettersApart(now, opposite) <= lettersApart(now, x)) continue;
+          if (merge && writtenOn(x, now) !== 'whole') continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
@@ -1779,6 +1780,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     typed(where, seen, local, '');
     const b = burstAt(where);
     const mid = own && r ? r.others.get(own) : undefined;
+    (globalThis as any).LOGM?.(`   ${doc.clientID} OVER tip ${tip} own ${own} others ${r && [...r.others.keys()]}`); // TEMP
     const base = own && r && tip ? baseOf(r, [tip], own) : null;
     if (typeof mid !== 'string' || !base || !(base.value === undefined || typeof base.value === 'string')) {
       // (What came since the version the project here has.)
@@ -2131,6 +2133,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
         const curId = idKey(verId(cur));
         const held = closure([curId]).set;
+        (globalThis as any).LOGM?.(`   ${doc.clientID} LOOK cur ${curId} prev ${prev && idKey(verId(prev))} early ${[...early]} pend ${!!doc.store.pendingStructs} waiting ${waiting && [...waiting.others.keys()]} added ${added.map((x) => idKey(verId(x)))} prevheld ${prev && held.has(idKey(verId(prev)))}`); // TEMP
         let deletedVersion: [string, unknown] | null = null;
         if (!prev && !cur.deleted && where.json && TOLD.has(where.col)) {
           // Nothing shown before, yet written over an older version: that one was deleted – an edit made without
