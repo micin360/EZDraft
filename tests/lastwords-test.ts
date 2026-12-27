@@ -1945,6 +1945,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await N.writer.write();
     await N.backups.cleanup();
     const list = await N.backups.list();
+    console.log('FAIL dbg', JSON.stringify([r.note, N.store.loc, texts(N.w.shown), Object.keys(ls.snapshot())]));
     eq('#759 only a row asked for: offered as unsaved work, kept', [!!r.kept, list.map((b) => [b.id, b.unsaved, b.place]), texts((await N.backups.readFull(id))?.project).at(-1)], [true, [[id, true, undefined]], 'SLOVO']);
     await over(N, 'ZK2');
 
@@ -1958,6 +1959,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await db.docs.put({ ...B.P.asked[0].row, updatedAt: Date.now() });
     await kill(B.W, B.P, 'ZL');
     const L = await next('ZL2', B.session);
+    console.log('FAIL dbg2', JSON.stringify([L.r.note, L.N.store.loc, texts(L.N.w.shown)]));
     eq('#759 two asked for, only the first got there: it is used, said to lack the last changes', [texts(L.N.w.shown).at(-1), /nestihly uložit celé/.test(L.r.note ?? ''), L.r.stay], ['první', true, true]);
     await over(L.N, 'ZL2');
   }
