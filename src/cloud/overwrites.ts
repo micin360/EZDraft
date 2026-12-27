@@ -1976,6 +1976,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
   };
 
+  /**
+   * Versions replaced by one that waits for an earlier message (several of them come at once, in the order of their
+   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`).
+   */
+  const early = new Set<string>();
+
   // ---------------------------------------------------------------- what a transaction brought
 
   /**
@@ -2062,6 +2068,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       const where = placeOf(blocks, names, x.parent, x.parentSub);
       if (!where) return;
+      if (!tr.local && doc.store.pendingStructs) early.add(idKey(verId(x)));
       if (where.json && TOLD.has(where.col)) goneItems.set(`${where.col}/${where.item}`, idKey(verId(x)));
       keep.push({ id: idKey(verId(x)), k: placeKey(where), v: valueOf(x) });
       if (tr.local && where.json) anc.deleted(idKey(verId(x)));
@@ -2106,7 +2113,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         let prev: Y.Item | null = null;
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id)) prev = it;
+          const id = idKey(verId(it));
+          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
           break;
         }
         const marked = pending.get(k);
@@ -2116,7 +2124,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           // An item with a record: it may be the rest of a series the record has a part of.
           if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others: new Map() });
           // (Kept: a later concurrent edit of a third device may start from it.)
-          keep.push({ id: idKey(verId(prev)), k, v: valueOf(prev) });
+          keep.push({ id: idKey(verId(prev)), k, v: rawAt(idKey(verId(prev))) });
           continue;
         }
         const curId = idKey(verId(cur));
@@ -2160,7 +2168,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
         // Every version nobody shown holds: those waiting, the one shown before, those that arrived – the last ones.
         const cand = new Map<string, unknown>(waiting?.others);
-        if (prev) cand.set(idKey(verId(prev)), valueOf(prev));
+        if (prev) cand.set(idKey(verId(prev)), valueOf(prev) ?? rawAt(idKey(verId(prev))));
         if (deletedVersion) cand.set(...deletedVersion);
         for (const it of added) cand.set(idKey(verId(it)), valueOf(it));
         // (All kept, also one replaced within this delivery: a later concurrent edit may start from it.)
@@ -2193,6 +2201,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
     }
     if (watched) otherWindow(tr);
+    if (!doc.store.pendingStructs) early.clear();
     anc.keep(keep);
   };
 
