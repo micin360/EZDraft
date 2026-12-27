@@ -4227,16 +4227,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     // Whoever asked for it goes on first; two of the same name at once, one of more failing
     const steps: string[] = [];
     const q = `Zaroven${native ? '' : 2}`;
-    const after = K.store.createLocalDetached(q, ROOT, K.shown).then(async (u) => {
+    const goesOn = async (u: { name: string }) => {
       for (let i = 0; i < 30; i++) await null;
       steps.push('went on');
       return u.name;
-    });
-    const second = K.store.createLocalDetached(q, ROOT, K.shown).then((u) => u.name);
+    };
+    const after = K.store.createLocalDetached(q, ROOT, K.shown).then(goesOn);
+    const second = K.store.createLocalDetached(q, ROOT, K.shown).then(goesOn);
     steps.push(String(K.store.placing));
     const ended = await K.store.placed();
     steps.push(String(ended));
-    eq(`#765: who asked for it goes on before the window closes; two at once get two folders${how}`, [steps, [await after, await second].sort()], [['true', 'went on', 'true'], [q, `${q} (2)`]]);
+    eq(`#765: who asked for it goes on before the window closes; two at once get two folders${how}`, [steps, [await after, await second].sort()], [['true', 'went on', 'went on', 'true'], [q, `${q} (2)`]]);
     let endFirst!: () => void;
     const firstBad = K.store.place(async () => {
       throw new Error('test');

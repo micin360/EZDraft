@@ -2471,11 +2471,11 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await M.onDrive(`m-${size}`, proj(`Předtím ${size}`, 'předtím'));
     creating = () => wait(20).then(() => undefined);
     const making = M.opener.newProject(proj(`Založený ${size}`, text), `Založený ${size}`, 'drive');
-    await until(() => M.store.placing);
+    const known = await until(() => M.store.placing, 1000);
     const madeClosed = await close(M);
     creating = null;
     const madeKey = M.store.locKey;
-    eq(`#765 ${size}: a new project being made: waited for`, [madeClosed, await making, madeKey], [[true, []], true, `drive:new-Založený ${size}`]);
+    eq(`#765 ${size}: a new project being made: waited for`, [known, madeClosed, await making, madeKey], [true, [true, []], true, `drive:new-Založený ${size}`]);
     eq(`#765 ${size}: … the next start opens it`, await next(M, `${id}m`), [madeKey, [shown], false, 0]);
 
     // The save failed: closed in spite of it, the backup really has more
