@@ -64,10 +64,17 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
   await draw();
   key('z', true, old);
   eq('… a repeat from before the step was on the screen is dropped', at(), 23);
+  // The app's refresh a moment later: what is pressed during it may be told after the key was let go.
+  await later();
+  ed.untilDrawn();
+  const during = performance.now();
+  key('z', true);
+  await draw();
+  key('z', true, during);
   up();
   await draw();
-  await later();
-  eq('… nothing goes on after the key is let go', at(), 23);
+  eq('… nothing goes on after the key is let go, nor after the refresh', at(), 23);
+  eq('… it says whether the step was done', [ed.stepByKey('undo', { repeat: false, timeStamp: 0 }), ed.stepByKey('undo', { repeat: true, timeStamp: 0 }), ed.stepByKey('redo', { repeat: false, timeStamp: 0 })], [true, false, true]);
 
   for (let i = 0; i < 10; i++) key('z');
   eq('single presses, no frame between them: every one is a step', at(), 13);
@@ -98,13 +105,18 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
 
   // The browser's own „Zpět“ – with a key held it comes again and again, from a menu once.
   const own = (t: string) => send(root, new InputEvent('beforeinput', { inputType: t, bubbles: true, cancelable: true }));
-  const held = (repeat: boolean) => key('Shift', repeat, undefined, { ctrlKey: false });
+  const held = (repeat: boolean, time?: number) => key('Shift', repeat, time, { ctrlKey: false });
   held(false);
   own('historyUndo');
   held(true);
   own('historyUndo');
   own('historyUndo');
   eq('historyUndo of a held key: waits', at(), 17);
+  const before = performance.now();
+  await draw();
+  held(true, before);
+  own('historyUndo');
+  eq('… nor one pressed before the last was on the screen', at(), 17);
   up();
   own('historyUndo');
   own('historyUndo');
@@ -199,14 +211,27 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
   eq('scrolled away before the pages are drawn: the view stays', view.scrollTop, 0);
   await start('p20', 4);
   paste(LONG);
-  ed.selectRange('p0', 0, 2);
+  // (A smooth way there, only just begun.)
+  const jump = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = () => {};
+  ed.selectRange((caretEl().previousElementSibling as HTMLElement).dataset.id!, 0, 2);
+  Element.prototype.scrollIntoView = jump;
   const there = view.scrollTop;
+  const shown = inView();
   pages();
-  eq('… on its way elsewhere too', view.scrollTop, there);
+  eq('… on its way elsewhere too', [shown, view.scrollTop], [true, there]);
   await start('p20', 4);
   view.scrollTop = 0;
   paste('');
   eq('nothing on the clipboard: nothing moves', view.scrollTop, 0);
+  // The stash's list is no page of the script: a word pasted there scrolls nothing.
+  await start('p20', 4);
+  view.className = '';
+  view.scrollTop = 0;
+  paste('slovo');
+  pages();
+  eq('in the stash: a word scrolls nothing', view.scrollTop, 0);
+  view.className = 'scroll';
   // Into a working note: its text stays one paragraph.
   ed.load([...Array.from({ length: 60 }, (_, i) => B(`p${i}`, `Odstavec ${i}.`)), B('n', 'Ověřit.', 'note')]);
   await settle();
@@ -223,5 +248,5 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
   ed.setWriteLock(false);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nALL OK');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

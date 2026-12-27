@@ -288,8 +288,11 @@ export class ScriptEditor {
       // The marks of page breaks waited for the input method: the next refresh draws them.
       this.changed();
     });
-    root.addEventListener('blur', () => (this.composing = this.keyRepeats = false));
-    root.addEventListener('keyup', () => (this.keyRepeats = false));
+    root.addEventListener('blur', () => {
+      this.composing = false;
+      this.heldKey = null;
+    });
+    root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
   }
 
@@ -821,13 +824,19 @@ export class ScriptEditor {
   /**
    * Zpět / Znovu by a key (#741). A held key comes faster than a step of a long script is drawn: its repeats wait for the
    * step before to be on the screen, and those pressed until then are dropped – else they would pile up and go on after
-   * the key is let go. Single presses are never dropped.
+   * the key is let go. Single presses are never dropped. False = this one waits.
    */
-  stepByKey(step: 'undo' | 'redo', key: { repeat: boolean; timeStamp: number }) {
-    if (key.repeat && (this.stepDrawing || key.timeStamp <= this.stepDrawn)) return;
+  stepByKey(step: 'undo' | 'redo', key: { repeat: boolean; timeStamp: number }): boolean {
+    if (key.repeat && (this.stepDrawing || key.timeStamp <= this.stepDrawn)) return false;
     this[step]();
+    this.untilDrawn();
+    return true;
+  }
+
+  /** The page changed (a step, the app's refresh after it): a held Ctrl+Z / Ctrl+Y waits until it is on the screen. */
+  untilDrawn() {
     const mine = (this.stepDrawing = {});
-    // The frame with the step, then a task after it.
+    // The frame with it, then a task after that.
     requestAnimationFrame(() =>
       setTimeout(() => {
         if (this.stepDrawing !== mine) return;
@@ -836,11 +845,11 @@ export class ScriptEditor {
       }),
     );
   }
-  /** The last step by a key that is not on the screen yet; when the last one was. */
+  /** The last change that is not on the screen yet; when the last one was. */
   private stepDrawing: object | null = null;
   private stepDrawn = -1;
-  /** The key down now repeats (the browser's own „historyUndo“ does not say so). */
-  private keyRepeats = false;
+  /** The last key down, while it is held: the browser's own „historyUndo“ says neither that it repeats nor when it was pressed. */
+  private heldKey: { repeat: boolean; timeStamp: number } | null = null;
 
   /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
   replaying = false;
@@ -2671,7 +2680,7 @@ export class ScriptEditor {
   // ------------------------------------------------------------------ events
 
   private onKeyDown(e: KeyboardEvent) {
-    this.keyRepeats = e.repeat;
+    this.heldKey = e;
     if (e.isComposing) return;
     if (this.popup.open && this.popup.key(e)) {
       e.preventDefault();
@@ -2746,7 +2755,7 @@ export class ScriptEditor {
     }
     if (t === 'historyUndo' || t === 'historyRedo') {
       e.preventDefault();
-      this.stepByKey(t === 'historyUndo' ? 'undo' : 'redo', { repeat: this.keyRepeats, timeStamp: e.timeStamp });
+      this.stepByKey(t === 'historyUndo' ? 'undo' : 'redo', this.heldKey ?? { repeat: false, timeStamp: e.timeStamp });
       return;
     }
     // „Jen piš dál“ (#343): nothing above the writable part changes (a spelling fix too – its target range).
@@ -2925,10 +2934,11 @@ export class ScriptEditor {
         this.markLock();
       }
     }
-    // The end of a longer text may be out of view – now, or once the pages it added are drawn (#741).
-    const el = this.getCaret()?.el;
+    // The end of a longer text may be out of view – now, or once the pages it added are drawn (#741). (Not in the stash:
+    // its list has no pages, and scrolls to a new paragraph by itself.)
+    const el = this.root.closest('.scroll')?.clientHeight ? this.getCaret()?.el : undefined;
     if (el) this.showCaret(el);
-    this.pasted = true;
+    this.pasted = !!el;
   }
 
   private pasteText(e: ClipboardEvent) {

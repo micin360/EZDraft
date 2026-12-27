@@ -403,7 +403,8 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   }
   // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka's plot line chips and
   // the panel of scenes' menu write the scene's line as one step of the script's history.
-  eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo (the script’s wait for each other while the key is held, #741)', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n[^\n]*\n\s*if \(historyOwner\(layoutOf\(state\.view, state\.split\)\) === 'editor'\) editor\.stepByKey\(step, e\);\n\s*else actions\[step\]\(\);/.test(main), true);
+  eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo (the script’s wait for each other while the key is held, #741)', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n[^\n]*\n\s*if \(historyOwner\(layoutOf\(state\.view, state\.split\)\) !== 'editor'\) actions\[step\]\(\);\n\s*else if \(editor\.stepByKey\(step, e\) && e\.repeat\) refresh\(\);/.test(main), true);
+  eq('main.ts: a held key waits for the refresh after a step too (#741)', /\n {2}editor\.untilDrawn\(\);\n\}\n\nfunction sceneAt/.test(main), true);
   // Every place that writes a scene's line (main.ts may get more of them) – at least the chips and the panel menu.
   const lineWrites = main.match(/editor\.setMeta\(id, \{ color \}[^)]*\)/g) ?? [];
   eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', [lineWrites.length >= 2, lineWrites.filter((w) => !/, 'step'\)$/.test(w))], [true, []]);
