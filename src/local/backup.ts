@@ -1585,18 +1585,20 @@ export class WindowBackups {
   /**
    * The newest abandoned backup with unsaved changes of the project just opened (#739), under its lock (`adopt` /
    * `abandon` it): never a running window's, never two windows the same one. The older ones stay on the start page –
-   * also when the newest was taken by another window meanwhile. `mine`: may this account have it. `editing`: this window
-   * edits the project, so another one opening it at the same moment only reads and lets the backup go: waited for longer.
+   * also when the newest was taken by another window meanwhile. `mine`: may this account have it. `look`: only read, not
+   * taken – the window can't put anything into the project, it never stands in the way of the one that can.
    */
-  async waiting(key: string, mine: (d: BackupData) => boolean, editing = false): Promise<Taken | null> {
+  async waiting(key: string, mine: (d: BackupData) => boolean, look = false): Promise<Taken | null> {
     if (!this.supported || !this.speaks(key)) return null;
     await this.leaving;
     // Its changes reached the file after its window was gone (#706): not told as missing in it.
     if (key.startsWith('drive:')) await this.noteSent(key.slice('drive:'.length));
     const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
     const [e] = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
+    if (e && look) return { info: e.info, data: await this.full(e.info.id, e.data), own: false, adopt: () => undefined, abandon: () => undefined };
     let t: Taken | null = null;
-    for (let i = 0; e && !t && i < (editing ? 100 : 10); i++) {
+    // (Held for a moment: another window's Projects page learning that its window ended, #731.)
+    for (let i = 0; e && !t && i < 10; i++) {
       if (i) await new Promise((r) => setTimeout(r, 50));
       t = await this.take(e.info.id);
     }

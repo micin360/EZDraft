@@ -855,6 +855,10 @@ export class ProjectOpener {
    * it is open. False = nothing is being opened, what is open now is the choice.
    */
   continueStart(): boolean {
+    this.joins++; // the last choice: a card clicked before gives way
+    return this.goOnStart();
+  }
+  private goOnStart(): boolean {
     // A project chosen is open already, only the changes of its backup are being looked for (#739): it is shown in a moment.
     if (!this.startNow) return !!this.finishing?.();
     if (!this.startNow.go) this.setStarting({ ...this.startNow, go: true });
@@ -871,13 +875,13 @@ export class ProjectOpener {
     if (this.startNow && !this.startNow.id) {
       if (!this.h.backups.speaks?.(key, true)) return false;
       const { go } = this.startNow;
-      this.continueStart();
+      this.goOnStart();
       const gen = this.h.attempts.generation;
       await new Promise<void>((r) => this.asking.push(r));
       if (this.h.attempts.generation !== gen || n !== this.joins) return true; // something else chosen meanwhile
       if (this.startNow && !go && !sameProject(this.startKey, key)) this.setStarting({ ...this.startNow, go });
     }
-    return !!this.startNow && sameProject(this.startKey, key) && this.continueStart();
+    return !!this.startNow && sameProject(this.startKey, key) && this.goOnStart();
   }
   private joins = 0;
   /** A project is open and its backup is being looked for: is it still the one chosen last? */
@@ -901,8 +905,10 @@ export class ProjectOpener {
     await writer.write().catch(() => false);
     // The window's backup may become the one taken (#68).
     const release = writer.hold();
+    // Another project opened meanwhile is backed up at once.
+    const off = attempts.onNext(release);
     try {
-      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d), !store.readOnly).catch(() => null);
+      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d), store.readOnly).catch(() => null);
       if (!t) return null;
       let used = false;
       try {
@@ -924,6 +930,7 @@ export class ProjectOpener {
       }
     } finally {
       if (this.finishing === still) this.finishing = null;
+      off();
       release();
       writer.schedule(); // (what was planned before is off)
     }
@@ -942,9 +949,8 @@ export class ProjectOpener {
    */
   async sharedWaiting(pid: string): Promise<OpenedNote | null> {
     const { backups, attempts } = this.h;
-    const t = (await backups.waiting?.(`shared:${pid}`, () => true).catch(() => null)) ?? null;
+    const t = (await backups.waiting?.(`shared:${pid}`, () => true, true).catch(() => null)) ?? null;
     if (!t) return null;
-    t.abandon();
     if (backups.isTold?.(t.info.id, t.info.at) || (!t.data.project && t.data.missing !== 'unread')) return null;
     try {
       if (t.data.project && sameContent(attempts.shown(), normalizeProject(t.data.project))) return null;
@@ -1075,6 +1081,7 @@ export class ProjectOpener {
       // Opened as its file is: another closed window may have left changes of it (#739).
       if (o.r === true && note === null && !o.ahead && o.file !== undefined) {
         const still = this.h.attempts.stillFn();
+        off = this.h.attempts.onNext(release);
         const n = await this.bringBack(o.file, still);
         if (!still()) return { r: 'stale', note: null };
         if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true } : {}) };
