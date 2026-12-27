@@ -515,6 +515,9 @@ interface RecordLike {
 type Base = { value: unknown; other?: unknown } | null;
 /** Steps of looking for a common version at most (crossed merges of several people); more = not known. */
 const BASE_STEPS = 2_000;
+/** Common versions remembered at most, and versions in the sets of what each holds. */
+const BASES_MAX = 2_000;
+const CLOSED_MAX = 400_000;
 
 export interface WatchOptions {
   /** The place the user of this device is writing in right now and since when: their version stays there (#695). */
@@ -570,7 +573,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const addKey = (k: string) => {
     if (k.startsWith('n:')) {
       const old = renewedBy.get(k);
-      if (old !== undefined) renewed.delete(old);
+      if (old !== undefined) {
+        renewed.delete(old);
+        forget(old);
+      }
       renewedBy.delete(k);
       const it = mv()._map.get(k);
       const v: unknown = mv().get(k);
@@ -579,6 +585,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (typeof v !== 'string' || !VERSION.test(v) || !v.startsWith(`${by}:`) || !k.endsWith(`|${by}`)) return;
       renewedBy.set(k, v);
       renewed.add(v);
+      forget(v);
       return;
     }
     const kind = MARKS.find((x) => k.startsWith(`${x}:`));
@@ -598,14 +605,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const no = k.indexOf('!');
     if (no > 0 && VERSION.test(k.slice(0, no)) && VERSION.test(k.slice(no + 1))) {
       without.set(k.slice(0, no), k.slice(no + 1));
+      forget(k.slice(0, no));
       return;
     }
     const at = k.indexOf('>');
     if (at <= 0 || !VERSION.test(k.slice(0, at)) || !VERSION.test(k.slice(at + 1))) return;
     const [v, h] = [k.slice(0, at), k.slice(at + 1)];
     const list = holds!.get(v);
-    if (!list) holds!.set(v, [h]);
-    else if (!list.includes(h)) list.push(h);
+    if (list?.includes(h)) return;
+    if (list) list.push(h);
+    else holds!.set(v, [h]);
+    forget(v);
   };
   const readKeys = () => {
     if (holds) return;
@@ -658,7 +668,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (value.length <= 1_000 && mv().get(own) !== value) mv().set(own, value);
   };
   /** Everything the deletions of an item knew. */
-  const discarded = (item: string): Set<string> => closure(marksOf('g', item).flatMap((m) => m.v)).set;
+  const discarded = (item: string): ReadonlySet<string> => closure(marksOf('g', item).flatMap((m) => m.v)).set;
   /** Whether every deletion of the version `d` was taken back by the one who deleted it. */
   const takenBack = (item: string, d: string): boolean => {
     const by = marksOf('g', item).filter((m) => m.v[0] === d);
@@ -699,18 +709,56 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const x = structAt(doc, Y.createID(client, clock));
     return !x ? null : clock > x.id.clock ? `${client}:${clock - 1}` : x.origin ? idKey(x.origin) : null;
   };
-  /** Everything the versions `ids` hold, themselves too; `whole` = followed to the item's first versions. */
-  const closure = (ids: readonly string[]): { set: Set<string>; whole: boolean } => {
-    const set = new Set(ids);
+  /**
+   * What each version holds and the common versions found, kept while nothing about them changes (`forget`): a version
+   * never changes, and with several people writing at once the same ones are asked for with every letter.
+   */
+  const closed = new Map<string, { set: Set<string>; whole: boolean }>();
+  let closedSize = 0;
+  const bases = new Map<string, NonNullable<Base>>();
+  /** What the version `v` holds has changed. */
+  const forget = (v: string) => {
+    if (![...closed.values()].some((x) => x.set.has(v))) return;
+    closed.clear();
+    bases.clear();
+    closedSize = 0;
+  };
+  const closureOf = (id: string): { set: Set<string>; whole: boolean } => {
+    const had = closed.get(id);
+    if (had) return had;
+    const set = new Set<string>();
     let whole = true;
-    // (A Set takes additions while it is walked.)
-    for (const id of set) {
+    const left = [id];
+    while (left.length) {
+      const x = left.pop()!;
+      if (set.has(x)) continue;
       if (set.size > CHAIN_MAX) return { set, whole: false };
-      const f = from(id);
-      if (f) for (const x of f) set.add(x);
-      else whole = false;
+      const c = closed.get(x);
+      if (c) for (const y of c.set) set.add(y);
+      else {
+        set.add(x);
+        const f = from(x);
+        if (f) left.push(...f);
+        else whole = false;
+      }
     }
-    return { set, whole };
+    const out = { set, whole };
+    // (Not one with a version that has not come yet.)
+    if (whole) {
+      if (closedSize > CLOSED_MAX) {
+        closed.clear();
+        closedSize = 0;
+      }
+      closed.set(id, out);
+      closedSize += set.size;
+    }
+    return out;
+  };
+  /** Everything the versions `ids` hold, themselves too (never changed by the caller); `whole` = followed to the item's first versions. */
+  const closure = (ids: readonly string[]): { set: ReadonlySet<string>; whole: boolean } => {
+    if (ids.length === 1) return closureOf(ids[0]);
+    const all = ids.map(closureOf);
+    return { set: new Set(all.flatMap((x) => [...x.set])), whole: all.every((x) => x.whole) };
   };
 
   /** Versions by their place among those of their key, the shown one first – the same order on every device. */
@@ -740,12 +788,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const baseOf = (r: Pick<Replaced, 'type' | 'key' | 'where'>, a: readonly string[], b: string, known = new Map<string, Base>()): Base => {
     // (Each pair once: with three people writing the same ones are met over and over.)
     const pair = `${a.join(' ')}|${b}`;
-    const had = known.get(pair);
+    const had = bases.get(pair) ?? known.get(pair);
     if (had !== undefined) return had;
     if (known.size > BASE_STEPS) return null;
     known.set(pair, null);
     const out = findBase(r, a, b, known);
     known.set(pair, out);
+    if (out && closure([...a, b]).whole) {
+      if (bases.size > BASES_MAX) bases.clear();
+      bases.set(pair, out);
+    }
     return out;
   };
   const findBase = (r: Pick<Replaced, 'type' | 'key' | 'where'>, a: readonly string[], b: string, known: Map<string, Base>): Base => {
@@ -770,7 +822,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return { value: v === undefined ? undefined : stableStringify(v) };
     }
     // One held by another of them is no last one.
-    if (hits.size > 1) for (const h of [...hits]) for (const x of closure([h]).set) if (x !== h) hits.delete(x);
+    if (hits.size > 1) for (const h of [...hits]) if ([...hits].some((x) => x !== h && closureOf(x).set.has(h))) hits.delete(h);
     const [first, ...rest] = byPlace(r.type, r.key, hits);
     let value = anc.get(first);
     if (value === undefined) return null;
@@ -976,8 +1028,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * where the ordinary merge found the same place changed on both sides, the user's text stays there and the
    * collaborator's is in a record – for each text of the user's since, the same text with the collaborator's there.
    */
-  let burst: { place: ConflictPlace; since: number; own: string; v: string; back: number; other: Map<string, string> } | null = null;
-  type Burst = NonNullable<typeof burst>;
+  interface Burst {
+    place: ConflictPlace;
+    since: number;
+    own: string;
+    v: string;
+    /** How many times in a row it went back over the collaborator's without another letter. */
+    back: number;
+    other: Map<string, string>;
+  }
+  let burst: Burst | null = null;
   const inWhere = (where: Where, p: ConflictPlace) => samePlace(p, { col: where.col, item: where.item, field: where.metaField ?? where.field ?? p.field });
   const burstAt = (where: Where): Burst | null => {
     const w = opts.writing?.();
@@ -2080,7 +2140,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const id of [...others.keys()]) {
           if (anc.unknown) break;
           const theirs = closure([id]).set;
-          const mine = (a: Set<string>, b: Set<string>) => [...a].some((x) => !b.has(x) && anc.isMine(x));
+          const mine = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].some((x) => !b.has(x) && anc.isMine(x));
           if (!mine(theirs, held) && !mine(held, theirs)) others.delete(id); // the devices that wrote them see to it
         }
         // The types of two alternates taken in at once (#619): each goes with its text, nothing to choose from.

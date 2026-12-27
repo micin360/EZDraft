@@ -247,6 +247,10 @@ export const places = (people: number, n: number) => {
     const bad: string[] = [];
     const from = performance.now();
     for (let k = 0; k < n; k++) {
+      if (performance.now() - from > 30_000) {
+        eq(`${people} people, ${name}: the runs take less than 30 s`, k, n);
+        break;
+      }
       const r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
       sum.text += Number(r.text);
       sum.differ += Number(r.differ);
