@@ -637,6 +637,11 @@ function headersText(n: number, sample: string): string {
   return `${pluralForm(n, 'Vynechán', 'Vynechány', 'Vynecháno')} ${n} ${pluralForm(n, 'řádek hlavičky nebo patičky', 'řádky hlaviček a patiček', 'řádků hlaviček a patiček')} stran${n > 1 ? ', nejčastěji' : ':'} „${text}“.`;
 }
 
+/** The most lines a title page has, those left out aside (`leftOut`). */
+export const TITLE_PAGE_LINES = 40;
+/** A line that is none of the script's: a page's header or number, (MORE), revision marks alone. */
+export const leftOut = (l: Pick<LayoutLine, 'text' | 'drop' | 'para'>): boolean => !!l.drop || isPageNoise(l.text) || (!l.para && /^\*+$/.test(l.text.trim()));
+
 /**
  * Laid-out lines → script elements. Wrapped lines of one element are joined (a space between, as the page
  * wrapped them); a Word paragraph is always one element. Page numbers and headers, (MORE) and CONTINUED are left out;
@@ -663,7 +668,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     ls.forEach((l, i) => {
       const t = l.text.trim();
       const core = pageCore(t);
-      if (PAGE_NOISE.test(core) || l.drop || furniture.get(ls)?.has(i) || (!l.para && /^\*+$/.test(t))) {
+      if (leftOut(l) || furniture.get(ls)?.has(i)) {
         dropped++;
         const bare = withoutMarks(t);
         if (!PAGE_NOISE.test(core) && !PAGE_NUMBER.test(bare) && !PAGE_LETTER.test(bare) && !/^\*+$/.test(t)) {
@@ -732,7 +737,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     const head = lines.slice(0, titleEnd);
     // A title page has no dialogue: a cue followed by an indented line means the script starts here.
     const script = head.some((l, i) => !!l.dual || (!l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15));
-    if (!script && head.length <= 40) {
+    if (!script && head.length <= TITLE_PAGE_LINES) {
       const alignOf = (l: LayoutLine) => (l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left');
       meta = titleMeta(withSubtitle(head.map((l) => ({ align: alignOf(l), text: l.text.trim(), gap: !!l.blank, size: l.size, space: l.space }))));
       start = titleEnd;

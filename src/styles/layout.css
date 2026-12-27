@@ -1,8 +1,8 @@
 /* ------------------------------------------------------------------ layout */
 #app {
   display: grid;
-  /* toolbar, read-only bar (D-071), main, merge notice, status bar – hidden rows take no space */
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  /* toolbar, read-only bar (D-071), Drive trash bar (D-260), main, merge notice, status bar – hidden rows take no space */
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   height: 100vh;
   height: 100dvh;
   height: var(--app-h, 100dvh);
@@ -13,14 +13,17 @@
 #lock-banner {
   grid-row: 2;
 }
-#main {
+#trash-banner {
   grid-row: 3;
 }
-#notice {
+#main {
   grid-row: 4;
 }
-#statusbar {
+#notice {
   grid-row: 5;
+}
+#statusbar {
+  grid-row: 6;
 }
 
 /* Two bars in one header (issue #83, D-081): the global bar (projects, name + saving, workspace

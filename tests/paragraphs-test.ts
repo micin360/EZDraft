@@ -219,6 +219,16 @@ const converge = (...es: SyncEngine[]) => {
     for (const e of es) e.read(base());
   }
 };
+/** As if `ms` had passed. */
+const later = <T>(ms: number, f: () => T): T => {
+  const now = Date.now;
+  Date.now = () => now() + ms;
+  try {
+    return f();
+  } finally {
+    Date.now = now;
+  }
+};
 const all = (e: SyncEngine) => JSON.stringify([e.blocks.toJSON(), ...['sblk', 'alt', 'conflicts', 'cgone', 'pd'].map((c) => Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)))]);
 const marksOf = (e: SyncEngine, id: string) => (e.read(base()).textMarks ?? []).filter((m) => m.blockId === id).map((m) => [m.kind, m.start, m.end]);
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
@@ -401,6 +411,20 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     }
     converge(a.e, b.e);
     eq(n('written on over an unread deletion: one record'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Jde pomalu']]);
+  }
+  // … written anew each time: the earlier ones are nobody's lost text (#728).
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(b.e.read(base()));
+    change(a.e, (q) => drop(q, 'a2'));
+    send(a.e, b.e);
+    for (const t of ['Jde rychle.', 'Stojí u okna.', 'Spí.']) {
+      blk(p, 'a2').text = t;
+      push(b.e, p);
+    }
+    converge(a.e, b.e);
+    later(20_000, () => converge(a.e, b.e)); // (a text may be on its way to the stash for a while)
+    eq(n('written anew over an unread deletion: the last text only'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Spí.']]);
   }
 }
 // Every other way a text is thrown away (or its deletion heard of): the edit made without knowing is somewhere – once.
@@ -887,16 +911,6 @@ const fmtPush = (e: SyncEngine, spans: Record<string, Span[]>, f?: (p: Project) 
   f?.(p);
   e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, spans[x.id] ?? []])), () => p.alts);
   e.pushData(p);
-};
-/** As if `ms` had passed. */
-const later = <T>(ms: number, f: () => T): T => {
-  const now = Date.now;
-  Date.now = () => now() + ms;
-  try {
-    return f();
-  } finally {
-    Date.now = now;
-  }
 };
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
@@ -1429,6 +1443,15 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const us = [...a.out];
     Y.applyUpdate(b.e.doc, us[us.length - 1], REMOTE_ORIGIN);
     eq(n('a deletion nothing is known of yet: nothing told'), [recs(b.e.read(base())), b.e.doc.store.pendingStructs !== null], [[], true]);
+    // (It never comes, nobody writes: a day later the device looks by itself and tells, #703.)
+    {
+      const x = dev(cb + 20, new Map([...b.rows].map(([id, r]) => [id, clone(r)])));
+      x.load();
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+      x.e.read(base());
+      const due = x.e.concurrent!.paras.nextLook() - Date.now();
+      later(Number.isFinite(due) ? due + 1_000 : 0, () => eq(n('… nor a day later: told'), [due > 23 * 3_600_000, recs(x.e.read(base())).length, x.e.concurrent!.paras.nextLook()], [true, 1, Infinity]));
+    }
     const w = dev(cb + 10, b.rows);
     later(20 * 3_600_000, () => {
       w.load();

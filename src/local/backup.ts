@@ -295,6 +295,10 @@ export interface BackupOptions {
   inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>;
   /** The abandoned backups changed here (one taken over, discarded, its changes sent): the other windows' lists may be read again. */
   changed?: () => void;
+  /** This window began to write a backup: one showing the Projects page waits for its end from now on (#731). */
+  began?: () => void;
+  /** A window that ended may only be loading again: told after this long (tests: shorter). */
+  goneMs?: number;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
 }
@@ -636,6 +640,29 @@ export class WindowBackups {
     });
   }
 
+  /** Running windows whose end is waited for (`watchWindows`). */
+  private watched = new Set<string>();
+  /**
+   * `gone` once for every other window running now, when it ends – closed or crashed (#731): its backup may be one to
+   * offer then. Learned from its lock, asked for as shared (never taken for a running window) and let go at once.
+   */
+  async watchWindows(gone: () => void): Promise<void> {
+    if (!this.supported) return;
+    for (const id of (await this.held()).backups) {
+      if (id === this.slot || this.holding.has(id) || this.watched.has(id)) continue;
+      this.watched.add(id);
+      void this.o
+        .locks!.request(lockName.backup(id), { mode: 'shared' }, () => undefined)
+        .then(
+          () => {
+            this.watched.delete(id);
+            setTimeout(gone, this.o.goneMs ?? 1_500);
+          },
+          () => void this.watched.delete(id),
+        );
+    }
+  }
+
   /** Every backup on the device (keys collected first: removing shifts the indexes). */
   private all(): { info: BackupInfo; raw: string; data: BackupData }[] {
     const s = this.o.storage;
@@ -769,6 +796,7 @@ export class WindowBackups {
     const next = await this.newSlot(epoch);
     if (!next) return false;
     this.bind(next.id, next.release, null);
+    this.o.began?.();
     return true;
   }
 
@@ -990,6 +1018,7 @@ export class WindowBackups {
         if (this.beyond(describe(hint, data))) ownBeyond = hint;
       } else if (release) {
         this.bind(hint, release, raw);
+        this.o.began?.();
         if (data) {
           void this.cleanup();
           const full = await this.full(hint, data);

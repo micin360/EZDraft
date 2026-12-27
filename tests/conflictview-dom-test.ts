@@ -243,5 +243,16 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   eq('… can be marked resolved', buttons(li).slice(1), ['Označit jako vyřešené']);
 }
 
+// ---- neither version is in the paragraph any more (#728): the one kept at the merge is there to be copied
+{
+  p.mergeConflicts = [{ id: 'mcWas', state: 'open', kind: 'value', place: { col: 'blocks', item: 's1', field: 'text' }, kept: 'INT. SKLEP - DEN', other: 'INT. DŮM - NOC', at: AT }];
+  panel.open(true, 'all');
+  await settle();
+  const li = item('mcWas');
+  const now = p.blocks.find((b) => b.id === 's1')!.text;
+  eq('kept version gone from its place: shown under its own name', [...li.querySelectorAll('dt, dd')].map((x) => x.textContent), ['Moje verze', now, 'Druhá verze', 'INT. DŮM - NOC', 'Dřív tu bylo', 'INT. SKLEP - DEN']);
+  eq('… only what the buttons say can be done', buttons(li).slice(1), ['Ponechat moji']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

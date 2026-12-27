@@ -768,6 +768,71 @@ const STYLES = enc(
   eq('#707 no credit: the line under the title is the author as before', fields(front([500, 'Můj film'], [476, 'Jana Nováková'], [452, 'Podle románu Hory'])), ['Můj film', undefined, undefined, 'Jana Nováková', 'Podle románu Hory']);
 }
 {
+  // #734: a title page of more than 20 lines. The subtitle in smaller letters (Fade In), contacts below in one or two columns.
+  const mid = (y: number, str: string, h = 12): PdfItem => ({ str, x: 306 - (str.length * CW * h) / 24, y, w: (str.length * CW * h) / 12, h });
+  const above = [mid(700, 'TR32 TITUL'), mid(678.2, 'Podtitul žluťoučký', 9), mid(640, 'Scénář'), mid(616, 'Jana Nováková')];
+  const rest = (n: number, from: number, ...cols: number[]) => Array.from({ length: n }, (_, i) => line(from - 12 * i, ...cols.map((c, k): [number, string] => [c, `Ulice ${k + 1}, dům ${i + 1}`]))).flat();
+  const mails = (y: number) => line(y, [20, 'alfa@example.cz'], [50, 'Tel.: +420 600 000 000']);
+  const read = (...items: PdfItem[]) => layoutToScript(pdfLines([page(items), P2]));
+  const top = (r: ReturnType<typeof read>) => [r.meta.title, r.meta.subtitle, r.meta.credit, r.meta.author, shape(r.blocks)[0]];
+  const want = ['TR32 TITUL', 'Podtitul žluťoučký', 'Scénář', 'Jana Nováková', ['scene', 'INT. KAVÁRNA - DEN']];
+  for (const n of [20, 21, 35, 40]) {
+    const one = read(...above, ...rest(n - 4, 560, 15));
+    eq(`#734 a title page of ${n} lines: the smaller subtitle`, [top(one), one.meta.contact?.split('\n').length], [want, n - 4]);
+    // Two columns of contacts under names in capitals, off the margin (further than three characters, else it moves): no two speeches.
+    const two = read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(n - 6, 536, 20, 50));
+    eq(`#734 … ${n} lines, two columns of contacts`, [top(two), shape(two.blocks), Object.values(two.meta).join(' ').includes('AGENTURA ALFA')], [want, shape(pdf.blocks), true]);
+  }
+  // Lines left out (a page number, (MORE)) are not counted, a watermark is: the same page is a title page or not in both places.
+  const full = [...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(34, 536, 20, 50)];
+  eq('#734 40 lines and one left out', top(read(...full, ...line(40, [37, '(MORE)']))), want);
+  const cols = [...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548)];
+  const pair = (r: ReturnType<typeof read>) => [r.meta.title, shape(r.blocks)];
+  const mark = 'Printed with the demonstration version of Fade In 4.0';
+  eq('#734 a watermark is the 40th line, the 41st', [top(read(...above, ...rest(35, 560, 15), mid(40, mark))), read(...above, ...rest(36, 560, 15), mid(40, mark)).meta.title], [want, undefined]);
+
+  eq('#734 … columns: a label above them, the name on the line of the credit, one column longer, a watermark under them', [
+    read(...above, ...line(572, [15, 'Kontakt:']), ...cols, ...rest(20, 536, 20, 50)),
+    read(...above.slice(0, 2), mid(640, 'Scénář: Jana Nováková'), ...cols, ...rest(20, 536, 20, 50)),
+    read(...above, ...cols, ...rest(15, 536, 20, 50), ...rest(5, 356, 50)),
+    read(...above, ...cols, ...rest(20, 536, 20, 50), mid(40, mark)),
+  ].map(pair), Array(4).fill(['TR32 TITUL', shape(pdf.blocks)]));
+  const long = read(...above, ...cols, ...rest(35, 536, 20, 50));
+  eq('#734 … 41 lines are no title page: as before', [long.meta.title, ['AGENTURA ALFA', 'PRODUKCE BETA'].map((t) => long.blocks.find((b) => b.text === t)?.type)], [undefined, ['character', 'character']]);
+  const phones = ['(310) 555-1234', '600 000 000', 'www.example.cz', '1939-1945', '24/12/1942'].map((t) => read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...line(548, [20, t], [50, 'Praha']), ...rest(20, 536, 20, 50)).meta.title);
+  eq('#734 … what a contact is', phones, ['TR32 TITUL', 'TR32 TITUL', 'TR32 TITUL', undefined, undefined]);
+
+  // A script starting without a title page and a heading: as before, however long its first page is.
+  const talk = [...line(400, [25, 'HANA'], [55, 'PETR']), ...line(388, [18, 'Tady.'], [48, 'Konečně!'])];
+  const said = [['character', 'HANA'], ['dialogue', 'Tady.'], ['character', 'PETR'], ['dialogue', 'Konečně!']];
+  const names = (...items: PdfItem[]) => { const r = read(...items); return [r.meta.title, shape(r.blocks.slice(0, r.blocks.findIndex((b) => b.type === 'scene'))).filter((b) => b[0] !== 'action')]; };
+  const action = (n: number, y: number) => Array.from({ length: n }, (_, i) => line(y - 12 * i, [15, 'Tma.'])).flat();
+  for (const n of [21, 35, 40]) {
+    eq(`#734 a script of ${n} lines without a heading keeps its dual dialogue`, [
+      names(...action(10, 700), ...talk, ...action(n - 12, 364)),
+      names(mid(740, 'Můj film'), mid(728, 'Napsala Jana Nováková'), ...action(10, 700), ...talk, ...action(n - 14, 364)),
+      names(mid(740, 'Voda teče.'), mid(728, 'Ticho.'), ...talk, ...action(n - 4, 364)),
+      names(...line(700, [37, 'OLGA']), ...line(688, [25, 'Kde jsi?']), ...talk, ...action(n - 4, 364)).map((x) => (Array.isArray(x) ? x.slice(2) : x)),
+    ], Array(4).fill([undefined, said]));
+    // Its title and a credit right above the two; a wide space in an action; a name like a credit; a phone said.
+    const head = [mid(740, 'Můj film'), mid(728, 'Napsala Jana Nováková')];
+    const phone = [...line(400, [25, 'HANA'], [55, 'PETR']), ...line(388, [18, '600 000 000'], [48, 'Konečně!'])];
+    eq(`#734 … ${n} lines, the title of the script above it`, [
+      names(...head, ...talk, ...action(n - 4, 364)),
+      names(...head, ...line(700, [15, 'Petr jde.'], [40, 'Venku prší.']), ...action(10, 688), ...talk, ...action(n - 15, 364)),
+      names(head[0], ...line(400, [25, 'AUTOR'], [55, 'HANA']), ...line(388, [18, 'Tady.'], [48, 'Konečně!']), ...action(n - 3, 364)),
+      names(...head, ...phone, ...action(n - 4, 364)),
+      names(...line(740, [15, 'Tma.']), ...phone, ...rest(n - 3, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      names(...head, ...line(700, [20, 'Petr jde.'], [50, 'Venku prší.']), ...phone, ...rest(n - 5, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      // An ordinary dialogue under the two.
+      names(...head, ...phone, ...line(364, [37, 'OLGA']), ...Array.from({ length: n - 5 }, (_, i) => line(352 - 12 * i, [25, 'Kde jste?'])).flat()).map((x) => (Array.isArray(x) ? x.map((b) => b[0]).slice(0, 4) : x)),
+      // The left column at the margin of the action (as EZDraft prints it).
+      names(...head, ...line(400, [24, 'HANA'], [55, 'PETR']), ...line(388, [15, '600 000 000'], [46, 'Konečně!']), ...action(n - 4, 364)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      names(...head, ...talk, ...rest(n - 4, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+    ], [[undefined, said], [undefined, said], [undefined, [['character', 'AUTOR'], said[1], ['character', 'HANA'], said[3]]], [undefined, [said[0], ['dialogue', '600 000 000'], said[2], said[3]]], ...Array(5).fill([undefined, said.map((b) => b[0])])]);
+  }
+}
+{
   // #697: scene numbers of a Fountain heading without a pattern that slows down on a long line.
   const head = (t: string) => parseFountain(`${t}\n`).blocks[0].text;
   eq('#697 the number of a heading', ['INT. A #12#', 'INT. A   #1-A#  ', '.DŮM #2#', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1# #2#', 'INT. A ##', 'INT. A#'].map(head), ['INT. A', 'INT. A', 'DŮM', 'INT. A # 1', 'INT. A #1# x', 'INT. A #1#', 'INT. A', 'INT. A#']);

@@ -166,6 +166,9 @@
 .cf-other {
   border-left: 3px solid var(--conflict);
 }
+.cf-was {
+  border-left: 3px solid var(--text-2);
+}
 .cf-actions {
   display: flex;
   flex-wrap: wrap;
