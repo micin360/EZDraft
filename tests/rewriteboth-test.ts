@@ -348,10 +348,10 @@ const random = (seed: number): string => {
       seen(d);
       wrote.filter((x) => has(there, x) && !has(d.now, x)).forEach((x) => unread.add(x));
       log.push(`${d.client} „${d.now}“${cleared ? ' cleared' : ''}${again ? ', starts again' : ''} = ${t}`);
+      if (!d.now || (cleared && again)) unread.add(t);
       if (cleared) d.text('');
       if (again) d.restart();
       seen(d);
-      if (!d.now && (again || !cleared)) unread.add(t);
       wrote.push(t);
       d.text(t);
     } else if (op < 0.41) {

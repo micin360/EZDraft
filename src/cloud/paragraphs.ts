@@ -1313,24 +1313,24 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * `s` without the new texts (#750): what was written there once the text `e` threw away was gone, `e` not knowing that. It
    * is no edit of that text and stays where it is. New is all of it when nothing there is known to `e`, else what somebody
    * wrote after they had thrown a text away themselves – not the old one typed again or taken back (Zpět). (A text split or
-   * taken back was not thrown away; beside „OMITTED“ stands nothing, the heading of a scene left out waits in the stash.)
+   * taken back was not thrown away. In the heading of a scene left out only „OMITTED“ stays, the heading is in the stash.)
    */
   const withoutNew = (s: Shot, e: Entry): Shot => {
     const text = s.run.map((p) => p.s).join('');
-    const omitted = text.trim().toUpperCase() === OMITTED;
-    if (s.over !== undefined || e.a !== 2 || e.u || (e.n && !omitted) || !text.trim() || valueHash(text) === e.h) return s;
+    if (s.over !== undefined || e.a !== 2 || e.u || !text.trim() || valueHash(text) === e.h) return s;
+    const run = s.run.filter((p) => p.s);
+    const without = (is: (p: Piece) => boolean): Shot => (run.some(is) ? { ...s, run: run.filter((p) => !is(p)) } : s);
     const [mc, mk] = s.m.split(':').map(Number);
-    if (s.type === 'scene' && !omitted && textOf(mc, mk).toUpperCase().includes(OMITTED)) return s;
+    if (s.type === 'scene' && textOf(mc, mk).toUpperCase().includes(OMITTED)) return without((p) => unread(e, p.c, p.k) && p.s.trim().toUpperCase() === OMITTED);
+    if (e.n) return s;
     const backs = entriesOf(s.m).filter(isBack);
     const isOld = (p: Piece) => !unread(e, p.c, p.k) || backs.some((x) => ((at) => at >= 0 && !unread(e, ...idAt(x.r, at)!))(placeIn(x.n!, p.c, p.k)));
-    const run = s.run.filter((p) => p.s);
-    if (!run.some(isOld)) return { ...s, run: [] };
+    if (!run.some(isOld)) return without(() => true);
     const over = (p: Piece) => {
       const at = Math.max(-1, ...[...(byMap.get(s.m) ?? [])].filter((key) => Number(key.split('|')[1]) === p.c && known.get(key)!.e!.a === 2).map(clockOf).filter((k) => k < p.k));
       return at >= 0 && unread(e, p.c, at) && !backs.some((x) => x.n!.some(([c, from]) => c === p.c && from > at && from <= p.k));
     };
-    const rest = run.filter((p) => isOld(p) || !over(p));
-    return rest.length < run.length ? { ...s, run: rest } : s;
+    return without((p) => !isOld(p) && over(p));
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (shot: Shot, e: Entry): boolean => {
