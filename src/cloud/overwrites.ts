@@ -1701,12 +1701,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const r = pending.get(k);
     return r ? byPlace(r.type, r.key, [...r.others.keys()].filter((id) => anc.isMine(id)))[0] ?? null : null;
   };
-  /** A local edit written over the version `there`: it holds this device's version `own` too. */
-  const written = (k: string, own: string | null, found: readonly Candidate[], map: Y.Map<unknown>, key: string, there: string | null) => {
+  /**
+   * A local edit written over the version `there`: it holds this device's version `own` too. `seen`: the one the project
+   * here had – written without having read `there` (its text may be put back over that one's).
+   */
+  const written = (k: string, own: string | null, found: readonly Candidate[], map: Y.Map<unknown>, key: string, there: string | null, seen?: string) => {
     const it = map._map.get(key);
     if (!it) return;
     // (Cleared: no version of its own – nothing is written about what it holds; its record is about the one cleared.)
     const now = it.deleted ? null : idKey(verId(it));
+    if (now && seen) hold(now, [seen], 'u');
     if (own) {
       if (now) hold(now, [own], 'u');
       const r = pending.get(k);
@@ -1779,7 +1783,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (What came since the version the project here has.)
       const known = b && tip ? [...closureOf(tip).set].find((v) => v !== tip && rawAt(v) === seen) : undefined;
       const m = meet(where, b, { value: seen }, local, there, !!b && !!tip && (!known || putBack(tip, closureOf(known).set)), merge);
-      return m && { value: m.value, done: () => written(k, null, m.found, map, key, tip) };
+      return m && { value: m.value, done: () => written(k, null, m.found, map, key, tip, known) };
     }
     const mine = mid === seen ? { value: local as unknown, found: [] } : merge(seen, local, mid);
     if (!mine) return null;

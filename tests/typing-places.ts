@@ -281,7 +281,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     records: Math.max(...all.map((d) => d.open.length)),
     told: all.reduce((n, d) => n + d.told.length, 0),
     markers: Math.max(...all.map((d) => d.markers)),
-    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}`,
+    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}${all[0].open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
   };
 };
 
