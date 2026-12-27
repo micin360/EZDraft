@@ -2717,6 +2717,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (col === 'alt' && mine.put.size && written.some((p) => isMine(p.c)) && !said.has(s.id)) said.set(s.id, 'text');
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
+        // (Nothing is left there: what was put away, and what was written, by people who did not know of one another.)
+        if (col === 'alt' && !c.text.trim()) for (const t of [was, text]) if (t.trim()) for (const [id, rec] of tell(s.id, s.type, s.scene, 'text', t, s.m)) unlisted.set(id, rec);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
