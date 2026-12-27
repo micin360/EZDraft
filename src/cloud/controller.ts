@@ -1300,6 +1300,13 @@ export class CloudController {
     this.dataTimer = window.setTimeout(() => this.sendData(), 150);
   }
 
+  /** What `changed` waits with is sent right after this edit (#790: it belongs together with the text already sent). */
+  sendSoon() {
+    if (!this.dataTimer) return;
+    clearTimeout(this.dataTimer);
+    this.dataTimer = window.setTimeout(() => this.sendData(), 0);
+  }
+
   /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
   sendNow() {
     this.sendData();

@@ -3251,6 +3251,15 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const after = priv742.session.held();
       await ctrl.synced();
       eq('#742 … the file goes as far as when it was taken', [((await getDoc(`wrote:${fileLoc}`))?.info as { held?: string })?.held === before, before === after], [true, false]);
+      // Marks moved with the text of an edit (#790): sent right after it, not 150 ms later.
+      const place = () => priv742.session.peek(local).meta.title;
+      const title0 = local.meta.title;
+      local.meta = { ...local.meta, title: 'Přesunuto' };
+      ctrl.changed();
+      ctrl.sendSoon();
+      const at0 = place();
+      await new Promise((r) => setTimeout(r, 20));
+      eq('#790 what goes with the text just sent is sent right after the edit', [at0 === title0, place()], [true, 'Přesunuto']);
       // Closing: written in that very step.
       const left = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).length;
       const none = left();
