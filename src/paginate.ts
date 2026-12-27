@@ -738,7 +738,9 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
           if (blocks[k].type !== 'dialogue' || text < MIN_SPLIT_LINES * 2) setHeight(k, Math.max(text, most));
         }
         // Those of the cue itself leave the speech its room – or some of it, when it doesn't fit on a page.
-        const heading = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
+        // (Under a heading – but not one so long that the cue has no room under it.)
+        const above = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
+        const heading = longCue(above + wrap(blocks[c].text, widthOf(c))) ? 0 : above;
         if (longCue(cueLines + heading) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - heading - 1 - MIN_SPLIT_LINES)));
         cueLines = h[c];
       }
@@ -911,6 +913,11 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         // (Also one that fits on a page but not under the heading on top of this one: whole on the next page.)
         if (used > 0 && !cont) {
           breakBefore(c);
+          if (tall) {
+            // On the next page there is room for the footnotes again.
+            cutNotes(notes);
+            for (const x of cols) if (x.j > x.cue) x.cueLines = h[x.cue];
+          }
           continue;
         }
         break; // no room for a line of it at all

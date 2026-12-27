@@ -88,6 +88,9 @@ const where = () => {
 };
 /** The browser tells of a caret's move only after the letter typed there (a real one does it later, on its own). */
 let late = false;
+const tell = document.dispatchEvent.bind(document);
+// (happy-dom tells at once.)
+document.dispatchEvent = (e: Event) => (late && e.type === 'selectionchange' ? true : tell(e));
 /** What the browser does when nothing prevented it: text at the caret of the script. */
 function insert(data: string, inputType = 'insertText') {
   const at = document.activeElement as HTMLElement;
@@ -107,7 +110,7 @@ function insert(data: string, inputType = 'insertText') {
   sel.addRange(c);
   if (!late) document.dispatchEvent(new Event('selectionchange'));
   root.dispatchEvent(new InputEvent('input', { inputType, data, bubbles: true }));
-  if (late) document.dispatchEvent(new Event('selectionchange'));
+  if (late) tell(new Event('selectionchange'));
 }
 /** A key pressed where the focus is, with what the browser does by it. */
 function press(key: string, init: KeyboardEventInit = {}): boolean {

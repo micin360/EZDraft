@@ -285,10 +285,22 @@ for (const [name, rows] of [
   const tail = make(bl([['action', lines(45)], ['character', 'ANNA'], ['dialogue', lines(5)], ['dialogue', words(3)], ['action', lines(2)]]), long.slice(0, 4).map((t) => [3, t]));
   const open = pagesOf(tail, tail.blocks);
   eq('… and a speech broken before such footnotes: locking changes no page', shape(pagesOf({ ...tail, pageLock: lockPages(tail.blocks, open) }, tail.blocks)), shape(open));
+  // Two elements with footnotes and no place to break share the room.
+  const share = make(bl([['character', 'ANNA'], ['parenthetical', words(1)], ['dialogue', words(3)]]), [[1, long[0]], [2, long[1]], [2, long[2]]]);
+  eq('… of two elements with no place between them: whole, they share the room', [pagesOf(share, share.blocks).pageCount, fits(print(share))], [1, true]);
   // Footnotes on the cue too: what comes on the next page has the cue repeated without them over it.
-  const both = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['dialogue', words(3)], ['action', lines(16)]]), [[0, long[0]], [2, long[1]], [2, long[2]]]);
+  const both = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['dialogue', words(3)], ['action', Array.from({ length: 17 }, () => 'u'.repeat(55)).join(' ')]]), [[0, long[0]], [2, long[1]], [2, long[2]]]);
   const apart = pagesOf(both, both.blocks);
   eq('… nor with footnotes on the cue as well', [apart.blockPage, shape(pagesOf({ ...both, pageLock: lockPages(both.blocks, apart) }, both.blocks))], [[1, 1, 2, 3], shape(apart)]);
+  // After a heading as long as a page they have their room on the next one.
+  const after = [52, 60].flatMap((n) =>
+    [[], [['character', 'BOB', 1], ['dialogue', lines(3)]] as Row[]].map((right) => {
+      const p = make(bl([['scene', lines(n)], ['character', 'ANNA'], ['dialogue', lines(70)], ...right, ['action', words(3)]]), [[1, 'Krátká.']]);
+      const free = pagesOf(p, p.blocks);
+      return JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, free) }, p.blocks))) === JSON.stringify(shape(free)) && fits(print(p));
+    }),
+  );
+  eq('… nor after a heading as long as a page', after, [true, true, true, true]);
   // Under a heading the cue's footnotes leave room for the speech too.
   const alone: number[] = [];
   for (let n = 5; n <= 100; n += 5) {
@@ -306,7 +318,7 @@ for (const [name, rows] of [
     if (reserve > 50) continue;
     const s = pagesOf(q, q.blocks).splits.get(3)?.[0];
     if (reserve === 50) kept++;
-    if (!s || textLines(q.blocks[3].text.slice(0, s.offset), dualWidth('dialogue')) !== 54 - 1 - reserve - 1) shifted.push(n);
+    if (!s || textLines(q.blocks[3].text.slice(0, s.offset).trimEnd(), dualWidth('dialogue')) !== 54 - 1 - reserve - 1) shifted.push(n);
   }
   eq('a tall pair with footnotes and a place to break: as before', [kept > 0, shifted], [true, []]);
   // With „Dělit“ on, a pair with footnotes that has a place to break is broken there as before.
@@ -333,14 +345,14 @@ for (const [name, rows] of [
   eq('the plain text wraps a long list of the notes left out', [plain.includes('Celé znění na konci:'), Math.max(...plain.split(/\r?\n/).map((l) => l.length)) <= 60], [true, true]);
   // A page that starts at the first break inside a long word keeps its start when locked.
   const moved: string[] = [];
-  for (const type of ['action', 'dialogue'] as const)
+  for (const [type, long] of [['action', 150], ['dialogue', 150], ['dialogue', 50]] as const)
     for (let n = 40; n <= 54; n++) {
-      const p = project(bl([['action', lines(n)], ...(type === 'dialogue' ? [['character', 'ANNA'] as Row] : []), [type, `Podívej se na ${'u'.repeat(150)} ${words(700)}`]]), 'letter', { pageLayout: { top: 1, bottom: 1, lpi: 6, breakAnywhere: true } });
+      const p = project(bl([['action', lines(n)], ...(type === 'dialogue' ? [['character', 'ANNA'] as Row] : []), [type, `Podívej se na ${'u'.repeat(long)} ${words(700)}`]]), 'letter', { pageLayout: { top: 1, bottom: 1, lpi: 6, breakAnywhere: true } });
       const own = pagesOf(p, p.blocks);
-      if (JSON.stringify(shape(own)) !== JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, own) }, p.blocks)))) moved.push(`${type} ${n}`);
+      if (JSON.stringify(shape(own)) !== JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, own) }, p.blocks)))) moved.push(`${type} ${long} ${n}`);
     }
   // (An emoji is never cut in two: the lines of such a word are a character shorter.)
-  const smile = project(bl([['action', lines(49)], ['character', 'ANNA'], ['dialogue', `${'😀'.repeat(400)} ${words(300)}`]]), 'letter', { pageLayout: { top: 1, bottom: 1, lpi: 6, breakAnywhere: true } });
+  const smile = project(bl([['action', lines(49)], ['character', 'ANNA'], ['dialogue', `Ano.\n${'😀'.repeat(400)} ${words(300)}`]]), 'letter', { pageLayout: { top: 1, bottom: 1, lpi: 6, breakAnywhere: true } });
   const loose = pagesOf(smile, smile.blocks);
   if (JSON.stringify(shape(loose)) !== JSON.stringify(shape(pagesOf({ ...smile, pageLock: lockPages(smile.blocks, loose) }, smile.blocks)))) moved.push('emoji');
   eq('locked pages that start inside a long word: the same', moved, []);
