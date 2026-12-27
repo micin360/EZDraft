@@ -344,6 +344,7 @@ for (const [name, said, open, end] of kinds) {
     queue = new Promise((r) => (to = r));
     return to;
   };
+  await wait(10); // (the save given up above ends)
   let stored = queued();
   done = cross();
   const hidden = await until('Ukládám projekt…');

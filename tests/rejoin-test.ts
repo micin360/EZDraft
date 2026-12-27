@@ -448,7 +448,7 @@ for (const big of [false, true]) {
     W.signIn();
     await W.restore();
     await W.cloud.openCloud(pid);
-    await until(() => W.joined() === pid);
+    await until(() => W.joined() === pid && (W.priv.session as unknown as { connected: boolean }).connected); // (what the server lacks is queued then)
     return { W, tab };
   };
   /** The next window, joined: its text, the copies made. */
@@ -463,14 +463,15 @@ for (const big of [false, true]) {
     await N.end();
     return got;
   };
-  const enqueueAll = syncQueue.enqueueAll;
+  const { enqueueAll, enqueue } = syncQueue;
+  const queueBack = () => void Object.assign(syncQueue, { enqueueAll, enqueue });
   const slowQueue = (ms: number) => {
     syncQueue.enqueueAll = async function (this: typeof syncQueue, ...a: Parameters<typeof enqueueAll>) {
       await wait(ms);
       return enqueueAll.apply(this, a);
     };
   };
-  const fullQueue = () => void (syncQueue.enqueueAll = async () => false);
+  const fullQueue = () => void Object.assign(syncQueue, { enqueueAll: async () => false, enqueue: async () => false });
   const copyFails = (W: Win) => void ((W.priv.session as unknown as { persist(): Promise<boolean> }).persist = async () => false);
   const tailFails = (W: Win) => void ((W.priv.session as unknown as { storeNow(): void }).storeNow = () => undefined);
   const backupFails = (W: Win) => void (W.writer.settle = async () => false);
@@ -485,7 +486,7 @@ for (const big of [false, true]) {
     const early = W.cloud.guestStored;
     const got = await cross(W);
     eq(`#787 ${online ? 'online' : 'offline'}: closed right after the last key – the queue waited for, not asked`, [early, got, W.cloud.guestStored], [false, [true, []], true]);
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     eq('#787 … closed again later: not asked', await cross(W), [true, []]);
     connectivity.report(true);
     eq('#787 … the next window has the word once, no copy', await next(W, pid, tab), [['jejich', 'poslední slovo'], []]);
@@ -499,7 +500,7 @@ for (const big of [false, true]) {
     await wait(10);
     word(W, 'druhé');
     eq('#787 written on while it is waited for: waited for as well', [await closing, W.cloud.guestStored], [[true, []], true]);
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     await W.end();
   }
   // No room in the queue: the copy on the device has it, or what is written beside it – sent the next time
@@ -510,7 +511,7 @@ for (const big of [false, true]) {
     if (!copy) copyFails(W);
     word(W, 'nevešlo se');
     eq(`#787 no room in the queue, ${copy ? 'the copy on the device has it' : 'nor in the copy, but beside it'}: not asked`, await cross(W), [true, []]);
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     eq('#787 … the next window has the word once, no copy', await next(W, pid, tab), [['jejich', 'nevešlo se'], []]);
   }
   {
@@ -529,7 +530,7 @@ for (const big of [false, true]) {
     const lost = await cross(W);
     eq('#787 … nor in the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
     W.writer.settle = settle;
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     eq('#787 … the words are in a copy, never sent, as said', await next(W, 'pCloseFull', tab), [['jejich'], [['jejich', 'nikam']]]);
   }
   {
@@ -559,6 +560,7 @@ for (const big of [false, true]) {
   // The session ends (to be joined again) with words that have no room: just before the closing, or while it waits
   for (const when of ['before', 'meanwhile'] as const) {
     const { W } = await join(when === 'before' ? 'pCloseEnds' : 'pCloseEnded');
+    fullQueue();
     syncQueue.enqueueAll = async () => (await wait(40), false);
     copyFails(W);
     tailFails(W);
@@ -574,7 +576,7 @@ for (const big of [false, true]) {
       void W.cloud.leaveForSwitch();
       eq('#787 the session ends while it is waited for: decided as not joined, the backup has it', await closing, [true, []]);
     }
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     await W.end();
   }
   {
@@ -586,7 +588,7 @@ for (const big of [false, true]) {
     const under = [W.cloud.guestWaits(false, () => true), W.cloud.guestWaits(true, () => true)];
     await W.cloud.guestAtClose(false);
     const after = W.cloud.guestWaits(false, () => false);
-    syncQueue.enqueueAll = enqueueAll;
+    queueBack();
     await W.cloud.leaveForSwitch();
     const same = W.cloud.guestWaits(false, () => false);
     W.w.shown = { ...W.w.shown, blocks: [...W.w.shown.blocks, { id: 'po', type: 'action', text: 'po odchodu' } as Block] };
