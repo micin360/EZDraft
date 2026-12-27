@@ -1620,7 +1620,7 @@ function scenesEdited() {
   const before = knownScenes;
   knownScenes = now;
   // Zpět / Znovu bring their own side (the step's shots); a load or a collaborator's change isn't an edit.
-  if (!before || before === now || editor.replaying) return;
+  if (!before || editor.replaying) return;
   // A scene moved into the stash (#355, D-173) is not deleted: its heading's id comes back with it.
   const stashed = state.project.stash?.paras.map((x) => x.id) ?? [];
   const del = deleteGoneScenesShots(state.project, before, stashed.length ? new Set([...now, ...stashed]) : now);

@@ -137,6 +137,19 @@ export function knownKey(blocks: readonly Pick<Block, 'type' | 'text'>[], bible:
   return JSON.stringify([lang, (bible?.entities ?? []).map((e) => [e.kind === 'prop', e.name, e.aliases ?? []]), [...cues], [...learned]]);
 }
 
+/** The known words, the same object as long as they are the same: `ScriptMisses` keeps its results by it (#708). */
+export class KeptKnown {
+  private by = '';
+  private kept: KnownWords | null = null;
+
+  of(blocks: readonly Pick<Block, 'type' | 'text'>[], bible: ProjectBible | undefined, learned: readonly string[], lang: ScriptLang): KnownWords {
+    const by = knownKey(blocks, bible, learned, lang);
+    if (!this.kept || by !== this.by) this.kept = knownWords(blocks, bible, learned, lang);
+    this.by = by;
+    return this.kept;
+  }
+}
+
 /** The words of a block: tokenize(), or a cached result of it (the app keeps one per element). */
 export type Tokens<B> = (b: B) => readonly Token[];
 

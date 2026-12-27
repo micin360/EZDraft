@@ -1754,8 +1754,8 @@ export class ScriptEditor {
         delete el.dataset[attr];
         el.style.removeProperty(name);
       } else {
-        el.dataset[attr] = '';
-        if (el.style.getPropertyValue(name) !== v) el.style.setProperty(name, v);
+        if (el.dataset[attr] === undefined) el.dataset[attr] = '';
+        writeStyle(el, name, v);
       }
     };
     for (const el of els) {

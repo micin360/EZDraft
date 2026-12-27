@@ -16,8 +16,6 @@ import { DICTS, SPELL_NOTICES, SPELL_WASM } from './dicts';
 import { setSpellcheck, systemSpellcheck } from './system';
 import {
   checkForm,
-  knownKey,
-  knownWords,
   loadLearned,
   matchCase,
   saveLearned,
@@ -26,6 +24,7 @@ import {
   nearestMiss,
   withLearned,
   withoutLearned,
+  KeptKnown,
   ScriptMisses,
   LEARNED_KEY,
   type KnownWords,
@@ -102,7 +101,7 @@ export class SpellCheck {
   private blocks: Block[] = [];
   /** What was found, by paragraph: only the changed ones are checked again (#708). */
   private found = new ScriptMisses();
-  private knownBy = '';
+  private keptKnown = new KeptKnown();
   private scrollTimer = 0;
   private misses: Miss[] = [];
   private current: Miss | null = null;
@@ -204,11 +203,7 @@ export class SpellCheck {
 
   /** The words known without the dictionary; the same object as long as they are the same. */
   private knownNow(blocks: Block[], lang: ScriptLang): KnownWords {
-    const bible = this.host.project().bible;
-    const by = knownKey(blocks, bible, this.learned, lang);
-    if (!this.known || by !== this.knownBy) this.known = knownWords(blocks, bible, this.learned, lang);
-    this.knownBy = by;
-    return this.known;
+    return (this.known = this.keptKnown.of(blocks, this.host.project().bible, this.learned, lang));
   }
 
   private async run() {

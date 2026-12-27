@@ -23,7 +23,7 @@ const { newProject } = await import('../src/types');
 const { paginate, pageRules } = await import('../src/paginate');
 const { setGeometryVars } = await import('../src/pagelayout');
 const { setRulesVars } = await import('../src/pagerules');
-const { ScriptMisses, findMisses, knownKey, knownWords, wordsToCheck } = await import('../src/spell/words');
+const { KeptKnown, ScriptMisses, findMisses, knownKey, knownWords, wordsToCheck } = await import('../src/spell/words');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -129,6 +129,7 @@ const type = (el: HTMLElement, s: string) => {
   // (el() of this test asks the page itself, never the elements' properties.)
   eq('key: three keys look only at the speeches beside theirs (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102', 'p103', 'p104'].includes(id)), []);
   for (const x of root.querySelectorAll<HTMLElement>('.el')) for (const k of ['dataset', 'childNodes']) delete (x as unknown as Record<string, unknown>)[k];
+  eq('key: (setup) a look at another paragraph is seen', seen.includes('p102'), true);
   eq('key: the text is typed', ed.getBlocks()[101].text.endsWith('domu.abcd'), true);
   eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
 }
@@ -171,7 +172,9 @@ const type = (el: HTMLElement, s: string) => {
   eq('repair: an emptied one can be clicked into', el('p2').innerHTML, '<br>');
   // Taken out by the browser: known right away, before any event.
   const gone = el('p3');
+  ed.blockEl('p3');
   gone.remove();
+  eq('at once: a paragraph taken out is not found, asked first of all', ed.blockEl('p3'), null);
   eq('at once: a paragraph taken out is gone from every list', [ed.blockIds().has('p3'), ed.blockEl('p3'), ed.blockOrder().has('p3'), now().includes('p3')], [false, null, false, false]);
   root.append(gone);
   eq('at once: …and put elsewhere it is there', [ed.blockIds().has('p3'), ed.blockEl('p3') === gone, ed.blockIdAt(now().length - 1)], [true, true, 'p3']);
@@ -229,7 +232,7 @@ const type = (el: HTMLElement, s: string) => {
 // ---------------------------------------------------------------- dual dialogue: the row of speeches around the caret
 {
   const c = (i: number, dual = false) => [B(`c${i}`, 'character', 'PETR', dual ? { dual: 1 } : {}), B(`n${i}`, 'note', 'pozn'), B(`d${i}`, 'dialogue', 'Ahoj.')];
-  const { ed, el } = editor([B('a', 'action', 'x'), ...c(1), ...c(2, true), ...c(3), B('b', 'action', 'y'), ...c(4), B('z', 'action', 'z'), ...c(5), ...c(6)]);
+  const { ed, el, root } = editor([B('a', 'action', 'x'), ...c(1), ...c(2, true), ...c(3), B('b', 'action', 'y'), ...c(4), B('z', 'action', 'z'), ...c(5), ...c(6)]);
   await settle();
   const at = (id: string) => {
     const t = el(id).firstChild!;
@@ -240,6 +243,10 @@ const type = (el: HTMLElement, s: string) => {
   at('d6');
   ed.toggleDual();
   eq('dual: made on the right cue', ed.getBlocks().filter((b) => b.dual).map((b) => b.id), ['c2', 'c6']);
+  const draw = () => ed.applyPagination(paginate(ed.getBlocks(), 'a4'));
+  draw();
+  eq('dual: (setup) the columns are drawn', [root.querySelectorAll('[data-dual-up]').length, root.querySelectorAll('[data-dual-after]').length], [2, 1]);
+  eq('dual: drawn again the same, nothing is written', writes(root, draw), 0);
 }
 
 // ---------------------------------------------------------------- spelling
@@ -299,7 +306,14 @@ const type = (el: HTMLElement, s: string) => {
     knownKey([B('a', 'character', 'PETR')], undefined, [], 'en'),
     knownKey([B('a', 'character', 'PETR')], { entities: [{ kind: 'prop', name: 'Meč', aliases: [] }] } as never, [], 'cs'),
     knownKey([B('a', 'character', 'PETR')], { entities: [{ kind: 'character', name: 'Meč', aliases: [] }] } as never, [], 'cs'),
-  ]).size, 6);
+    knownKey([B('a', 'character', 'PETR')], { entities: [{ kind: 'character', name: 'Meč', aliases: ['Dýka'] }] } as never, [], 'cs'),
+  ]).size, 7);
+  const keep = new KeptKnown();
+  const cue = (name: string, text: string) => [B('a', 'character', name), B('b', 'action', text)];
+  const first = keep.of(cue('PETR', 'x'), undefined, [], 'cs');
+  eq('spelling: the known words stay the same object when only another text changed', keep.of(cue('PETR', 'y'), undefined, [], 'cs') === first, true);
+  const second = keep.of(cue('KUBA', 'y'), undefined, [], 'cs');
+  eq('spelling: …and are new with another cue', [second === first, second.has('Kuba'), second.has('Petr')], [false, true, false]);
 }
 
 // ---------------------------------------------------------------- the scene panel
@@ -307,8 +321,10 @@ const type = (el: HTMLElement, s: string) => {
   let on = true;
   let beats: Record<string, { id: string; title: string }[]> = {};
   let words = '';
+  let chip = '';
+  const chips = () => (chip ? Object.assign(document.createElement('span'), { className: 'test-chip', textContent: chip }) : null);
   const host = div();
-  const sb = new Sidebar(host, { select() {}, move() {}, remove() {}, insert() {}, onScreen: () => on, beatsOf: (id) => beats[id] ?? [], workWords: () => words });
+  const sb = new Sidebar(host, { select() {}, move() {}, remove() {}, insert() {}, onScreen: () => on, beatsOf: (id) => beats[id] ?? [], workWords: () => words, workChips: chips });
   const list = host.querySelector<HTMLElement>('.scene-list')!;
   const heads = () => [...list.querySelectorAll('.heading')].map((x) => x.textContent);
   const active = () => [...list.querySelectorAll<HTMLElement>('.scene-item.active')].map((x) => x.dataset.index);
@@ -335,6 +351,26 @@ const type = (el: HTMLElement, s: string) => {
   list.append(list.children[1]);
   sb.update(S('c', 'a', 'b'), [], 0);
   eq('panel: rows left elsewhere by a drag go back', heads(), ['INT. C - DEN', 'INT. A - DEN', 'INT. B - DEN']);
+  // Locked numbers: a new scene in front changes only the order, not the numbers shown.
+  const locked = (...names: string[]) => getScenes(names.map((n) => B(n, 'scene', `INT. ${n.toUpperCase()} - DEN`)), { locked: true, numbers: { a: '1', b: '2' } } as never);
+  const at = () => [...list.querySelectorAll<HTMLElement>('.scene-item')].map((x) => `${x.dataset.index} ${x.querySelector('.heading')!.textContent}`);
+  sb.update(locked('a', 'b'), [], 0);
+  sb.update(locked('x', 'a', 'b'), [], 0);
+  eq('panel: locked numbers, a new scene in front: every row leads to its own scene', at(), ['0 INT. X - DEN', '1 INT. A - DEN', '2 INT. B - DEN']);
+  // What else a row shows: the plot line's colour, the synopsis, the chips.
+  const one = (more: Partial<Block>) => getScenes([B('a', 'scene', 'INT. A - DEN', more)]);
+  const line = (color: string) => [{ id: 'l1', name: 'Linka', color }];
+  const item = () => list.querySelector<HTMLElement>('.scene-item')!;
+  sb.update(one({ color: 'l1' }), line('#111111'), 0);
+  const c1 = item().style.getPropertyValue('--c');
+  sb.update(one({ color: 'l1' }), line('#222222'), 0);
+  eq('panel: the plot line has another colour', [c1, item().style.getPropertyValue('--c')], ['#111111', '#222222']);
+  sb.update(one({ synopsis: 'Nová synopse' }), [], 0);
+  eq('panel: another synopsis', item().querySelector('.scene-synopsis')?.textContent, 'Nová synopse');
+  chip = 'natočeno';
+  sb.refresh();
+  eq('panel: another chip', item().querySelector('.test-chip')?.textContent, 'natočeno');
+  chip = '';
   sb.update([], [], -1);
   eq('panel: no scenes', list.querySelectorAll('.sb-empty').length, 1);
   sb.update(S('a'), [], 0);
@@ -348,6 +384,13 @@ const type = (el: HTMLElement, s: string) => {
   sb.shown();
   eq('shown panel: the scenes as they are now, the active one, the count', [heads().length, heads()[3], active(), host.querySelector('.sb-count')!.textContent], [4, 'INT. E - DEN', ['2'], '4']);
   eq('shown panel: shown again, nothing to draw', writes(host, () => sb.shown()), 0);
+  // Only what the rows show besides the script changed in a hidden panel.
+  on = false;
+  beats = { a: [{ id: 'y', title: 'Jiná kartička' }] };
+  eq('hidden panel: a card linked meanwhile is not drawn', writes(host, () => sb.refresh()), 0);
+  on = true;
+  sb.shown();
+  eq('shown panel: the card is there', [...list.querySelectorAll('.scene-beat')].map((x) => x.textContent), ['Jiná kartička']);
   // A filter whose value went while the panel was hidden is gone, also when the value came back later.
   const loc = host.querySelector<HTMLSelectElement>('.sb-loc')!;
   loc.value = 'B';

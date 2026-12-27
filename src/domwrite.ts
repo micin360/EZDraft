@@ -1,7 +1,7 @@
 /**
  * Writes to the page only when something differs (#708, D-252). The app works its state out again after every
- * pause in typing; written again unchanged, a `<style>` makes the browser style the whole page anew – over a
- * second in a script of 3,000 paragraphs – and a text or a variable a part of it.
+ * pause in typing. A `<style>` written again unchanged makes the browser work out the styles of the whole page
+ * anew (over 100 ms in a script of 3,000 paragraphs), a text or a variable those of the elements it reaches.
  */
 
 /** The text of an element (a `<style>` too). True = it was written. */
