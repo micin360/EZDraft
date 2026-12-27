@@ -9,6 +9,8 @@
 export interface PaperMarks {
   /** Draws them in the next frame. */
   soon(): void;
+  /** The app's refresh drew them itself. */
+  drawn(): void;
 }
 
 /** `editing` = an edit waits for the app's refresh, which draws them anyway: typing a new line asks for nothing here. */
@@ -33,5 +35,5 @@ export function paperMarks(box: HTMLElement, script: HTMLElement, draw: () => vo
   // („Jen piš dál“ is a class of the script; a short script is one page tall with it and without it.)
   new MutationObserver(soon).observe(script, { attributes: true, attributeFilter: ['class'] });
   document.fonts?.addEventListener?.('loadingdone', soon);
-  return { soon };
+  return { soon, drawn: () => void (height = box.offsetHeight) };
 }

@@ -204,6 +204,12 @@ function metaOfBlock(b: Block): BlockMeta | null {
   return hasMeta(m) ? m : null;
 }
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
+/** Where a place in a text is after the text changed: moved by an edit before it, never inside an emoji (#614). */
+const offsetAfter = (was: string, text: string, at: number): number => {
+  const { p } = textDiff(was, text);
+  const to = Math.min(text.length, at <= p ? at : Math.max(p, at + text.length - was.length));
+  return inPair(text, to) ? to - 1 : to;
+};
 /** The text offset of a page break's mark in an element. */
 const offsetIn = (el: HTMLElement, m: Node): number => {
   const r = document.createRange();
@@ -369,9 +375,11 @@ export class ScriptEditor {
     if (marks) this.setAllMarks(blocks, groupMarks(marks));
     const caret = document.activeElement === this.root ? this.getCaret() : null;
     const id = caret?.el.dataset.id;
+    const text = caret ? textOf(caret.el) : '';
     this.redraw(blocks);
     if (focusId) this.focusBlock(focusId);
-    else if (caret && id) this.keepCaret(id, caret);
+    else if (caret && id) this.keepCaret(id, text, caret.offset);
+    this.followCaret();
     this.changed();
   }
 
@@ -720,7 +728,7 @@ export class ScriptEditor {
     const el = this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
     if (!el) return;
     this.focusEl(el, 0, false);
-    if (scroll) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (scroll) this.toCentre(el);
   }
 
   /** Focuses a block, puts the caret at its end and scrolls it into view (e.g. after reordering scenes). */
@@ -728,6 +736,11 @@ export class ScriptEditor {
     const el = this.blockEl(id);
     if (!el) return;
     this.focusEl(el, textOf(el).length, false);
+    this.toCentre(el);
+  }
+
+  private toCentre(el: HTMLElement) {
+    this.redrawn = false; // (the pages drawn next must not stop it halfway)
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
@@ -781,7 +794,6 @@ export class ScriptEditor {
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
-    this.lockToCaret();
   }
 
   redo() {
@@ -795,7 +807,6 @@ export class ScriptEditor {
     this.historyMoves++;
     s.side?.redo();
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
-    this.lockToCaret();
   }
 
   /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
@@ -1098,8 +1109,8 @@ export class ScriptEditor {
     this.fit(id, text);
   }
 
-  /** Draws an element's formatting as spans – only when what is drawn differs (never while an input method composes in it). */
-  private paintFormat(el: HTMLElement) {
+  /** Draws an element's formatting as spans – only when what is drawn differs (while an input method composes in it only with `always`). */
+  private paintFormat(el: HTMLElement, always = false) {
     const spans = this.fm.get(el.dataset.id ?? '');
     if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) {
       this.held(el).bare = true;
@@ -1108,7 +1119,7 @@ export class ScriptEditor {
     const text = textOf(el);
     const key = spans?.length ? `${text.length}:${spansKey(spans)}` : '';
     if (key && el.dataset.fmk === key) return;
-    if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
+    if (!always && this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
     const want = wholeRuns(text, spans ?? []);
     const have = domRuns(el, isSplitMark);
     if (!have || !sameRuns(have, want)) {
@@ -1555,12 +1566,7 @@ export class ScriptEditor {
         if (el.dataset.type !== b.type) el.dataset.type = b.type;
         const old = textOf(el);
         if (old !== b.text) {
-          if (b.id === caretId) {
-            // Shift the caret by the edit if it happened before it.
-            const p = textDiff(old, b.text).p;
-            if (p < caretOffset) caretOffset = Math.max(p, caretOffset + (b.text.length - old.length));
-            if (inPair(b.text, caretOffset)) caretOffset--; // never inside an emoji (#614)
-          }
+          if (b.id === caretId) caretOffset = offsetAfter(old, b.text, caretOffset);
           this.setText(el, b.text);
           // Their text: a format switched here at the caret is not for it.
           if (this.pending?.id === b.id) this.pending = null;
@@ -1589,6 +1595,7 @@ export class ScriptEditor {
       this.undoStack = [];
       this.redoStack = [];
     }
+    this.followCaret();
     // Typing goes on as a new step: theirs and mine are never one step.
     this.endBurst();
     if (this.lockFrom !== null) this.markLock();
@@ -2046,18 +2053,28 @@ export class ScriptEditor {
       this.fit(b.id, b.text); // (before the text on the page changes: it asks where the caret is)
       if (old) {
         const was = this.held(old);
-        if (was.type !== b.type || old.dataset.type !== b.type) {
-          old.dataset.type = b.type;
-          this.kept.delete(old);
-        }
+        if (old.dataset.type !== b.type) old.dataset.type = b.type;
         if (was.text !== b.text || !this.sound(old, b.text)) this.setTextKeepingBreaks(old, was.text, b.text);
       }
       this.paintEl(el);
-      if (!old || this.fm.has(b.id) || !this.held(el).bare) this.paintFormat(el);
+      if (!old || this.fm.has(b.id) || !this.held(el).bare) this.paintFormat(el, true);
       this.paintImage(el);
       return el;
     });
     if (!list.length) list.push(this.makeEl('scene', ''));
+    // A page that began with a paragraph taken out begins with the next one, until the pages are drawn again.
+    const stays = new Set(list);
+    let gone: HTMLElement | null = null;
+    for (const el of this.els()) {
+      if (!stays.has(el)) gone = el.dataset.break ? el : gone;
+      else if (gone && el.dataset.type !== 'note') {
+        if (!el.dataset.break) {
+          el.dataset.break = gone.dataset.break;
+          writeStyle(el, '--pad', gone.style.getPropertyValue('--pad'));
+        }
+        gone = null;
+      }
+    }
     this.arrange(list);
     this.redrawn = true;
   }
@@ -2090,11 +2107,8 @@ export class ScriptEditor {
       .filter(isSplitMark)
       .map((m) => ({ m, at: offsetIn(el, m) }));
     this.setText(el, text);
-    this.kept.delete(el);
-    const { p } = textDiff(was, text);
     for (const { m, at } of marks) {
-      let to = at <= p ? at : Math.max(p, at + text.length - was.length);
-      if (inPair(text, to)) to--; // never inside an emoji (#614)
+      const to = offsetAfter(was, text, at);
       if (to === 0 || to < text.length) this.insertAt(el, to, m);
     }
   }
@@ -2138,24 +2152,7 @@ export class ScriptEditor {
     const sel = window.getSelection();
     if (!sel) return;
     const r = document.createRange();
-    let remaining = offset;
-    let placed = false;
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let n: Node | null;
-    while ((n = walker.nextNode())) {
-      const len = (n.nodeValue ?? '').length;
-      if (remaining <= len) {
-        r.setStart(n, remaining);
-        placed = true;
-        break;
-      }
-      remaining -= len;
-    }
-    if (!placed) {
-      const last = el.lastChild;
-      if (last && last.nodeName === 'BR') r.setStartBefore(last);
-      else r.setStart(el, el.childNodes.length);
-    }
+    r.setStart(...this.nodeAt(el, offset));
     r.collapse(true);
     sel.removeAllRanges();
     sel.addRange(r);
@@ -2168,10 +2165,26 @@ export class ScriptEditor {
   }
 
   /** The caret in a script redrawn around it: back at its place in its paragraph, where that is still there; no scrolling. */
-  private keepCaret(id: string, was: Point) {
+  private keepCaret(id: string, was: string, offset: number) {
     const el = this.blockEl(id);
+    if (!el) return;
+    const at = offsetAfter(was, textOf(el), offset);
     const now = this.getCaret();
-    if (el && (now?.el !== el || now.offset !== was.offset)) this.setCaret(el, Math.min(was.offset, textOf(el).length));
+    if (now?.el !== el || now.offset !== at) this.setCaret(el, at);
+  }
+
+  /**
+   * Paragraphs came, went or moved above the caret's: it is another one in order. The browser tells nothing – the
+   * caret is in the same text – and the app would go on with the paragraph that has the old place now.
+   */
+  private followCaret() {
+    const was = this.lastCaret;
+    const el = was?.id ? this.blockEl(was.id) : null;
+    if (!was || !el) return;
+    const index = this.els().indexOf(el);
+    if (index === was.index) return;
+    this.lastCaret = { ...was, index };
+    this.ev.caret(this.typeOf(el), index);
   }
 
   /** The caret in view now: a function that scrolls so that it is where it was on the screen; null = not in view. */
@@ -2179,16 +2192,29 @@ export class ScriptEditor {
     const view = this.root.closest('.scroll');
     const el = view?.clientHeight ? this.getCaret()?.el : undefined;
     if (!view || !el || this.outOfView(el, view)) return null;
-    const { top } = this.caretRect(el);
+    const { top } = this.caretLine(el);
     return () => {
-      const by = this.caretRect(el).top - top;
+      const by = this.caretLine(el).top - top;
       if (by) view.scrollTop += by;
     };
   }
 
+  /**
+   * The line of the caret in `el`. An empty paragraph has no box of text to ask: it is its last line – above it
+   * may be the rest of a page (the paragraph starts the next one) or a picture.
+   */
+  private caretLine(el: HTMLElement): { top: number; bottom: number; left: number; right: number } {
+    const sel = window.getSelection();
+    const rects = sel?.rangeCount ? sel.getRangeAt(0).getClientRects() : null;
+    if (rects?.length) return rects[rects.length - 1];
+    const { top, bottom, left } = el.getBoundingClientRect();
+    const line = (parseFloat(getComputedStyle(el).lineHeight) || 16) * cssZoomOf(el);
+    return { top: Math.max(top, bottom - line), bottom, left, right: left };
+  }
+
   /** How far the caret in `el` is above (negative) or below the view; 0 = in it. */
   private outOfView(el: HTMLElement, view: Element): number {
-    const [c, v] = [this.caretRect(el), view.getBoundingClientRect()];
+    const [c, v] = [this.caretLine(el), view.getBoundingClientRect()];
     return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
   }
 
@@ -2196,10 +2222,15 @@ export class ScriptEditor {
   private showCaret(el: HTMLElement) {
     const view = this.root.closest('.scroll');
     const known = !!view?.clientHeight;
-    if (known && !this.outOfView(el, view)) return;
-    el.scrollIntoView({ block: 'nearest' });
+    if (!known || this.outOfView(el, view)) el.scrollIntoView({ block: 'nearest' });
+    if (!known) return;
     // (A paragraph taller than the view, or with a page break in it: its edge in view is not enough.)
-    if (known) view.scrollTop += this.outOfView(el, view);
+    const down = this.outOfView(el, view);
+    if (down) view.scrollTop += down;
+    // The paper wider than the view (a large zoom, a narrow window), with a little room beside the caret.
+    const [c, v] = [this.caretLine(el), view.getBoundingClientRect()];
+    if (c.left < v.left) view.scrollLeft += c.left - v.left - 24;
+    else if (c.right > v.right) view.scrollLeft += c.right - v.right + 24;
   }
 
   private selectionSpansBlocks(sel: Selection): boolean {
@@ -2274,8 +2305,11 @@ export class ScriptEditor {
     if (s.caret && els.length) {
       const el = (s.caret.id ? this.blockEl(s.caret.id) : null) ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
       this.focusEl(el, Math.min(s.caret.offset, textOf(el).length), false);
+      // (A step in the part „Jen piš dál“ hides shows it first: a hidden paragraph has no place to scroll to.)
+      this.lockToCaret();
       this.showCaret(el);
     }
+    this.followCaret();
     this.popup.hide();
     this.changed();
   }

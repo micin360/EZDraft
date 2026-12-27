@@ -45,7 +45,7 @@ eq('the box is as wide as the page, centred, and the layers are placed in it', [
 const main = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
 eq('app: every layer is put into the box, none into the wrap around it', [main.split("paperWrap: $('#paper-box')").length - 1, main.includes("paperWrap: $('#paper-wrap')")], [5, false]);
 const drawn = /const paper = paperMarks\([^]*?\n\);/.exec(main)?.[0] ?? '';
-eq('app: all of them are drawn again together, after the notes of the dual dialogue', ['editor.measureNotes()', 'scriptNotes.layout()', 'revisions.paintAsterisks()', 'citeMarks.refresh()', 'altsView.refresh()', 'cloud.layout()'].map((x, i, l) => drawn.includes(x) && (!i || drawn.indexOf(x) > drawn.indexOf(l[0]))), Array(6).fill(true));
+eq('app: all of them are drawn again together, after the notes of the dual dialogue', ['editor.measureNotes()', 'scriptNotes.layout()', 'revisions.paintAsterisks()', 'citeMarks.refresh()', 'altsView.refresh()', 'cloud.layout()', 'bdMode.refresh()'].map((x, i, l) => drawn.includes(x) && drawn.includes('if (!state.localEdit) editor.measureNotes()') && (!i || drawn.indexOf(x) > drawn.indexOf(l[0]))), Array(7).fill(true));
 eq('app: … another zoom, another workspace, another window size', ['setZoom', 'showView'].map((f) => (new RegExp(`function ${f}\\([^]*?\\n}\\n`).exec(main)?.[0] ?? '').includes('paper.soon()')).concat(main.includes('layoutTimer = window.setTimeout(() => paper.soon(), 120);')), [true, true, true]);
 const kw = readProjectFile('src/styles/focus.css');
 eq('„Jen piš dál“ hides the layers of all the marks', ['.sn-flags', '.cite-marks', '.alt-marks', '.rev-layer', '.peer-layer'].every((x) => (/\.script\.kw ~ :is\(([^)]*)\)/.exec(kw)?.[1] ?? '').includes(x)), true);
@@ -135,6 +135,17 @@ at.shown = true;
 resized();
 frame();
 eq('the script on screen again: its marks are there', places(), first);
+
+// The refresh drew them itself for the new height: nothing on top of it.
+draws = 0;
+tall += 32;
+paper.drawn();
+resized();
+frame();
+eq('the height the refresh drew them for: not again', draws, 0);
+tall -= 32;
+paper.drawn();
+eq('app: the refresh says so once all of them are drawn', /^function refresh\(\) \{[^]*?\n\}/m.exec(main)?.[0].split('paper.drawn();').map((x) => ['scriptNotes.refresh()', 'citeMarks.refresh()', 'altsView.refresh()'].every((f) => x.includes(f))), [true, false]);
 
 // Typing a line more: the app's refresh draws them, nothing on top of it.
 draws = 0;

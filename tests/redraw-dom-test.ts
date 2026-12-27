@@ -25,15 +25,20 @@ const make = (scroll = false) => {
   if (scroll) view.className = 'scroll';
   const root = view.appendChild(document.createElement('div'));
   root.contentEditable = 'true';
-  const ed = new ScriptEditor(root, { change() {}, caret() {}, imageUrl: (s) => `data:${s}` });
-  return { ed, root, view, el: (id: string) => root.querySelector<HTMLElement>(`.el[data-id="${id}"]`)! };
+  const told: string[] = [];
+  const ed = new ScriptEditor(root, { change() {}, caret: (t, i) => void told.push(`${t} ${i}`), imageUrl: (s) => `data:${s}` });
+  return { ed, root, view, told, el: (id: string) => root.querySelector<HTMLElement>(`.el[data-id="${id}"]`)! };
 };
 /** What the app's refresh puts on the page a moment after a change. */
 const PAGE = 14;
+/** Locked pages have labels of their own (#345). */
+let locked = false;
 const refresh = (ed: Ed) => {
   const blocks = ed.getBlocks();
   ed.applyColors((ed as unknown as { colors: ReadonlyMap<string, string> }).colors);
-  ed.applyPagination(paginateLines(blocks, PAGE));
+  const p = paginateLines(blocks, PAGE);
+  if (locked) for (const br of p.breaks.values()) br.label = `${br.page}A`;
+  ed.applyPagination(p);
   ed.applySceneLabels(new Map(getScenes(blocks).map((s) => [s.id, s.label])));
   ed.applyOmitted(new Set(blocks.filter((b) => b.type === 'scene' && b.text.includes('ulice')).map((b) => b.id)));
 };
@@ -115,7 +120,7 @@ const script = (): Block[] => [
   B('s3', 'scene', 'INT. VLAK - RÁNO'), B('i1', 'image', 'Obr. 1', { img: PIC }), B('a4', 'action', 'Jede.'), B('a5', 'action', 'Konec.'),
 ];
 {
-  const { ed, root, el } = make();
+  const { ed, root, el, told } = make();
   ed.load(script(), [{ blockId: 'a3', start: 0, end: 5, kind: 'bold' }, { blockId: 'a4', start: 5, end: 5, kind: 'footnote', note: { id: 'f1', text: 'x' } }] as never);
   await settle();
   refresh(ed);
@@ -182,7 +187,9 @@ const script = (): Block[] => [
 
   const twice = [B('t1', 'action', 'Jedna.'), B('t1', 'action', 'Dvě.'), B('t2', 'action', 'A'.repeat(20))];
   ed.replaceBlocks(twice);
-  eq('two paragraphs with the same id: both are there', ed.getBlocks().map((x) => x.text), twice.map((x) => x.text));
+  ed.replaceBlocks(twice.map((x) => ({ ...x, text: `${x.text}!` })));
+  eq('two paragraphs with the same id: both are there', ed.getBlocks().map((x) => x.text), twice.map((x) => `${x.text}!`));
+  ed.replaceBlocks(twice);
   // A page break in a text replaced by another one: never inside an emoji.
   ed.applyPagination({ ...paginateLines(ed.getBlocks(), PAGE), splits: new Map([[2, [{ offset: 11, page: 2, pad: 0 }]]]) } as never);
   ed.replaceBlocks([twice[0], { ...twice[2], text: '😀'.repeat(8) }]);
@@ -194,6 +201,48 @@ const script = (): Block[] => [
   caretAt(el('a3'), 3);
   ed.replaceBlocks([...b.slice(7, 10), ...b.slice(0, 7), ...b.slice(10)]);
   eq('a scene with the caret moved: the caret stays at its place in it', ed.selectionPoints()?.a, { id: 'a3', offset: 3 });
+  // … moved by a change of its text before it, and never put inside an emoji.
+  caretAt(el('a3'), 3);
+  ed.replaceBlocks(b.map((x) => (x.id === 'a3' ? { ...x, text: 'Ven. Prší.' } : x)));
+  eq('text put before the caret: the caret stays at its letter', ed.selectionPoints()?.a, { id: 'a3', offset: 8 });
+  ed.replaceBlocks(b.map((x) => (x.id === 'a3' ? { ...x, text: 'abcdefgh' } : x)));
+  caretAt(el('a3'), 5);
+  ed.replaceBlocks(b.map((x) => (x.id === 'a3' ? { ...x, text: '😀😀' } : x)));
+  eq('… and never inside an emoji', (ed.selectionPoints()?.a.offset ?? 1) % 2, 0);
+
+  // Paragraphs taken out above the caret: the app is told that it is another one in order now.
+  ed.replaceBlocks(b);
+  caretAt(el('a5'), 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  told.length = 0;
+  ed.replaceBlocks(b.slice(7));
+  eq('a scene above the caret deleted: the caret’s paragraph has its new place', told, ['action 6']);
+  getSelection()!.removeAllRanges();
+  ed.restoreCaret();
+  eq('… and coming back to the script finds it', ed.selectionPoints()?.a, { id: 'a5', offset: 2 });
+  told.length = 0;
+  ed.applyExternal(b, true);
+  eq('… the same when a colleague puts paragraphs above it', told, ['action 13']);
+
+  // A paragraph a page begins with taken out: the next one begins it until the pages are drawn again.
+  ed.replaceBlocks(b);
+  refresh(ed);
+  const first = [...root.querySelectorAll<HTMLElement>('[data-break]')].find((x) => x.nextElementSibling && !(x.nextElementSibling as HTMLElement).dataset.break)!;
+  const after = first.nextElementSibling as HTMLElement;
+  const [no, pad] = [first.dataset.break, first.style.getPropertyValue('--pad')];
+  ed.replaceBlocks(b.filter((x) => x.id !== first.dataset.id));
+  eq('the first paragraph of a page taken out: the page begins with the next one', [after.dataset.break, after.style.getPropertyValue('--pad'), !!pad], [no, pad, true]);
+
+  // The caret at a page break inside a paragraph: after the mark, on the next page.
+  ed.replaceBlocks(b);
+  refresh(ed);
+  const mark = el('a2').querySelector('.pg-split')!;
+  getSelection()!.collapse(mark.nextSibling!, 0);
+  const at = ed.selectionPoints()!.a;
+  type(ed, el('a2'), 'Ano. ');
+  ed.undo();
+  eq('Zpět with the caret at a page break: it stays on the next page', [ed.selectionPoints()?.a, getSelection()!.anchorNode === el('a2').querySelector('.pg-split')!.nextSibling, getSelection()!.anchorOffset], [at, true, 0]);
+
   ed.replaceBlocks([]);
   eq('nothing left: an empty heading', ed.getBlocks().map((x) => [x.type, x.text]), [['scene', '']]);
 }
@@ -223,6 +272,52 @@ const script = (): Block[] => [
   };
   eq('the caret in view: nothing scrolls', [step(100), step(500), step(880)], [[[], 1000], [[], 1000], [[], 1000]]);
   eq('the caret below or above the view: to its paragraph, and to the caret itself', [step(950), step(40)], [[['a3 nearest'], 1070], [['a3 nearest'], 940]]);
+  // An empty paragraph has no box of text: its line is the last one – above it is the rest of a page or a picture.
+  const boxes = Range.prototype.getClientRects;
+  const emptied = (top: number, bottom: number) => {
+    caretAt(el('a3'), 2);
+    ed.setBlock('a3', 'action', '');
+    type(ed, el('a3'), 'x');
+    Range.prototype.getClientRects = () => [] as never;
+    el('a3').getBoundingClientRect = () => ({ top, bottom, left: 10 }) as DOMRect;
+    el('a3').style.lineHeight = '16px';
+    asked.length = 0;
+    view.scrollTop = 1000;
+    ed.undo();
+    return [asked.length, view.scrollTop];
+  };
+  eq('an empty paragraph with a page break or a picture above its line, the line in view: nothing scrolls', emptied(-600, 500), [0, 1000]);
+  eq('… its line below the view: to the line', emptied(-600, 1000), [1, 1100]);
+  Range.prototype.getClientRects = boxes;
+
+  // The paper wider than the view.
+  view.getBoundingClientRect = () => ({ top: 100, bottom: 900, left: 0, right: 600 }) as DOMRect;
+  const side = (left: number) => {
+    caretAt(el('a4'), 2);
+    type(ed, el('a4'), 'x');
+    caret = { top: 500, bottom: 520, left, right: left } as typeof caret;
+    view.scrollLeft = 300;
+    ed.undo();
+    return view.scrollLeft;
+  };
+  eq('the caret beside the view: the paper moves sideways to it, else not', [side(-100), side(700), side(300)], [176, 424, 300]);
+  view.getBoundingClientRect = () => ({ top: 100, bottom: 900 }) as DOMRect;
+  caret = { top: 0, bottom: 0 };
+
+  // „Jen piš dál“: a step in the hidden part shows it before the view goes there.
+  caretAt(el('a1'), 2);
+  type(ed, el('a1'), 'x');
+  caretAt(el('a5'), 2);
+  ed.setWriteLock(true);
+  const seen: boolean[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    seen.push(this.classList.contains('kw-from'));
+  };
+  caret = { top: 950, bottom: 970 };
+  ed.undo();
+  eq('„Jen piš dál“: Zpět above it – the paragraph is shown, then gone to', [seen, el('a1').textContent], [[true], 'Petr sedí.']);
+  ed.setWriteLock(false);
+
   // The refresh that follows puts page breaks above the caret: what is on the screen stays there.
   step(500);
   for (const m of root.querySelectorAll<HTMLElement>('[data-break]')) delete m.dataset.break;
@@ -232,6 +327,23 @@ const script = (): Block[] => [
   for (const m of root.querySelectorAll<HTMLElement>('[data-break]')) delete m.dataset.break;
   refresh(ed);
   eq('… a refresh without such a step scrolls nothing', view.scrollTop, 1300);
+  const clean = () => {
+    for (const m of root.querySelectorAll<HTMLElement>('[data-break]')) delete m.dataset.break;
+    view.scrollTop = 1000;
+  };
+  ed.replaceBlocks([...ed.getBlocks(), B('z1', 'action', 'Dál.')]);
+  clean();
+  refresh(ed);
+  eq('… a panel’s change of the script: held as well', view.scrollTop, 1300);
+  ed.replaceBlocks(ed.getBlocks().slice(0, -1), 'a3');
+  clean();
+  refresh(ed);
+  eq('… not when the view is on its way to a paragraph', view.scrollTop, 1000);
+  ed.replaceBlocks([...ed.getBlocks(), B('z2', 'action', 'Dál.')]);
+  clean();
+  Range.prototype.getClientRects = () => [root.querySelector('[data-break]') ? { top: 1800, bottom: 1820 } : { top: 1500, bottom: 1520 }] as never;
+  refresh(ed);
+  eq('… nor with the caret out of the view', view.scrollTop, 1000);
   delete (Range.prototype as unknown as Record<string, unknown>).getClientRects;
 }
 
@@ -281,7 +393,7 @@ const script = (): Block[] => [
   };
   const TYPES: Block['type'][] = ['scene', 'action', 'character', 'dialogue', 'parenthetical', 'note', 'transition'];
   const WORDS = ['Petr', 'jde', 'ulice', 'ven.', 'Prší', 'a', 'Čau', '😀', 'dům'];
-  const say = (n: number) => Array.from({ length: n }, () => WORDS[s(WORDS.length)]).join(' ');
+  const say = (n: number) => Array.from({ length: n }, () => WORDS[s(WORDS.length)]).join(s(5) ? ' ' : '\n');
   let seq = 0;
   const some = (): Block => {
     const type = TYPES[s(TYPES.length)];
@@ -328,6 +440,8 @@ const script = (): Block[] => [
       : k < 16 ? ['cut out, put in', () => {
           if (blocks.length > 12) blocks.splice(s(blocks.length), 1 + s(6));
           blocks.splice(s(blocks.length + 1), 0, some(), some());
+          const b = blocks[s(blocks.length)];
+          b.text = s(2) ? `${say(2)} ${b.text}` : `${b.text}\n`;
           ed.replaceBlocks(blocks, undefined, !s(2));
         }]
       : k < 17 ? ['replace all', () => void ed.replaceSpans(blocks.flatMap((b) => { const at = b.text.indexOf('jde'); return at < 0 ? [] : [{ blockId: b.id, field: 'text', start: at, end: at + 3, expect: 'jde', text: s(2) ? 'utíká' : '' }]; }) as never)]
@@ -338,9 +452,10 @@ const script = (): Block[] => [
           else if (how === 1) b.text = `${b.text.slice(0, 3)}${say(1)}${b.text.slice(3)}`;
           else if (how === 2) blocks.splice(s(blocks.length + 1), 0, some());
           else if (blocks.length > 12) blocks.splice(s(blocks.length), 1);
-          ed.applyExternal(blocks, true);
+          const marks = ed.getTextMarks().filter(() => s(4));
+          ed.applyExternal(blocks, true, s(2) ? marks : undefined);
         }]
-      : k < 22 ? ['refresh', () => refresh(ed)]
+      : k < 22 ? ['refresh', () => ((locked = !s(3)), refresh(ed))]
       : k < 24 ? ['Zpět', () => undo(ed, 1 + s(5))]
       : ['Znovu', () => { for (let n = s(4); n >= 0; n--) ed.redo(); }];
     what = name;

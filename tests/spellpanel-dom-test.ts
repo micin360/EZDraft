@@ -76,7 +76,7 @@ const spell = new SpellCheck({
   restoreCaret() {},
   say() {},
   storage: () => localStorage,
-  historyKey: (e) => e.key === 'z',
+  historyKey: (e) => e.key === 'z' && (editor.undo(), editor.redo(), true),
 });
 const B = (id: string, text: string): Block => ({ id, type: 'action', text });
 const underlined = () => (highlights.get('spell')?.ranges ?? []).map((r) => r.toString());
@@ -200,6 +200,8 @@ for (const [name, word, end] of [
     pick.dispatchEvent(new Event('change', { bubbles: true }));
   }],
   ['switched off and on', 'chibwg', () => (spell.setEnabled(false), spell.setEnabled(true))],
+  ['Zpět from the toolbar', 'chibwi', () => (editor.undo(), editor.redo())],
+  ['another language from the menu', 'chibwj', () => ((lang = 'en'), spell.refresh(true))],
   ['Zpět from the panel', 'chibwh', () => void panel.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))],
 ] as [string, string, () => void][]) {
   await fresh('chiba');

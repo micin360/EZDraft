@@ -3482,6 +3482,7 @@ function refresh() {
   citeMarks.refresh();
   bdMode.refresh();
   altsView.refresh();
+  paper.drawn();
   stashView.refresh();
   translationView.refresh();
   updateBranchStatus();

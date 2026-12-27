@@ -112,7 +112,7 @@ export class SpellCheck {
    * F7, or a replacement, before the misspellings were known: where to go once they are. An answer to that alone
    * (#724): once every word has its verdict, the script is written in or the panel is closed, it is over.
    */
-  private pendingGo: { dir: 1 | -1; from: Place } | null = null;
+  private pendingGo: { dir: 1 | -1; from: Place; moves: number; lang: ScriptLang } | null = null;
   // The panel's parts.
   private status!: HTMLElement;
   private context!: HTMLElement;
@@ -244,7 +244,9 @@ export class SpellCheck {
     this.misses = this.found.misses(this.blocks, this.known, c, this.ignored.get(lang));
     this.underline();
     // F7 came before the words were checked: now to the first misspelling from there.
-    const want = this.pendingGo;
+    let want = this.pendingGo;
+    // (Zpět, Znovu or another language since, from anywhere in the app: over as well.)
+    if (want && (want.moves !== this.host.editor.historyMoves || want.lang !== lang)) this.pendingGo = want = null;
     if (want && !this.misses.length && c.state === 'ready' && !this.found.words(this.blocks, this.known, c).some((w) => c.verdict(w) === undefined)) this.pendingGo = null;
     if (want && this.isOpen && !this.current && this.misses.length) {
       this.pendingGo = null;
@@ -331,7 +333,6 @@ export class SpellCheck {
         }
         this.host.setLang(v);
         this.current = null;
-        this.pendingGo = null;
         this.refresh(true);
       }
     });
@@ -420,7 +421,6 @@ export class SpellCheck {
     // Zpět / Znovu of a replacement right from the panel (the field has nothing worth its own undo).
     if ((e.ctrlKey || e.metaKey) && this.host.historyKey(e)) {
       e.preventDefault();
-      this.pendingGo = null;
       // The editor puts its caret back with the step: the keys stay with the panel.
       this.focusPanel();
       return;
@@ -519,7 +519,7 @@ export class SpellCheck {
     this.current = i < 0 ? null : this.misses[i];
     // Nothing yet while the dictionary loads or words are being checked: gone to when the answer comes.
     const c = this.clients.get(this.host.lang());
-    this.pendingGo = !this.current && (!c || c.state !== 'ready' || c.busy) ? { dir, from } : null;
+    this.pendingGo = !this.current && (!c || c.state !== 'ready' || c.busy) ? { dir, from, moves: this.host.editor.historyMoves, lang: this.host.lang() } : null;
     this.markCurrent();
     if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     this.render();
