@@ -781,7 +781,10 @@ onClash({
       // Not an item of the conflict list (a colour's name, a link's label): said with their version.
       return showNotice(`Totéž pole mezitím změnil kolega. Zůstala vaše verze, jeho byla: „${iso(clipText(other, OTHER_SHOWN)) || '(prázdné)'}“`, 0, 0, undefined, undefined, true);
     }
-    if (!keepOverwritten(state.project, place, kept, other, instead)) return;
+    if (!keepOverwritten(state.project, place, kept, other, instead)) {
+      if (kept !== other) sameplace.again(place); // the same two values met once more: their record is there still
+      return;
+    }
     setDirty(true);
     scheduleAutosave();
     conflictPanel.refresh();

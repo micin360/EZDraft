@@ -151,9 +151,13 @@ for (const first of [0, 1]) {
   keepOverwritten(x.p, PLACE, BASE, 'Kavárna.');
   x.s.look(PLACE);
   eq('a field saved when it is left: said at once', x.t.said, [CLASH_MSG]);
+  // The same two values once more, the record still open (#695): no other record, said again.
+  eq('the same two values once more: no other record', [keepOverwritten(x.p, PLACE, BASE, 'Kavárna.'), x.open().length], [false, 1]);
+  x.s.again(PLACE);
+  eq('… said again, at once', [x.t.said, x.open().length], [[CLASH_MSG, CLASH_MSG], 1]);
   x.s.reset();
   x.rest(100_000);
-  eq('… another project: nothing more', [x.t.said.length, x.t.jobs.length], [1, 0]);
+  eq('… another project: nothing more', [x.t.said.length, x.t.jobs.length], [2, 0]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

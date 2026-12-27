@@ -158,6 +158,19 @@ export class SamePlace {
     }
   }
 
+  /** The very same two values met once more, their record is still open: no other one, said again all the same. */
+  again(place: ConflictPlace): void {
+    this.before();
+    const key = keyOf(place);
+    const w = this.at(place);
+    const own = w.texts.length > 0 && this.host.now() - Math.max(w.typed, w.at) < RECENT_MS;
+    for (const c of this.host.project().mergeConflicts ?? []) if (c.state === 'open' && c.kind === 'value' && samePlace(c.place, place)) w.ids.add(c.id);
+    [w.had, w.at] = [true, this.host.now()];
+    this.said.delete(key);
+    if (own) this.wait(key);
+    else this.over(key);
+  }
+
   private wait(key: string): void {
     const w = this.writing.get(key)!;
     const left = () => Math.max(w.at, w.typed) + QUIET_MS - this.host.now();
