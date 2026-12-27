@@ -5,7 +5,7 @@ import './offline-setup';
 import * as Y from 'yjs';
 import { CollabSession, PERSIST_MAX_MS, windowRuns } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { workPrint } from '../src/cloud/ownersync';
+import { deviceHas, readHeld, toHeld } from '../src/cloud/heldstate';
 import type { Role } from '../src/cloud/firestore';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { syncQueue } from '../src/local/syncqueue';
@@ -350,37 +350,104 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   kept.pushBlocks(p.blocks);
   for (const payload of ups) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: 1, attempts: 0, uid: 'u1' });
   const { s, there } = await opened(pid, new Server());
-  eq('a kept version taken back, with the edits that wait', [there, text(s), s.wentThrough(p0, (x) => x.blocks[1].text === 'Petr jde.')], [true, 'Petr jde pryč.', true]);
+  eq('a kept version taken back, with the edits that wait', [there, text(s)], [true, 'Petr jde pryč.']);
   await gone(s);
   await db.sync_queue.clear();
 }
 
-// ------------------------------------------------------------------ the file as it was before the last edits
+// ------------------------------------------------------------------ how far some content goes
 {
   const pid = 'p742f';
   await copy(pid);
   const server = new Server();
   const { s: w } = await opened(pid, server);
-  const states: Project[] = [];
-  for (const t of ['Petr jde po ulici.', 'Petr jde po ulici sám.', 'Petr jde po ulici sám domů.']) {
-    write(w, (p) => {
-      p.blocks[1].text = t;
-      p.schedule.days[0].notes = t;
-    });
-    states.push(w.peek(p0));
-  }
+  eq('nothing read yet: not known how far it goes', w.held(), null);
+  w.read(p0);
+  const h0 = w.held();
+  const at = (t: string) => (write(w, (p) => (p.blocks[1].text = t)), w.held());
+  const [h1, h2] = [at('Petr jde po ulici.'), at('Petr jde po ulici sám.')];
   await gone(w);
+  await db.sync_queue.where('key').equals(pid).last((x) => db.sync_queue.delete(x!.seq!)); // the last edit never got into the queue
   const { s } = await opened(pid, server);
-  const went = (f: Project) => s.wentThrough(f, (x) => workPrint(x) === workPrint(f));
-  const mix = structuredClone(states[1]);
-  mix.schedule.days[0].notes = 'jinak';
-  const other = structuredClone(states[1]);
-  other.blocks[1].text = 'Něco jiného.';
-  eq('the states before the queued edits are recognised, no others', [went(first.read(p0)), went(states[0]), went(states[1]), went(mix), went(other)], [true, true, true, false, false]);
-  s.settled();
-  eq('… nothing is kept for it once it is decided', went(states[1]), false);
+  const all = (asked: boolean) => [h0, h1, h2, null, `jiny|${h1!.split('|')[1]}`, `${pid}|***`].map((h) => s.relation(h, asked));
+  eq('content against the shared copy: older, the same, with the last words only it has; another project\'s, unreadable: not known', all(false), ['older', 'older', 'newer', null, null, null]);
+  eq('… what the device has of it with its queue', [await deviceHas('u1', pid, h1), await deviceHas('u1', pid, h2), await deviceHas('u2', pid, h1), await deviceHas('u1', pid, null)], [true, false, false, false]);
+  // The server is known to have them: only it can fill them in.
+  const [client, clock] = [...readHeld(h2, pid)!].find(([c, n]) => n !== readHeld(h1, pid)!.get(c))!;
   await gone(s);
+  await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: clock } } as never);
+  const { s: s2 } = await opened(pid, server);
+  eq('… the words were sent: the server is asked first', [s2.relation(h2, false), s2.relation(h2, true)], ['server', 'newer']);
+  await gone(s2);
+  await db.docs.delete(`ysent:u1:${pid}`);
+  // Somebody else's words this device doesn't have; edits of both sides.
+  const { s: s3 } = await opened(pid, server);
+  const theirs = new Map(readHeld(h1, pid)!).set(4242, 7);
+  eq('… a collaborator\'s: the server is asked', s3.relation(toHeld(pid, theirs), false), 'server');
+  write(s3, (p) => (p.schedule.days[0].notes = 'dál'));
+  eq('… each has something the other one doesn\'t', [s3.relation(h2, false), s3.relation(toHeld(pid, theirs), true)], ['apart', 'apart']);
+  await gone(s3);
   await db.sync_queue.clear();
+}
+
+// ------------------------------------------------------------------ writes of the queue
+{
+  const pid = 'p742s';
+  await copy(pid);
+  const server = new Server();
+  const { s } = await opened(pid, server);
+  s.read(p0);
+  const all = syncQueue.enqueueAll;
+  const writes: number[] = [];
+  syncQueue.enqueueAll = function (this: typeof syncQueue, ...a: Parameters<typeof all>) {
+    writes.push(a[2].length);
+    return all.apply(this, a);
+  } as typeof all;
+  const type = (t: string) => write(s, (p) => (p.blocks[1].text += t));
+  for (const t of 'abcdef') type(t);
+  await until(() => s.stored);
+  eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid)], [[1, 5], 6]);
+  // The window closed with edits not in the queue: written in that very step; nothing after it may run.
+  writes.length = 0;
+  for (const t of 'ghi') type(t);
+  s.storeNow();
+  s.storeNow(); // (the next event of the closing)
+  eq('… closed: not said to be stored before it is', s.stored, false);
+  await until(() => s.stored);
+  await wait(30);
+  eq('… the tab stayed after all: nothing is there twice', [writes, await queued(pid)], [[1], 9]);
+  // … the running write is cut off with the window.
+  syncQueue.enqueueAll = () => new Promise(() => undefined);
+  for (const t of 'jkl') type(t);
+  s.storeNow();
+  await until(async () => (await queued(pid)) === 12);
+  (s as unknown as { unstored: unknown[]; closing: number }).unstored = [];
+  (s as unknown as { closing: number }).closing = 0;
+  Object.assign(s, { queued: undefined });
+  const x = s as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
+  clearTimeout(x.persistTimer);
+  x.stopped = true;
+  x.hasState = false;
+  syncQueue.enqueueAll = all;
+  const { s: z } = await opened(pid, server);
+  eq('… cut off: everything is there the next time', [text(z), z.incomplete], ['Petr jde.abcdefghijkl', false]);
+  // Not possible now (no room): they stay on their way as before.
+  const now = syncQueue.enqueueNow;
+  syncQueue.enqueueNow = () => Promise.resolve(null);
+  z.read(p0);
+  for (const t of 'mno') write(z, (p) => (p.blocks[1].text += t));
+  z.storeNow();
+  await until(() => z.stored);
+  syncQueue.enqueueNow = now;
+  eq('… no room in that step: written as before, in order', [await queued(pid), z.stored], [15, true]);
+  await gone(z);
+  const { s: q } = await opened(pid, server);
+  eq('… all of it', text(q), 'Petr jde.abcdefghijklmno');
+  await q.start();
+  await until(async () => (await queued(pid)) === 0);
+  const sent = (await getDoc(`ysent:u1:${pid}`))?.info as Record<string, number>;
+  eq('sent: how far the server has it is noted', [Object.keys(sent).length >= 2, q.relation(toHeld(pid, new Map(Object.entries(sent).map(([c, n]) => [Number(c), n]))), false)], [true, 'older']);
+  await q.stop();
 }
 
 // ------------------------------------------------------------------ writing without a pause

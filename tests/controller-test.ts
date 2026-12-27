@@ -3014,6 +3014,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
 
   // #742: closed right after writing – the copy in the device is behind, the queue has the edits
   {
+    const { toHeld, noteHeld, heldNow } = await import('../src/cloud/heldstate');
     /** Edits `texts` of the second paragraph one after another, each queued; `theirs`: a collaborator's text just before them. */
     const written = async (pid: string, texts: string[], theirs = '', from = B0()) => {
       const w = seeded(from);
@@ -3031,20 +3032,25 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const updates: Uint8Array[] = [];
       w.doc.on('update', (u: Uint8Array) => updates.push(u));
       const states: Project[] = [];
+      const held: string[] = [];
       for (const t of texts) {
         const p = w.read(B0());
         p.blocks[1].text = t;
         w.pushBlocks(p.blocks);
         states.push(clone(w.peek(B0())));
+        held.push(toHeld(pid, Y.decodeStateVector(Y.encodeStateVector(w.doc))));
       }
-      return { seed, updates, states };
+      return { seed, updates, states, held };
     };
     const T = ['Jana čeká na vlak. Prší', 'Jana čeká na vlak. Prší a', 'Jana čeká na vlak. Prší a fouká.'];
-    const open742 = async (pid: string, w: Awaited<ReturnType<typeof written>>, file: Project, prints: Parameters<typeof setup>[3], role: 'owner' | 'editor' = 'owner') => {
+    const open742 = async (pid: string, w: Awaited<ReturnType<typeof written>>, file: Project, prints: Parameters<typeof setup>[3], role: 'owner' | 'editor' = 'owner', keep = w.updates.length) => {
       await setup(pid, B0(), file, prints);
+      // As the store writes it: how far the file goes is known.
+      const i = w.states.indexOf(prints.wrote as Project);
+      if (i >= 0) await putDoc({ key: `wrote:${fileLoc}`, content: wp(w.states[i]), version: fileLoc!, info: { held: w.held[i] } });
       await putDoc({ key: `y:u1:${pid}`, state: w.seed });
       await cacheShare(pid, role);
-      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      for (const payload of w.updates.slice(0, keep)) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
       alerts.length = 0;
       fileOnDisk = null;
       if (role === 'editor') {
@@ -3079,6 +3085,38 @@ async function colleagueChange(edit: (cp: Project) => void) {
       w = await written(pid, T);
       eq(`#742 … that content from elsewhere (${on}): kept as a copy as before`, await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[2] }), [true, T[2], T[2], 1]);
       await ctrl.leave();
+      // The last words never got into the queue (a crash, a slow computer): filled in from the file, sent like any others.
+      pid = `pQ13${on}`;
+      w = await written(pid, T);
+      eq(`#742 the last words never got into the queue (${on}): shown whole, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 1), fine);
+      eq(`#742 … in the shared project once (${on})`, priv.session!.peek(local).blocks[1].text, T[2]);
+      await ctrl.leave();
+      // … the window's backup has them, the file is older.
+      pid = `pQ14${on}`;
+      w = await written(pid, T);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      await db.sync_queue.add({ kind: 'yjs', key: pid, payload: w.updates[0], timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const backup = normalizeProject({ ...clone(w.states[2]), share: { pid, owner: 'u1' } });
+      noteHeld(backup, w.held[2]);
+      local = backup;
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      eq(`#742 … from the window's backup (${on})`, [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
+      // A backup made before the last edits that did get into the queue.
+      pid = `pQ15${on}`;
+      w = await written(pid, T);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const older = normalizeProject({ ...clone(w.states[1]), share: { pid, owner: 'u1' } });
+      noteHeld(older, w.held[1]);
+      local = older;
+      editorBlocks = clone(local.blocks);
+      ctrl.noteLoaded(local);
+      eq(`#742 … an older backup: the shared copy is shown (${on})`, [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 0]);
+      await ctrl.leave();
       pid = `pQ5${on}`;
       w = await written(pid, T);
       eq(`#742 a colleague's project (${on}): shown whole at once`, await open742(pid, w, B0(), {}, 'editor'), fine);
@@ -3091,6 +3129,26 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const pid = `pQ6${file}`;
       const w = await written(pid, U, C);
       eq(`#742 edits after a colleague's words, ${name}: whole, no copy`, await open742(pid, w, w.states[file], { synced: B0(), wrote: w.states[wrote] }), [true, U[1], U[1], 0]);
+      await ctrl.leave();
+    }
+    for (const more of [false, true]) {
+      // Sent and gone from the queue, the copy still behind: the server is asked, nothing is written a second time.
+      const pid = `pQ16${more}`;
+      const w = await written(pid, T);
+      const at = new SyncEngine();
+      Y.applyUpdate(at.doc, w.seed);
+      for (const u of w.updates) Y.applyUpdate(at.doc, u);
+      if (more) {
+        const cp = at.read(B0());
+        cp.notes[0].text = 'kolega psal dál';
+        at.pushData(cp);
+      }
+      server.set(pid, Y.encodeStateAsUpdate(at.doc));
+      const [client, clock] = [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(w.updates[2]))][0] ?? [...Y.parseUpdateMeta(w.updates[2]).to][0];
+      await putDoc({ key: `ysent:u1:${pid}`, info: { [client]: Math.max(clock, [...Y.parseUpdateMeta(w.updates[2]).to][0][1]) } });
+      connectivity.report(true);
+      eq(`#742 the words were sent, the copy is behind${more ? ', a colleague wrote on' : ''}: once, no copy`, await open742(pid, w, w.states[2], { synced: B0(), wrote: w.states[2] }, 'owner', 0), [true, T[2], T[2], 0]);
+      eq('#742 … nothing sent again', [await outbox(pid), local.notes[0].text], [0, more ? 'kolega psal dál' : 'poznámka kolegy']);
       await ctrl.leave();
     }
     {
@@ -3137,8 +3195,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
       await ctrl.leave();
     }
     {
-      // Typed on while the file was being written: what was saved counts as synchronised, though the shared copy is ahead.
-      const { saving } = await import('../src/cloud/ownersync');
+      // Typed on while the file was being written: the shared copy is ahead of it.
       const pid = 'pQ11';
       const w = await written(pid, T);
       connectivity.report(true);
@@ -3150,17 +3207,14 @@ async function colleagueChange(edit: (cp: Project) => void) {
         ctrl.changed();
       };
       type('Uloženo.');
-      saving.taken!();
+      const held = heldNow.of!();
       const saved = clone(local);
       type('Uloženo. A dál.');
       ctrl.localEdit();
-      ctrl.noteFile(fileLoc!, JSON.stringify(saved));
       await ctrl.synced();
-      eq('#742 typed on while saving: the saved content remembered as synchronised', (await getDoc(`synced:${pid}`))?.content, wp(saved));
-      ctrl.noteFile(fileLoc!, JSON.stringify(withBlock(saved, 'zz', 'Jiné.')));
-      await ctrl.synced();
-      eq('#742 … another content never', (await getDoc(`synced:${pid}`))?.content, wp(saved));
       await ctrl.leave();
+      const { recordWrote } = await import('../src/store');
+      await recordWrote(fileLoc!, JSON.stringify(saved), held);
       local = normalizeProject(saved);
       editorBlocks = clone(local.blocks);
       ctrl.noteLoaded(local);
