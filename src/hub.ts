@@ -14,7 +14,7 @@ import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type 
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
-import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
+import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, sameProject, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
 import { armDownload, ask, notify, sizeLabel, type ArmedDownload, type Prepared } from './fileio';
 import { within } from './libraries';
@@ -1042,6 +1042,11 @@ export class ProjectsHub {
     return b;
   }
 
+  private clickRecent(r: RecentFile) {
+    if (sameProject(locKeyOf(this.host.store.loc), localKeyOfPath(r.path))) this.host.continueCurrent();
+    else void this.openRecent(r);
+  }
+
   /** A recent file that turned out to be gone left the list: its card goes at once, the focus to the one beside (#680). */
   private async openRecent(r: RecentFile) {
     await this.host.openRecent(r);
@@ -1089,7 +1094,6 @@ export class ProjectsHub {
     this.sayMsgs();
     const link = this.focusedDownload();
     const c = this.host.cloud;
-    const store = this.host.store;
     const out: HTMLElement[] = [];
     const showLocal = this.filter === 'all' || this.filter === 'local';
     const showNetwork = this.filter === 'all' || this.filter === 'network';
@@ -1124,11 +1128,10 @@ export class ProjectsHub {
         ? this.local
             .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
             .map((p) => {
-              const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
               return this.card(
                 p.name,
-                `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`,
-                () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+                `${formatDate(new Date(p.modified).toISOString())}${this.isOpen(p) ? ' · otevřený' : ''}`,
+                () => this.openLocal(p),
                 locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
               );
             })
@@ -1148,11 +1151,10 @@ export class ProjectsHub {
       const cards = this.libProjects
         .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
         .map((p) => {
-          const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
           return this.card(
             p.name,
-            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
-            () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${this.isOpen(p) ? ' · otevřený' : ''}`,
+            () => this.openLocal(p),
             locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
           );
         });
@@ -1165,11 +1167,10 @@ export class ProjectsHub {
       // A network folder that is also a library: its projects only there (never twice).
       const netShown = this.network.filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })) && !this.libDirs.some((l) => within(p.dir, l)));
       const cards = netShown.map((p) => {
-          const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
           return this.card(
             p.name,
-            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
-            () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${this.isOpen(p) ? ' · otevřený' : ''}`,
+            () => this.openLocal(p),
             locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
           );
         });
@@ -1272,12 +1273,12 @@ export class ProjectsHub {
           this.section(
             'Další nedávné soubory',
             recent.map((r) => {
-              const card = this.card(r.name, r.path, () => void this.openRecent(r), localKeyOfPath(r.path));
+              const card = this.card(r.name, r.path, () => this.clickRecent(r), localKeyOfPath(r.path));
               card.dataset.recent = r.path;
               card.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
                 showContextMenu(e.clientX, e.clientY, [
-                  { label: 'Otevřít', action: () => void this.openRecent(r) },
+                  { label: 'Otevřít', action: () => this.clickRecent(r) },
                   {
                     label: 'Odebrat ze seznamu',
                     action: () => {
@@ -2264,13 +2265,22 @@ export class ProjectsHub {
     return card;
   }
 
+  /** The project open now – asked again by a click: the start may have opened it since the card was drawn (#739). */
+  private isOpen(p: { dir: string } | { id: string }): boolean {
+    const { loc } = this.host.store;
+    return 'id' in p ? loc.kind === 'drive' && loc.fileId === p.id : loc.kind === 'local' && loc.dir === p.dir;
+  }
+  private openLocal(p: LocalProject) {
+    if (this.isOpen(p)) this.host.continueCurrent();
+    else void this.host.openLocal(p);
+  }
+
   private driveCard(f: DriveFile): HTMLElement {
-    const store = this.host.store;
-    const isOpen = store.loc.kind === 'drive' && store.loc.fileId === f.id;
+    const isOpen = this.isOpen(f);
     const card = this.card(
       fileTitle(f.name),
       `${formatDate(f.modifiedTime)}${isOpen ? ' · otevřený' : ''}`,
-      () => (isOpen ? this.host.continueCurrent() : void this.host.openDrive(f)),
+      () => (this.isOpen(f) ? this.host.continueCurrent() : void this.host.openDrive(f)),
       locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }),
     );
     const more = btn('hub-more', '⋯', 'Další akce');

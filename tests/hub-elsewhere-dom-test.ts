@@ -114,6 +114,23 @@ const back = async () => {
   eq('only Drive cards carry the lock key', [...document.querySelectorAll<HTMLElement>('#hub .hub-open[data-lock-key]')].map((x) => x.dataset.lockKey), ['drive:dA', 'drive:dB']);
 }
 
+// ---- a Drive card drawn before the start opened its project (#739): the click goes on with it
+{
+  const was = [host.openDrive, host.continueCurrent] as const;
+  const did: string[] = [];
+  host.openDrive = async (f) => void did.push(f.id);
+  host.continueCurrent = () => void did.push('dál');
+  const s = store as unknown as { loc: unknown };
+  openBtn('Alfa').click();
+  s.loc = { kind: 'drive', fileId: 'dA', folderId: null };
+  openBtn('Alfa').click();
+  openBtn('Beta').click();
+  s.loc = { kind: 'none' };
+  await settle();
+  eq('#739 a Drive card: opened, once its project is open only gone on with', did, ['dA', 'dál', 'dB']);
+  [host.openDrive, host.continueCurrent] = was;
+}
+
 // ---- back in the window: badges added / removed in place, the focus stays
 {
   const alfa = openBtn('Alfa');
