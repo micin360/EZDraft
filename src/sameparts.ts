@@ -39,6 +39,8 @@ export function sameDrawing(was: Element, now: Element): boolean {
       const y = b[i];
       if (sources.get(x) !== sources.get(y)) return false;
       if (!isField(x) || !isField(y)) return true;
+      // (A date half written: its value is '' as that of an empty one.)
+      if (x.validity?.badInput) return false;
       return x.value === y.value && x.disabled === y.disabled && (x as HTMLInputElement).checked === (y as HTMLInputElement).checked;
     })
   );

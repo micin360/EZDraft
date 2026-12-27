@@ -376,6 +376,11 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   paperSel.dispatchEvent(new Event('change', { bubbles: true }));
   eq('… on another paper chosen its own number of pages', [line(dlg.querySelector('.tpv-paper')!)[1], paged(own).pageCount !== paged(other).pageCount], [`2/${paged(other).pageCount}`, true]);
   paperSel.value = own;
+  // … and when a colleague changes it, not chosen here: theirs, as it will be saved.
+  q.pageSize = other;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… a paper the colleague chose meanwhile', line(dlg.querySelector('.tpv-paper')!)[1], `2/${paged(other).pageCount}`);
+  q.pageSize = own;
   q.pageLock = lock;
   q.blocks = blocks;
   paperSel.dispatchEvent(new Event('change', { bubbles: true }));

@@ -489,7 +489,8 @@ export class TitlePageView {
 
   private preview() {
     const meta = { ...this.host.project().meta, ...this.values() } as TitleMeta;
-    const size = this.size();
+    // (As `changes`: a paper not chosen here is the project's of now.)
+    const size = this.size() === this.initial.size ? this.host.project().pageSize : this.size();
     // The frame and the sheet both follow the chosen paper (not the project's, set on the body).
     for (const el of [this.paper, this.paper.parentElement]) {
       el?.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');

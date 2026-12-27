@@ -23,7 +23,7 @@ const { newBeat } = await import('../src/story');
 const { addNote } = await import('../src/research');
 const { followProject, onClash } = await import('../src/livefield');
 const { saveAsAlt, altsFor } = await import('../src/alts');
-const { holdScroll, redrawKeeping, twinOf } = await import('../src/redraw');
+const { holdScroll, redrawKeeping, seenItems, twinOf } = await import('../src/redraw');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -983,6 +983,83 @@ const near = async (edit: () => void, refresh: () => void) => {
   fill(['n', 'b', 'c']);
   back();
   eq('… at the very top it stays at the top', top, 0);
+  // A head that sticks at the top (#713): what is under it is not seen – the first one whose start is.
+  {
+    const heights = new Map<string, number>();
+    const h = (id: string) => heights.get(id) ?? 20;
+    const head = document.createElement('div');
+    let headAt: () => DOMRect = () => rect(0, 30);
+    head.style.cssText = 'position: sticky; top: 0px;';
+    head.getBoundingClientRect = () => headAt();
+    const under = (ids: string[]) => {
+      fill(ids);
+      const rows = [...list.children] as HTMLElement[];
+      rows.forEach((x, i) => (x.getBoundingClientRect = () => rect(rows.slice(0, i).reduce((n, y) => n + h(y.dataset.id!), 30) - top, h(x.dataset.id!))));
+      list.prepend(head);
+    };
+    const all = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const grown = (id: string, by: number) => {
+      const done = holdScroll(list, '', 'p');
+      heights.set(id, h(id) + by);
+      under(all);
+      done();
+    };
+    // At 60: „c“ (70–90, on the screen 10–30) is all under the head, „d“ is the first one seen.
+    top = 60;
+    under(all);
+    grown('c', 53);
+    eq('#713: an item under the sticking head grew: what is seen stays', top, 113);
+    grown('c', -53);
+    eq('… and back', top, 60);
+    // At 70: „d“ is half under it (20–40): the one after it, whose start is seen, is held.
+    top = 70;
+    grown('d', 20);
+    eq('… one that is half under it grew: the next one stays', top, 90);
+    grown('d', -20);
+    // One over the whole screen: it is held itself.
+    heights.set('d', 200);
+    top = 150;
+    under(all);
+    grown('b', 10);
+    eq('… one over the whole screen: held by its start', top, 160);
+    heights.clear();
+    // The head not stuck yet (something is above it): it covers nothing.
+    headAt = () => rect(50, 30);
+    top = 65;
+    under(all);
+    const first = holdScroll(list, '', 'p');
+    heights.set('b', 40);
+    under(all);
+    first();
+    eq('… a head further down is not at the top', top, 85);
+    heights.clear();
+    // Only a button in the corner: it covers no text.
+    headAt = () => ({ ...rect(0, 30), left: 8, right: 10, width: 2 }) as DOMRect;
+    top = 60;
+    under(all);
+    eq('… a small one in the corner covers nothing: the first one on the screen is seen', seenItems(list, 'p')[0].dataset.id, 'b');
+    headAt = () => rect(0, 30);
+    eq('… the head does', seenItems(list, 'p')[0].dataset.id, 'd');
+    // A field half under the head is held too, one all under it is not.
+    const field = document.createElement('input');
+    let fieldAt = 25;
+    field.getBoundingClientRect = () => rect(fieldAt - (top - 60), 20);
+    list.children[2].append(field);
+    list.children[2].getBoundingClientRect = () => rect(5 - (top - 60), 45);
+    field.focus();
+    const held = holdScroll(list, '', 'p');
+    fieldAt = 40;
+    held();
+    eq('… the field written in, half under the head: held', top, 75);
+    top = 60;
+    fieldAt = 5;
+    const not = holdScroll(list, '', 'p');
+    fieldAt = 15;
+    not();
+    eq('… all under it: what is seen is held', top, 60);
+    field.blur();
+    head.remove();
+  }
   // Items known by their heading or a control's name; two of the same name by neither.
   const named = (ids: string[]) => {
     fill(ids);

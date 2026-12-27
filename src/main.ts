@@ -5311,6 +5311,8 @@ function setSplit(on: boolean) {
 }
 
 // Title page, intro pages, header and footer (#344, D-168): the dialog is titlepageview.ts; saving is one step of Zpět / Znovu.
+/** The pages on the paper chosen in the dialog, of the script as last paged. */
+let otherPaper: { of: Pagination | null; size: PageSize; pages: Pagination } | null = null;
 const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   project: () => state.project,
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
@@ -5324,7 +5326,10 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   },
   pages: (size) => {
     const p = state.project;
-    return state.pagination && size === p.pageSize ? state.pagination : pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size);
+    if (state.pagination && size === p.pageSize) return state.pagination;
+    // Another paper chosen in the dialog: paged once, not at every key.
+    if (!otherPaper || otherPaper.of !== state.pagination || otherPaper.size !== size) otherPaper = { of: state.pagination, size, pages: pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size) };
+    return otherPaper.pages;
   },
 });
 

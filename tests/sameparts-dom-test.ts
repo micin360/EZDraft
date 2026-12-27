@@ -236,6 +236,7 @@ for (const c of cases) {
         s.dispatchEvent(new Event('input', { bubbles: true }));
         (view as InstanceType<typeof Stripboard>).follow(`s${step % 24}`);
       }
+    const [active, seen] = [document.activeElement, root.contains(document.activeElement)];
     const before = new Map([...root.querySelectorAll<HTMLElement>(c.items)].map((x) => [x, screen(x)]));
     p = next;
     v.refresh();
@@ -247,7 +248,8 @@ for (const c of cases) {
     for (const x of before.keys()) if (now.has(x)) same++;
     // What says the same has no reason to be another element.
     const kept = new Set([...now].filter((x) => before.has(x)).map((x) => screen(x)));
-    for (const [x, s] of before) if (!now.has(x) && x.outerHTML && !kept.has(s) && [...now].some((y) => y.outerHTML === x.outerHTML && screen(y) === s)) lost++;
+    // (What had the focus is gone: all is new.)
+    if (!seen || active!.isConnected) for (const [x, s] of before) if (!now.has(x) && x.outerHTML && !kept.has(s) && [...now].some((y) => y.outerHTML === x.outerHTML && screen(y) === s)) lost++;
     if (root.contains(document.activeElement)) focused++;
     // What is written into a day shown goes into that day (its field may have stayed since long ago).
     const into = v instanceof Stripboard && !ro ? pick([...root.querySelectorAll<HTMLInputElement>('.sched-day .sched-day-title')].filter((x) => x !== document.activeElement), r) : undefined;
@@ -367,6 +369,8 @@ for (const c of cases) {
   await theirs((q) => (q.schedule.days.find((d) => d.id === 'D1')!.items[0].pageCountEighths = 11));
   strip('I1-0').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   eq('the menu of a strip whose length the colleague set', /1 3\/8/.test(document.querySelector('.ctx-menu')?.textContent ?? ''), true);
+  document.dispatchEvent(new Event('pointerdown', { bubbles: true })); // (nothing is drawn under an open menu)
+  eq('… closed', document.querySelector('.ctx-menu'), null);
   root.remove();
 }
 
