@@ -5908,8 +5908,10 @@ window.addEventListener('keydown', (e) => {
   if (step) {
     e.preventDefault();
     // The script's steps wait for each other while the key is held (#741), on the Nástěnka with its cards drawn.
-    if (historyOwner(layoutOf(state.view, state.split)) !== 'editor') actions[step]();
-    else if (editor.stepByKey(step, e) && e.repeat) refresh();
+    const moves = editor.historyMoves;
+    if (historyOwner(layoutOf(state.view, state.split)) === 'editor') editor.stepByKey(step, e);
+    else actions[step]();
+    if (e.repeat && editor.historyMoves !== moves) refresh();
     return;
   }
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey;

@@ -824,13 +824,12 @@ export class ScriptEditor {
   /**
    * Zpět / Znovu by a key (#741). A held key comes faster than a step of a long script is drawn: its repeats wait for the
    * step before to be on the screen, and those pressed until then are dropped – else they would pile up and go on after
-   * the key is let go. Single presses are never dropped. False = this one waits.
+   * the key is let go. Single presses are never dropped.
    */
-  stepByKey(step: 'undo' | 'redo', key: { repeat: boolean; timeStamp: number }): boolean {
-    if (key.repeat && (this.stepDrawing || key.timeStamp <= this.stepDrawn)) return false;
+  stepByKey(step: 'undo' | 'redo', key: { repeat: boolean; timeStamp: number }) {
+    if (key.repeat && (this.stepDrawing || key.timeStamp <= this.stepDrawn)) return;
     this[step]();
     this.untilDrawn();
-    return true;
   }
 
   /** The page changed (a step, the app's refresh after it): a held Ctrl+Z / Ctrl+Y waits until it is on the screen. */
@@ -2680,7 +2679,8 @@ export class ScriptEditor {
   // ------------------------------------------------------------------ events
 
   private onKeyDown(e: KeyboardEvent) {
-    this.heldKey = e;
+    // (Shift held for the menu of the right button is no key of a step.)
+    this.heldKey = /^(?:Shift|Control|Alt|Meta)$/.test(e.key) ? null : e;
     if (e.isComposing) return;
     if (this.popup.open && this.popup.key(e)) {
       e.preventDefault();

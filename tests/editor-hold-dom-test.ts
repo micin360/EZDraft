@@ -74,7 +74,6 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
   up();
   await draw();
   eq('… nothing goes on after the key is let go, nor after the refresh', at(), 23);
-  eq('… it says whether the step was done', [ed.stepByKey('undo', { repeat: false, timeStamp: 0 }), ed.stepByKey('undo', { repeat: true, timeStamp: 0 }), ed.stepByKey('redo', { repeat: false, timeStamp: 0 })], [true, false, true]);
 
   for (let i = 0; i < 10; i++) key('z');
   eq('single presses, no frame between them: every one is a step', at(), 13);
@@ -105,7 +104,7 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
 
   // The browser's own „Zpět“ – with a key held it comes again and again, from a menu once.
   const own = (t: string) => send(root, new InputEvent('beforeinput', { inputType: t, bubbles: true, cancelable: true }));
-  const held = (repeat: boolean, time?: number) => key('Shift', repeat, time, { ctrlKey: false });
+  const held = (repeat: boolean, time?: number) => key('Backspace', repeat, time, { ctrlKey: false, altKey: true });
   held(false);
   own('historyUndo');
   held(true);
@@ -129,6 +128,18 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
   own('historyUndo');
   eq('… also when the key was let go elsewhere', at(), 14);
   await draw();
+
+  // Shift held for the system's menu, a refresh behind it, then „Zpět“ there.
+  key('Shift', true, undefined, { ctrlKey: false, shiftKey: true });
+  await later();
+  ed.untilDrawn();
+  await draw();
+  own('historyUndo');
+  own('historyRedo');
+  own('historyUndo');
+  eq('… also with Shift held for the menu', at(), 13);
+  await draw();
+  ed.redo();
 
   ed.undo();
   ed.undo();
