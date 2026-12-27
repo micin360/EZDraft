@@ -4771,14 +4771,14 @@ for (const role of ['owner', 'editor'] as const) {
     let tails = 1;
     priv.session.tailsWaiting = async () => tails;
     const saysAll = statusEl().textContent.includes('synchronizováno');
-    priv.events(() => priv.session).waits?.();
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
     for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
     eq('#788: left by a closed window – not „synchronizováno“', [saysAll, statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('1 změna čeká na odeslání')], [true, false, true]);
     tails = 0;
-    priv.events(() => null).waits?.(); // (another session's event says nothing)
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => null).waits?.(); // (another session's event says nothing)
     await wait(300);
     const still = statusEl().textContent.includes('čeká');
-    priv.events(() => priv.session).waits?.();
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
     for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
     eq('#788: … taken over', [still, statusEl().textContent.includes('synchronizováno')], [true, true]);
     await ctrl.leave();

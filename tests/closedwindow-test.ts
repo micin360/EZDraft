@@ -257,6 +257,41 @@ for (const how of ['said', 'came back'] as const) {
   await b.stop();
 }
 
+{
+  // The copy has it, the queue doesn't: before the window is closed, and before more is written.
+  for (const then of ['', ' A dál.']) {
+    const pid = `p788c${then.length}`;
+    await copy(pid);
+    const server = new Server();
+    const [a, b] = [await opened(pid, server), await opened(pid, server)];
+    await b.start();
+    busy(() => write(a, more(' V kopii.')));
+    eq('the copy has what the queue doesn\'t', [await a.persistNow(), left(pid).length], [true, 0]);
+    if (then) busy(() => write(a, more(then)));
+    a.storeNow();
+    if (!then) eq('… hidden: beside the copy, also after it is written again', [await a.persistNow(), left(pid).length], [true, 1]);
+    cut(a);
+    news(pid);
+    eq(`… closed${then ? ' after more was written' : ''}: taken over whole`, [await until(() => text(b) === `Petr jde. V kopii.${then}`), text(b)], [true, `Petr jde. V kopii.${then}`]);
+    eq('… sent once', [await until(async () => server.shows.blocks[1].text === `Petr jde. V kopii.${then}`), await until(() => !left(pid).length)], [true, true]);
+    await b.stop();
+  }
+  // Alone: once the queue has it, nothing stays beside the copy.
+  const pid = 'p788q';
+  await copy(pid);
+  const a = await opened(pid, new Server());
+  let go!: (ok: boolean) => void;
+  syncQueue.enqueueAll = () => new Promise((r) => (go = r));
+  write(a, more(' Sám.'));
+  syncQueue.enqueueAll = real;
+  a.storeNow();
+  await a.persistNow();
+  const kept = left(pid).length;
+  go(true);
+  eq('hidden, the queue slow: beside the copy until the queue has it', [kept, await until(() => !left(pid).length)], [1, true]);
+  await a.stop();
+}
+
 // ------------------------------------------------------------------ whose it is
 {
   const pid = 'p788u';

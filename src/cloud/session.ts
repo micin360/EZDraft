@@ -737,12 +737,14 @@ export class CollabSession {
   /**
    * The window is hidden or closing and the copy is behind: what it lacks – edits that didn't get into the queue, those
    * sent already, which are in it no more, and what collaborators wrote – is written beside it in this very step.
+   * Also what the copy has and the queue doesn't: another window learns of it only from here (#788).
    */
   storeNow() {
-    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || this.savedAt === this.updates) return;
+    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.unstored.length)) return;
     const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
-    if (!putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at, client: this.engine.doc.clientID })) return;
+    const lacks = Y.encodeStateAsUpdate(this.engine.doc, this.savedSv);
+    if (!putTail({ key, state: this.unstored.length ? Y.mergeUpdates([...this.unstored, lacks]) : lacks, bases, at, client: this.engine.doc.clientID })) return;
     this.tailAt = this.updates;
     this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
   }
@@ -885,6 +887,7 @@ export class CollabSession {
       this.storing = 0;
       if (!ok) this.unqueued += now.length;
       this.store();
+      if (this.tails.length && !this.unstored.length && !this.stopped) this.schedulePersist(); // (it waited for the queue)
     });
   }
 
@@ -946,8 +949,8 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       this.savedAt = at;
-      // (One written meanwhile has more than the copy: it stays for the next write.)
-      if (this.tails.length && this.tailAt <= at) await dropTails(this.tails.splice(0));
+      // (One written meanwhile has more than the copy: it stays for the next write. Also while the queue lacks some of it.)
+      if (this.tails.length && this.tailAt <= at && !this.unstored.length) await dropTails(this.tails.splice(0));
     }
     return ok;
   }
