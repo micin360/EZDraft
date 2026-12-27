@@ -1073,5 +1073,117 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   [host.isDesktop, host.recent, host.openRecent] = was;
 }
 
+// #706: the changes of a backup were sent (or it was taken over) elsewhere: the card goes without coming back here
+{
+  hub.hide();
+  const b706 = (id: string): BackupInfo => ({ id, at: AT, title: id, kind: 'drive', locKey: `drive:${id}`, fileName: id, unsaved: true, guest: false, owner: null, elsewhere: false, here: false, recent: false });
+  let list = [b706('n1'), b706('n2')];
+  let reads = 0;
+  const was = host.backups;
+  host.backups = async () => (reads++, list);
+  await hub.show();
+  await settle();
+  const names = () => [...document.querySelectorAll('.hub-backup .hub-title')].map((x) => x.textContent);
+  const shown = names();
+  list = [b706('n2')];
+  reads = 0;
+  for (let i = 0; i < 4; i++) hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  eq('#706 told by another window: the card goes, read once', [shown, names(), reads], [['n1', 'n2'], ['n2'], 1]);
+  // Pressed, or the page being read just now: read afterwards, never lost
+  const h706 = hub as unknown as { pressed: boolean; loading: boolean };
+  list = [b706('n2'), b706('n3')];
+  for (const k of ['pressed', 'loading'] as const) {
+    reads = 0;
+    h706[k] = true;
+    hub.backupsChanged();
+    await new Promise((r) => setTimeout(r, 700));
+    const during = reads;
+    h706[k] = false;
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    eq(`#706 told while ${k}: read once it is over`, [during, reads], [0, 1]);
+  }
+  eq('#706 … and shown', names(), ['n2', 'n3']);
+  // Pressed, or an action of another card started, only while the backups are being read: nothing moves, drawn once it is over
+  const h2 = hub as unknown as { pressed: boolean; backupBusy: boolean };
+  for (const [k, next] of [['pressed', [b706('n3')]], ['backupBusy', [b706('n2'), b706('n3')]]] as const) {
+    const had = names();
+    list = [...next];
+    host.backups = async () => ((h2[k] = true), list);
+    hub.backupsChanged();
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    const during = names();
+    host.backups = async () => (reads++, list);
+    h2[k] = false;
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    eq(`#706 ${k} while it is being read: nothing moves, shown once it is over`, [during, names()], [had, next.map((b) => b.id)]);
+  }
+  // „Obnovit“ on a card whose changes were sent just before: the card goes, what was said is read above the lists
+  {
+    const had = host.restoreBackup;
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+    host.restoreBackup = async () => ((list = [b706('n2')]), 'Soubor je otevřený v jiném okně.');
+    document.getElementById('bk-n3')!.closest('.hub-backup')!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
+    await settle();
+    const note = document.getElementById('hub-recovery-note');
+    eq('#706 the card gone after its action: said above the lists, focused', [names(), note?.textContent, !!note && document.activeElement === note], [['n2'], 'Soubor je otevřený v jiném okně.', true]);
+    hub.hide();
+    await hub.show();
+    await settle();
+    eq('#706 … not said again once Projekty were left', document.getElementById('hub-recovery-note'), null);
+    // Another account signed in while the action ran: nothing of it is told to that one
+    const acc = cloud as unknown as { user: unknown };
+    const me = acc.user;
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+    host.restoreBackup = async () => ((acc.user = { uid: 'u-other', name: 'Jiný', email: 'x@example.com' }), (list = [b706('n2')]), 'Soubor je otevřený v jiném okně.');
+    document.getElementById('bk-n3')!.closest('.hub-backup')!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
+    await settle();
+    eq('#706 … nor to another account', [names(), document.getElementById('hub-recovery-note')], [['n2'], null]);
+    acc.user = me;
+    host.restoreBackup = had;
+    // All read again (Drive connected in another window): writing in the search goes on
+    const search = () => document.querySelector<HTMLInputElement>('.hub-search')!;
+    search().focus();
+    search().value = 'abc';
+    search().dispatchEvent(new Event('input', { bubbles: true }));
+    search().setSelectionRange(1, 2);
+    const old = search();
+    await hub['reload']();
+    await settle();
+    eq('#706 read again while the user types in the search: it goes on', [search() !== old, search().value, document.activeElement === search(), search().selectionStart, search().selectionEnd], [true, 'abc', true, 1, 2]);
+    search().value = '';
+    search().dispatchEvent(new Event('input', { bubbles: true }));
+    search().blur();
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+  }
+  // A question open in a card: nothing is drawn under it, afterwards it is
+  const ask = document.createElement('div');
+  ask.className = 'hub-backup-confirm';
+  document.querySelector('.hub-backup')!.append(ask);
+  list = [b706('n3')];
+  hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  const asked = names();
+  ask.dispatchEvent(new Event('focusout', { bubbles: true }));
+  ask.remove();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  eq('#706 told while a question is open: drawn once it is answered', [asked, names()], [['n2', 'n3'], ['n3']]);
+  reads = 1;
+  hub.hide();
+  hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  eq('#706 the page is not shown: nothing read', reads, 1);
+  host.backups = was;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

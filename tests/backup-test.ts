@@ -7,7 +7,7 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, BackupInfo, describe, discardBlock, LEGACY_ID, LEGACY_KEY, LEGACY_RECENT_MS, parseBackup, recentLegacy, sameBackups, slotKey, supersededGuest, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, type BigStore, describe, discardBlock, LEGACY_ID, LEGACY_KEY, LEGACY_RECENT_MS, parseBackup, recentLegacy, sameBackups, slotKey, supersededGuest, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>; changed?: () => void; big?: BigStore; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -53,6 +53,8 @@ function device(entries: Record<string, string> = {}) {
       now: () => time.now ?? Date.now(),
       ...(opts.account ? { account: opts.account } : {}),
       ...(opts.keepAside ? { keepAside: opts.keepAside } : {}),
+      ...(opts.inFile ? { inFile: opts.inFile } : {}),
+      ...(opts.changed ? { changed: opts.changed } : {}), ...(opts.big ? { big: opts.big } : {}),
     });
     return { b, session, name };
   };
@@ -1490,6 +1492,89 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const [old, one, fresh] = [mk(LEGACY_ID, 1), mk('one', 1), mk('two', 2)];
   const all = [old, one, fresh];
   eq('#584 starší kopie jen z vlastních klíčů oken', all.map((e) => supersededGuest(e.data, e.info.at, all)), [false, true, false]);
+}
+// #706: the changes of a window that is gone were sent meanwhile – every window's list says so.
+{
+  const at = (id: string, d: BackupData) => ({ [slotKey(id)]: JSON.stringify(d) });
+  const unsent = { pending: true, uid: 'u1' };
+  const d = device({
+    ...at('sent1', bk('Odeslaný', drive('f1'), unsent)),
+    ...at('wait1', bk('Čekající', drive('f2'), unsent)),
+    ...at('else1', bk('Cizí', drive('f1'), { ...unsent, uid: 'u2' })),
+    ...at('loc1', bk('Místní', local('m.aidraft.json'), { pending: true })),
+  });
+  const before = { ...Object.fromEntries(['sent1', 'wait1', 'else1', 'loc1'].map((id) => [id, d.ls.getItem(slotKey(id))])) };
+  const asked: string[] = [];
+  let news = 0;
+  const opts = { account: () => 'u1', changed: () => void news++, inFile: async (uid: string, fileId: string, _at: number, read: () => Promise<unknown>) => (asked.push(`${uid} ${fileId} ${((await read()) as { meta: { title: string } }).meta.title}`), fileId === 'f1') };
+  const [x, y] = [d.win('x706', undefined, opts), d.win('y706', undefined, { ...opts, inFile: async () => false })];
+  await x.b.start({ abandoned: false });
+  await y.b.start({ abandoned: false });
+  const ids = async (w: typeof x) => (await w.b.list()).map((i) => i.id).sort();
+  eq('#706 (a window that can’t tell: all of them listed)', await ids(y), ['else1', 'loc1', 'sent1', 'wait1']);
+  eq('#706 (chosen by the user just now: listed as it is)', (await x.b.list(false)).map((i) => [i.id, i.unsaved]).sort(), [['else1', true], ['loc1', true], ['sent1', true], ['wait1', true]]);
+  eq('#706 the changes reached the file: the card goes', await ids(x), ['else1', 'loc1', 'wait1']);
+  eq('#706 … chosen just before that: still known (whether its file is open somewhere)', (await x.b.list(false)).map((i) => i.id).includes('sent1'), true);
+  eq('#706 … in every other window too', [await ids(y), news], [['else1', 'loc1', 'wait1'], 1]);
+  eq('#706 … asked only for this account’s Drive projects', [...new Set(asked)].sort(), ['u1 f1 Odeslaný', 'u1 f2 Čekající']);
+  const was = JSON.parse(before.sent1!) as BackupData;
+  eq('#706 … the backup stays, only its mark changed; the others byte for byte', [JSON.parse(d.ls.getItem(slotKey('sent1'))!), ['wait1', 'else1', 'loc1'].every((id) => d.ls.getItem(slotKey(id)) === before[id])], [{ ...was, pending: false, dirty: false }, true]);
+
+  // Written meanwhile by whoever took it over: never touched
+  const newer = JSON.stringify(bk('Novější', drive('f3'), unsent));
+  const d2 = device(at('race1', bk('Souběh', drive('f3'), unsent)));
+  const z = d2.win('z706', undefined, { account: () => 'u1', inFile: async () => (d2.ls.setItem(slotKey('race1'), newer), true) });
+  await z.b.start({ abandoned: false });
+  await z.b.list();
+  eq('#706 changed while it was judged: left as it is', d2.ls.getItem(slotKey('race1')), newer);
+  // Held by a running window: not asked
+  const d3 = device(at('live1', bk('Živý', drive('f4'), unsent)));
+  void d3.locks.client('other').request(lockName.backup('live1'), {}, () => new Promise(() => undefined));
+  let judged = 0;
+  const v = d3.win('v706', undefined, { account: () => 'u1', inFile: async () => (judged++, true) });
+  await v.b.start({ abandoned: false });
+  eq('#706 a running window’s backup is its own', [await ids(v), judged], [[], 0]);
+
+  // Told of one file after its save: only that one's; one waiting for its window to be restored is left to it (#369)
+  const d5 = device({ ...at('one5', bk('Jedna', drive('f5'), unsent)), ...at('two5', bk('Dvě', drive('f6'), unsent)), 'aidraft.openWindow:one5': 'p' });
+  const asked5: string[] = [];
+  const u = d5.win('u706', undefined, { account: () => 'u1', inFile: async (_u, f) => (asked5.push(f), true) });
+  await u.b.start({ abandoned: false });
+  await u.b.noteSent('f7');
+  await u.b.noteSent('f5');
+  const waited = [...asked5];
+  d5.ls.removeItem('aidraft.openWindow:one5');
+  await u.b.noteSent('f5');
+  const pending = (id: string) => parseBackup(d5.ls.getItem(slotKey(id)))?.pending;
+  eq('#706 one file’s: only its backup, never one waiting for its window', [waited, asked5, pending('one5'), pending('two5')], [[], ['f5'], false, true]);
+
+  // A big one: its content is read from the database only when asked for, and its row stays named
+  const { project, ...place } = bk('Velký', drive('f8'), unsent);
+  const row = 'wbak:abc-big8-x1';
+  let reads = 0;
+  const big: BigStore = { put: async () => null, get: async () => (reads++, { content: JSON.stringify(project), info: null }), remove: async () => undefined, keys: async () => [row] };
+  const d6 = device({ [slotKey('big8')]: JSON.stringify({ big: row, title: 'Velký', ...place }) });
+  let yes = false;
+  const g = d6.win('g706', undefined, { account: () => 'u1', big, inFile: async (_u, _f, _a, read) => yes && !!(await read()) });
+  await g.b.start({ abandoned: false });
+  await g.b.noteSent();
+  const before8 = reads;
+  yes = true;
+  await g.b.noteSent();
+  const now8 = JSON.parse(d6.ls.getItem(slotKey('big8'))!) as BackupData;
+  eq('#706 a big one: read only when compared, its row stays', [before8, reads, now8.big, now8.pending], [0, 1, row, false]);
+
+  // Taken over or discarded: the other windows are told
+  let told = 0;
+  const d4 = device({ ...at('take1', bk('Převzatý')), ...at('drop1', bk('Zahozený')) });
+  const w = d4.win('w706', undefined, { changed: () => void told++ });
+  await w.b.start({ abandoned: false });
+  const t = await w.b.take('take1');
+  const opened = told;
+  t!.adopt();
+  const adopted = told;
+  await w.b.discard('drop1');
+  eq('#706 taken over / discarded: told', [opened, adopted, told], [0, 1, 2]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
