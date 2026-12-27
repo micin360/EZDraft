@@ -14,6 +14,7 @@ const { addMark, anchoredMarks, applyBdStep, bdEntries, diffBd } = await import(
 const { insertAt } = await import('../src/stash');
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
+const { mergeItem } = await import('../src/local/merge');
 type Move = import('../src/anchormove').TextMove;
 
 let fails = 0;
@@ -28,16 +29,20 @@ const div = () => document.body.appendChild(document.createElement('div'));
 let p: Project = newProject([]);
 let changes = 0;
 let moves = 0;
+let sawChange: (() => void) | null = null;
 const root = div();
 root.contentEditable = 'true';
 const ed = new ScriptEditor(root, {
-  change: () => void changes++,
+  change: () => {
+    changes++;
+    sawChange?.();
+  },
   caret: () => {},
   // As main.ts.
   textMoved: (move: Move) => {
     moves++;
     let done = moveMarks(p, move);
-    return { undo: () => void done.back(p), redo: () => void (done = moveMarks(p, move)) };
+    return { undo: (on) => void done.back(p, on), redo: (on) => void (done = moveMarks(p, move, on)) };
   },
 });
 const notes = new ScriptNotes({ editor: ed, paperWrap: div(), panel: div(), project: () => p, change() {}, showPanel() {}, count() {} });
@@ -183,6 +188,16 @@ paste('Tma.\n\nTicho.');
 refresh();
 eq('pasted over the start of the marked text: the rest of it', where(), `${ids().at(-1)}@0:starou knihu`);
 
+// Words inside the marked text replaced: no text went to another element – the mark is as typing over them leaves it.
+await load([B('a', 'Jana čte starou knihu.')]);
+mark('a', 'čte starou knihu');
+for (const [what, go] of [['a line pasted', () => paste('novou')], ['Shift+Enter', () => input('insertLineBreak')]] as const) {
+  select('a', 9, 'a', 15);
+  go();
+  eq(`${what} over a word in the marked text: the words it holds stay`, [p.notes[0].quote, p.research!.cites[0].quote, p.bible.marks![0].quote], Array(3).fill('čte starou knihu'));
+  undo();
+}
+
 // ---- joins
 const two = () => load([B('a', 'Petr vaří. '), B('b', 'Petr odejde.'), B('c', 'Konec.')]);
 for (const [what, go] of [
@@ -238,12 +253,61 @@ eq('… Zpět in one step', [ids(), where()], [['a', 'b', 'c'], 'b@5:odejde']);
   const r = insertAt([B('a', THREE)], { id: 'a', offset: 21 }, [B('s', 'Ze stashe.')], () => `x${k++}`);
   await load([B('a', THREE)]);
   mark('a', 'Petr odejde.');
-  ed.replaceBlocks(r.script.map((b) => B(b.id, b.text, b.type)));
-  ed.textMoved(r.move!);
+  let told: string[] = [];
+  sawChange = () => (told = [p.notes[0].blockId]);
+  ed.replaceBlocks(r.script.map((b) => B(b.id, b.text, b.type)), undefined, false, undefined, undefined, r.move);
+  sawChange = null;
   refresh();
+  eq('returned from the stash: the marks are there before the change is told', told, [ids()[2]]);
   eq('an item of the stash returned into the middle', [texts()[1], where()], ['Ze stashe.', `${ids()[2]}@0:Petr odejde.`]);
   undo();
   eq('… Zpět', where(), 'a@21:Petr odejde.');
+}
+
+// A line pasted (or typed) over a selection of two paragraphs, then a mark put on the text, then Zpět.
+await load([B('a', 'Tma. '), B('b', 'Petr a Petr')]);
+mark('b', 'Petr', 1);
+select('a', 5, 'b', 0);
+paste('Prší a ');
+refresh();
+eq('a line pasted over the end of a paragraph: the marks of the next one behind it', [texts(), where()], [['Tma. Prší a Petr a Petr'], 'a@19:Petr']);
+mark('a', 'Petr', 0);
+undo();
+eq('… Zpět: the one made since at its own word too', [where(0), where(1)], ['b@7:Petr', 'b@0:Petr']);
+await load([B('a', 'Tma. '), B('b', 'Petr a Petr')]);
+mark('b', 'Petr', 1);
+select('a', 3, 'b', 5);
+input('insertLineBreak');
+refresh();
+eq('Shift+Enter over a selection of two paragraphs', [texts(), where()], [['Tma\na Petr'], 'a@6:Petr']);
+await load([B('a', 'Tma. '), B('b', 'Petr a Petr')]);
+mark('b', 'Petr', 1);
+select('a', 0, 'b', 5);
+enter();
+refresh();
+eq('Enter over a selection from the start of a paragraph', where(), 'a@2:Petr');
+undo();
+eq('… Zpět', where(), 'b@7:Petr');
+
+// ---- a collaborator writes into the paragraph between the steps
+for (const at of ['before Zpět', 'before Znovu'] as const) {
+  await load([B('a', 'Petr a Petr'), B('z', 'Konec.')]);
+  mark('a', 'Petr', 1);
+  select('a', 5);
+  enter();
+  refresh();
+  const other = () => {
+    ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Jana a ' + b.text } : b)));
+    refresh();
+  };
+  if (at === 'before Zpět') other();
+  undo();
+  if (at === 'before Znovu') other();
+  eq(`${at}: „Jana a “ written at the start: the mark at its own word`, [texts()[0], where()], ['Jana a Petr a Petr', 'a@14:Petr']);
+  redo();
+  eq('… Znovu', where(), `${ids()[1]}@2:Petr`);
+  undo();
+  eq('… Zpět', where(), 'a@14:Petr');
 }
 
 // ---- marks made since, marks in doubt
@@ -295,6 +359,20 @@ eq('one moved elsewhere meanwhile (a colleague): it stays there', [p.notes[0].bl
   const s = diffResearch(was, researchEntries(p))!;
   p.research!.cites[0].locator = 's. 2';
   eq('… one changed otherwise is not', applyResearchStep(p, s, 'undo'), false);
+
+  // Taken away while its text is in one paragraph, given back when it is in the other.
+  await load([B('a', THREE)]);
+  mark('a', 'Petr odejde.');
+  select('a', 21);
+  enter();
+  refresh();
+  const full = [researchEntries(p), bdEntries(p)] as const;
+  p.research!.cites = [];
+  delete p.bible.marks;
+  const [goneCite, goneMark] = [diffResearch(full[0], researchEntries(p))!, diffBd(full[1], bdEntries(p))!];
+  undo();
+  eq('a citation and a mark deleted, the split taken back, then the deletion: with their text', [applyResearchStep(p, goneCite, 'undo'), applyBdStep(p, goneMark, 'undo'), where()], [true, true, 'a@21:Petr odejde.']);
+  eq('… and Znovu deletes them again', [applyResearchStep(p, goneCite, 'redo'), applyBdStep(p, goneMark, 'redo'), p.research!.cites.length, p.bible.marks?.length ?? 0], [true, true, 0, 0]);
 }
 
 // ---- a shared project: the colleague writes into the note at the same time
@@ -334,6 +412,19 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   eq(`a colleague writes into the note while its text moves (${ca}/${cb}): both kept on both devices, no conflict`, [shown(p), shown(q)], [want, want]);
   eq('… and the text is once in the script', q.blocks.map((b) => b.text), p.blocks.map((b) => b.text));
 }
+// ---- the place of a mark is one whole when two versions meet
+{
+  const base = { id: 'x', blockId: 'a', start: 10, end: 14, quote: 'Petr' };
+  const moved = { ...base, blockId: 'b', start: 0, end: 4, quote: 'Petr' };
+  const typed = { ...base, start: 17, end: 21 };
+  const elsewhere = { ...base, blockId: 'c', start: 2, end: 5, quote: 'etr' };
+  for (const col of ['notes', 'rcite', 'bmark']) {
+    eq(`${col}: moved by one, its paragraph written into by the other: the move, whole`, [mergeItem(col, 'x', '', base, moved, typed).value, mergeItem(col, 'x', '', base, typed, moved).value], [moved, moved]);
+    eq(`${col}: moved by both: one of them, whole`, mergeItem(col, 'x', '', base, elsewhere, moved).value, elsewhere);
+  }
+  eq('two edits in one paragraph as before', mergeItem('notes', 'x', '', base, typed, { ...base, text: 'Nové' }).value, { ...typed, text: 'Nové' });
+}
+
 // ---- typing moves nothing, and the app is wired as here
 await load([B('a', THREE)]);
 mark('a', 'Petr odejde.');
@@ -344,18 +435,18 @@ root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertTe
 await settle();
 refresh();
 eq('typing does not look for marks', [moves, texts()], [0, ['Ale ' + THREE]]);
-select('a', 0);
+select('a', 4, 'a', 6);
 enter();
 refresh();
-eq('… Enter does, once', moves, 1);
+eq('… Enter does, once (over a selection too)', moves, 1);
 eq('the editor told of its changes', changes > 0, true);
 {
   const { readFileSync } = await import('node:fs');
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
   const wired = main.slice(main.indexOf('  textMoved: (move) => {'), main.indexOf('  // Formatting (#353): the bar follows'));
-  eq('main.ts: the marks of the open project go with the text, back and again', [wired.split('moveMarks(state.project, move)').length, wired.includes('done.back(state.project)')], [3, true]);
+  eq('main.ts: the marks of the open project go with the text, back and again', [wired.split('moveMarks(state.project, move').length, wired.includes('done.back(state.project, on)'), wired.includes('moveMarks(state.project, move, on)')], [3, true, true]);
   const change = main.slice(main.indexOf('    cloud.localEdit();\n'), main.indexOf('    scheduleRefresh();\n', main.indexOf('    cloud.localEdit();\n')));
-  eq('main.ts: they are sent with it', change.includes('if (marksMoved) cloud.sendNow();'), true);
+  eq('main.ts: they are sent with it', change.includes('if (marksMoved) cloud.sendSoon();'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

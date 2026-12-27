@@ -7,8 +7,8 @@
  * Pure logic (no DOM).
  */
 import { stableStringify } from './cloud/engine';
-import { anchorCite, placeOf, type Place } from './research';
-import type { Project } from './types';
+import { anchorCite, placeOf, rememberPlaces, type Place } from './research';
+import type { Block, Project } from './types';
 
 /** The characters `start`–`end` of the element `from` are now in `to`, from `at` on. */
 export interface TextPiece {
@@ -49,6 +49,23 @@ export function placeAfter(m: Place, was: ReadonlyMap<string, string>, pieces: r
   return m.quote ? best : { ...best, quote: '' };
 }
 
+/**
+ * A mark of the text `a` in the text `b`, which differs in one place (what a collaborator wrote since). A mark in the changed
+ * place, or one whose words are not there: left as it is.
+ */
+export function shifted(m: Place, a: string | undefined, b: string | undefined): Place {
+  if (a === undefined || b === undefined || a === b) return m;
+  const at = anchorCite(a, m);
+  if (!at) return m;
+  const most = Math.min(a.length, b.length);
+  let [pre, suf] = [0, 0];
+  while (pre < most && a[pre] === b[pre]) pre++;
+  while (suf < most - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  if (at.end <= pre) return { ...m, ...at };
+  const d = b.length - a.length;
+  return at.start >= a.length - suf ? { ...m, start: at.start + d, end: at.end + d } : m;
+}
+
 /** Every mark of the project put where `f` says (null = left as it is). */
 function putMarks(p: Project, f: (key: string, m: Mark) => Place | null): boolean {
   let changed = false;
@@ -66,29 +83,44 @@ function putMarks(p: Project, f: (key: string, m: Mark) => Place | null): boolea
   return changed;
 }
 
+/** The script when a step is made and after it. */
+export interface Scripts {
+  now: readonly Block[];
+  next: readonly Block[];
+}
 /** A move done: takes it back (true = a mark changed). */
-export type MoveBack = (p: Project) => boolean;
+export type MoveBack = (p: Project, on?: Scripts) => boolean;
 
 /**
  * The marks follow a move of text. The result takes them back with it: each exactly where it was, one made since on the
- * moved text goes back with that text; one changed meanwhile (a collaborator) stays.
+ * moved text goes back with that text; one changed meanwhile (a collaborator) stays. `on`: the scripts of a step of Znovu /
+ * Zpět – what a collaborator wrote into the paragraphs since then is counted with.
  */
-export function moveMarks(p: Project, move: TextMove): { changed: boolean; back: MoveBack } {
+export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: boolean; back: MoveBack } {
   const log = new Map<string, { was: Place; now: Place }>();
+  const text = (blocks: readonly Block[] | undefined, id: string) => blocks?.find((b) => b.id === id)?.text;
+  /** A mark through the pieces, from the texts `a` to the texts `b`. */
+  const through = (m: Place, a: ReadonlyMap<string, string>, pieces: readonly TextPiece[], b: ReadonlyMap<string, string>, s?: Scripts): Place | null => {
+    const to = placeAfter(shifted(placeOf(m), text(s?.now, m.blockId), a.get(m.blockId)), a, pieces);
+    return to && shifted(to, b.get(to.blockId), text(s?.next, to.blockId));
+  };
   const changed = putMarks(p, (key, m) => {
     if (!move.was.has(m.blockId)) return null;
-    const to = placeAfter(m, move.was, move.pieces);
+    const to = through(m, move.was, move.pieces, move.now, on);
     log.set(key, { was: placeOf(m), now: to ?? placeOf(m) });
+    if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);
     return to;
   });
   const back = move.pieces.map((x) => ({ from: x.to, start: x.at, end: x.at + x.end - x.start, to: x.from, at: x.start }));
+  // (What the paragraphs were when the marks of the log were put.)
+  const was = (id: string) => text(on?.now, id) ?? move.was.get(id);
   return {
     changed,
-    back: (q) =>
+    back: (q, s) =>
       putMarks(q, (key, m) => {
         const l = log.get(key);
-        if (!l) return move.now.has(m.blockId) ? placeAfter(m, move.now, back) : null;
-        return m.blockId === l.now.blockId && m.quote === l.now.quote ? l.was : null;
+        if (!l) return move.now.has(m.blockId) ? through(m, move.now, back, move.was, s) : null;
+        return m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
       }),
   };
 }

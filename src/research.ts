@@ -549,6 +549,25 @@ export function stepOverMove(from: string | undefined, want: string | undefined,
   return { value: stableStringify({ ...(JSON.parse(want) as object), ...placeOf(JSON.parse(cur) as Place) }) };
 }
 
+/** Where the marks were before and after their text was moved to another element (#790), by the mark's id – as long as the app runs. */
+const places = new Map<string, Place[]>();
+export function rememberPlaces(id: string, ...at: Place[]) {
+  const known = places.get(id) ?? [];
+  for (const x of at) if (!known.some((y) => stableStringify(y) === stableStringify(x))) known.push(x);
+  places.set(id, known.slice(-20));
+}
+/** A mark a step puts back: its text may have been moved to another element (or back) while the mark was not in the project. */
+export function backInText(p: Project, value: string): string {
+  const m = JSON.parse(value) as Place & { id: string };
+  const known = places.get(m.id);
+  if (!known) return value;
+  const holds = (x: Place) => p.blocks.some((b) => b.id === x.blockId && b.text.slice(x.start, x.end) === x.quote);
+  const block = p.blocks.find((b) => b.id === m.blockId);
+  if (block && anchorCite(block.text, m)) return value;
+  const now = known.find(holds);
+  return now ? stableStringify({ ...m, ...placeOf(now) }) : value;
+}
+
 export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
@@ -562,7 +581,7 @@ export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 
       continue;
     }
     if (cur.get(k) === from.get(k)) {
-      set.set(k, want);
+      set.set(k, want !== undefined && !cur.has(k) && k.startsWith('cite:') ? backInText(p, want) : want);
       continue;
     }
     // A citation whose text was moved to another element meanwhile (#790) is still the one of the step.

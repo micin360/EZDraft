@@ -281,9 +281,9 @@ const editor = new ScriptEditor($('#script'), {
     let done = moveMarks(state.project, move);
     marksMoved ||= done.changed;
     return {
-      undo: () => void (marksMoved = done.back(state.project) || marksMoved),
-      redo: () => {
-        done = moveMarks(state.project, move);
+      undo: (on) => void (marksMoved = done.back(state.project, on) || marksMoved),
+      redo: (on) => {
+        done = moveMarks(state.project, move, on);
         marksMoved ||= done.changed;
       },
     };
@@ -297,7 +297,7 @@ const editor = new ScriptEditor($('#script'), {
     cloud.localEdit();
     setDirty(true);
     // The marks go to the others together with the text they are on, not a moment after it.
-    if (marksMoved) cloud.sendNow();
+    if (marksMoved) cloud.sendSoon();
     marksMoved = false;
     scheduleRefresh();
   },

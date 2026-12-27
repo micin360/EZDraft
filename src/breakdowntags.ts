@@ -35,7 +35,7 @@ import {
   type ResearchLink,
 } from './types';
 import { entityKeys, findByName, matchKey, newEntity, titleCase } from './bible';
-import { anchorCite, stepOverMove } from './research';
+import { anchorCite, backInText, stepOverMove } from './research';
 import { rebaseOrder } from './shots';
 import { stableStringify } from './cloud/engine';
 import { cleanShortText, stripInvisible } from './shorttext';
@@ -765,7 +765,7 @@ export function applyBdStep(p: Project, step: BdStep, dir: 'undo' | 'redo'): boo
     // A mark whose text was moved to another element meanwhile (#790) is still the one of the step.
     const moved = cur.get(k) !== from.get(k) && k.startsWith('mk:') ? stepOverMove(from.get(k), want, cur.get(k)) : null;
     if (cur.get(k) !== from.get(k) && !moved) return false;
-    set.set(k, moved ? moved.value : want);
+    set.set(k, moved ? moved.value : want !== undefined && !cur.has(k) && k.startsWith('mk:') ? backInText(p, want) : want);
   }
   // Tried on a copy first: an entry the step does not own (a collaborator's mark or link of an item the step
   // removes, an item put in a category the step removes) must stay as it is – else nothing changes (D-140).

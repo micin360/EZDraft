@@ -329,6 +329,16 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 }
 
 /**
+ * The place of a mark of the script's text (a ScriptNote, a citation, a breakdown mark; #790) is one whole: when only one
+ * version moved it to another paragraph (or each to another), its offsets and words are that version's too – never mixed.
+ */
+function wholeAnchor(col: string, value: unknown, local: unknown, remote: unknown) {
+  if (!['notes', 'rcite', 'bmark'].includes(col) || !isObj(value) || !isObj(local) || !isObj(remote) || local.blockId === remote.blockId) return;
+  const { start, end, quote } = value.blockId === local.blockId ? local : remote;
+  Object.assign(value, { start, end, quote });
+}
+
+/**
  * A 3-way merge of one item of the shared document (#562): a local edit pushed over a collaborator's edit not read
  * yet, against the version this session saw – as a file merge merges an entry (`key`: the setting's name in `f`, else
  * ''). The conflicts found (the local value kept) as candidates of records. `base` undefined = the item is new on
@@ -340,6 +350,7 @@ export function mergeItem(col: string, item: string, key: string, base: unknown,
   const value = mergeJson(base === undefined ? NONE : base, local, remote, key, ctx);
   // A research note's formatting follows its merged text, as in a file merge.
   if (col === 'rnote' && isObj(value)) noteMarks(value, base ?? null, local, remote);
+  wholeAnchor(col, value, local, remote);
   if (COPY_MARKS[col] && isObj(value)) found.push(...copyMarks(col, value, base ?? null, local, remote));
   return { value, found };
 }
@@ -840,6 +851,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         continue;
       }
       if (col === 'rnote' && isObj(merged) && rv !== undefined) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
+      if (rv !== undefined) wholeAnchor(col, merged, JSON.parse(lv), JSON.parse(rv));
       if (COPY_MARKS[col] && isObj(merged) && rv !== undefined) {
         for (const c of copyMarks(col, merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), unsure)) if (check(c.kind, c.place, c.kept, c.other) === 'report') cands.push(c);
       }
