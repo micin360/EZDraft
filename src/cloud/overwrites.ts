@@ -2169,5 +2169,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   });
   engine.concurrent = hooks;
+  (engine as unknown as { dbg: unknown }).dbg = { closure, from, rawAt, tip: (p: ConflictPlace) => ((w) => versionId(mapOf(w)!, keyOf(w)))(whereOf(p)), text: (p: ConflictPlace, id: string) => fieldOf(whereOf(p), rawAt(id), p.field) }; // TEMP
   return hooks;
 }
