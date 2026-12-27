@@ -370,6 +370,57 @@ for (const clients of permutations([1, 2, 3])) {
     }
   }
 }
+// … taken over by two, each into another copy, and deleted by one of them since: not put back without a word
+for (const clients of permutations([1, 2, 3])) {
+  const all = people(clients, ['k1']);
+  const [a, b, c] = all;
+  for (const x of all) back(x);
+  c.write('k1', (t) => `${t} Prší.`);
+  for (const x of [a, b]) {
+    give(c, x);
+    x.read();
+  }
+  a.write('k1', (t) => t.replace(' Prší.', ''));
+  const end = settle(all);
+  eq(`taken over by two, deleted by one (${clients})`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].includes('Klid v domě.')], ['', true]);
+}
+// … both copies they went into come to somebody with an edit still to be merged, who writes before reading: nothing goes
+for (const clients of permutations([1, 2, 3])) {
+  for (const place of ['a', 'z']) {
+    for (const first of [0, 1]) {
+      const all = people(clients, ['k1']);
+      const [a, b, c] = all;
+      // (An edit of a paragraph deleted by another one: its record waits to be resolved.)
+      c.write('k3', (t) => `${t} Štěká.`);
+      a.p.blocks = a.p.blocks.filter((x) => x.id !== 'k3');
+      a.push();
+      for (let i = 0; i < 2; i++) for (const x of all) for (const y of all) if (x !== y) {
+        give(x, y);
+        y.read();
+      }
+      const waiting = records(c.p).length;
+      back(a);
+      back(b, place);
+      back(c);
+      c.write('k1', (t) => `${t} Prší.`);
+      for (const x of [a, b]) {
+        give(c, x);
+        x.push();
+        x.read();
+      }
+      for (const x of first ? [b, a] : [a, b]) {
+        give(x, c);
+        c.push();
+        c.read();
+      }
+      const both = new Person(9);
+      Y.applyUpdate(both.e.doc, Y.mergeUpdates([a, b, c].map((x) => Y.encodeStateAsUpdate(x.e.doc))), REMOTE_ORIGIN);
+      both.read();
+      const end = settle([...all, both]);
+      eq(`taken over by two, somebody has an edit waiting (${clients}, ${place}, ${first})`, [waiting, end, a.text('k1'), records(a.p).length], [1, '', 'Klid v domě. Prší.', 1]);
+    }
+  }
+}
 // … a line written over by one, the same word written there by another one: nothing of it goes
 for (const clients of permutations([1, 2, 3])) {
   const all = people(clients, []);
@@ -526,6 +577,37 @@ for (const clients of permutations([1, 2, 3])) {
   eq(`the heading written on in, then a third one's comes (${clients})`, [one, end, there.includes('INT. DŮM - NOC!'), ['INT. DŮM - NOC!', 'INT. DŮM - NOC'].includes(there[0])], ['', '', true, true]);
 }
 
+// … restored by two, written over by a third one who has seen one of them; every order, read after each
+for (const clients of permutations([1, 2, 3])) {
+  const bad: unknown[] = [];
+  for (const order of permutations(['ab', 'ac', 'ba', 'bc', 'ca'])) {
+    const all = people(clients, []);
+    const [a, b, c] = all;
+    a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+    a.push();
+    for (const x of [b, c]) {
+      give(a, x);
+      x.read();
+    }
+    for (const x of [a, b]) {
+      a.read();
+      x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+      x.push();
+    }
+    give(b, c);
+    c.read();
+    c.write('s1', () => 'V autě');
+    for (const o of order) {
+      const [x, y] = [...o].map((n) => ({ a, b, c })[n]!);
+      give(x, y);
+      y.read();
+    }
+    const end = settle(all);
+    const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+    if (end || !['V autě', 'INT. DŮM - NOC'].includes(there[0]) || !there.includes('V autě')) bad.push([order, end, there]);
+  }
+  eq(`restored by two, written over by a third one (${clients})`, [bad.length, bad[0] ?? null], [0, null]);
+}
 // … a heading with a letter of „OMITTED“; written over whole since by both; shortened; an alternate with the same text
 for (const clients of [[1, 2], [2, 1]]) {
   const restored = (change?: (p: Person) => void) => {
