@@ -215,6 +215,12 @@ eq('Enter of a software keyboard (no key): nothing either', text(), 'Je tu ryba 
   performance.now = now;
   eq('one more Enter much later is the writer’s', editor.getBlocks().length, 3);
   await start();
+  await fix();
+  performance.now = () => now() + 3000;
+  press('Enter');
+  performance.now = now;
+  eq('… but the first one, a moment after the fix, is still the panel’s', editor.getBlocks().length, 2);
+  await start();
   await fix('button');
   performance.now = () => now() + 30000;
   press('Enter');
@@ -271,12 +277,15 @@ eq('… writing goes on there', text(), 'Je tu ryba! v textu. | Jde domů.');
 
 // ---- the right-click menu in the script, the panel open at the same word (the menu leaves the focus nowhere)
 for (const more of [true, false]) {
-  await start('Je tu chiba v textu.', more ? 'Jde zpatky.' : 'Jde domů.');
+  // (Ignored for the rest of the session: a word of its own.)
+  const word = more ? 'chibma' : 'chibna';
+  wrong.add(word);
+  await start(`Je tu ${word} v textu.`, more ? 'Jde zpatky.' : 'Jde domů.');
   const items = (await spell.menuFor({ index: 0, offset: 7 }))!;
   (document.activeElement as HTMLElement).blur();
   items.find((i) => i.label.startsWith('Ignorovat'))!.action!();
   await settle();
-  eq(`the menu's „Ignorovat“, ${more ? 'another one left' : 'none left'}: writing goes on in the script`, where(), 'script a@11');
+  eq(`the menu's „Ignorovat“, ${more ? 'another one left' : 'none left'}: writing goes on in the script`, where(), 'script a@12');
   press('Enter');
   eq('… its Enter is the script’s', editor.getBlocks().length, 3);
 }

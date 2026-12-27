@@ -89,7 +89,14 @@ function wrongWith(p: Project): string {
   return JSON.stringify(got) === JSON.stringify(pagesOfWords(p)) ? '' : 'a word on another page than in the editor';
 }
 
-const shape = (p: ReturnType<typeof pagesOf>) => [p.pageCount, p.lastUsed, [...p.breaks].map(([i, b]) => [i, b.page, b.pad]), [...p.splits].map(([i, l]) => [i, l.map((s) => [s.offset, s.page, s.pad, s.contd ?? ''])]), Array.from({ length: p.pageCount }, (_, i) => pageLabel(p, i + 1))];
+/** The pages and their labels (no page is anchored inside a dual dialogue – D-169: with one, the labels are left out). */
+const shape = (p: ReturnType<typeof pagesOf>) => [
+  p.pageCount,
+  p.lastUsed,
+  [...p.breaks].sort((a, b) => a[0] - b[0]).map(([i, b]) => [i, b.page, b.pad]),
+  [...p.splits].sort((a, b) => a[0] - b[0]).map(([i, l]) => [i, l.map((s) => [s.offset, s.page, s.pad, s.contd ?? ''])]),
+  p.duals ? '' : Array.from({ length: p.pageCount }, (_, i) => pageLabel(p, i + 1)),
+];
 
 // ---- a dual dialogue taller than a page
 const pair = (l: number, r: number): Block[] => bl([['scene', 'INT. BYT - DEN'], ['action', 'Sedí.'], ['character', 'ANNA'], ['dialogue', lines(l)], ['character', 'BOB', 1], ['dialogue', lines(r)], ['action', words(3)]]);
@@ -161,6 +168,10 @@ for (const [name, rows] of [
   eq('a heading over two pages: its number once', [printRoot.querySelectorAll('.print-page').length > 1, printRoot.querySelectorAll('.psn-l').length], [true, 1]);
   const pic = project(bl([['image', words(900)]]), 'letter');
   eq('a caption over more pages: the picture once', print(pic).reduce((k, x) => k + x.querySelectorAll('.pimg').length, 0), 1);
+  const t = scriptText({ meta: emptyMeta(), blocks: pic.blocks, size: 'letter', labels: new Map() }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
+  eq('… in the plain text too, every word once', [t.split('[Obrázek]').length - 1, wordsOf(t).length], [1, 900]);
+  const tiny = paginateLines(bl([['action', lines(3)], ['action', 'x']]), 2);
+  eq('three lines on pages of two', [tiny.pageCount, [...tiny.splits.keys()], tiny.lastUsed], [3, [0], 1]);
 }
 
 // ---- any script: scripts made at random, also on pages of a few lines (never an endless loop)
@@ -180,7 +191,7 @@ for (const [name, rows] of [
     const x = wrongWith(p);
     if (x) bad.push(`${k}: ${x}`);
     const free = pagesOf(p, p.blocks);
-    if (JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, free) }, p.blocks))) !== JSON.stringify(shape(free))) bad.push(`${k}: locking changes the pages`);
+    if (JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, free) }, p.blocks))) !== JSON.stringify(shape(free))) bad.push(`${k}: locking changes the pages ${JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, free) }, p.blocks)))} ${JSON.stringify(shape(free))}`);
   }
   eq('60 random scripts with tall elements: printed whole, no page overfull', bad, []);
   let done = 0;
@@ -208,9 +219,11 @@ for (const [name, rows] of [
     ['a dialogue', [['character', 'ANNA'], ['dialogue', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a parenthetical', [['parenthetical', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a pair', [['character', 'ANNA'], ['dialogue', lines(9)], ['character', 'BOB', 1], ['dialogue', lines(9)]]],
+    ['a pair taller than a page', [['character', 'ANNA'], ['dialogue', lines(20)], ['character', 'BOB', 1], ['dialogue', lines(70)], ['action', 'x']]],
   ] as [string, Row[]][]) {
     const at = name === 'an action' || name === 'a parenthetical' ? 0 : 1;
     const p = make(bl(rows), [...long.map((t) => [at, t] as [number, string]), [rows.length - 1, 'Krátká.']]);
+    if (name === 'a dialogue') eq('the speech with them goes on with its cue repeated', pagesOf(p, p.blocks).splits.get(2)?.map((s) => s.contd), ["ANNA (CONT'D)"]);
     const pages = print(p);
     const drawn = pages.flatMap(notesOn);
     const after = [...printRoot.querySelectorAll('.print-fnotes .pn-item')].map((x) => [Number(/čarou (\d+)/.exec(x.textContent!)![1]), x.querySelector('.pn-text')!.textContent!] as const);
@@ -225,7 +238,7 @@ for (const [name, rows] of [
   const tall = make(bl([['action', words(900)], ['action', words(3)]]), [[0, 'První poznámka.']]);
   const pages = print(tall);
   eq('a footnote on a page full of text: after the script', [fits(pages), printRoot.querySelector('.print-fnotes .pn-text')?.textContent, printRoot.querySelector('.print-fnotes .pn-head')?.textContent], [true, 'První poznámka.', 'Poznámka pod čarou 1 · strana 1']);
-  eq('… the page says so in its margin', pages.map((x) => x.querySelector('.pfoot.low')?.textContent ?? ''), ['→Celé znění na konci: 1', '']);
+  eq('… the page says so in its margin', pages.map((x) => x.querySelector('.pfoot.low')?.textContent ?? ''), ['→Celé znění na konci: 1', '', '']);
   const free = pagesOf(tall, tall.blocks);
   eq('… locking its pages changes none', shape(pagesOf({ ...tall, pageLock: lockPages(tall.blocks, free) }, tall.blocks)), shape(free));
   // The mark on the second page of the element: the plain text has its footnote there, as the PDF.
