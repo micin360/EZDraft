@@ -38,6 +38,7 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
 import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { drawnFrom } from './sameparts';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
@@ -132,6 +133,9 @@ function opt(text: string, value = text): HTMLOptionElement {
 const count = (n: number) => `${n} ${n === 1 ? 'záběr' : n >= 2 && n <= 4 ? 'záběry' : 'záběrů'}`;
 /** The scene key of the group of shots without a scene. */
 const ORPHANS = '\u0000orphans';
+
+/** What only holds other things: of the shots changed elsewhere just the scenes and shots that changed are new (#725). */
+const PARTS = '.shots-layout, .shots-scenes, .shots-main, .shots-table-wrap, .shots-table, tbody, .shots-board';
 
 export class ShotView {
   readonly history = new ShotHistory();
@@ -510,7 +514,7 @@ export class ShotView {
     const home = () => focusView(this.root, 'Záběry');
     if (around) {
       if (this.bar) redrawBar(this.bar, tools, home);
-      this.pending = !redrawKeeping(this.root, fresh, home);
+      this.pending = !redrawKeeping(this.root, fresh, home, PARTS);
       if (this.pending) this.paintNumbers();
     } else {
       this.bar?.replaceChildren(...Array.from(tools.childNodes));
@@ -605,7 +609,9 @@ export class ShotView {
     desc.setAttribute('aria-label', `Popis záběru ${num}`);
     desc.addEventListener('input', () => this.set(s.id, (t) => (t.description = stripInvisible(desc.value)), `desc:${s.id}`));
     followProject(fieldPlace(desc, 'shots', s.id, 'description'), () => now()?.description);
-    for (const [el, field] of [[name, 'name'], [move, 'move'], [desc, 'description']] as const) el.addEventListener('change', () => this.host.lost?.('shots', s, field, el.value));
+    // (`s` as shown is what a text written into it once it is deleted is compared with and named by; its picture is not.)
+    const { image: _image, ...shown } = s;
+    for (const [el, field] of [[name, 'name'], [move, 'move'], [desc, 'description']] as const) drawnFrom(el, shown).addEventListener('change', () => this.host.lost?.('shots', s, field, el.value));
     return { name, size, angle, move, desc };
   }
 

@@ -189,6 +189,64 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
   root3.remove();
 }
 
+// ---- #724: a note in a pair takes the same room at every zoom; not on screen it has none, it is measured once shown
+{
+  const wrap = document.createElement('div');
+  const root4 = document.createElement('div');
+  root4.contentEditable = 'true';
+  root4.className = 'script';
+  wrap.append(root4);
+  document.body.append(wrap);
+  const ed4 = new ScriptEditor(root4, { change: () => {}, caret: () => {} });
+  const e4 = (id: string) => root4.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  let zoom = 1;
+  let shown = true;
+  let lines = 2;
+  Object.defineProperty(root4, 'currentCSSZoom', { get: () => zoom });
+  let measured = 0;
+  const load = async (pair = true) => {
+    ed4.load([
+      { id: 'c1', type: 'character', text: 'ANNA' },
+      { id: 'd1', type: 'dialogue', text: 'Ahoj.' },
+      { id: 'n', type: 'note', text: 'Pozn.' },
+      { id: 'c2', type: 'character', text: 'PETR', ...(pair ? { dual: 1 as const } : {}) },
+      { id: 'd2', type: 'dialogue', text: 'Čau.' },
+    ]);
+    await settle();
+    e4('n').getBoundingClientRect = () => (measured++, { height: shown ? 16 * lines * zoom : 0 }) as DOMRect;
+  };
+  const draw = () => ed4.applyPagination(paginateLines(ed4.getBlocks(), 54));
+  const room = () => /\+ ([\d.]+)px\)/.exec(e4('c2').style.getPropertyValue('--dual-up'))?.[1] ?? '0';
+  await load();
+  const rooms: string[] = [];
+  for (zoom of [1, 1.5, 0.75, 2, 0.5, 1.1]) {
+    draw();
+    rooms.push(room());
+  }
+  eq('#724 the note in a pair takes the same room at every zoom', rooms, Array(6).fill('32'));
+  zoom = 1.5;
+  shown = false;
+  draw();
+  eq('#724 (setup) paged while the script is not on screen: no height', room(), '0');
+  shown = true;
+  ed4.measureNotes();
+  eq('#724 on screen again: the note has its room, the last page its rest', [room(), root4.style.getPropertyValue('--tail').includes('32px')], ['32', true]);
+  lines = 3;
+  ed4.measureNotes();
+  eq('#724 it wraps elsewhere (another zoom, the fonts came): measured again', room(), '48');
+  // The script changed since it was paged: the next refresh pages it, these pages are of another script.
+  root4.prepend(Object.assign(document.createElement('div'), { className: 'el', textContent: 'Nový' }));
+  measured = 0;
+  ed4.measureNotes();
+  eq('#724 another paragraph since: nothing is drawn by the old pages', [measured, room()], [0, '48']);
+  await load(false);
+  draw();
+  measured = 0;
+  ed4.measureNotes();
+  eq('#724 no note in a pair: nothing is measured', measured, 0);
+  wrap.remove();
+}
+
 // ---- a page break inside a column (splitDual): the mark there, the twin without the page number
 {
   const L = Array.from({ length: 6 }, (_, i) => `L${i + 1}`).join('\n');

@@ -30,7 +30,7 @@ EZDraft (v souborech a identifikátorech zatím „AIDraft“ – **název ani i
 | Natáčecí plán, rozpočet | `schedule.ts`, `stripboard.ts`, `schedulereport.ts`, `budget.ts`, `budgetview.ts` |
 | Tisk / PDF | `print.ts`, `printpages.ts` |
 | Start a projekty | `hub.ts`, `sample.ts` |
-| Pomocné UI | `redraw.ts` (překreslení kolem fokusu, D-246), `sortable.ts`, `multisort.ts`, `contextmenu.ts`, `styles.css` |
+| Pomocné UI | `redraw.ts` (překreslení kolem fokusu, D-246), `sameparts.ts` (stejné položky zůstávají na stránce, D-257), `sortable.ts`, `multisort.ts`, `contextmenu.ts`, `styles.css` |
 | Desktop | `src-tauri/` (capabilities, `tauri.conf.json`) |
 
 ### Znalostní soubory (čti před prací ve své oblasti)
