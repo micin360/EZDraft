@@ -729,6 +729,24 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return !!w;
   };
 
+  /** Of the same text written by several people one after another in `m` (all that is there) the one of the lowest client stays; false = it is not so. */
+  const onlyOnce = (m: Y.Map<unknown> | null): boolean => {
+    const yt = m?.get('text');
+    if (!(yt instanceof Y.Text)) return false;
+    const text = yt.toString();
+    const by = new Map<number, { s: string; ids: [number, number][] }>();
+    each(idsOf(yt)).forEach(([c, k], i) => {
+      const x = by.get(c) ?? { s: '', ids: [] };
+      by.set(c, x);
+      x.s += text[i];
+      x.ids.push([c, k]);
+    });
+    const [stays, ...rest] = [...by].sort(([a], [b]) => a - b).map(([, x]) => x);
+    if (!rest.length || !stays.s.trim() || rest.some((x) => x.s !== stays.s)) return false;
+    erase(rest.flatMap((x) => x.ids));
+    return true;
+  };
+
   // ---------------------------------------------------------------- alternates taken in at once (#619)
 
   /** The writer of an entry and its clock. */
@@ -2972,6 +2990,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!own && isCutOut(places)) tellBesides(home.col, s.id, homeText());
     }
     if (home) {
+      // Written over by both with the very same words (an omitted scene restored by two: its heading, #772): once there.
+      if (there && e?.a === 2 && !s.told && onlyOnce(mapAt(s.m))) {
+        wrote = true;
+        return end();
+      }
       // Cleared or written over: the paragraph has the other text, this one is in the list.
       // (Told as deleted, and it is there – in the stash, written a moment later: told as what it is.)
       if (s.told && !s.told.some((id) => isDeleted(conflicts.get(id)))) return wrote;

@@ -245,6 +245,31 @@ for (const clients of [[1, 2], [2, 1]]) {
   eq(`an omitted scene restored by two, written into by one (${clients})`, [end, a.p.blocks.map((x) => x.text), records(a.p), a.p.stash?.items.length ?? 0], ['', START.map((x) => (x.id === 'k2' ? 'Hodiny tikají. Bije půlnoc.' : x.text)), [], 0]);
 }
 
+// ---- … by three, in every order; what two write over the same line at once differs (NOTE only: as before)
+for (const clients of permutations([1, 2, 3])) {
+  const all = people(clients, []);
+  const [a, b, c] = all;
+  a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+  a.push();
+  for (const x of [b, c]) give(a, x);
+  for (const x of all) {
+    x.read();
+    x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+    x.push();
+  }
+  give(b, c);
+  c.read();
+  const end = settle(all);
+  eq(`… restored by three (${clients})`, [end, a.p.blocks.map((x) => x.text), records(a.p)], ['', START.map((x) => x.text), []]);
+}
+{
+  const all = people([1, 2], []);
+  all[0].write('k1', () => 'Nahoře hoří.');
+  all[1].write('k1', () => 'Dole teče voda.');
+  settle(all);
+  console.log(`NOTE a line written over by both: ${JSON.stringify([all[0].text('k1'), records(all[0].p)])}`);
+}
+
 // ---- the same alternate taken in by two (one shared text of the paragraph wins, D-219)
 for (const clients of [[1, 2], [2, 1]]) {
   const all = people(clients, [], (x) => {
