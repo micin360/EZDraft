@@ -731,7 +731,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /** What the version `v` holds has changed. */
   const forget = (v: string) => {
     if (!asked.has(v)) return;
+    // (Those of the sets dropped can't be told any more; the ones found from now on have their sets again.)
     if (dropped) bases.clear();
+    dropped = false;
     const old = [...closed].filter(([, x]) => x.set.has(v)).map(([id, x]) => (closed.delete(id), (closedSize -= x.set.size), id));
     if (old.length) for (const pair of bases.keys()) if (pair.split(/[ |]/).some((id) => old.includes(id))) bases.delete(pair);
   };
@@ -1982,7 +1984,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * Versions replaced by one that waits for an earlier message (several of them come at once, in the order of their
-   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`).
+   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`) – in a synopsis or a
+   * metadata field it has none: such a text rather comes back than is lost.
    */
   const early = new Set<string>();
 
@@ -2118,10 +2121,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
           const id = idKey(verId(it));
-          // (Deleted while something was on its way: written over by what came now – or, not known yet, by what is still
-          // to come –, unless its own device says it is deleted.)
-          const over = () => !!doc.store.pendingStructs || added.some((x) => x.origin && idKey(x.origin) === id);
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && over() && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
+          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
           break;
         }
         const marked = pending.get(k);

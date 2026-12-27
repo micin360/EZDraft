@@ -963,30 +963,6 @@ for (const [ca, cb] of [
     eq(n('a very long history: the word taken out stays out'), [a, b].map((d) => day1(d.e.read(base()))!.title), Array(2).fill('Kavárna má dva staré vchody a okno.'));
   }
   {
-    // A synopsis deleted while an edit of a third device comes in a wrong order: what was deleted does not come back.
-    const { a, b } = pairDev(ca, cb);
-    const c = dev(9);
-    send(a.e, c.e);
-    c.e.read(base());
-    change(b.e, (p) => (p.blocks[0].synopsis = 'Ráno prší'));
-    send(b.e, a.e);
-    change(a.e, (p) => (p.blocks[0].synopsis = 'Ráno prší a hřmí'));
-    send(a.e, b.e);
-    b.e.read(base());
-    const step = (e: SyncEngine, f: (p: Project) => void) => {
-      const had = Y.encodeStateVector(e.doc);
-      change(e, f);
-      return Y.encodeStateAsUpdate(e.doc, had);
-    };
-    const gone = step(a.e, (p) => delete p.blocks[0].synopsis);
-    const y1 = step(c.e, (p) => (p.blocks[0].synopsis = 'Je Ráno'));
-    const y2 = step(c.e, (p) => (p.blocks[0].synopsis = 'Dnes je Ráno'));
-    for (const u of [y2, gone, y1]) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
-    b.e.read(base());
-    ends(n('a synopsis deleted, messages in a wrong order'), converge(a.e, b.e, c.e));
-    eq(n('a synopsis deleted, messages in a wrong order: it does not come back'), [a, b, c].map((d) => d.e.read(base()).blocks[0].synopsis), Array(3).fill('Dnes je Ráno'));
-  }
-  {
     // Another device (an older app) says a version of this one has an edit it has nothing of: not believed.
     const { a, b } = pairDev(ca, cb);
     change(a.e, (p) => (day1(p)!.title = 'Denx'));

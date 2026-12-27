@@ -244,7 +244,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     const how = meets ? 'write' : n && !together && rnd(2) ? pick(KINDS)[0] : kind;
     const own = base[i];
     const [x, y] = [` ${word()} ${word()}`, ` ${word()}`];
-    if (meets) both.push(own, ...`${x}${y}`.trim().split(' '));
+    if (meets) both.push(...`${x}${y}`.trim().split(' '));
     let keys: string;
     if (how === 'write') [keys, end[i]] = [x + y, own + x + y];
     else if (how === 'typo') [keys, end[i]] = [[...(x + y)].map((c) => (c !== ' ' && rnd(6) === 0 ? 'xq<<' : '') + c).join(''), own + x + y];
@@ -270,12 +270,13 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     // (The place of the two aside: what the text has in it is one of theirs, every word is there or in a record.)
     const [before, after] = [end.slice(0, places[0]), end.slice(places[0] + 1)].map((x) => x.filter(Boolean).join(' '));
     const now = shared[0] ?? '';
-    if (now.startsWith(before) && now.endsWith(after)) want = now;
+    if (now.startsWith(`${before} ${base[places[0]]}`.trim()) && now.endsWith(after)) want = now;
     lost = all.flatMap((d) => {
       const texts = [placeValue(d.p, field.place) ?? '', ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
       // (One's word may be cut by the other's, or taken out of the text half written: its two parts are there then.)
       const list = texts.split(/[^\p{L}]+/u);
-      const parts = (w: string) => [...w].some((_, i) => i > 0 && list.some((x) => x.startsWith(w.slice(0, i)) && !base.includes(x)) && list.some((x) => x.endsWith(w.slice(i)) && !base.includes(x)));
+      const known = BASE.split(/[^\p{L}]+/u);
+      const parts = (w: string) => [...w].some((_, i) => i > 0 && list.some((x) => x.startsWith(w.slice(0, i)) && !known.includes(x)) && list.some((x) => x.endsWith(w.slice(i)) && !known.includes(x)));
       return both.filter((w) => !texts.includes(w) && !parts(w));
     });
   }

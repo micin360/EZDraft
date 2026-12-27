@@ -1071,7 +1071,7 @@ export function mergeShort(base: string, local: string, remote: string): { text:
 /**
  * Two texts written at different places that only look like one (#695): a word being typed next to the same one („piano
  * a a u okna“) may stand before it or after it. Only where both sides just put something in, one of them such a word,
- * and one way alone leaves the word between them: the text with both; else null.
+ * and one way alone leaves the word between them, or both on lines of their own: the text with both; else null.
  */
 function beside(base: string, mine: string, theirs: string): string | null {
   const [l, r] = [mine, theirs].map((to) => {
