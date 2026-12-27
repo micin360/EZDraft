@@ -282,11 +282,11 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   onDrive('dLA1', proj('LA.'));
   const a = slow('la1');
   await openIn(a, 'dLA1');
-  eq('LA1: nobody has the project, the answer comes after the waiting -> opened for editing', [a.store.lockState, a.store.readOnly, hub.holder(edit('dLA1'))], ['mine', false, 'la1']);
+  eq('LA1: nobody has the project, the answer comes after the waiting -> opened for editing', [a.store.lockState, a.store.readOnly, hub.holder(edit('dLA1'))], ['own', false, 'la1']);
   // The other one asks while it is held: read-only, nothing taken, nothing left waiting but its watching
   const b = slow('la2');
   await openIn(b, 'dLA1');
-  eq('LA2: another window really edits it -> read-only, nothing taken from it', [b.store.lockState, b.store.readOnly, b.locks.holds('drive:dLA1'), a.store.lockState, hub.holder(edit('dLA1'))], ['elsewhere', true, false, 'mine', 'la1']);
+  eq('LA2: another window really edits it -> read-only, nothing taken from it', [b.store.lockState, b.store.readOnly, b.locks.holds('drive:dLA1'), a.store.lockState, hub.holder(edit('dLA1'))], ['elsewhere', true, false, 'own', 'la1']);
   b.locks.stopWatch('drive:dLA1');
 
   // The request itself reaches the browser late (the page was busy before sending it)
@@ -294,7 +294,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   const hubC = hub.client('la3');
   const c = win('la3', false, { query: () => hubC.query(), request: (n, o, cb) => wait(n === edit('dLA3') ? LATE : 0).then(() => hubC.request(n, o, cb)) });
   await openIn(c, 'dLA3');
-  eq('LA3: the request reached the browser after the waiting -> opened for editing', [c.store.lockState, hub.holder(edit('dLA3'))], ['mine', 'la3']);
+  eq('LA3: the request reached the browser after the waiting -> opened for editing', [c.store.lockState, hub.holder(edit('dLA3'))], ['own', 'la3']);
 
   // Two windows at once; whichever gets its answer late, one edits and the other knows it
   for (const [n, msA, msB] of [[1, LATE, 0], [2, 0, LATE], [3, LATE, LATE + 200], [4, LATE + 200, LATE]] as const) {
@@ -308,7 +308,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
     await wait(LATE + 300); // an answer still on its way would change it now
     clearInterval(seen);
     const states = [x, y].map((w) => [w.store.lockState, w.locks.holds(`drive:${id}`), w.store.readOnly]);
-    eq(`LA4.${n}: two windows at once (answers after ${msA} / ${msB} ms) -> exactly one edits, never both`, [states.map((s) => s.join()).sort(), Math.max(...both)], [['elsewhere,false,true', 'mine,true,false'], 1]);
+    eq(`LA4.${n}: two windows at once (answers after ${msA} / ${msB} ms) -> exactly one edits, never both`, [states.map((s) => s.join()).sort(), Math.max(...both)], [['elsewhere,false,true', 'own,true,false'], 1]);
     x.locks.stopWatch(`drive:${id}`);
     y.locks.stopWatch(`drive:${id}`);
   }
