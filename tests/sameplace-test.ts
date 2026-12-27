@@ -1,0 +1,239 @@
+// What a device does once two people have finished writing at one place (#695, D-248): each user's last text in place
+// of its earlier forms in the records, the same records once, nothing of the user lost, the notice once and true.
+import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten } from '../src/conflicts';
+import { writtenOn } from '../src/local/mergetext';
+import { newNote } from '../src/research';
+import { SamePlace } from '../src/sameplace';
+import { newProject, type ConflictPlace, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ------------------------------------------------------------------ a later form of a text
+{
+  const on = (a: string, b: string) => writtenOn(a, b);
+  eq('letters added: a later form', [on('Dům.', 'Dům stojí.'), on('a', 'a'), on('', 'a'), on('Dům a les.', 'Dům u řeky a les stojí.')], ['whole', 'whole', 'whole', 'whole']);
+  eq('one word written anew: in part', [on('Dům stoji.', 'Dům stojí.'), on('Dům stojí u řeky.', 'Dům stál u řeky dlouho.')], ['word', 'word']);
+  eq('more taken away: no later form', [on('Dům stojí u řeky.', 'Les roste za horou.'), on('Dům stojí u řeky.', 'Dům.')], [null, null]);
+}
+
+// ------------------------------------------------------------------ the records put right
+const PLACE: ConflictPlace = { col: 'rnote', item: 'n1', field: 'text' };
+const BASE = 'Kavárna. Konec.';
+const text = (mid: string) => `Kavárna${mid}. Konec.`;
+const setup = (value = BASE) => {
+  const p: Project = newProject([]);
+  p.research = { notes: [{ ...newNote({ text: value }), id: 'n1' }], refs: [], cites: [] } as never;
+  const t = { now: 0, jobs: [] as { at: number; f: () => void }[], said: [] as string[], changes: 0 };
+  const s = new SamePlace({
+    project: () => p,
+    changed: () => void t.changes++,
+    say: (x) => void t.said.push(x),
+    now: () => t.now,
+    later: (f, ms) => {
+      const j = { at: t.now + ms, f };
+      t.jobs.push(j);
+      return () => void (t.jobs = t.jobs.filter((x) => x !== j));
+    },
+  });
+  const note = () => p.research!.notes[0];
+  return {
+    p,
+    s,
+    t,
+    /** The user types: the place has `v`. */
+    type(v: string) {
+      const was = note().text;
+      note().text = v;
+      s.typed(PLACE, v, was);
+      t.now += 200;
+    },
+    /** A collaborator's edit is shown: the text and the records of the shared document. */
+    remote(v: string, ...recs: [string, string][]) {
+      s.before();
+      note().text = v;
+      for (const [k, o] of recs) keepOverwritten(p, PLACE, k, o);
+      s.look();
+      t.now += 100;
+    },
+    rest(ms = 10_000) {
+      const end = t.now + ms;
+      for (let j; (j = t.jobs.sort((a, b) => a.at - b.at)[0]) && j.at <= end; ) {
+        t.jobs.shift();
+        t.now = Math.max(t.now, j.at);
+        j.f();
+      }
+      t.now = end;
+    },
+    open: () => (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kept, c.other]),
+  };
+};
+{
+  const x = setup();
+  x.type(text(' a'));
+  x.type(text(' a za'));
+  x.remote(text(' a za'), [text(' a'), text(' i')], [text(' i'), text(' a za')]);
+  x.type(text(' a za barem'));
+  eq('nothing is done or said while the user writes', [x.t.said, x.open().length], [[], 2]);
+  x.rest();
+  eq('the user\'s earlier forms are the last one now; the two records are one', x.open(), [[text(' a za barem'), text(' i')]]);
+  eq('… said once: the user\'s is there', x.t.said, [CLASH_MSG]);
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  x.rest();
+  eq('… the collaborator\'s whole text beside a part of it: the part goes, nothing said again', [x.open(), x.t.said.length], [[[text(' a za barem'), text(' i okno')]], 1]);
+}
+for (const first of [0, 1]) {
+  // A record put right becomes one that is there already: that one stays.
+  const x = setup();
+  x.type(text(' a'));
+  x.type(text(' a za'));
+  const recs: [string, string][] = [[text(' a za'), text(' i okno')], [text(' i okno'), text(' a')]];
+  x.remote(text(' a za'), ...recs);
+  x.p.mergeConflicts!.sort((c, d) => (Number(d.other === text(' a')) - Number(c.other === text(' a'))) * (first ? 1 : -1));
+  x.rest();
+  eq(`two records of one writing (${first ? 'the half one first' : 'the whole one first'}): one stays`, x.open(), [[text(' a za'), text(' i okno')]]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i okno'), [text(' i okno'), text(' a za')]);
+  x.rest();
+  eq('the collaborator\'s text took the place: the user\'s whole one is in the record', x.open(), [[text(' i okno'), text(' a za barem')]]);
+  eq('… and it is said so', x.t.said, [CLASH_THEIRS_MSG]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i okno'), [text(' a za barem'), text(' i okno')]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest();
+  eq('the last record with the user\'s text withdrawn elsewhere: told again', x.open(), [[text(' i okno'), text(' a za barem')]]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i okno'), [text(' i okno'), text(' a za barem')]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' as const }));
+  x.s.look();
+  x.rest();
+  eq('decided meanwhile: nothing added, nothing said', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem i okno'), [text(' a za'), text(' i')]);
+  x.rest();
+  eq('all of both is in the text: no record, nothing said', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')], [text(' a za barem'), text(' i okno ')]);
+  x.rest();
+  eq('two records that differ in a space only: one stays', [x.open().length, x.open()[0]?.[1]?.includes(' i okno')], [1, true]);
+}
+{
+  // The collaborator took a sentence out: never „a part of what is there“.
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), 'Kavárna.']);
+  x.rest();
+  eq('a text with something taken out stays in its record', x.open(), [[text(' a za barem'), 'Kavárna.']]);
+}
+{
+  const x = setup();
+  x.type(text(' a'));
+  x.remote(text(' i'), [text(' i'), text(' a')]);
+  x.type(text(' i b'));
+  x.remote(text(' a'), [text(' a'), text(' i b')]);
+  x.rest();
+  eq('both versions are the user\'s: said so', [x.open(), x.t.said], [[[text(' a'), text(' i b')]], [CLASH_OTHER_MSG]]);
+}
+{
+  const x = setup();
+  keepOverwritten(x.p, PLACE, BASE, 'Kavárna.');
+  x.s.look(PLACE);
+  eq('a field saved when it is left: said at once', x.t.said, [CLASH_MSG]);
+  // The same two values once more, the record still open (#695): no other record, said again.
+  eq('the same two values once more: no other record', [keepOverwritten(x.p, PLACE, BASE, 'Kavárna.'), x.open().length], [false, 1]);
+  x.s.again(PLACE);
+  eq('… not twice for one save', x.t.said.length, 1);
+  x.t.now += 6_000;
+  x.s.again(PLACE);
+  eq('… said again, at once', [x.t.said, x.open().length], [[CLASH_MSG, CLASH_MSG], 1]);
+  x.s.reset();
+  x.rest(100_000);
+  eq('… another project: nothing more', [x.t.said.length, x.t.jobs.length], [2, 0]);
+}
+
+{
+  // The collaborator's value is the very one the user had on the way: both stay, whichever is there.
+  const rate: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
+  for (const there of ['15', '157']) {
+    const x = setup();
+    const v = { now: '1' };
+    const s = new SamePlace({ project: () => x.p, value: () => v.now, changed: () => {}, say: (m) => void x.t.said.push(m), now: () => x.t.now, later: (f, ms) => {
+      const j = { at: x.t.now + ms, f };
+      x.t.jobs.push(j);
+      return () => void (x.t.jobs = x.t.jobs.filter((y) => y !== j));
+    } });
+    for (const d of ['15', '157']) {
+      s.typed(rate, d, v.now);
+      v.now = d;
+    }
+    s.before();
+    v.now = there;
+    keepOverwritten(x.p, rate, there, there === '15' ? '157' : '15');
+    s.look();
+    x.rest();
+    eq(`15 by the collaborator, 157 by the user, ${there} there: both stay`, [x.open(), x.t.said], [[there === '15' ? ['15', '157'] : ['157', '15']], [CLASH_OTHER_MSG]]);
+  }
+}
+{
+  // An earlier form of the user's text is what is there now (put there by another device): its record says so.
+  const x = setup();
+  x.type(text(' a'));
+  x.type(text(' a za barem'));
+  x.remote(text(' a'), [text(' a'), text(' i okno')]);
+  x.rest();
+  eq('an earlier form of the user\'s is there: the record shows what is there, the last one is told too', [x.open().some(([k, o]) => k === text(' a') && o === text(' i okno')), x.open().some((c) => c.includes(text(' a za barem')))], [true, true]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  x.rest();
+  x.remote(text(' a za pultem'));
+  x.rest();
+  eq('an ordinary edit after it is over: nothing said', x.t.said, [CLASH_MSG]);
+  x.t.now += 100_000;
+  x.remote(text(' u pultu'));
+  x.rest();
+  eq('… nor later', x.t.said, [CLASH_MSG]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  x.p.research!.notes[0].text = BASE; // a step back
+  x.rest();
+  eq('taken back by the user: theirs is not said to be there', x.t.said, [CLASH_MSG]);
+}
+{
+  const x = setup();
+  x.type(text(' a za'));
+  x.remote(text(' a za'), [text(' a'), text(' i')], [text(' a za'), text(' i')]);
+  x.s.decided({ ...PLACE, item: 'n2' });
+  eq('a record of another place decided: this one goes on', x.t.jobs.length, 1);
+  x.s.decided(PLACE);
+  x.rest();
+  eq('… of this place: nothing more', [x.t.jobs.length, x.t.said], [0, []]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
