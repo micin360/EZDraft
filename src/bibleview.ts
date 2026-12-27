@@ -15,7 +15,7 @@ import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
 import { composingIn, followProject, inStep, keepWith, movedCaret, syncActive } from './livefield';
-import { savedList, savedNow, savedOver, tellOver } from './formsave';
+import { savedList, savedOver, tellOver } from './formsave';
 import { placeValue } from './conflicts';
 import { afterClick, focusView, LeftBehind } from './leftbehind';
 import { holdScroll, redrawKeeping } from './redraw';
@@ -495,7 +495,6 @@ export class BibleView {
     const over = (['name', 'category', 'dayRate', 'bd'] as const)
       .filter((f) => !sameField(d, o, f) && !sameField(now, o, f))
       .map((f) => ({ f, other: f === 'bd' ? now.bd : (placeValue(this.host.project(), place(f)) ?? '') }));
-    const wrote = savedNow(() => this.host.project(), (['name', 'category', 'description', 'dayRate'] as const).map(place));
     if (!sameField(d, o, 'name')) e.name = name;
     if (!sameField(d, o, 'category')) e.category = stripInvisible(d.category).trim();
     if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
@@ -514,7 +513,6 @@ export class BibleView {
     const p = this.host.project();
     for (const { f, other } of over) tellOver(p, place(f), placeValue(p, place(f)) ?? '', other);
     if (text?.other !== undefined) tellOver(p, place('description'), e.description, text.other);
-    wrote();
     this.render();
   }
 

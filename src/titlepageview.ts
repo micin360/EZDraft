@@ -4,11 +4,11 @@
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
 import { showNote } from './announce';
-import { savedNow, savedOver, tellOver } from './formsave';
+import { savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
-import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
+import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
 
 export type TitleTab = 'title' | 'intro' | 'hf';
 
@@ -266,12 +266,10 @@ export class TitlePageView {
     if (locked) return showNote(this.lockNote, locked); // (read-only since it was opened)
     const c = this.changes();
     const over = this.over(c.next);
-    const wrote = savedNow(() => this.host.project(), EDIT_FIELDS.map((field) => ({ col: 'f', item: 'meta', field })));
     const done = () => {
       this.dlg.close('save');
       const p = this.host.project();
       for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, metaField(p.meta, field), other);
-      wrote();
     };
     const r = this.host.save(c.next, c.size, c.lang, closing);
     if (typeof r === 'boolean') {
@@ -510,8 +508,7 @@ export class TitlePageView {
       this.caption.textContent = sheets.length ? `Náhled úvodní strany ${i + 1}${more}` : 'Bez úvodních stran';
     } else {
       page = h('div', 'screenplay');
-      // (Without a template nothing is printed on the first page, whatever is ticked – #719.)
-      const pg = hasHeaderFooter(meta) && metaField(meta, 'hfFirst') === '1' ? 1 : 2;
+      const pg = metaField(meta, 'hfFirst') === '1' ? 1 : 2;
       const hf = headerFooter(meta, { pg, pages: Math.max(pg, this.host.pages()), title: meta.title, rev: this.host.revName(), draft: meta.draftDate, date: new Date().toLocaleDateString('cs-CZ') });
       // No template: the page number as printed today.
       const none = { left: '', center: '', right: '' };
