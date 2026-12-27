@@ -463,6 +463,10 @@ const flushUntil = async (done: () => unknown) => {
   for (let i = 0; i < 10; i++) {
     await syncQueue.flush();
     if (await done()) return;
+    // Rare (#715): why the first one was not enough, for whoever reads the output.
+    let s: unknown;
+    syncQueue.subscribe((x) => (s = x))();
+    console.log(`     (a delivery more needed, ${i + 1}: ${JSON.stringify(s)})`);
     await wait(20);
   }
 };
@@ -1529,7 +1533,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   editedP.blocks.push({ id: 'q0e', type: 'action', text: 'Napsáno během slučování.' });
   await syncQueue.enqueue('drive-save', 'dR', mine, true);
   duringRead = async () => void (await syncQueue.enqueue('drive-save', 'dR', JSON.stringify(editedP), true));
-  await syncQueue.flush();
+  await flushUntil(async () => (await outbox('dR')).length > 1);
   await syncQueue.flush();
   failUpload = false;
   await flushUntil(async () => !(await outbox('dR')).length);
@@ -1980,13 +1984,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const fullDialogs = () => dialogs.slice(d0).filter((m) => m.includes('Google Disk je plný')).length;
     // Another project open in this window: refused, but no dialog (the status bar says it)
     await syncQueue.enqueue('drive-save', 'dFu', mine, true);
-    await syncQueue.flush();
+    await flushUntil(() => (qst as unknown as St).refused?.code === 'drive-full');
     eq('#185 full Drive, another project open: refused drive-full, no dialog', [(qst as unknown as St).refused?.code, fullDialogs()], ['drive-full', 0]);
     // The project open here (its file): told once
     const qzL = qz as unknown as { loc: unknown };
     const wasLoc = qzL.loc;
     qzL.loc = { kind: 'drive', fileId: 'dFu', folderId: 'f' };
-    await syncQueue.flush();
+    await flushUntil(() => fullDialogs() === 1);
     const sf = qst as unknown as St;
     eq('#185 full Drive: refused (online, the file named, code drive-full), a plain Czech message', [
       sf.refused?.key,
@@ -2029,7 +2033,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     qzS.driveAccount = null;
     uploadError = new DE(FULL, 403, DRIVE_FULL_REASON);
     await syncQueue.enqueue('drive-save', 'dFu', mine, true);
-    await syncQueue.flush();
+    await flushUntil(() => (qst as unknown as St).refused?.code === 'drive-full');
     eq('#185 full Drive, not shown here: refused drive-full, the long retry, kept, no dialog', [
       (qst as unknown as St).refused?.code,
       retryAt() - Date.now() > 29 * 60_000,
@@ -2037,7 +2041,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       fullDialogs(),
     ], ['drive-full', true, [mine], 1]);
     qzS.driveAccount = was;
-    await syncQueue.flush();
+    await flushUntil(() => fullDialogs() === 2);
     eq('#185 full Drive again after a delivery went through: told again', fullDialogs(), 2);
     uploadError = null;
     for (let k = 0; k < 5 && (await outbox('dFu')).length; k++) await syncQueue.flush();
@@ -2045,7 +2049,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     uploadError = new DE('Google Disk: User rate limit exceeded.', 403, 'userRateLimitExceeded');
     newerF.blocks.push({ id: 'z5r', type: 'action', text: 'Při limitu.' });
     await syncQueue.enqueue('drive-save', 'dFu', JSON.stringify(newerF), true);
-    await syncQueue.flush();
+    await flushUntil(() => retryAt() > Date.now());
     eq('#185 a rate limit: not refused, retried within a minute', [(qst as unknown as St).refused, retryAt() > Date.now() && retryAt() - Date.now() <= 60_000, (await outbox('dFu')).length], [null, true, 1]);
     uploadError = null;
     await syncQueue.discard('drive-save', 'dFu');
@@ -2059,7 +2063,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     version = '2';
     copyError = new DE(FULL, 403, DRIVE_FULL_REASON);
     await syncQueue.enqueue('drive-save', 'dFc', mine, true);
-    await syncQueue.flush();
+    await flushUntil(() => (qst as unknown as St).refused?.code === 'drive-full');
     eq('#185 full Drive at the conflict copy: refused drive-full, no base, nothing uploaded, mine waits', [
       (qst as unknown as St).refused?.code,
       (await getDoc('base:drive:uT:dFc')) ?? null,
@@ -2085,7 +2089,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       if (viaCopy) copyError = err;
       else uploadError = err;
       await syncQueue.enqueue('drive-save', key, mine, true);
-      await syncQueue.flush();
+      await flushUntil(() => syncQueue.refusedAs('drive-save', key));
       const s = qst as unknown as St;
       return [s.refused?.code, s.refused?.short, retryOf(key) - Date.now() > 29 * 60_000, await outbox(key), uploads.length, s.online];
     };
@@ -2097,7 +2101,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await syncQueue.flush();
     eq('#185 no permission: the open project told once (not again on the next try)', told('oprávnění k úpravám'), 1);
     uploadError = new DE('Google Disk: File not found: dDn.', 404);
-    await syncQueue.flush();
+    await flushUntil(() => told('nejde najít'));
     eq('#185 the same file gone next: refused drive-gone, told (another kind)', [(qst as unknown as St).refused?.code, told('nejde najít')], ['drive-gone', 1]);
     uploadError = null;
     for (let k = 0; k < 5 && (await outbox('dDn')).length; k++) await syncQueue.flush();
@@ -2143,7 +2147,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       /Uložit jako soubor/.test((qst as unknown as St).refused?.detail ?? ''),
       /kód Google Disku/.test((qst as unknown as St).refused?.detail ?? ''),
     ], [true, true, false]);
-    await syncQueue.flush();
+    await flushUntil(() => told('větší než 200 MB'));
     eq('#192 … the open project told once', told('větší než 200 MB'), 1);
     uploadError = null;
     await syncQueue.discard('drive-save', 'dBg');
@@ -2192,7 +2196,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       big = { ...big, pad: 'x'.repeat(DRIVE_READ_MAX + 1) };
       await qn.save();
       connectivity.report(true);
-      await syncQueue.flush();
+      await flushUntil(() => syncQueue.refusedAs('drive-save', 'dNc'));
       eq('#192 save above the cap: refused drive-large, the long retry', [syncQueue.refusedAs('drive-save', 'dNc'), retryOf('dNc') - Date.now() > 29 * 60_000], ['drive-large', true]);
       uploads.length = 0;
       big = JSON.parse(mine) as Project;
@@ -2428,22 +2432,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await putDoc({ key: `base:drive:uT:${H}`, content: base, version: '2', updatedAt: 1000 });
     await syncQueue.enqueue('drive-save', H, mine, true, 'uT');
     versionError = new TL();
-    await syncQueue.flush();
+    await flushUntil(() => syncQueue.refusedAs('drive-save', H) === 'drive-large');
     const listed = (await qz.unsentDamaged()).some((x) => x.fileId === H);
     versionError = new (await import('../src/cloud/drive')).DriveError('Google Disk: File not found.', 404);
-    await syncQueue.flush();
+    await flushUntil(() => syncQueue.refusedAs('drive-save', H) !== 'drive-large');
     versionError = null;
     eq('#218 refused as too large, then as gone: offered only while too large', [listed, (await qz.unsentDamaged()).some((x) => x.fileId === H)], [true, false]);
     await syncQueue.discard('drive-save', H);
     // … then as written by a newer app (#128): no longer offered as too large either
     await syncQueue.enqueue('drive-save', H, mine, true, 'uT');
     versionError = new TL();
-    await syncQueue.flush();
+    await flushUntil(() => syncQueue.refusedAs('drive-save', H) === 'drive-large');
     const listed2 = (await qz.unsentDamaged()).some((x) => x.fileId === H);
     versionError = null;
     onDrive = JSON.stringify({ ...JSON.parse(remote), rev: { lv: 99, rw: 99 } });
     version = '60';
-    await syncQueue.flush();
+    await flushUntil(() => syncQueue.refusedAs('drive-save', H) !== 'drive-large');
     eq('#218 refused as too large, then a newer app\'s version: no longer offered as too large', [listed2, (await qz.unsentDamaged()).some((x) => x.fileId === H && x.why === 'large')], [true, false]);
     onDrive = remote;
     version = '2';
@@ -2485,7 +2489,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     version = '2';
     const hugeK = (t: string) => JSON.stringify({ ...JSON.parse(mine), pad: t.repeat(2 * 1024 * 1024 + 1) });
     await syncQueue.enqueue('drive-save', K, hugeK('x'), true, 'uT');
-    await syncQueue.flush();
+    await flushUntil(async () => (await qz.unsentDamaged()).some((x) => x.fileId === K));
     const k1 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
     await syncQueue.enqueue('drive-save', K, hugeK('y'), true, 'uT');
     const kc = await qz.discardDamaged(k1.token);
@@ -2498,7 +2502,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     ], ['changed', 'repaired', false, [], true]);
     // Nothing unsent any more (sent meanwhile): discarding finds it changed; the open project's check says sendable
     await syncQueue.enqueue('drive-save', K, hugeK('w'), true, 'uT');
-    await syncQueue.flush();
+    await flushUntil(async () => (await qz.unsentDamaged()).some((x) => x.fileId === K));
     const k0 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
     await syncQueue.discard('drive-save', K);
     eq('#218 nothing unsent any more: discard -> changed, nothing dropped; stillUnsendable -> false', [
@@ -2508,7 +2512,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const hugeSmallOwn = mine.replace('Neodeslaná úprava.', 'Malá úprava.');
     await syncQueue.enqueue('drive-save', K, hugeSmallOwn, true, 'uT');
     versionError = new TL();
-    await syncQueue.flush();
+    await flushUntil(async () => (await qz.unsentDamaged()).some((x) => x.fileId === K));
     const k5 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
     versionError = new (await import('../src/cloud/drive')).DriveError('Google Disk: File not found.', 404);
     const gone = await qz.discardDamaged(k5.token).then((r) => r, (e) => e);
@@ -2533,7 +2537,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     for (let k = 0; k < 5 && (await outbox(K)).length; k++) await syncQueue.flush();
     // The open project's check reads what is unsent now, not what the Hub showed
     await syncQueue.enqueue('drive-save', K, hugeK('z'), true, 'uT');
-    await syncQueue.flush();
+    await flushUntil(async () => (await qz.unsentDamaged()).some((x) => x.fileId === K));
     const k3 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
     await syncQueue.enqueue('drive-save', K, mine.replace('Neodeslaná úprava.', 'Zmenšeno.'), true, 'uT');
     eq('#218 stillUnsendable: on what is unsent now (made small since shown) -> false', [k3.why, await qz.stillUnsendable(k3)], ['large', false]);
@@ -2541,7 +2545,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     // A card of a project near the cap: not parsed – its name on Drive, sharing found in the text
     (await import('../src/store')).noteDriveNames([{ id: K, name: 'Velký film.aidraft.json' }]);
     await syncQueue.enqueue('drive-save', K, JSON.stringify({ ...JSON.parse(mine), share: { id: 's1' }, pad: 'q'.repeat(2 * 1024 * 1024 + 1) }), true, 'uT');
-    await syncQueue.flush();
+    await flushUntil(async () => (await qz.unsentDamaged()).some((x) => x.fileId === K));
     const k4 = (await qz.unsentDamaged()).find((x) => x.fileId === K);
     eq('#218 a card above the cap: titled by its Drive name, shared found', [k4?.title, k4?.shared], ['Velký film', true]);
     await syncQueue.discard('drive-save', K);
@@ -2682,7 +2686,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   onDrive = remote;
   failUploads = 2;
   await syncQueue.enqueue('drive-save', 'dC2', mine, true);
-  await syncQueue.flush();
+  await flushUntil(() => copies.length);
   failUploads = 0;
   const remote3P = JSON.parse(remote) as Project;
   remote3P.blocks.push({ id: 'z4v3', type: 'action', text: 'Další změna na Disku.' });
@@ -2709,7 +2713,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   failUploads = 2; // a timer's run may retry right away
   onDrive = remote;
   await syncQueue.enqueue('drive-save', 'dRb', mine, true);
-  await syncQueue.flush();
+  await flushUntil(() => copies.length);
   failUploads = 0;
   await deleteDocs('base:drive:uT:dRb'); // as if recording it had failed
   for (let i = 0; i < 5 && (await outbox('dRb')).length; i++) await syncQueue.flush();

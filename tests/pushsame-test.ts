@@ -48,6 +48,8 @@ const first = (): Project => {
 };
 const KINDS = 18;
 const tried = tally(KINDS);
+/** Footnotes really rewritten, paragraphs really brought back. */
+const did = { note: 0, back: 0 };
 /** How often a paragraph was passed over by the short cut, and how often not. */
 const seen = { passed: 0, looked: 0 };
 
@@ -136,10 +138,15 @@ function work(seed: number, short: boolean) {
       const all = [...by].flatMap(([id, l]) => l.filter((x) => x.k === 'footnote').map((x) => [id, x] as const));
       const [id, was] = all[rnd(all.length || 1)] ?? [];
       if (id && was) by.set(id, by.get(id)!.map((x) => (x === was ? { ...x, n: { ...x.n!, text: `Jinak ${step}` } } : x)));
+      else if (b.text) by.set(b.id, [{ s: 0, e: 1, k: 'footnote', n: { id: `n${step}`, text: `Pozn. ${step}` } }]);
+      if (id && short) did.note++;
       p.textMarks = flatMarks(by, p.blocks);
     } else if (what === 16) {
       const back = gone.splice(rnd(gone.length || 1), 1)[0];
-      if (back && !p.blocks.some((x) => x.id === back.id)) p.blocks.splice(at % p.blocks.length, 0, back);
+      if (back && !p.blocks.some((x) => x.id === back.id)) {
+        p.blocks.splice(at % p.blocks.length, 0, back);
+        if (short) did.back++;
+      }
     } else if (what === 17) {
       const x = p.blocks.find((y) => y.img);
       if (x?.img) x.img = { ...x.img, size: ([25, 50, 75] as const)[rnd(3)] };
@@ -168,6 +175,7 @@ for (let seed = 1; seed <= 250; seed++) {
 }
 eq('250 random runs of three devices: the same bytes sent and the same end as with every paragraph looked at', other.slice(0, 5), []);
 eq('(setup) every kind of a change was tried', tried.even(), true);
+eq('(setup) footnotes were rewritten, deleted paragraphs brought back', [did.note > 50, did.back > 50], [true, true]);
 eq('(setup) changes were really sent, most paragraphs passed over', [updates > 5000, seen.passed > seen.looked * 5], [true, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

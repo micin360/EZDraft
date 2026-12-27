@@ -6,6 +6,7 @@
 import { settle } from './dom-setup';
 import { readProjectFile } from './css-util';
 import type { Block } from '../src/types';
+import { rndFrom } from './rnd';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // happy-dom has no `Option` constructor.
 (globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
@@ -232,8 +233,7 @@ const type = (el: HTMLElement, s: string) => {
 
 // ---------------------------------------------------------------- the changed paragraphs only = all of them
 {
-  let seed = 5;
-  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  const rnd = rndFrom(5);
   const start = long(30);
   const marks = [{ blockId: 'p1', start: 0, end: 5, kind: 'bold' as const }, { blockId: 'p4', start: 6, end: 12, kind: 'italic' as const }];
   const pair = [editor(start), editor(start)];
@@ -316,8 +316,7 @@ const type = (el: HTMLElement, s: string) => {
 {
   const words = ['dům', 'okno', 'chiba', 'Petr', 'PETROVI', 'don’t', 'vlak', 'zpatky', 'noc', 'Kuba'];
   const wrong = new Set(['chiba', 'zpatky', "don't"]);
-  let seed = 11;
-  const rnd = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  const rnd = rndFrom(11);
   const text = () => Array.from({ length: 1 + rnd(6) }, () => words[rnd(words.length)]).join(' ');
   const answered = new Set<string>();
   const asked: string[] = [];
