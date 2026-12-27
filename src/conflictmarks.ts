@@ -6,13 +6,7 @@
 import { findMarkers } from './conflicts';
 import type { ScriptEditor } from './editor';
 import type { Project } from './types';
-
-type HighlightCtor = new (...ranges: Range[]) => { priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
+import { canHighlight, dropHighlight, setHighlight } from './highlights';
 
 export class ConflictMarks {
   /** Where the panel put the focus (block id + character range), shown stronger. */
@@ -22,8 +16,7 @@ export class ConflictMarks {
 
   /** Re-highlights every marker of the script (call after rendering / edits, like revisions.paint). */
   paint(p: Project) {
-    const reg = registry();
-    if (!reg || !HL) return;
+    if (!canHighlight()) return;
     const ranges: Range[] = [];
     for (const b of p.blocks) {
       if (!b.text.includes('⟦') && !b.text.includes('{{')) continue;
@@ -32,16 +25,10 @@ export class ConflictMarks {
         if (r && !r.collapsed) ranges.push(r);
       }
     }
-    if (ranges.length) {
-      const hl = new HL(...ranges);
-      hl.priority = 100; // over revision colours
-      reg.set('conflict-other', hl);
-    } else reg.delete('conflict-other');
+    if (ranges.length) setHighlight('conflict-other', ranges, 100); // over revision colours
+    else dropHighlight('conflict-other');
     const a = this.active && this.editor.rangeFor(this.active.blockId, this.active.start, this.active.end);
-    if (a && !a.collapsed) {
-      const hl = new HL(a);
-      hl.priority = 101;
-      reg.set('conflict-active', hl);
-    } else reg.delete('conflict-active');
+    if (a && !a.collapsed) setHighlight('conflict-active', [a], 101);
+    else dropHighlight('conflict-active');
   }
 }

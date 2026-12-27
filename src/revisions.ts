@@ -16,6 +16,7 @@ import { nextRevision, revisionColorOf, revisionLook, settleColors } from './rev
 import { carryAnchors, shiftAnchors } from './pagelock';
 import { textDiff } from './textdiff';
 import { showText } from './domwrite';
+import { canHighlight, dropHighlight, HL_IN, setHighlight } from './highlights';
 
 // ------------------------------------------------------------------ pure logic
 
@@ -212,12 +213,6 @@ export interface RevisionsHost {
   change(): void;
 }
 
-type HighlightCtor = new (...ranges: Range[]) => { priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -358,13 +353,12 @@ export class Revisions {
       rs.list
         .map((r) => {
           const c = revisionColorOf(rs, r.id);
-          return `::highlight(rev-${safe(r.id)}) { background-color: ${c.paper}; text-decoration: underline 1px ${c.mark}; }`;
+          return `${HL_IN}::highlight(rev-${safe(r.id)}) { background-color: ${c.paper}; text-decoration: underline 1px ${c.mark}; }`;
         })
         .join('\n'),
     );
 
-    const reg = registry();
-    if (reg && HL) {
+    if (canHighlight()) {
       const per = new Map<string, Range[]>();
       for (const [blockId, br] of Object.entries(rs.marks)) {
         if (this.host.editor.blockEl(blockId)?.dataset.type === 'note') continue; // a working note (D-165)
@@ -376,14 +370,10 @@ export class Revisions {
           per.get(name)!.push(range);
         }
       }
-      for (const n of this.names) if (!per.has(n)) reg.delete(n);
+      for (const n of this.names) if (!per.has(n)) dropHighlight(n);
       const order = this.order();
-      for (const [n, ranges] of per) {
-        const hl = new HL(...ranges);
-        // Later revisions win where ranges touch.
-        hl.priority = order.get(rs.list.find((r) => `rev-${safe(r.id)}` === n)?.id ?? '') ?? 0;
-        reg.set(n, hl);
-      }
+      // Later revisions win where ranges touch.
+      for (const [n, ranges] of per) setHighlight(n, ranges, order.get(rs.list.find((r) => `rev-${safe(r.id)}` === n)?.id ?? '') ?? 0);
       this.names = new Set(per.keys());
     }
     this.paintAsterisks();

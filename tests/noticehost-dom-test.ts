@@ -186,27 +186,28 @@ host.disconnect();
   let height = 62;
   Object.defineProperty(bar, 'offsetHeight', { configurable: true, get: () => height });
   fire();
-  const varH = () => document.documentElement.style.getPropertyValue('--notice-h');
+  // Only on the dialog under it, never on the page: that would restyle all of it (#773).
+  const varH = () => [document.documentElement, ...document.querySelectorAll<HTMLElement>('dialog')].map((d) => d.style.getPropertyValue('--notice-h') && `${d.id} ${d.style.getPropertyValue('--notice-h')}`).filter(Boolean);
   const under = () => [...document.querySelectorAll('.under-notice')].map((d) => d.id);
-  eq('#645 the height of the bar for the styles', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, '62px', []]);
+  eq('#645 no dialog under the bar: its height written nowhere', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, [], []]);
   const x = dialog('dlg-x');
   x.showModal();
   await settle();
-  eq('#645 shown over a dialog: that one marked', under(), ['dlg-x']);
+  eq('#645 shown over a dialog: that one marked', [varH(), under()], [['dlg-x 62px'], ['dlg-x']]);
   const y = dialog('dlg-y');
   y.showModal();
   await settle();
-  eq('#645 … a second one over it: only the top one', under(), ['dlg-y']);
+  eq('#645 … a second one over it: only the top one', [varH(), under()], [['dlg-y 62px'], ['dlg-y']]);
   height = 0; // the bar hidden
   fire();
-  eq('#645 the bar closed: none marked', [varH(), under()], ['0px', []]);
+  eq('#645 the bar closed: none marked', [varH(), under()], [[], []]);
   height = 40;
   fire();
-  eq('#645 shown again in the open dialog', [varH(), under()], ['40px', ['dlg-y']]);
+  eq('#645 shown again in the open dialog', [varH(), under()], [['dlg-y 40px'], ['dlg-y']]);
   y.close();
   x.close();
   await settle();
-  eq('#645 the dialogs closed: none marked', under(), []);
+  eq('#645 the dialogs closed: none marked', [varH(), under()], [[], []]);
   h2.disconnect();
   G.ResizeObserver = before;
 }

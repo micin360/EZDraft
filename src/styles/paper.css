@@ -24,6 +24,12 @@
      0.60009em wide, so 60 of them overflowed the 6in column the pagination counts them in. */
   letter-spacing: calc(0.6em - 1ch);
 }
+/* The empty rest of the last page (editor.ts drawColumns), only for the padding of .script itself: inherited, every
+   change worked out the style of all the paragraphs again – over a second in a long script (#773). */
+@property --tail {
+  syntax: '*';
+  inherits: false;
+}
 .script {
   box-sizing: border-box;
   width: var(--page-w);

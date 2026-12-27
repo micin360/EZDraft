@@ -17,6 +17,7 @@ import type { MenuItem } from './contextmenu';
 import { allCats, anchoredMarks, BD_CATEGORIES, blockScenes, catInfo, catOf, CUSTOM_COLOR, marksFull, removeMark, setCategory, tagSpan, trimAnchor, type Anchor, type BdCategory } from './breakdowntags';
 import { BD_MARKS_MAX } from './types';
 import { shortcutLetter } from './keys';
+import { canHighlight, dropHighlight, setHighlight } from './highlights';
 
 export interface BdModeHost {
   editor: ScriptEditor;
@@ -31,13 +32,6 @@ export interface BdModeHost {
   /** Whether the Rozpis scény panel is open (the colours show with it too). */
   panelOpen(): boolean;
 }
-
-type HighlightCtor = new (...ranges: Range[]) => { priority: number };
-const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
-const registry = (): Map<string, unknown> | null => {
-  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  return HL && r ? r : null;
-};
 
 /** Name of a category's highlight (`::highlight(bd-props)`); every own category shares one colour. */
 export const hlName = (c: Pick<BdCategory, 'id' | 'custom'>): string => (c.custom ? 'bd-custom' : `bd-${c.id}`);
@@ -105,8 +99,7 @@ export class BreakdownMode {
 
   /** Repaints the coloured marks (after the script or the breakdown changed, the mode or the panel toggled). */
   refresh() {
-    const reg = registry();
-    if (!reg || !HL) return;
+    if (!canHighlight()) return;
     const show = this.active || this.host.panelOpen();
     const byName = new Map<string, Range[]>();
     if (show) {
@@ -125,8 +118,8 @@ export class BreakdownMode {
         else byName.set(n, [r]);
       }
     }
-    for (const n of this.shown) if (!byName.has(n)) reg.delete(n);
-    for (const [n, ranges] of byName) reg.set(n, new HL(...ranges));
+    for (const n of this.shown) if (!byName.has(n)) dropHighlight(n);
+    for (const [n, ranges] of byName) setHighlight(n, ranges);
     this.shown = new Set(byName.keys());
   }
 

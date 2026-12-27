@@ -410,7 +410,6 @@ const clashes: { kept: string; other: string }[] = [];
   syn().setSelectionRange(5, 12, 'backward');
   p.blocks[0].synopsis = 'Zcela Nová Synopse B';
   draw();
-  board.render(getScenes(p.blocks), p.plotLines); // the app does both after a change from elsewhere
   eq('… a selection made backwards stays so', [syn().selectionStart, syn().selectionEnd, syn().selectionDirection], [11, 18, 'backward']);
   p.blocks[0].synopsis = 'Nová Synopse B';
   draw();

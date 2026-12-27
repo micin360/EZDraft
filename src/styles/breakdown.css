@@ -205,58 +205,58 @@
   cursor: default;
   caret-color: transparent;
 }
-::highlight(bd-cast) {
+:is(.has-hl, .has-hl *)::highlight(bd-cast) {
   text-decoration: underline 3px var(--bd-cast, currentColor);
 }
-::highlight(bd-extras) {
+:is(.has-hl, .has-hl *)::highlight(bd-extras) {
   text-decoration: underline 3px var(--bd-extras, currentColor);
 }
-::highlight(bd-stunts) {
+:is(.has-hl, .has-hl *)::highlight(bd-stunts) {
   text-decoration: underline 3px var(--bd-stunts, currentColor);
 }
-::highlight(bd-location) {
+:is(.has-hl, .has-hl *)::highlight(bd-location) {
   text-decoration: underline 3px var(--bd-location, currentColor);
 }
-::highlight(bd-props) {
+:is(.has-hl, .has-hl *)::highlight(bd-props) {
   text-decoration: underline 3px var(--bd-props, currentColor);
 }
-::highlight(bd-wardrobe) {
+:is(.has-hl, .has-hl *)::highlight(bd-wardrobe) {
   text-decoration: underline 3px var(--bd-wardrobe, currentColor);
 }
-::highlight(bd-makeup) {
+:is(.has-hl, .has-hl *)::highlight(bd-makeup) {
   text-decoration: underline 3px var(--bd-makeup, currentColor);
 }
-::highlight(bd-setdressing) {
+:is(.has-hl, .has-hl *)::highlight(bd-setdressing) {
   text-decoration: underline 3px var(--bd-setdressing, currentColor);
 }
-::highlight(bd-vehicles) {
+:is(.has-hl, .has-hl *)::highlight(bd-vehicles) {
   text-decoration: underline 3px var(--bd-vehicles, currentColor);
 }
-::highlight(bd-animals) {
+:is(.has-hl, .has-hl *)::highlight(bd-animals) {
   text-decoration: underline 3px var(--bd-animals, currentColor);
 }
-::highlight(bd-weapons) {
+:is(.has-hl, .has-hl *)::highlight(bd-weapons) {
   text-decoration: underline 3px var(--bd-weapons, currentColor);
 }
-::highlight(bd-sfx) {
+:is(.has-hl, .has-hl *)::highlight(bd-sfx) {
   text-decoration: underline 3px var(--bd-sfx, currentColor);
 }
-::highlight(bd-mechfx) {
+:is(.has-hl, .has-hl *)::highlight(bd-mechfx) {
   text-decoration: underline 3px var(--bd-mechfx, currentColor);
 }
-::highlight(bd-vfx) {
+:is(.has-hl, .has-hl *)::highlight(bd-vfx) {
   text-decoration: underline 3px var(--bd-vfx, currentColor);
 }
-::highlight(bd-equipment) {
+:is(.has-hl, .has-hl *)::highlight(bd-equipment) {
   text-decoration: underline 3px var(--bd-equipment, currentColor);
 }
-::highlight(bd-sound) {
+:is(.has-hl, .has-hl *)::highlight(bd-sound) {
   text-decoration: underline 3px var(--bd-sound, currentColor);
 }
-::highlight(bd-music) {
+:is(.has-hl, .has-hl *)::highlight(bd-music) {
   text-decoration: underline 3px var(--bd-music, currentColor);
 }
-::highlight(bd-custom) {
+:is(.has-hl, .has-hl *)::highlight(bd-custom) {
   text-decoration: underline 3px var(--bd-custom, currentColor);
 }
 /* The breakdown sheet (print): category | items. */

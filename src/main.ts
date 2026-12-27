@@ -37,7 +37,7 @@ import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from '
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
-import { showText } from './domwrite';
+import { showText, writeStyle } from './domwrite';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
@@ -434,8 +434,7 @@ function setSceneLine(id: string, color: string | undefined): boolean {
   if (refused()) return false;
   editor.setMeta(id, { color }, 'step');
   setDirty(true);
-  refresh();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  refresh(); // (the Nástěnka too)
   return true;
 }
 
@@ -458,7 +457,6 @@ const board = new Board($('#board-view'), {
     editor.setMeta(id, { color }, 'step');
     setDirty(true);
     refresh();
-    board.render(state.scenes, state.project.plotLines);
   },
   // The story lines are one list (D-132): the legend changes the Beat Board's lines – one step of its
   // history each (said with „Zpět“ here); the legend's ids are the lines' scene keys.
@@ -492,7 +490,6 @@ const board = new Board($('#board-view'), {
     });
     if (!key) return '';
     refresh();
-    board.render(state.scenes, state.project.plotLines);
     board.lineNotice('Přidána linka „Nová linka“.', undoLines(beatBoard.undoMark()));
     return key;
   },
@@ -505,7 +502,6 @@ const board = new Board($('#board-view'), {
       // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
       if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah nebo cílovou linku. Zkuste to znovu.`);
       refresh();
-      board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
     };
     // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
@@ -550,7 +546,6 @@ const board = new Board($('#board-view'), {
     };
     if (!beatBoard.lineEdit(recoloured)) return;
     refresh();
-    board.render(state.scenes, state.project.plotLines);
     board.lineNotice(`Barva linky „${lane.name || 'Linka'}“ změněna.`, undoLines(beatBoard.undoMark()));
   },
 });
@@ -572,7 +567,6 @@ function undoLines(mark: object | undefined) {
     }
     renaming = null;
     refresh();
-    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   };
 }
 
@@ -3481,7 +3475,6 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   refresh();
   updateRevisionButton();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   followGone(had);
 }
 
@@ -3524,7 +3517,6 @@ async function toggleSceneLock() {
   setDirty(true);
   refresh();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 // ------------------------------------------------------------------ refresh / status
@@ -3614,7 +3606,8 @@ function refresh() {
   translationView.refresh();
   updateBranchStatus();
   seasonView.refresh();
-  // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
+  // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193). Here only: drawn
+  // again after it as well, it took as long once more (#773).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
   scheduleAutosave();
@@ -3924,7 +3917,6 @@ function loadProject(p: Project, same = false) {
   spell.projectChanged();
   updateRevisionButton();
   updateLockButton();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
   // Read-only follows what is shown too (#128: a newer app's version).
   applyReadOnly();
 }
@@ -5321,7 +5313,6 @@ function moveSceneBy(id: string, targetId: string, after: boolean) {
   editor.replaceBlocks(moved);
   refresh();
   if (state.view === 'editor' && caretId) editor.focusBlockEnd(caretId);
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 async function removeSceneById(id: string) {
@@ -5332,7 +5323,6 @@ async function removeSceneById(id: string) {
   );
   if (!done) return;
   refresh();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
 async function cmdExportTeam() {
@@ -5383,10 +5373,7 @@ function showView(v: View) {
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
   findBar.refresh();
-  if (v === 'board') {
-    refresh();
-    board.render(state.scenes, state.project.plotLines);
-  }
+  if (v === 'board') refresh();
   // Coming to the Nástěnka / Natáčení: the scene of the editor's caret is shown there too (#193).
   const caretScene = state.scenes[sceneAt(state.caretIndex)]?.id;
   // Every time (also a project just opened): `follow` scrolls only to another scene than last time.
@@ -6268,7 +6255,7 @@ window.addEventListener('resize', () => {
 const syncViewportHeight = () => {
   const vv = window.visualViewport;
   if (!vv) return;
-  document.documentElement.style.setProperty('--app-h', `${vv.height}px`);
+  writeStyle($('#app'), '--app-h', `${vv.height}px`);
   if (window.scrollY) window.scrollTo(0, 0);
 };
 if (window.visualViewport) {
