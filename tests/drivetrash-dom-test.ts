@@ -826,6 +826,7 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   const key = `drive:${w.id}`;
   const ELSEWHERE = 'Projekt „Film“ je teď otevřený v jiném okně, proto se do koše nepřesunul.';
   answer = () => true;
+  out();
   await there.acquire(key);
   eq('… open in another window: not even asked, said', [await go(w.id), patches(), out()], [false, [], [[], [ELSEWHERE]]]);
   there.release(key);
