@@ -629,6 +629,47 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]]) for (const words
   settle(devs);
   eq(`${ids.join('')}/${words[0]}: two put a word into the same alternate at once${back ? ', the other way' : ''}`, devs.map((d) => words.map((w) => shown(d).some((x) => x.split(/[ .]/).includes(w)))), Array(3).fill([true, true]));
 }
+// … also only by devices that have the words from their writers, who are away; and when one of two words is in the other version.
+for (const ids of [[1, 2, 3, 4, 5], [5, 4, 3, 2, 1], [2, 1, 3, 5, 4]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c, d, e] = devs;
+  a.text('Petr pomalu jde ven.');
+  b.text('Petr jde ven potichu.');
+  take(a, d);
+  take(b, e);
+  c.alt('p', 'x1');
+  take(c, d);
+  take(c, e);
+  round([c, d, e]);
+  settle([c, d, e]);
+  eq(`${ids.join('')}: words put into the same alternate by others at once`, [c, d, e].map((x) => ['pomalu', 'potichu'].map((w) => shown(x).some((t) => t.includes(w)))), Array(3).fill([true, true]));
+}
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c] = devs;
+  a.text('Petr jde ven rychle.');
+  a.text('Petr pomalu jde ven rychle.');
+  b.text('Petr jde pomalu ven.');
+  c.alt('p', 'x1');
+  take(c, a);
+  take(c, b);
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: two words, one of them also in the version that stays`, devs.map((d) => ['pomalu', 'rychle'].map((w) => shown(d).some((t) => t.includes(w)))), Array(3).fill([true, true]));
+}
+// Two put the same part of a word there at once (#778): it is there, nothing is told.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c] = devs;
+  a.text('Petr přijde ven.');
+  take(a, c);
+  b.alt('p', 'x1');
+  take(b, a);
+  take(b, c);
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: the same part of a word put into an alternate by two at once`, devs.map((d) => [d.p.alts?.find((x) => x.id === 'x1')?.text, d.p.mergeConflicts?.length ?? 0]), Array(3).fill(['Petr přijde ven.', 0]));
+}
 // Split and joined back, then put away for an alternate × a word written (#778): the word is where it was written.
 for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
