@@ -9,6 +9,7 @@ const { ScriptEditor } = await import('../src/editor');
 const { FocusView } = await import('../src/focusview');
 const { getCommand } = await import('../src/commands');
 const { helpTopics } = await import('../src/helptopics');
+const { readProjectFile } = await import('./css-util');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -526,6 +527,98 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   getCommand('focus.exit')!.run();
   eq('V9 … and ends it', [fv.isOn, getCommand('focus.exit')!.enabled!()], [false, false]);
   eq('V9 a help topic', helpTopics([], false).some((t) => t.id === 'focus'), true);
+
+  // The paragraph with the caret stays where it is on the screen (#794). 120 paragraphs of 100 px in a view of 800 px, the
+  // bars above it (60 px) shown only without the mode; the browser never scrolls past the ends.
+  const LONG = Array.from({ length: 120 }, (_, i) => B(`p${i}`, `Odstavec ${i}.`));
+  const view = document.getElementById('editor-view')!;
+  view.classList.add('scroll');
+  const viewTop = () => (app.classList.contains('focus-mode') ? 0 : 60);
+  const visible = () => {
+    const els = Array.from(root.children) as HTMLElement[];
+    return root.classList.contains('kw') ? els.slice(Math.max(0, els.findIndex((e) => e.classList.contains('kw-from')) - 1)) : els;
+  };
+  const pad = () => 96 + (root.classList.contains('kw') ? parseFloat(root.style.getPropertyValue('--kw-space')) || 0 : 0);
+  let scrolled = 0;
+  Object.defineProperty(view, 'clientHeight', { configurable: true, get: () => 800 });
+  Object.defineProperty(view, 'scrollTop', { configurable: true, get: () => Math.max(0, Math.min(scrolled, pad() + visible().length * 100 - 800)), set: (v: number) => void (scrolled = Math.max(0, Math.min(v, pad() + visible().length * 100 - 800))) });
+  view.getBoundingClientRect = () => ({ top: viewTop(), bottom: viewTop() + 800, left: 0, right: 800, width: 800, height: 800 }) as DOMRect;
+  let measured = 0;
+  const own = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.parentNode !== root) return own.call(this);
+    measured++;
+    const i = visible().indexOf(this);
+    if (i < 0) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 } as DOMRect;
+    const top = viewTop() + pad() + i * 100 - view.scrollTop;
+    return { top, bottom: top + 100, left: 0, right: 600, width: 600, height: 100 } as DOMRect;
+  };
+  root.style.paddingTop = '96px';
+  root.getBoundingClientRect = () => ({ top: viewTop() - view.scrollTop, bottom: viewTop(), left: 0, right: 600, width: 600, height: 1 }) as DOMRect;
+  const topOf = (id: string) => elOf(id).getBoundingClientRect().top;
+  const start = async (id: string, at: number) => {
+    if (fv.isOn) fv.exit();
+    ed.load(LONG);
+    await settle();
+    select(id, 2);
+    await selChanged();
+    view.scrollTop = pad() + Number(id.slice(1)) * 100 - at;
+  };
+  await start('p87', 400);
+  const was = topOf('p87');
+  fv.toggleKeepWriting();
+  eq('V10 „Jen piš dál“ on: the paragraph stays where it was (the bars gone, the text above hidden)', [ed.writeLocked, topOf('p87')], [true, was]);
+  eq('V10 … with no more room above than it needs', view.scrollTop < 100, true);
+  fv.toggleKeepWriting();
+  eq('V10 … off: too', [ed.writeLocked, fv.isOn, topOf('p87'), root.style.getPropertyValue('--kw-space')], [false, true, was, '']);
+  fv.toggleKeepWriting();
+  measured = 0;
+  fv.exit();
+  eq('V10 „Ukončit“: too', [ed.writeLocked, fv.isOn, topOf('p87')], [false, false, was]);
+  eq('V10 … without measuring every paragraph', measured < 40, true);
+  for (const [what, end] of [
+    ['another workspace coming', () => fv.leave()],
+    ['the locked text changed from a panel', () => ed.replaceBlocks(LONG.map((b) => (b.id === 'p3' ? { ...b, text: 'Jinak.' } : b)))],
+  ] as const) {
+    await start('p87', 300);
+    fv.toggleKeepWriting();
+    const at = topOf('p87');
+    end();
+    eq(`V10 ${what}: too`, [ed.writeLocked, topOf('p87')], [false, at]);
+  }
+  await start('p1', 196);
+  const near = topOf('p1');
+  fv.toggleKeepWriting();
+  eq('V10 near the start of the script: no room asked for that is not needed', [topOf('p1'), pad()], [near, 156]);
+  // Scrolled away from the caret: the text seen stays, as long as it is not hidden.
+  await start('p20', 100);
+  view.scrollTop = pad() + 5000;
+  const seen = topOf('p51');
+  fv.toggleKeepWriting();
+  eq('V10 the caret above the view: the text seen stays', topOf('p51'), seen);
+  fv.exit();
+  // The caret far below the view: it is shown, with no empty paper as high as the way to it.
+  await start('p60', 100);
+  view.scrollTop = 3000;
+  fv.toggleKeepWriting();
+  eq('V10 the caret below the view: shown, no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space'), topOf('p60') > -100 && topOf('p60') <= 700], [true, '', true]);
+  fv.exit();
+  // A place in the hidden text is shown: that one counts.
+  await start('p87', 400);
+  fv.toggleKeepWriting();
+  let to = '';
+  const into = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { to = this.dataset.id ?? ''; };
+  select('p10', 0);
+  await selChanged();
+  HTMLElement.prototype.scrollIntoView = into;
+  eq('V10 a search result in the hidden text: it is scrolled to', [ed.writeLocked, to], [false, 'p10']);
+  fv.exit();
+  HTMLElement.prototype.getBoundingClientRect = own;
+  const main = readProjectFile('src/main.ts').replace(/\r/g, '');
+  const show = main.slice(main.indexOf('function showView(v: View) {'), main.indexOf('/** The toolbar for the layout'));
+  eq('main.ts: the mode ends before the script is hidden', show.indexOf("if (layoutOf(v, state.split) !== 'editor') focusView.leave();") > 0 && show.indexOf('focusView.leave()') < show.indexOf('state.view = v;'), true);
+  eq('focus.css: the room above', /\.script\.kw \{\s*padding-top: calc\(var\(--mt\) \+ var\(--kw-space, 0px\)\);/.test(readProjectFile('src/styles/focus.css')), true);
 }
 
 await settle(5);

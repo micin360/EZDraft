@@ -3,7 +3,7 @@
  * with classes, attributes, children, focus and listeners; `document` and `window` listeners with the
  * capture phase; key / click / pointer events dispatched capture (window, document) → target → bubble.
  * Selectors: only class chains like `.a.b`, optionally followed by `:not(:disabled)`.
- * No layout: every box is 100 × 20 at 0, 0. No sequential Tab (that needs a browser).
+ * No layout: every box is 100 × 20 at 0, 0 (unless `rect` / `tall` is set). No sequential Tab (that needs a browser).
  */
 
 type Listener = { type: string; fn: (e: FakeEvent) => void; capture: boolean };
@@ -67,11 +67,14 @@ export class FakeEl extends Listeners {
     }
     return false;
   }
+  /** With a scrollbar when lower than its content. */
   get offsetWidth() {
-    return 100;
+    return this.offsetHeight < this.tall ? 115 : 100;
   }
+  /** A set height of the content; the box is no taller than its `max-height`, like in a browser. */
+  tall = 20;
   get offsetHeight() {
-    return 20;
+    return this.style.maxHeight ? Math.min(this.tall, parseFloat(this.style.maxHeight)) : this.tall;
   }
   /** A set box (top / left); otherwise 100 × 20 at the origin. */
   rect: { left: number; top: number } | null = null;

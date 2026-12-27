@@ -26,7 +26,7 @@ import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
 import { writingNow, writingOver } from '../writingplace';
 import { beyond, deletedIn, reachOf, readHeld, toHeld, type Held, type Reach } from './heldstate';
-import { dropTails, forgetTails, putTail, readTails, tailKey, type Tail } from './tails';
+import { dropTails, forgetTails, onTails, prefixOf, putTail, readTails, tailKey, type Tail } from './tails';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -339,6 +339,38 @@ function clientsOf(updates: readonly unknown[]): Set<number> {
   return out;
 }
 
+/** Where an update ends, by client. */
+function endsOf(update: Uint8Array): Map<number, number> {
+  try {
+    return Y.parseUpdateMeta(update).to;
+  } catch {
+    return new Map(); // unreadable
+  }
+}
+
+/** The updates, in order, have all that `update` has of these clients, without a gap. */
+function covers(updates: readonly Uint8Array[], update: Uint8Array, clients: ReadonlySet<number>): boolean {
+  const upTo = startsOf([update]);
+  for (const u of updates) {
+    const to = endsOf(u);
+    for (const [c, n] of startsOf([u])) if (n <= (upTo.get(c) ?? 0)) upTo.set(c, Math.max(upTo.get(c) ?? 0, to.get(c) ?? 0));
+  }
+  return [...endsOf(update)].every(([c, n]) => !clients.has(c) || n <= (upTo.get(c) ?? 0));
+}
+
+/** Where the updates begin, by client. */
+function startsOf(updates: readonly Uint8Array[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const u of updates) {
+    try {
+      for (const [c, n] of Y.parseUpdateMeta(u).from) out.set(c, Math.min(n, out.get(c) ?? n));
+    } catch {
+      /* unreadable */
+    }
+  }
+  return out;
+}
+
 /**
  * Queued edits in order, what one window made in a row together: applied as a whole it is one look for concurrent
  * edits, not tens of them, and two windows' edits are still compared (#742). A deletion alone names no
@@ -395,6 +427,11 @@ export const PERSIST_MAX_MS = 3_000;
 /** … a big one at least this often. */
 const PERSIST_LONGEST_MS = 15_000;
 
+/** When what another window left is looked for after it was told of: a hidden one may write it into the copy itself, a write to the database may come later (#788). */
+const TAIL_LOOKS = [1_500, 3_000, 10_000];
+/** … then this often while it can't be taken over. */
+const TAIL_AGAIN_MS = 30_000;
+
 /** Edits of a closed window going on from the stored copy: a part of it, not another device's work. */
 const TAIL_ORIGIN = { tail: true };
 
@@ -434,6 +471,8 @@ export interface SessionEvents {
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
+  /** What closed windows of this device left, not taken over yet, may have changed (`tailsWaiting`, #788). */
+  waits?(): void;
   /** The shared title as the server had it at `asked` (when connected, when renamed – #660). */
   title?(t: string, asked: number): void;
 }
@@ -487,6 +526,7 @@ export class CollabSession {
   ) {
     this.me = me;
     this.uid = me.uid;
+    if (pid) this.offTails = onTails((key) => this.tailNews(key));
     // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
     // The versions its edits write over are kept on the device with the queue of edits (#571, D-199).
     // What is being written in stays there while it is written (#695, D-248).
@@ -643,7 +683,7 @@ export class CollabSession {
       // Never "the same row": the account's copy is written for the first time (merged, see persist).
       if (row) row = { ...row, version: undefined };
     }
-    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, new Set([...clientsOf(queued), ...tails.flatMap((t) => t.client ?? [])]));
+    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, new Set([...clientsOf(queued), ...tails.flatMap((t) => [t.client ?? [], t.mine ?? []].flat())]));
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {
@@ -673,6 +713,8 @@ export class CollabSession {
       if (goesOn) first = false;
     }
     if (tails.length) this.schedulePersist();
+    // (The copy gets it soon, the queue only once connected: closed before that, it is left again.)
+    if (this.canWrite) this.lacking(tails.filter((t) => t.unqueued !== false).map((t) => t.state));
     // What was kept when this project's sharing looked ended (#60) goes back into it – the project is
     // reachable again; sent with what the server is missing at the next connection, then removed.
     if (this.canWrite && this.queued) {
@@ -734,17 +776,152 @@ export class CollabSession {
   /**
    * The window is hidden or closing and the copy is behind: what it lacks – edits that didn't get into the queue, those
    * sent already, which are in it no more, and what collaborators wrote – is written beside it in this very step.
+   * Also what the copy has and the queue doesn't: another window learns of it only from here (#788).
    */
   storeNow() {
-    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || this.savedAt === this.updates) return;
+    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.notQueued)) return;
     const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
-    const put = putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at, client: this.engine.doc.clientID });
+    const lacks = Y.encodeStateAsUpdate(this.engine.doc, this.savedSv);
+    const from = this.savedSv ? Y.decodeStateVector(this.savedSv) : new Map<number, number>();
+    for (const [c, n] of [...this.queueLacks, ...startsOf(this.unstored)]) from.set(c, Math.min(n, from.get(c) ?? 0));
+    const state = this.notQueued ? Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(from)) : lacks;
+    const mine = [...clientsOf([state])].filter((c) => this.ancestors?.isMine(`${c}:0`));
+    const put = putTail({ key, state, bases, at, client: this.engine.doc.clientID, mine, unqueued: this.notQueued }, this.savedAt === this.updates ? undefined : lacks);
     if (!put) return;
     this.tailAt = this.updates;
     if (put === 'there') this.tailThere = this.updates;
     this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
   }
+
+  // ------------------------------------------------------------------ what closed windows left (#788)
+
+  private offTails: () => void = () => undefined;
+  private tailTimer = 0;
+  private tailLooks = 0;
+
+  /** Another window may have left something (`key`), or the user came back to this one (null). */
+  private tailNews(key: string | null) {
+    if (this.stopped) return this.offTails();
+    if (key !== null && (!key.startsWith(prefixOf(this.uid, this.pid!)) || key === tailKey(this.uid, this.pid!, this.tagBase))) return;
+    this.ev.waits?.();
+    if (!this.canWrite || (key === null && this.tailTimer)) return;
+    this.tailLooks = key === null ? TAIL_LOOKS.length : 0;
+    this.lookForTails(TAIL_LOOKS[0]);
+  }
+
+  private lookForTails(ms: number) {
+    clearTimeout(this.tailTimer);
+    const timer = (this.tailTimer = window.setTimeout(async () => {
+      const left = await this.takeTails().catch(() => true);
+      if (this.stopped) return;
+      this.ev.waits?.();
+      if (this.tailTimer !== timer) return; // (told again meanwhile)
+      this.tailTimer = 0;
+      const next = TAIL_LOOKS[++this.tailLooks] ?? (left ? TAIL_AGAIN_MS : 0);
+      if (next) this.lookForTails(next);
+    }, ms));
+  }
+
+  /** Those of other windows with edits that are nowhere else to be sent from, and aren't in this document yet. */
+  private async othersTails(): Promise<Tail[]> {
+    const own = tailKey(this.uid, this.pid!, this.tagBase);
+    return (await readTails(this.uid, this.pid!)).filter((t) => t.key !== own && t.unqueued !== false && !this.tails.some((x) => x.key === t.key && x.at >= t.at));
+  }
+
+  /** How many of them wait to be taken over; one more for edits here the queue refused. */
+  async tailsWaiting(): Promise<number> {
+    if (!this.pid || this.stopped) return 0;
+    const own = this.unqueued > 0 || (this.connected && !!this.queueLacksFrom);
+    return (await this.othersTails()).filter((t) => !this.badTails.has(`${t.key} ${t.at}`)).length + +own;
+  }
+
+  /** One window after another: the next one finds nothing any more, and gets it as other edits of this device (`OtherWindows`). True = something is left. */
+  private async takeTails(): Promise<boolean> {
+    if (!(await this.othersTails()).length) return false;
+    let left = true;
+    const take = async () => {
+      left = await this.takeTailsNow();
+    };
+    if (locks) await locks.request(lockName.tails(this.uid, this.pid!), {}, take);
+    else await take();
+    return left;
+  }
+
+  /**
+   * What closed windows left goes into this document – compared with what was written here meanwhile, as other edits – and
+   * into the queue; removed once the copy has it, too. Their window may only be hidden and go on: the same edits twice are
+   * the same edits, and what it writes there later stays (`dropTails`). One that can't be shown whole (it goes on from what
+   * is not here yet) or read stays where it is: looked at again later, else when the project is opened.
+   */
+  private async takeTailsNow(): Promise<boolean> {
+    const may = () => !this.stopped && this.ready && this.hasState && !this.unread && !this.noAccess && this.queued && this.canWrite;
+    const tails = await this.othersTails();
+    if (!tails.length) return false;
+    // (What the window did get into the queue comes before it.)
+    const queued = await this.ownQueue();
+    if (!may()) return true;
+    const doc = this.engine.doc;
+    // (Nothing new since it could not be taken over: not tried again.)
+    const now = [this.updates, queued.length, ...tails.map((t) => `${t.key} ${t.at} ${t.state.length}`)].join();
+    if (this.tailsTried === now) return true;
+    // (What goes on from something that is nowhere here is seen without trying it.)
+    const has = Y.decodeStateVector(Y.encodeStateVector(doc));
+    const inQueue = new Map<number, number>();
+    for (const u of queued) for (const [c, n] of endsOf(u)) inQueue.set(c, Math.max(n, inQueue.get(c) ?? 0));
+    for (const [c, n] of inQueue) has.set(c, Math.max(n, has.get(c) ?? 0));
+    const whole = (tail: Tail) => {
+      if (tail.part || this.badTails.has(`${tail.key} ${tail.at}`)) return false;
+      if ([...startsOf([tail.state])].some(([c, n]) => n > (has.get(c) ?? 0))) return false;
+      const trial = new Y.Doc();
+      try {
+        Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
+        applyQueued(trial, queued);
+        Y.applyUpdate(trial, tail.state);
+        return !waitsForMore(trial);
+      } catch {
+        this.badTails.add(`${tail.key} ${tail.at}`); // (nothing in it can be sent)
+        return false;
+      } finally {
+        trial.destroy();
+      }
+    };
+    const taken: Tail[] = [];
+    for (const tail of tails) {
+      if (!whole(tail)) continue;
+      // (This device's edits – known before they are applied, #571.)
+      const own = new Set([...(tail.client !== undefined ? [tail.client] : []), ...(tail.mine ?? [])]);
+      for (const c of [...clientsOf(queued), ...own]) this.ancestors?.wroteAs(c);
+      applyQueued(doc, queued, REMOTE_ORIGIN);
+      const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+      // (What collaborators wrote came from the server: never into the queue – all written in it is this device's.)
+      for (const c of clientsOf([tail.state])) if (!own.has(c)) sv.set(c, Number.MAX_SAFE_INTEGER);
+      if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(sv)));
+      // (Here already, from the copy: the queue may lack it till the next connection.)
+      else if (!this.connected && !covers(queued, tail.state, own)) this.lacking([tail.state]);
+      taken.push(tail);
+    }
+    if (!taken.length) {
+      this.tailsTried = now;
+      return true;
+    }
+    // Refused (no room): it stays beside the copy, and is tried again – it is in the document already.
+    const parts = [...this.toQueue];
+    if (parts.length) {
+      others.tell('wrote', this.pid!, this.uid);
+      if (!(await syncQueue.enqueueAll('yjs', this.pid!, parts.map(([, u]) => u), this.uid).catch(() => false))) return true;
+      for (const [key] of parts) this.toQueue.delete(key);
+    }
+    if (this.stopped || !(await this.persist())) return true;
+    await dropTails(taken);
+    return taken.length < tails.length;
+  }
+  /** What was taken over and isn't in the queue yet. */
+  private toQueue = new Map<string, Uint8Array>();
+  /** Those that can't be read. */
+  private badTails = new Set<string>();
+  /** What there was when nothing could be taken over. */
+  private tailsTried = '';
 
   /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
   private persistBy = 0;
@@ -765,6 +942,48 @@ export class CollabSession {
 
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
   private unqueued = 0;
+  /** From where on (by client) the document has edits the queue may lack till the next connection – another window may send them sooner (#788); null = none. */
+  private queueLacksFrom: Map<number, number> | null = null;
+  private get queueLacks(): ReadonlyMap<number, number> {
+    return this.queueLacksFrom ?? new Map();
+  }
+  private lacking(updates: readonly Uint8Array[]) {
+    if (!updates.length) return;
+    this.queueLacksFrom ??= new Map();
+    for (const [c, n] of startsOf(updates)) this.queueLacksFrom.set(c, Math.min(n, this.queueLacksFrom.get(c) ?? n));
+  }
+  /** Something isn't in the queue and won't be soon: on its way, refused, or the window leaves the project before it was connected. */
+  private get queueRefuses(): boolean {
+    return this.unstored.length > 0 || this.unqueued > 0 || (!!this.queueLacksFrom && (this.stopped || this.connected));
+  }
+  private againTimer = 0;
+  /** The queue refused something: said, and tried again while the window is open – not only at the next connection. */
+  private refused() {
+    this.ev.waits?.();
+    clearTimeout(this.againTimer);
+    if (!this.stopped) this.againTimer = window.setTimeout(() => void this.queueAgain(), TAIL_AGAIN_MS);
+  }
+  private async queueAgain() {
+    const from = this.queueLacksFrom;
+    if (!from || !this.connected || !this.canWrite || this.stopped) return; // (the next connection sends it)
+    await this.allStored();
+    if (this.stopped) return;
+    const failed = this.unqueued;
+    const sv = Y.decodeStateVector(Y.encodeStateVector(this.engine.doc));
+    for (const [c, n] of from) if (this.ancestors?.isMine(`${c}:0`) !== false) sv.set(c, Math.min(n, sv.get(c) ?? 0));
+    others.tell('wrote', this.pid!, this.uid);
+    const ok = await syncQueue.enqueueAll('yjs', this.pid!, [Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(sv))], this.uid).catch(() => false);
+    if (this.stopped) return;
+    if (!ok || this.unqueued !== failed) return this.refused();
+    this.queueLacksFrom = null;
+    this.unqueued = 0;
+    this.ev.waits?.();
+    this.schedulePersist(); // (what lay beside the copy may go)
+  }
+  /** Some of the edits here aren't in the queue. */
+  private get notQueued(): boolean {
+    return !!this.queueLacksFrom || this.unstored.length > 0;
+  }
   /** Edits on their way into the queue, in order; the first `storing` of them are being written now. */
   private unstored: Uint8Array[] = [];
   private storing = 0;
@@ -784,8 +1003,13 @@ export class CollabSession {
     this.queueing = syncQueue.enqueueAll('yjs', this.pid!, now, this.uid).then((ok) => ok, () => false).then((ok) => {
       this.unstored.splice(0, now.length);
       this.storing = 0;
-      if (!ok) this.unqueued += now.length;
+      if (!ok) {
+        this.unqueued += now.length;
+        this.lacking(now);
+        this.refused();
+      }
       this.store();
+      if (this.tails.length && !this.queueRefuses && !this.stopped) this.schedulePersist(); // (it waited for the queue)
     });
   }
 
@@ -866,8 +1090,14 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       this.savedAt = at;
-      // (One written meanwhile has more than the copy: it stays for the next write.)
-      if (this.tails.length && this.tailAt <= at) await dropTails(this.tails.splice(0));
+      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue has no room for something, #788.)
+      if (this.tails.length && this.tailAt <= at) {
+        const own = this.queueRefuses ? tailKey(this.uid, this.pid, this.tagBase) : '';
+        if (!own) this.tailAt = -1; // (hidden again with something the queue lacks, it is left again)
+        const had = this.tails;
+        this.tails = had.filter((t) => t.key === own);
+        await dropTails(had.filter((t) => t.key !== own));
+      }
     }
     return ok;
   }
@@ -1022,6 +1252,11 @@ export class CollabSession {
       const failed = this.unqueued;
       if (this.canWrite && missing.length > 2) others.tell('wrote', this.pid, this.uid);
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      if (!queuedAll) {
+        // (The server doesn't have it: made on this device – tried again as such, `queueAgain`.)
+        for (const c of clientsOf([missing])) this.ancestors?.wroteAs(c);
+        this.lacking([missing]);
+      } else if (this.unqueued === failed) this.queueLacksFrom = null;
       if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
       if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();
@@ -1036,6 +1271,8 @@ export class CollabSession {
       void this.persist();
     }
     this.connected = true;
+    if (this.queueLacksFrom) this.refused();
+    else this.ev.waits?.();
     this.ready = true;
     if (this.lookDue) this.look();
     this.sendPresence();
@@ -1264,10 +1501,14 @@ export class CollabSession {
 
   async stop() {
     if (this.stopped) return; // once – a second call must not persist / destroy again
+    if (this.queueLacksFrom) this.storeNow(); // (what only the copy would have: another window learns of it, #788)
+    clearTimeout(this.againTimer);
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.persistTimer);
     clearTimeout(this.lookTimer);
+    clearTimeout(this.tailTimer);
+    this.offTails();
     try {
       if (this.pid && !(await this.persist())) {
         await this.allStored();

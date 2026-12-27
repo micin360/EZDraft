@@ -526,6 +526,46 @@ function rebaseEntry(from: string | undefined, to: string | undefined, cur: stri
   return stableStringify(out);
 }
 
+/** Where a mark of the script's text is: its element, the place in it and the words there. */
+export interface Place {
+  blockId: string;
+  start: number;
+  end: number;
+  quote: string;
+}
+export const placeOf = ({ blockId, start, end, quote }: Place): Place => ({ blockId, start, end, quote });
+
+/**
+ * The value a step of Zpět / Znovu of citations or breakdown marks puts back when only the place of the mark changed
+ * since (its text was moved to another element): the step's change with the place as it is now. null = more changed.
+ */
+export function stepOverMove(from: string | undefined, want: string | undefined, cur: string | undefined): { value: string | undefined } | null {
+  if (from === undefined || cur === undefined) return null;
+  const rest = (v: string): string => stableStringify({ ...(JSON.parse(v) as object), blockId: '', start: 0, end: 0, quote: '' });
+  if (rest(from) !== rest(cur)) return null;
+  if (want === undefined) return { value: undefined };
+  const at = (v: string) => stableStringify(placeOf(JSON.parse(v) as Place));
+  if (at(from) !== at(want)) return null;
+  return { value: stableStringify({ ...(JSON.parse(want) as object), ...placeOf(JSON.parse(cur) as Place) }) };
+}
+
+/** Where the marks were before and after their text was moved to another element (#790), by the mark's id – as long as the app runs. */
+const places = new Map<string, Place[]>();
+export function rememberPlaces(id: string, ...at: Place[]) {
+  const known = places.get(id) ?? [];
+  for (const x of at) if (!known.some((y) => stableStringify(y) === stableStringify(x))) known.push(x);
+  places.set(id, known.slice(-20));
+}
+/** A mark a step puts back: its text may have been moved to another element (or back) while the mark was not in the project. */
+export function backInText(p: Project, value: string): string {
+  const m = JSON.parse(value) as Place & { id: string };
+  const known = places.get(m.id);
+  if (!known) return value;
+  const holds = (x: Place) => p.blocks.some((b) => b.id === x.blockId && b.text.slice(x.start, x.end) === x.quote);
+  const now = holds(m) ? null : known.find(holds);
+  return now ? stableStringify({ ...m, ...placeOf(now) }) : value;
+}
+
 export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
@@ -539,7 +579,13 @@ export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 
       continue;
     }
     if (cur.get(k) === from.get(k)) {
-      set.set(k, want);
+      set.set(k, want !== undefined && !cur.has(k) && k.startsWith('cite:') ? backInText(p, want) : want);
+      continue;
+    }
+    // A citation whose text was moved to another element meanwhile (#790) is still the one of the step.
+    const moved = k.startsWith('cite:') ? stepOverMove(from.get(k), want, cur.get(k)) : null;
+    if (moved) {
+      set.set(k, moved.value);
       continue;
     }
     // A note / source written in by a collaborator too (#679): only the step's own change, theirs stays.

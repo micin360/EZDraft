@@ -1300,6 +1300,13 @@ export class CloudController {
     this.dataTimer = window.setTimeout(() => this.sendData(), 150);
   }
 
+  /** What `changed` waits with is sent right after this edit (#790: it belongs together with the text already sent). */
+  sendSoon() {
+    if (!this.dataTimer) return;
+    clearTimeout(this.dataTimer);
+    this.dataTimer = window.setTimeout(() => this.sendData(), 0);
+  }
+
   /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
   sendNow() {
     this.sendData();
@@ -1465,6 +1472,7 @@ export class CloudController {
       return s && s === mine() ? s : null;
     };
     return {
+      waits: () => void (current() && this.countUnsent()),
       remote: () => {
         const s = current();
         // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
@@ -3038,7 +3046,8 @@ export class CloudController {
     clearTimeout(this.unsentTimer);
     this.unsentTimer = window.setTimeout(async () => {
       const pid = this.info && !this.info.local ? this.info.pid : null;
-      const n = pid ? await this.unsentFor(pid).catch(() => 0) : 0;
+      // (What a closed window left and nobody has taken over yet waits too, #788.)
+      const n = pid ? (await this.unsentFor(pid).catch(() => 0)) + ((await this.session?.tailsWaiting()) ?? 0) : 0;
       if ((this.info && !this.info.local ? this.info.pid : null) !== pid) return;
       const limit = !!pid && n > 0 && syncQueue.refusedAs('yjs', pid) === LIMIT;
       if (n === this.unsentHere && limit === this.limitHere) return;

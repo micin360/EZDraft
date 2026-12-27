@@ -120,6 +120,10 @@
 .script.kw > .el:not(.kw-prev):not(.kw-from):not(.kw-from ~ .el) {
   display: none;
 }
+/* The room above it (editor.ts `keepPlace`, #794): the paragraph written in stays where it was on the screen. */
+.script.kw {
+  padding-top: calc(var(--mt) + var(--kw-space, 0px));
+}
 /* The marks beside the page (ScriptNotes, citations, revisions, alternates, colleagues' cursors) are drawn by the
    elements' boxes – the hidden ones have none: away while writing forward (their layers follow #script in #paper-box). */
 .script.kw ~ :is(.sn-flags, .cite-marks, .alt-marks, .rev-layer, .peer-layer) {

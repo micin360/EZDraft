@@ -1735,5 +1735,20 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#554 notice: the sentence', CAREFUL_SENTENCE, 'Nedalo se ověřit, že druhá verze navazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.');
 }
 
+{
+  // A mark's place is one whole (#790): moved to another paragraph on one side, its old one written into on the other.
+  const b0 = clone(base);
+  const mark = { id: 'n790', blockId: 'a1', start: 5, end: 9, quote: 'sedí', tag: 't', text: 'Pozn.', author: 'Eva', created: '', draft: '', resolved: false, replies: [] };
+  b0.notes = [mark];
+  const l = clone(b0);
+  l.notes[0] = { ...mark, start: 12, end: 16 };
+  const r = clone(b0);
+  r.notes[0] = { ...mark, blockId: 'c1', start: 0, end: 4 };
+  for (const m of [merge3(b0, l, r), merge3(b0, r, l)]) {
+    const n = m.project.notes[0];
+    eq('#790 a note moved on one side: its place whole, no conflict', [n.blockId, n.start, n.end, n.quote, m.project.mergeConflicts?.length ?? 0], ['c1', 0, 4, 'sedí', 0]);
+  }
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

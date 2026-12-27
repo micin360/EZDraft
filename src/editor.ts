@@ -24,6 +24,7 @@ import { lis } from './lis';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
+import type { TextMove, TextPiece } from './anchormove';
 import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, noteIds, removeMark, renewNotes, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, wholeRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, FN_CLASS, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
@@ -98,6 +99,21 @@ interface Caret {
   /** The element's id: the caret goes back into it even when collaborators added elements above (#248). */
   id?: string;
 }
+/** A selection deleted: from `ao` in the element `a` to `bo` in `b`; `at`, `bt` = their texts before it. The end of `b` joined `a`. */
+interface Cut {
+  a: HTMLElement;
+  at: string;
+  ao: number;
+  b: HTMLElement;
+  bt: string;
+  bo: number;
+}
+/** The characters `start`–`end` of `from` are now in `to`, from `at` on (#790). */
+type MovedPiece = [from: HTMLElement, start: number, end: number, to: HTMLElement, at: number];
+export interface StepScripts {
+  now: readonly Block[];
+  next: readonly Block[];
+}
 interface Point {
   el: HTMLElement;
   offset: number;
@@ -107,8 +123,9 @@ interface Point {
  * with the script's text, in one step of Zpět / Znovu.
  */
 export interface StepSide {
-  undo(): void;
-  redo(): void;
+  /** `on`: the script as it is now and as it will be after the step (#790: a collaborator may have changed it since). */
+  undo(on?: StepScripts): void;
+  redo(on?: StepScripts): void;
   /** Whether it can be put onto the script as it is now (else the whole step is skipped, #619); none = always. */
   fits?(now: readonly Block[]): boolean;
 }
@@ -171,6 +188,11 @@ export interface EditorEvents {
    * pages' anchors) is taken now, so it joins the step it belongs to – not the next one.
    */
   beforeStep?(): void;
+  /**
+   * The edit being made moved text to another element (#790): what is on it (notes, citations, breakdown marks) goes with it
+   * now; the side of the edit's step takes it back. null = nothing is there.
+   */
+  textMoved?(move: TextMove): StepSide | null;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -332,7 +354,7 @@ export class ScriptEditor {
     this.popup.hide();
     this.lastCaret = null;
     if (this.lockFrom !== null) {
-      this.setWriteLock(false);
+      this.lockTo(false);
       this.ev.lockEnded?.('load');
     }
   }
@@ -368,9 +390,9 @@ export class ScriptEditor {
    * Replaces the whole document (e.g. after reordering scenes) as one undoable step. `exactMeta`: every
    * block's synopsis / colour become exactly the given ones – emptied ones too – inside the same step
    * (#193: the conflict panel; Zpět gives them back with the text). `side`: other data changed in the same
-   * step (#245) – Zpět / Znovu undo / redo it with the text.
+   * step (#245) – Zpět / Znovu undo / redo it with the text. `move`: the text it moves to other elements (#790).
    */
-  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide, marks?: readonly TextMark[]) {
+  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide, marks?: readonly TextMark[], move?: TextMove) {
     // „Jen piš dál“ (#343): a panel's change of the locked text (a scene deleted or moved, a fix) ends the lock.
     const lb = this.lockIndex();
     if (lb > 0) {
@@ -412,6 +434,7 @@ export class ScriptEditor {
     if (focusId) this.focusBlock(focusId);
     else if (caret && id) this.keepCaret(id, text, caret.offset);
     this.followCaret();
+    if (move) this.textMoved(move);
     this.changed();
   }
 
@@ -838,7 +861,7 @@ export class ScriptEditor {
     this.redoStack.push({ ...r.now, side: s.side });
     this.historyMoves++;
     // The other data first: the change event after the text sees both as they were.
-    s.side?.undo();
+    s.side?.undo({ now: r.now.blocks, next: r.blocks });
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
   }
 
@@ -851,7 +874,7 @@ export class ScriptEditor {
     if (!r) return;
     this.undoStack.push({ ...r.now, side: s.side });
     this.historyMoves++;
-    s.side?.redo();
+    s.side?.redo({ now: r.now.blocks, next: r.blocks });
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
   }
 
@@ -913,17 +936,33 @@ export class ScriptEditor {
     top.side = prev
       ? {
           ...(fits.length ? { fits: (now: readonly Block[]) => fits.every((f) => f!(now)) } : {}),
-          undo: () => {
-            side.undo();
-            prev.undo();
+          undo: (on) => {
+            side.undo(on);
+            prev.undo(on);
           },
-          redo: () => {
-            prev.redo();
-            side.redo();
+          redo: (on) => {
+            prev.redo(on);
+            side.redo(on);
           },
         }
       : side;
     return true;
+  }
+
+  /** Text moved by the edit being made (its step recorded): the marks on it go with it, in the same step (#790). */
+  private textMoved(move: TextMove) {
+    const side = this.ev.textMoved?.(move);
+    if (side) this.addSide(side);
+  }
+  /** … as pieces of the elements' texts `was` that are in the elements `els` now. Once in a step, when it is done. */
+  private moved(was: [HTMLElement, string][], els: HTMLElement[], pieces: MovedPiece[]) {
+    if (!this.ev.textMoved) return;
+    const id = (el: HTMLElement) => (el.dataset.id ||= uid());
+    this.textMoved({
+      was: new Map(was.map(([el, t]) => [id(el), t])),
+      now: new Map(els.map((el) => [id(el), textOf(el)])),
+      pieces: pieces.map(([from, start, end, to, at]): TextPiece => ({ from: id(from), start, end, to: id(to), at })),
+    });
   }
 
   /** Ids of all the elements shown now (cheap: no blocks are built); the same set as long as they are the same. */
@@ -1464,9 +1503,68 @@ export class ScriptEditor {
   /** The id of the first writable element; the ones before it are hidden and locked (focusmode.ts). null = off. */
   private lockFrom: string | null = null;
 
-  /** Turns „Jen piš dál“ on – written from the caret's element on – or off. */
+  /** Turns „Jen piš dál“ on – written from the caret's element on – or off; that element stays where it is on the screen (#794). */
   setWriteLock(on: boolean) {
+    if (!on && this.lockFrom === null) return;
+    this.keepPlace(() => {
+      const room = on ? this.roomAbove() : 0;
+      this.lockTo(on);
+      if (room > 0) this.setSpace(room);
+    });
+  }
+  /**
+   * How much room the caret's element will miss above it with everything but the one before it hidden – measured while all is
+   * shown, so that the page is laid out only once (`keepPlace` corrects what is left). None when it is out of view.
+   */
+  private roomAbove(): number {
+    const view = this.root.closest('.scroll');
+    const el = view?.clientHeight ? this.getCaret()?.el : undefined;
+    const prev = el?.previousElementSibling;
+    if (!view || !el || !prev || !this.inView(el, view)) return 0;
+    const zoom = cssZoomOf(this.root);
+    const px = (of: Element, name: 'paddingTop' | 'marginTop') => (parseFloat(getComputedStyle(of)[name]) || 0) * zoom;
+    const above = this.root.getBoundingClientRect().top + view.scrollTop + px(this.root, 'paddingTop') + px(prev, 'marginTop') - prev.getBoundingClientRect().top;
+    return -above / zoom;
+  }
+  private inView(el: HTMLElement, view: Element): boolean {
+    const [r, v] = [el.getBoundingClientRect(), insideOf(view)];
+    return r.height > 0 && r.bottom > v.top && r.top < v.bottom;
+  }
+  private setSpace(px: number) {
+    this.space = px;
+    this.root.style.setProperty('--kw-space', `${px}px`);
+  }
+
+  /**
+   * `f` hides or shows what is around the text: the element with the caret (out of view: the first one in it) stays where
+   * it is on the screen. Hidden now, there is only the caret to go to.
+   */
+  keepPlace(f: () => void) {
+    const view = this.root.closest('.scroll');
+    const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
+    const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
+    const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
+    const top = el?.getBoundingClientRect().top ?? 0;
+    f();
+    if (!view || !el) return;
+    if (!el.getBoundingClientRect().height) {
+      if (caret) this.showCaret(caret);
+      return;
+    }
+    const off = () => el.getBoundingClientRect().top - top;
+    view.scrollTop += off();
+    // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
+    const short = -off();
+    if (short < 1 || this.lockFrom === null) return;
+    this.setSpace(this.space + short / cssZoomOf(this.root));
+    view.scrollTop += off();
+  }
+  private space = 0;
+
+  private lockTo(on: boolean) {
     this.lockFrom = null;
+    this.space = 0;
+    this.root.style.removeProperty('--kw-space');
     if (on) {
       const els = this.els();
       const c = this.getCaret();
@@ -2462,7 +2560,7 @@ export class ScriptEditor {
   private enter() {
     this.record();
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) this.deleteSelection();
+    const cut = sel && !sel.isCollapsed ? this.deleteSelection() : null;
     const c = this.getCaret();
     if (!c) return;
     const { el } = c;
@@ -2482,6 +2580,7 @@ export class ScriptEditor {
     if (text.trim() === '' || (type === 'parenthetical' && isEmptyParen(text))) {
       if (type === 'parenthetical') this.setText(el, '');
       el.dataset.type = EMPTY_ENTER[type];
+      this.movedTogether(cut);
       this.focusEl(el, 0);
       this.afterEdit();
       return;
@@ -2489,6 +2588,7 @@ export class ScriptEditor {
 
     // Caret at the very start: insert an empty Action above.
     if (c.offset === 0) {
+      this.movedTogether(cut);
       el.before(this.makeEl('action', ''));
       this.focusEl(el, 0);
       this.afterEdit();
@@ -2510,15 +2610,33 @@ export class ScriptEditor {
     const nb = this.makeEl(nextType, rest);
     this.setFm(nb.dataset.id!, sliceSpans(spans, text.length - rest.length, text.length), rest);
     el.after(nb);
+    this.movedApart(el, text, before.length, nb, rest, cut);
     this.focusEl(nb, 0);
     this.afterEdit();
+  }
+
+  /** An element split: it keeps the first `head` characters of its `text`, `tail` has the end of it (`rest`). `cut`: a selection deleted first. */
+  private movedApart(el: HTMLElement, text: string, head: number, tail: HTMLElement, rest: string, cut: Cut | null) {
+    const { a, at, ao, b, bt, bo } = cut ?? { a: el, at: text, ao: head, b: el, bt: text, bo: head };
+    this.moved([[a, at], [b, bt]], [el, tail], [[a, 0, ao, el, 0], [b, bo, bo + head - ao, el, ao], [b, bt.length - rest.length, bt.length, tail, 0]]);
+  }
+  /** The end of an element joined to another one (a selection deleted, maybe something put in its place). */
+  private movedTogether(cut: Cut | null) {
+    if (!cut || cut.a === cut.b || !cut.a.isConnected) return;
+    const { a, at, ao, b, bt, bo } = cut;
+    const now = textOf(a);
+    const pieces: MovedPiece[] = [];
+    if (now.startsWith(at.slice(0, ao))) pieces.push([a, 0, ao, a, 0]);
+    if (now.endsWith(bt.slice(bo))) pieces.push([b, bo, bt.length, a, now.length - (bt.length - bo)]);
+    this.moved([[a, at], [b, bt]], [a], pieces);
   }
 
   private softBreak() {
     this.record();
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) this.deleteSelection();
+    const cut = sel && !sel.isCollapsed ? this.deleteSelection() : null;
     this.insertText('\n');
+    this.movedTogether(cut);
     this.afterEdit();
   }
 
@@ -2533,14 +2651,14 @@ export class ScriptEditor {
     this.setCaret(c.el, c.offset + text.length);
   }
 
-  /** Deletes the current (possibly multi-element) selection; leaves a collapsed caret. */
-  private deleteSelection(): boolean {
+  /** Deletes the current (possibly multi-element) selection; leaves a collapsed caret. The caller says what moved (#790). */
+  private deleteSelection(): Cut | null {
     const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return false;
+    if (!sel || !sel.rangeCount) return null;
     const r = sel.getRangeAt(0);
     const a = this.pointFor(r.startContainer, r.startOffset);
     const b = this.pointFor(r.endContainer, r.endOffset);
-    if (!a || !b) return false;
+    if (!a || !b) return null;
     const els = this.els();
     const ia = els.indexOf(a.el);
     const ib = els.indexOf(b.el);
@@ -2548,12 +2666,13 @@ export class ScriptEditor {
     const tail = textOf(b.el).slice(b.offset);
     if (ia !== ib && (this.typeOf(a.el) === 'image' || this.typeOf(b.el) === 'image')) return this.deleteAcrossImage(a.el, b.el, head, tail, els.slice(ia + 1, ib));
     // The formatting of what stays (#353): the start of the first element and the end of the last.
+    const cut: Cut = { a: a.el, at: textOf(a.el), ao: a.offset, b: b.el, bt: textOf(b.el), bo: b.offset };
     const spans = joinSpans(sliceSpans(this.spansOf(a.el), 0, a.offset), head.length, sliceSpans(this.spansOf(b.el), b.offset, textOf(b.el).length), tail.length);
     for (let i = ia + 1; i <= ib; i++) els[i].remove();
     this.setText(a.el, head + tail);
     this.setFm(a.el.dataset.id!, spans, head + tail);
     this.focusEl(a.el, head.length, false);
-    return true;
+    return cut;
   }
 
   /**
@@ -2562,7 +2681,7 @@ export class ScriptEditor {
    * text after it – an image paragraph whose picture is wholly selected (from its caption's start, or up to
    * its caption's end when the selection starts above it) goes whole. Nothing left: an empty action.
    */
-  private deleteAcrossImage(a: HTMLElement, b: HTMLElement, head: string, tail: string, between: HTMLElement[]): boolean {
+  private deleteAcrossImage(a: HTMLElement, b: HTMLElement, head: string, tail: string, between: HTMLElement[]): null {
     for (const el of between) el.remove();
     const keepA = !(this.typeOf(a) === 'image' && head === '');
     const keepB = !(this.typeOf(b) === 'image' && tail === '');
@@ -2587,7 +2706,7 @@ export class ScriptEditor {
     if (!keepA) a.remove();
     if (!keepB) b.remove();
     this.focusEl(caret[0], caret[1], false);
-    return true;
+    return null;
   }
 
   private mergeBackward(el: HTMLElement) {
@@ -2622,6 +2741,7 @@ export class ScriptEditor {
       this.setText(prev, pt + text);
       this.setFm(prev.dataset.id!, spans, pt + text);
       el.remove();
+      this.movedTogether({ a: prev, at: pt, ao: pt.length, b: el, bt: text, bo: 0 });
       this.focusEl(prev, pt.length);
     }
     this.afterEdit();
@@ -2654,6 +2774,7 @@ export class ScriptEditor {
       this.setText(el, t + nt);
       this.setFm(el.dataset.id!, spans, t + nt);
       next.remove();
+      this.movedTogether({ a: el, at: t, ao: t.length, b: next, bt: nt, bo: 0 });
       this.focusEl(el, t.length);
     }
     this.afterEdit();
@@ -2824,9 +2945,10 @@ export class ScriptEditor {
     if (sel && !sel.isCollapsed && this.selectionSpansBlocks(sel)) {
       e.preventDefault();
       this.record();
-      this.deleteSelection();
+      const cut = this.deleteSelection();
       const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
       if ((t === 'insertText' || t === 'insertReplacementText') && data) this.insertText(data);
+      this.movedTogether(cut);
       this.afterEdit();
       return;
     }
@@ -2989,7 +3111,7 @@ export class ScriptEditor {
     // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
     // bindings must not move to other content (a whole scene pasted over a selected heading).
     const selected = !!sel && !sel.isCollapsed;
-    if (selected) this.deleteSelection();
+    const cut = selected ? this.deleteSelection() : null;
     // Footnotes (#359) come with the text; one id = one footnote – a pasted one whose id the script has (a
     // copy of it) gets a new one.
     const usedNotes = runs?.some((r) => r.f.fn) ? noteIds(this.marksNow().values()) : null;
@@ -3017,12 +3139,14 @@ export class ScriptEditor {
       const t = parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n');
       // A working note never has a footnote (#359) – not from a paste either.
       this.insertText(t, runs ? withoutNotes(formatOf([t])[0]) : undefined);
+      this.movedTogether(cut);
       this.afterEdit();
       return;
     }
     if (!parsed.length) {
       const t = text.replace(/\n+/g, ' ');
       this.insertText(t, runs ? formatOf([t])[0] : undefined);
+      this.movedTogether(cut);
       this.afterEdit();
       return;
     }
@@ -3067,6 +3191,7 @@ export class ScriptEditor {
           this.setFm(c.el.dataset.id!, sliceSpans(cur, before.length, t.length), after);
         }
       } else c.el.remove();
+      this.movedTogether(cut);
       last = nodes[nodes.length - 1];
     } else {
       this.setText(c.el, before);
@@ -3078,6 +3203,7 @@ export class ScriptEditor {
         const tail = this.makeEl(type, rest);
         this.setFm(tail.dataset.id!, sliceSpans(cur, t.length - rest.length, t.length), rest);
         last.after(tail);
+        this.movedApart(c.el, t, before.length, tail, rest, cut);
       }
     }
     this.focusEl(last, textOf(last).length);
@@ -3129,7 +3255,7 @@ export class ScriptEditor {
     if ([...marks.values()].some((m) => m.length)) e.clipboardData.setData('text/html', toHtml(blocks.map((x) => ({ text: x.text, spans: marks.get(x.id) ?? [] }))));
     if (cut) {
       this.record();
-      this.deleteSelection();
+      this.movedTogether(this.deleteSelection());
       this.afterEdit();
     }
   }

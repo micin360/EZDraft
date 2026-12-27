@@ -3251,6 +3251,15 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const after = priv742.session.held();
       await ctrl.synced();
       eq('#742 … the file goes as far as when it was taken', [((await getDoc(`wrote:${fileLoc}`))?.info as { held?: string })?.held === before, before === after], [true, false]);
+      // Marks moved with the text of an edit (#790): sent right after it, not 150 ms later.
+      const place = () => priv742.session.peek(local).meta.title;
+      const title0 = local.meta.title;
+      local.meta = { ...local.meta, title: 'Přesunuto' };
+      ctrl.changed();
+      ctrl.sendSoon();
+      const at0 = place();
+      await new Promise((r) => setTimeout(r, 20));
+      eq('#790 what goes with the text just sent is sent right after the edit', [at0 === title0, place()], [true, 'Přesunuto']);
       // Closing: written in that very step.
       const left = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).length;
       const none = left();
@@ -4763,6 +4772,24 @@ for (const role of ['owner', 'editor'] as const) {
     for (let i = 0; i < 100 && statusEl().textContent.includes('limit'); i++) await wait(10);
     eq('#649: … over: the reason gone', [statusEl().textContent.includes('limit'), statusEl().textContent.includes('1 změna čeká na odeslání')], [false, true]);
     await syncQueue.discard('yjs', pidL, () => true);
+    await ctrl.leave();
+    // #788: what a closed window left on the device and nobody has taken over yet waits too.
+    await open('editor', project());
+    priv.info = { pid: 'pT788left', title: 'Film', role: 'editor', link: 'off', local: false, ownerName: 'A', people: [], member: 'editor' };
+    priv.renderStatus();
+    let tails = 1;
+    priv.session.tailsWaiting = async () => tails;
+    const saysAll = statusEl().textContent.includes('synchronizováno');
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
+    eq('#788: left by a closed window – not „synchronizováno“', [saysAll, statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('1 změna čeká na odeslání')], [true, false, true]);
+    tails = 0;
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => null).waits?.(); // (another session's event says nothing)
+    await wait(300);
+    const still = statusEl().textContent.includes('čeká');
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
+    eq('#788: … taken over', [still, statusEl().textContent.includes('synchronizováno')], [true, true]);
     await ctrl.leave();
   }
 

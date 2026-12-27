@@ -12,7 +12,7 @@ import type { ListEar, ListWhy } from './cloud/serverwait';
 import { DriveAuthError } from './cloud/auth';
 import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
-import { showContextMenu } from './contextmenu';
+import { menuButton, showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, sameProject, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
@@ -2227,10 +2227,10 @@ export class ProjectsHub {
       { label: 'Otevřít', action: () => mine() && card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
       { label: 'Opustit projekt…', danger: true, action: () => void leave() },
     ];
-    const more = btn('hub-more', '⋯', `Další akce – ${p.title}`);
+    const more = menuButton(btn('hub-more', '⋯', `Další akce – ${p.title}`));
     more.addEventListener('click', () => {
       const r = more.getBoundingClientRect();
-      showContextMenu(r.left, r.bottom + 4, items());
+      showContextMenu(r.left, r.bottom + 4, items(), { opener: more });
     });
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2283,8 +2283,8 @@ export class ProjectsHub {
       () => (this.isOpen(f) ? this.host.continueCurrent() : void this.host.openDrive(f)),
       locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }),
     );
-    const more = btn('hub-more', '⋯', 'Další akce');
-    const menu = (x: number, y: number) =>
+    const more = menuButton(btn('hub-more', '⋯', 'Další akce'));
+    const menu = (x: number, y: number, opener?: HTMLElement) =>
       showContextMenu(x, y, [
         { label: 'Otevřít', action: () => card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
         {
@@ -2295,10 +2295,10 @@ export class ProjectsHub {
             if (await this.host.trashDrive(f)) void this.reload();
           },
         },
-      ]);
+      ], { opener });
     more.addEventListener('click', () => {
       const r = more.getBoundingClientRect();
-      menu(r.left, r.bottom + 4);
+      menu(r.left, r.bottom + 4, more);
     });
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
