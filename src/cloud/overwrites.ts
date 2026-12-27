@@ -1098,6 +1098,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return m;
   };
 
+  /**
+   * Two versions whose common ones met at one place already (`Base.other`): each device merged those in its own order,
+   * so either side may be the one that „changed“ it since. Every device takes the same one of the two, whichever it has
+   * shown – else several of them would go on for ever, each writing its own again.
+   */
+  const crossed = (where: Where, base: NonNullable<Base>, x: unknown, y: unknown) => {
+    const all = [base.value, base.other].flatMap((z) => [mergeVersions(where, z, x, y), mergeVersions(where, z, y, x)]).filter((m) => m !== null);
+    const text = (m: { value: unknown }) => fieldText(m.value);
+    return all.sort((m, n) => (text(m) < text(n) ? -1 : text(m) > text(n) ? 1 : n.found.length - m.found.length))[0] ?? null;
+  };
+
   /** Items with a record in the document (kept until the records change). */
   let places: Set<string> | null = null;
   /** Records that came from other devices: one written without knowing the common version may be no conflict. */
@@ -1344,7 +1355,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const id of order.slice(1)) {
           const other = at1(id);
           const base = baseOf(r, got, id);
-          const m = inWhole(where, base ? meet(where, b, base, value, other, (x, y, z) => mergeVersions(where, x, y, z)) : null, value, other);
+          const m = inWhole(where, !base ? null : b || base.other === undefined ? meet(where, b, base, value, other, (x, y, z) => mergeVersions(where, x, y, z)) : crossed(where, base, value, other), value, other);
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
