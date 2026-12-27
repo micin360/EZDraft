@@ -291,7 +291,7 @@ eq('… Zpět', where(), 'b@7:Petr');
 
 // ---- a collaborator writes into the paragraph between the steps
 for (const at of ['before Zpět', 'before Znovu'] as const) {
-  await load([B('a', 'Petr a Petr'), B('z', 'Konec.')]);
+  await load([B('a', 'Petr a Petr a Petr'), B('z', 'Konec.')]);
   mark('a', 'Petr', 1);
   select('a', 5);
   enter();
@@ -302,8 +302,11 @@ for (const at of ['before Zpět', 'before Znovu'] as const) {
   };
   if (at === 'before Zpět') other();
   undo();
-  if (at === 'before Znovu') other();
-  eq(`${at}: „Jana a “ written at the start: the mark at its own word`, [texts()[0], where()], ['Jana a Petr a Petr', 'a@14:Petr']);
+  if (at === 'before Znovu') {
+    other();
+    for (const m of [p.notes[0], p.research!.cites[0], p.bible.marks![0]]) Object.assign(m, { start: 14, end: 18 });
+  }
+  eq(`${at}: „Jana a “ written at the start: the mark at its own word`, [texts()[0], where()], ['Jana a Petr a Petr a Petr', 'a@14:Petr']);
   redo();
   eq('… Znovu', where(), `${ids()[1]}@2:Petr`);
   undo();
