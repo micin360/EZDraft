@@ -17,8 +17,10 @@
  *   (`mv`: `r:<record>`); a later version holding one of them and not the other was written without knowing of the
  *   conflict – its value takes the place of the earlier one. A version holding both never withdraws a record.
  * - **Two people writing at one place at once** (#695, D-248): one record. A later form of the same two versions, each by
- *   the one who wrote it before, takes the place of the earlier record; in doubt both stay. While the user is writing in
- *   a place (`WatchOptions.writing`), their version stays there and the collaborator's is the record's other one.
+ *   the one who wrote it before, takes the place of the earlier record; in doubt both stay. The text is what the
+ *   ordinary merge against the last common version gives; only where that found the same place changed on both sides,
+ *   the version of the user writing there (`WatchOptions.writing`) stays and the collaborator's is the record's other
+ *   one. For the common versions to be exact, a version of its own is written whenever the one shown lacks an edit.
  * - **A local edit pushed over a collaborator's edit not read yet** (`merge`): merged with it against what the
  *   project here has, never written over it.
  * - **An edit of an item the other side deleted**: the edit wins, as in a file merge, and a record says so
