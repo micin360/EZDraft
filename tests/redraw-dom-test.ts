@@ -232,19 +232,30 @@ const script = (): Block[] => [
 
   // Paragraphs taken out above the caret: the app is told that it is another one in order now.
   ed.replaceBlocks(b);
-  caretAt(el('a5'), 2);
+  caretAt(el('a4'), 2);
   document.dispatchEvent(new Event('selectionchange'));
   told.length = 0;
   ed.replaceBlocks(b.slice(7));
-  eq('a scene above the caret deleted: the caret’s paragraph has its new place', told, [6]);
+  eq('a scene above the caret deleted: the caret’s paragraph has its new place', told, [5]);
   getSelection()!.removeAllRanges();
   ed.restoreCaret();
-  eq('… and coming back to the script finds it', ed.selectionPoints()?.a, { id: 'a5', offset: 2 });
+  eq('… and coming back to the script finds it', ed.selectionPoints()?.a, { id: 'a4', offset: 2 });
   told.length = 0;
   quiet = true;
   ed.applyExternal(b, true);
   quiet = false;
-  eq('… the same when a colleague puts paragraphs above it', told, [13]);
+  eq('… the same when a colleague puts paragraphs above it', told, [12]);
+
+  // … and after Zpět whose caret is where the caret was already (the browser tells nothing).
+  ed.replaceBlocks(b);
+  caretAt(el('a5'), 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  ed.replaceBlocks(b.slice(7));
+  told.length = 0;
+  quiet = true;
+  ed.undo();
+  quiet = false;
+  eq('… and by Zpět', told, [13]);
 
   // A paragraph a page begins with taken out: the next one begins it until the pages are drawn again.
   ed.replaceBlocks(b);
@@ -254,6 +265,11 @@ const script = (): Block[] => [
   const [no, pad] = [first.dataset.break, first.style.getPropertyValue('--pad')];
   ed.replaceBlocks(b.filter((x) => x.id !== first.dataset.id));
   eq('the first paragraph of a page taken out: the page begins with the next one', [after.dataset.break, after.style.getPropertyValue('--pad'), !!pad], [no, pad, true]);
+
+  ed.replaceBlocks(b);
+  refresh(ed);
+  ed.replaceBlocks(b.slice(b.findIndex((x) => x.id === first.dataset.id) + 1));
+  eq('… not when nothing is left above it: the script begins there', [after === root.firstElementChild, after.dataset.break], [true, undefined]);
 
   // The caret at a page break inside a paragraph: after the mark, on the next page.
   ed.replaceBlocks(b);

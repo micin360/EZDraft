@@ -2076,7 +2076,7 @@ export class ScriptEditor {
     for (const el of this.els()) {
       if (!stays.has(el)) gone = el.dataset.break ? el : gone;
       else if (gone && el.dataset.type !== 'note') {
-        if (!el.dataset.break) {
+        if (!el.dataset.break && el !== list[0]) {
           el.dataset.break = gone.dataset.break;
           writeStyle(el, '--pad', gone.style.getPropertyValue('--pad'));
         }

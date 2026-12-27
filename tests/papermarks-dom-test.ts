@@ -146,7 +146,14 @@ frame();
 eq('the height the refresh drew them for: not again', draws, 0);
 tall -= 32;
 paper.drawn();
-eq('app: the refresh says so once all of them are drawn', /^function refresh\(\) \{[^]*?\n\}/m.exec(main)?.[0].split('paper.drawn();').map((x) => ['scriptNotes.refresh()', 'citeMarks.refresh()', 'altsView.refresh()'].every((f) => x.includes(f))), [true, false]);
+at.shown = false;
+paper.drawn(); // (a refresh while another workspace is shown)
+at.shown = true;
+resized();
+frame();
+eq('refreshed while not on screen: drawn once it is', draws, 1);
+draws = 0;
+eq('app: the refresh says so once all of them are drawn', /^function refresh\(\) \{[^]*?\n\}/m.exec(main)?.[0].split('paper.drawn();').map((x) => ['revisions.paint()', 'scriptNotes.refresh()', 'cloud.layout()', 'citeMarks.refresh()', 'bdMode.refresh()', 'altsView.refresh()'].every((f) => x.includes(f))), [true, false]);
 
 // Typing a line more: the app's refresh draws them, nothing on top of it.
 draws = 0;
