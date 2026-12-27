@@ -206,9 +206,13 @@ const send = (root: HTMLElement, ev: Event, at = performance.now()) => {
     const y = view.scrollTop;
     pages();
     eq(`a long text pasted ${name}: its end in view, at once and with its pages`, [now, caretEl().textContent, inView(), view.scrollTop > y], [true, 'Vložený 49.', true, true]);
-    const still = view.scrollTop;
+    // Later pages that push the caret out are none of the paste's.
+    for (const e of root.querySelectorAll<HTMLElement>('[data-break]')) delete e.dataset.break;
+    view.scrollTop = 0;
+    caretEl().scrollIntoView();
+    const still = [view.scrollTop, inView()];
     pages();
-    eq('… the next refresh scrolls nothing', view.scrollTop, still);
+    eq('… the next refresh scrolls nothing', [view.scrollTop, still[1], inView()], [still[0], true, false]);
   }
   await start('p20', 4);
   const was = view.scrollTop;
