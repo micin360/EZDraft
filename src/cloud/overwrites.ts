@@ -489,8 +489,6 @@ interface Settled {
   /** Records of an earlier version of a series still arriving. */
   gone: Set<string>;
   writes: { map: Y.Map<unknown>; key: string; value: unknown; holds: string[]; item?: string; blind?: boolean; typing?: string }[];
-  /** Versions the shown one holds already (nothing to write for them): shown -> them. */
-  held: [string, string][];
   /** Records that came, not decided yet (the item does not have the right value so far). */
   again: Set<string>;
   /** Items to delete again: only a silent change (a position) was made to them when they were deleted. */
@@ -1135,7 +1133,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   // ---------------------------------------------------------------- on the next read
 
   const settle = (): Settled => {
-    const out: Settled = { records: new Map(), gone: new Set(), writes: [], held: [], deletes: [], parts: new Set(), again: new Set() };
+    const out: Settled = { records: new Map(), gone: new Set(), writes: [], deletes: [], parts: new Set(), again: new Set() };
     const at = new Date().toISOString();
     const recs = doc.getMap<string>('conflicts');
     const goneMap = doc.getMap<string>('cgone');
@@ -1441,13 +1439,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         fresh = true;
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
-      if (value !== shown || (fresh && more.length)) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
-      else {
-        const rest = more.filter((id) => r.others.get(id) !== shown);
-        // An item with a record: the shown version's writer has not seen the conflict – a version of its own says so.
-        if (rest.length && recorded().has(`${where.col}/${where.item}`)) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
-        else for (const id of rest) out.held.push([curId, id]);
-      }
+      // And when the shown one has all of the others: a version of its own says so (#695) – the shown one may have been
+      // written on by its device, which had not seen them, so nothing may be said about it afterwards.
+      if (value !== shown || (fresh && more.length) || more.some((id) => r.others.get(id) !== shown)) out.writes.push({ map, key, value, holds: more, item: itemOf(where), ...(mine ? { typing: fieldOf(where, value, b!.place.field) } : {}) });
     }
 
     for (const id of arrived) {
@@ -1804,7 +1798,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (w.blind) mv().set(`${now}!${was}`, '1');
         if (w.item) setMark('a', w.item, [now, ...edits].join(' '));
       }
-      for (const [v, h] of s.held) hold(v, [h]);
       for (const d of s.deletes) {
         // What went with it at the first deletion goes with this one too: back with it when a later edit comes.
         const ver = versionId(d.map, d.key);
@@ -1816,7 +1809,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
       const cuts = paras.tellCuts();
-      return script || cuts || s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
+      return script || cuts || s.writes.length + s.deletes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => {
       const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };
