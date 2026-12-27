@@ -2362,9 +2362,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // where they still are. (Only a second one goes, never the last: who deleted the first is not known.)
     for (const m of crossed) {
       // (A scene left out by several people at once: „OMITTED“ of the lowest client stays, #778.)
-      const p = mapAt(m);
-      const yt = p?.get('text');
-      if (p?.get('type') === 'scene' && yt instanceof Y.Text && yt.length > OMITTED.length && !yt.toString().replaceAll(OMITTED, '')) {
+      const head = mapAt(m);
+      const yt = head?.get('text');
+      if (head?.get('type') === 'scene' && yt instanceof Y.Text && yt.length > OMITTED.length && !yt.toString().replaceAll(OMITTED, '')) {
         const ids = [...each(idsOf(yt))];
         const words = Array.from({ length: ids.length / OMITTED.length }, (_, i) => ids.slice(i * OMITTED.length, (i + 1) * OMITTED.length)).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]);
         for (const w of words.slice(1)) w.forEach(([c, k], i) => twice.set(`${c}:${k}`, { at: [c, k], stays: words[0][i] as [number, number] }));
