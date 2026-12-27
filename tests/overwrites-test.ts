@@ -909,9 +909,8 @@ for (const [ca, cb] of [
     b.e.pushBlocks(p.blocks);
     const f = b.e.read(base());
     ends(n('a synopsis returned before a read'), converge(a.e, b.e));
-    // Written over the other device's: the value of this one, a record. Written before it (its version is shown):
-    // returned to what both knew – the other device's change alone is left.
-    eq(n('a synopsis returned before a read'), [f.blocks[0].synopsis, open(f).flatMap((c) => [c.kept, c.other])], cb < ca ? ['Ráno', ['Ráno', 'Ráno A']] : ['Ráno A', []]);
+    // (Returned to what both knew: the other device's change alone is left, whichever is shown – #695.)
+    eq(n('a synopsis returned before a read'), [f.blocks[0].synopsis, open(f).flatMap((c) => [c.kept, c.other])], ['Ráno A', []]);
   }
 }
 
