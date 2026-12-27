@@ -219,7 +219,7 @@ for (const [name, rows] of [
     ['a dialogue', [['character', 'ANNA'], ['dialogue', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a parenthetical', [['parenthetical', 'Petr sedí.'], ['dialogue', words(3)]]],
     ['a pair', [['character', 'ANNA'], ['dialogue', lines(9)], ['character', 'BOB', 1], ['dialogue', lines(9)]]],
-    ['a pair taller than a page', [['character', 'ANNA'], ['dialogue', lines(20)], ['character', 'BOB', 1], ['dialogue', lines(70)], ['action', 'x']]],
+    ['a pair taller than a page', [['character', 'ANNA'], ['dialogue', lines(20)], ['character', 'BOB', 1], ['dialogue', lines(70)], ['action', words(3)]]],
   ] as [string, Row[]][]) {
     const at = name === 'an action' || name === 'a parenthetical' ? 0 : 1;
     const p = make(bl(rows), [...long.map((t) => [at, t] as [number, string]), [rows.length - 1, 'Krátká.']]);
