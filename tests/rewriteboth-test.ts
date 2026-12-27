@@ -194,7 +194,7 @@ const random = (seed: number): string => {
     const op = R();
     const d = devs[int(n)];
     if (op < 0.4 && wrote.length < 6) {
-      const t = `Věta ${'ABCDEF'[wrote.length]}${'ABCDEF'[wrote.length].toLowerCase().repeat(6)}.`;
+      const t = [...TEXTS, 'Zvoní telefon', 'Bouřka!', 'Ticho'][wrote.length];
       for (const x of wrote) if (d.now.includes(x)) known.add(x);
       wrote.push(t);
       log.push(`${d.client} „${d.now}“ = ${t}`);

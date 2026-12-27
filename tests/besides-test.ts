@@ -244,7 +244,7 @@ const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?
 const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
 let told = 0;
 /** One order of steps, run by both at once: the first step after which they are not the same. */
-const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): string | null => {
+const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false, over = false): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
@@ -310,7 +310,12 @@ const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): s
     const len = text.length;
     const last = blocks.length - 1;
     const [x, y] = [int(len + 1), int(len + 1)].sort((p, q) => p - q);
-    if (op < 0.32) {
+    if (over && R() < 0.3) {
+      // (Whole paragraphs written over all the time, each time by another text, #750.)
+      const t = [...TWO, 'Kdo tam je?', 'Ticho', 'Zvoní telefon.', 'Bouřka!'][int(6)];
+      const cleared = R() < 0.3;
+      bad = both(`${n} ${id} ${cleared ? 'cleared, then ' : ''}= "${t}"`, (d) => (cleared && d[n].text('', id), d[n].text(t, id)));
+    } else if (op < 0.32) {
       const v = (n + 1 + int(people - 1)) % people;
       const reads = R() < 0.85;
       bad = both(`${n} ⇒ ${v}${reads ? '' : ' (unread)'}`, (d) => (reads ? take : give)(d[n], d[v]));
@@ -353,6 +358,8 @@ const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): s
   eq('random orders: nothing but records more', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
   eq('some of them have a record besides', told > count / 50, true);
   console.log(`NOTE ${told} of ${count} orders with a record besides`);
+  const over = Array.from({ length: 400 }, (_, i) => run((from + i) * 5_003, i % 4 === 3 ? 3 : 4, (i >> 2) % 4, i % 2 === 1, true)).filter((x) => x !== null);
+  eq('… also with whole paragraphs written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
 }
 // Nobody writes any more (#703): all that waits is done with when its time is over, not by the next one who writes; and
 // then there is rest – no device's record makes another one write again.
@@ -472,7 +479,8 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   c.stash('z');
   take(c, b);
   take(b, a);
-  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
+  // (What b wrote goes to the alternate c put away, should it have come there with the paragraph, #750.)
+  eq('… thrown away long after: nothing told', [alts().includes(TWO[0]), besides(a).length], [false, 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
@@ -621,17 +629,20 @@ for (const [ia, ib, ic] of [[1, 2, 3], [3, 2, 1]]) {
   eq('… written over there by one who saw it: nothing told', [b.p.stash?.paras[0]?.text, besides(b).length], ['Petr spí.', 0]);
 }
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
-const lose = (seed: number, people: number, calm = false): string | null => {
+const lose = (seed: number, people: number, calm = false, over = false): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
   const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   const wrote: string[] = [];
-  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Ne.', 'Kdo?'];
+  const words = [...(seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Ne.', 'Kdo?']), ...(over ? ['Zvoní telefon.', 'Bouřka!', 'Ticho'] : [])];
+  /** Written over by somebody who had it on the screen (`over`, #750). */
+  const seen = new Set<string>();
   const log = [`(${ids.join()})`];
   const write = (n: number) => {
     const t = words[wrote.length];
+    for (const x of wrote) if (devs[n].p.blocks.find((b) => b.id === 'p')?.text.includes(x)) seen.add(x);
     wrote.push(t);
     log.push(`${n} writes ${t}`);
     devs[n].text(t);
@@ -640,7 +651,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   write(first);
   if (R() < 0.8) write((first + 1 + int(people - 1)) % people);
   let moved = 0;
-  for (let i = 3 + int(6); i > 0; i--) {
+  for (let i = 3 + int(over ? 10 : 6); i > 0; i--) {
     clock += 1000;
     const [n, op, how] = [int(people), R(), R()];
     const b = devs[n].p.blocks.find((x) => x.id === 'p');
@@ -648,7 +659,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
       const v = (n + 1 + int(people - 1)) % people;
       log.push(`${n} ⇒ ${v}`);
       take(devs[n], devs[v]);
-    } else if (op < 0.7 && b?.text === 'Petr jde ven.' && wrote.length < 3) write(n);
+    } else if (op < (over ? 0.85 : 0.7) && (over ? b : b?.text === 'Petr jde ven.') && wrote.length < words.length) write(n);
     else if (b && moved < 2) {
       moved++;
       log.push(`${n} ${how < 0.65 ? 'alternate' : how < 0.85 ? 'stash' : 'moves'}`);
@@ -668,7 +679,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
@@ -676,6 +687,8 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   const [from, count] = [1, 1200];
   const bad = Array.from({ length: count }, (_, i) => lose((from + i) * 104_729, i % 2 ? 3 : 4, (i >> 1) % 2 === 1)).filter((x) => x !== null);
   eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
+  const over = Array.from({ length: count }, (_, i) => lose((from + i) * 86_028_121, i % 3 + 2, (i >> 2) % 2 === 1, true)).filter((x) => x !== null);
+  eq('… also when whole paragraphs are written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

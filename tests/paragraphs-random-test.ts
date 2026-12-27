@@ -59,7 +59,7 @@ const LETTER = /[\u4e00-\u9fff]/g;
 /** Seeds that ended with a letter twice. */
 const twice: number[] = [];
 type Bad = { why: string; log: string; s: number };
-const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void, alts = false): Bad | null => {
+const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void, alts = false, over = false): Bad | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   let next = 0x4e00;
@@ -130,6 +130,13 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       if (v) Object.assign(b, { type: v.type, text: v.text });
       if (v) switched = true;
       if (v) did(`přepne ${b.id}`);
+      continue;
+    }
+    // (Whole paragraphs written over all the time, #750.)
+    if (over && R() < 0.35) {
+      forget(w, b.text);
+      b.text = words(3);
+      did(`přepíše ${b.id}`);
       continue;
     }
     const at = cuts(b.text);
@@ -260,6 +267,12 @@ for (const emoji of [false, true]) {
 for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
   const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).flatMap((e) => (e ? [e] : []));
   eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
+}
+
+// … with whole paragraphs written over all the time (#750).
+for (const [people, runs] of [[2, 800], [3, 800]] as const) {
+  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 70_001 + people, people, i % 4 === 0, undefined, i % 5 === 0, true)).flatMap((e) => (e ? [e] : []));
+  eq(`${people} people, written over whole all the time: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 70_001 - 1) % 4 === 0, t, ((s - people) / 70_001 - 1) % 5 === 0, true))], [{}]);
 }
 
 console.log(`NOTE ${twice.length} orders ended with a letter twice (a known limit, D-238): ${[...new Set(twice)].join(', ')}`);
