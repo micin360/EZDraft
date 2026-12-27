@@ -56,8 +56,9 @@ class Clock {
     return () => void (this.list = this.list.filter((y) => y !== x));
   }
   run() {
+    const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000) throw new Error('the devices never settle');
+      if (k > 20_000 || performance.now() - from > 8_000) throw new Error(`the devices never settle (${k} steps, ${Math.round(this.now)} ms)`);
       const x = this.list.shift()!;
       this.now = x.t;
       x.f();
@@ -240,18 +241,37 @@ const run = (seed0: number, people: number, kind: Kind) => {
   };
 };
 
+// TEMP
+const inspector = await import('node:inspector');
+const prof = new inspector.Session();
+prof.connect();
+const top = (name: string) => prof.post('Profiler.stop', (_e: unknown, r: { profile: { nodes: { id: number; callFrame: { functionName: string; lineNumber: number } }[]; samples?: number[] } }) => {
+  const by = new Map<string, number>();
+  const names = new Map(r.profile.nodes.map((x) => [x.id, `${x.callFrame.functionName}:${x.callFrame.lineNumber}`]));
+  for (const x of r.profile.samples ?? []) by.set(names.get(x)!, (by.get(names.get(x)!) ?? 0) + 1);
+  console.log(`FAIL T ${name} ${[...by].sort((a, b) => b[1] - a[1]).slice(0, 14).map((x) => x.join(' ')).join(', ')}`);
+});
 /** `n` random runs of each kind with so many people. */
 export const places = (people: number, n: number) => {
+  prof.post('Profiler.enable');
+  prof.post('Profiler.setSamplingInterval', { interval: 5000 });
   for (const [kind, name] of KINDS) {
     const sum = { text: 0, differ: 0, records: 0, told: 0, markers: 0 };
     const bad: string[] = [];
     const from = performance.now();
+    prof.post('Profiler.start');
     for (let k = 0; k < n; k++) {
-      if (performance.now() - from > 30_000) {
-        eq(`${people} people, ${name}: the runs take less than 30 s`, k, n);
+      if (performance.now() - from > 20_000) {
+        eq(`${people} people, ${name}: the runs take less than 20 s`, k, n);
         break;
       }
-      const r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
+      let r: ReturnType<typeof run>;
+      try {
+      r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
+      } catch (e) {
+        eq(`${people} people, ${name}, run ${k}`, (e as Error).stack?.split('\n').slice(0, 6), 'ends');
+        continue;
+      }
       sum.text += Number(r.text);
       sum.differ += Number(r.differ);
       sum.records += Number(r.records > 0);
@@ -259,6 +279,7 @@ export const places = (people: number, n: number) => {
       sum.markers += Number(r.markers > 0);
       if ((r.text || r.differ || r.records || r.told || r.markers) && bad.length < 3) bad.push(`${r.say} · ${r.records} records, ${r.told} notices, ${r.markers} markers`);
     }
+    top(kind);
     eq(`${people} people at different places, ${name}, ${n} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
   }
 };

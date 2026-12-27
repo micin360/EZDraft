@@ -64,8 +64,9 @@ class Clock {
     return () => void (this.list = this.list.filter((y) => y !== x));
   }
   run() {
+    const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000) throw new Error('the devices never settle');
+      if (k > 20_000 || performance.now() - from > 20_000) throw new Error('the devices never settle');
       this.list.sort((a, b) => a.t - b.t || a.n - b.n);
       const x = this.list.shift()!;
       this.now = x.t;
