@@ -59,6 +59,13 @@
   justify-self: end;
   gap: var(--sp-1);
 }
+/* As wide as what is in it, whatever its column was a moment ago: measured so (src/barroom.ts), never squeezed. */
+@media (min-width: 961px) {
+  .bar .bar-end {
+    width: max-content;
+    white-space: nowrap;
+  }
+}
 .doc-id {
   display: flex;
   align-items: baseline;

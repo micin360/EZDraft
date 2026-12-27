@@ -147,6 +147,7 @@ const frame = async () => {
     return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at)).replace(/\s+/g, ' ').trim();
   };
   eq('the tools at the end always have a column wide enough', rule('.bar-global').includes('grid-template-columns: minmax(0, 1fr) auto minmax(var(--bar-end, max-content), 1fr);'), true);
+  eq('… and are as wide as what is in them, also when that has just grown', /@media \(min-width: 961px\) \{\s*\.bar \.bar-end \{\s*width: max-content;/.test(css), true);
   eq('no width of the window decides about the names', /max-width: 1440px/.test(css), false);
   const btn = css.match(/\n\.btn \{[^}]*\}/g)!.join(' ').replace(/\s+/g, ' ');
   eq('what stands beside a name in its button is as measured (barroom.ts: 28 = 2 × 10 + 2 × 1 + 6)', ['padding: 0 10px;', 'border: 1px solid', 'gap: 6px;'].map((x) => btn.includes(x)), [true, true, true]);
