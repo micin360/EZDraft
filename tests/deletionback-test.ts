@@ -236,7 +236,7 @@ const rng = (seed: number) => () => {
 /** The same text told for two edits of one paragraph, each written over apart – as before #703 (D-200), no loss. */
 const TWICE = new Set([1, 13_897_846, 21_998_983, 8_893_038, 22_885_911]);
 let toldOnce = 0;
-const random = (seed: number): string | null => {
+const random = (seed: number, takes = 0.55): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   let next = 0x4e00;
@@ -259,7 +259,7 @@ const random = (seed: number): string | null => {
       take(w, devs[v]);
       back[v] = null;
       did(`⇒ ${devs[v].client}`);
-    } else if (op < 0.55 && back[n]) {
+    } else if (op < takes && back[n]) {
       back[n]!();
       back[n] = null;
       did('takes back');
@@ -310,6 +310,15 @@ for (const [name, from] of [['first', 0], ['second', 1], ['third', 2]] as const)
   const bad = Array.from({ length: 1000 }, (_, i) => random((3 * i + from) * 7919 + 1)).filter((x) => x !== null);
   eq(`random orders, the ${name} thousand`, [bad.map((x) => /^.*?seed \d+/.exec(x)![0]), bad.sort((x, y) => x.length - y.length).slice(0, 2)], [[], []]);
 }
+// Orders that lost something before (with more steps taken back).
+const KEPT = [
+  22830929, 62837407, 67654941, 86401432, 105985755, 164005621, 182123738, 241714539, 358277916, 434834815,
+  439338162, 627326717, 629107110, 726400351, 762950772, 778660122, 800967399, 825473985, 903392361, 918578066,
+  1022364505, 1055039953, 1063418273, 1134110348, 1152542652, 1164062842, 1257795297, 1268058739, 1305028076,
+  1435206223, 1463692511, 1497624707, 1678491690, 1777041679, 1801234078, 1845639174, 2025668325, 2102539411,
+  2157417407, 2159093071,
+];
+eq('orders that once lost something', KEPT.map((seed) => random(seed, 0.62)).filter((x) => x !== null).slice(0, 2), []);
 console.log(`NOTE ${toldOnce} random orders with a record`);
 // ---------------------------------------------------------------- marks: limits, another device's word
 {
