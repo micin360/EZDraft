@@ -32,6 +32,7 @@ import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
 import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, notesOfText, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { editsSince, isUntouched } from './twocopies';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1213,7 +1214,11 @@ export class SyncEngine {
    * Two documents seeded independently with the same content (e.g. two windows hosting the same
    * room) merge into duplicated elements. Keep the first occurrence of every element id.
    *
-   * A copy whose text differs from the kept one (one stash item returned on two devices at once and then
+   * One of two copies has the very text it was returned with and the other one was written into (#772): the script has
+   * what was written, wherever the copies stand, and there is no record. The first one stays all the same (devices that
+   * have not heard of everything never delete both) and takes over what was written into the other one.
+   *
+   * Any other copy whose text differs from the kept one (one stash item returned on two devices at once and then
    * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
    * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
    * device, valueConflictId); a copy too long for a record, or with another picture (an image paragraph),
@@ -1226,7 +1231,10 @@ export class SyncEngine {
     const dup: number[] = [];
     const renew: Y.Map<unknown>[] = [];
     let index: NoteIndex | undefined;
-    const unite: { yt: Y.Text; copy: Span[] }[] = [];
+    /** One after another: what the kept text gets of each copy. */
+    const joins: (() => void)[] = [];
+    /** The element whose text the kept one will have (#772). */
+    const now = new Map<string, Y.Map<unknown>>();
     const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
     // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
@@ -1241,6 +1249,11 @@ export class SyncEngine {
         }
       }
     };
+    const tellText = (id: string, kept: string, other: string) => {
+      const place = { col: 'blocks', item: id, field: 'text' };
+      records.set(valueConflictId('value', place, kept, other), stableStringify({ kind: 'value', place, kept, other, at: new Date().toISOString() }));
+    };
+    let one: { copy: boolean; sure: boolean } | null = null;
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
@@ -1249,33 +1262,52 @@ export class SyncEngine {
         first.set(id, m as Y.Map<unknown>);
         return;
       }
-      const a = mapText(kept);
+      const has = now.get(id) ?? kept;
+      const a = mapText(has);
       const b = mapText(m as Y.Map<unknown>);
+      const [kt, ct] = [kept.get('text'), m.get('text')];
+      /** The formatting and footnotes only the copy has, once the kept text is `text`. */
+      const unite = (text: string, always = false) => {
+        index ??= noteIndex(this.doc);
+        const cs = shiftMarks(readSpans(ct, index), b, text);
+        const differs = always || !sameSpans(readSpans(has.get('text'), index), cs);
+        joins.push(() => {
+          rehomeNotes(ct, kt);
+          if (differs && kt instanceof Y.Text) unionFormat(kt, readSpans(kt), cs);
+        });
+      };
       // A different picture of an image paragraph (its address, size or width) is a difference too: a
       // conflict record holds only text, so that copy stays in the script under a new id (#441).
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
       else if (a === b) {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        const kt = kept.get('text');
-        index ??= noteIndex(this.doc);
-        const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
-        if (kt instanceof Y.Text && !sameSpans(readSpans(kt, index), cs)) unite.push({ yt: kt, copy: cs });
+        unite(a);
+      } else if ((one = this.writtenOne(id, has, m as Y.Map<unknown>))) {
+        dup.push(i);
+        copyValues(id, kept, m as Y.Map<unknown>);
+        const { copy, sure } = one;
+        if (copy) {
+          now.set(id, m as Y.Map<unknown>);
+          joins.push(() => this.concurrent!.paras.takeOver(m as Y.Map<unknown>, kept));
+        }
+        unite(copy ? b : a, true);
+        // (Something of it deleted, and nothing says it was the same word: the untouched text is told.)
+        if (!sure) tellText(id, copy ? b : a, copy ? a : b);
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        const place = { col: 'blocks', item: id, field: 'text' };
-        records.set(valueConflictId('value', place, a, b), stableStringify({ kind: 'value', place, kept: a, other: b, at: new Date().toISOString() }));
+        joins.push(() => rehomeNotes(ct, kt));
+        tellText(id, a, b);
       }
     });
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
       for (const f of values) f();
-      for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
-      for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
+      for (const f of joins) f();
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) {
@@ -1286,6 +1318,25 @@ export class SyncEngine {
         if (g) this.concurrent!.paras.placed(g, first.get(id)?.get('text'));
       }
     }, LOCAL_ORIGIN);
+  }
+
+  /**
+   * Which of two copies of a paragraph was written into when the other one has the very text it was returned with (#772):
+   * `copy` = the second one. `sure` = nothing of the untouched text is missing without the user's own deletion. Null = both, or not known.
+   */
+  private writtenOne(id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>): { copy: boolean; sure: boolean } | null {
+    const paras = this.concurrent?.paras;
+    const [k, c] = [kept.get('text'), m.get('text')];
+    if (!paras || !(k instanceof Y.Text) || !(c instanceof Y.Text)) return null;
+    const had = (text: string) => paras.hadText(id, text);
+    for (const [still, other, map, copy] of [[k, c, m, true], [c, k, kept, false]] as const) {
+      const text = still.toString();
+      const e = isUntouched(still, had) ? editsSince(other, text) : null;
+      if (!e || paras.inParts(map)) continue;
+      const sure = !e.dead.length || had(text);
+      if (sure || Math.max(text.length, other.length) <= CONFLICT_LIMITS.value) return { copy, sure };
+    }
+    return null;
   }
 
   /** Versions replaced concurrently merged, their records written (#562, #571 – `overwrites`). */

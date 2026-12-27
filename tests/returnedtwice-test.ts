@@ -1,0 +1,371 @@
+// One stash item (an omitted scene, an alternate) returned by two or three people at once, before they hear of each other
+// (#772): where only one of them wrote into a paragraph the script has that text, no record is made – whatever order the
+// updates come in. Written into by both: as before, one in the script and nothing lost without a record.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
+import { omitScene, returnItem, takeSelection, unomitScene, type ScriptResult } from '../src/stash';
+import { cycleAlt } from '../src/alts';
+import { newProject, type Block, type MarkedBlock, type Project } from '../src/types';
+import type { Span } from '../src/textmarks';
+import { cpuMs } from './cputime';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+const B = (id: string, text: string, type: Block['type'] = 'action'): Block => ({ id, type, text });
+const ok = (r: ScriptResult): MarkedBlock[] => {
+  if ('error' in r) throw new Error(r.error);
+  return r.script;
+};
+let made = 0;
+const nid = () => `n${++made}`;
+
+class Person {
+  readonly e = new SyncEngine();
+  p: Project = newProject([]);
+  marks = new Map<string, readonly Span[]>();
+  constructor(readonly client: number) {
+    this.e.doc.clientID = client;
+    watchOverwrites(this.e, [REMOTE_ORIGIN]);
+  }
+  read() {
+    this.p = clone(this.e.read(this.p));
+    this.marks = new Map();
+    for (const m of (this.p.textMarks ?? []) as (Span & { b: string })[]) this.marks.set(m.b, [...(this.marks.get(m.b) ?? []), m]);
+  }
+  /** Sends what is on the screen; the update of it. */
+  push(): Uint8Array {
+    const had = Y.encodeStateVector(this.e.doc);
+    this.e.pushBlocks(this.p.blocks, this.marks, () => this.p.alts);
+    this.e.pushData(this.p);
+    return Y.encodeStateAsUpdate(this.e.doc, had);
+  }
+  text(id: string) {
+    return this.p.blocks.find((b) => b.id === id)?.text;
+  }
+  write(id: string, f: (t: string) => string): Uint8Array {
+    const b = this.p.blocks.find((x) => x.id === id)!;
+    b.text = f(b.text);
+    return this.push();
+  }
+}
+const give = (from: Person, to: Person) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const records = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [String(c.kept ?? ''), String(c.other ?? '')]);
+const shown = (p: Project) => JSON.stringify([p.blocks, p.textMarks ?? [], p.stash?.paras ?? [], records(p), p.alts ?? []]);
+/** Everybody hears of everything; whether all of them have the same then and nobody writes any more. */
+const settle = (all: Person[]): string => {
+  for (let i = 0; i < 6; i++) {
+    for (const x of all) for (const y of all) if (x !== y) give(x, y);
+    for (const x of all) x.read();
+  }
+  const still = all.map((x) => Buffer.from(Y.encodeStateAsUpdate(x.e.doc)).toString('base64'));
+  for (const x of all) for (const y of all) if (x !== y) give(x, y);
+  for (const x of all) x.read();
+  if (all.some((x, i) => Buffer.from(Y.encodeStateAsUpdate(x.e.doc)).toString('base64') !== still[i])) return 'writes on';
+  return all.every((x) => shown(x.p) === shown(all[0].p)) ? '' : 'differs';
+};
+const permutations = <T>(l: T[]): T[][] => (l.length < 2 ? [l] : l.flatMap((x, i) => permutations([...l.slice(0, i), ...l.slice(i + 1)]).map((r) => [x, ...r])));
+
+const START = [B('s1', 'INT. DŮM - NOC', 'scene'), B('a', 'Ticho.'), B('k1', 'Klid v domě.'), B('k2', 'Hodiny tikají.'), B('k3', 'Pes spí.'), B('z', 'Konec.')];
+/** `n` people with the script, the paragraphs `ids` put into the stash by the first one. */
+const people = (clients: number[], ids: string[], change?: (p: Person) => void): Person[] => {
+  const all = clients.map((c) => new Person(c));
+  const start = newProject(clone(START));
+  all[0].e.seed(start);
+  all[0].e.pushData(start);
+  all[0].read();
+  change?.(all[0]);
+  if (ids.length) {
+    const last = all[0].p.blocks.find((b) => b.id === ids[ids.length - 1])!;
+    all[0].p.blocks = ok(takeSelection(all[0].p, all[0].p.blocks, { id: ids[0], offset: 0 }, { id: last.id, offset: last.text.length }, '', 1, () => 'i1'));
+    all[0].push();
+  }
+  for (const x of all.slice(1)) give(all[0], x);
+  for (const x of all) x.read();
+  return all;
+};
+const back = (x: Person, after = 'a') => {
+  const at = x.p.blocks.find((b) => b.id === after)!;
+  x.p.blocks = ok(returnItem(x.p, x.p.blocks, 'i1', { id: after, offset: at.text.length }, nid));
+  return x.push();
+};
+
+// ---- two people, a third one looking on: every order of the updates, a read after each or only at the end
+{
+  const edits: [string, (t: string) => string][] = [
+    ['typed after it', (t) => `${t} Venku prší. Někdo klepe.`],
+    ['typed before it', (t) => `Noc. ${t}`],
+    ['typed in the middle', (t) => t.replace('v domě', 've starém domě')],
+    ['a word deleted', (t) => t.replace(' v domě', '')],
+    ['a word replaced', (t) => t.replace('domě', 'lese')],
+    ['cleared', () => ''],
+    ['an emoji', (t) => `${t} 😀`],
+  ];
+  for (const [name, f] of edits) {
+    const want = f('Klid v domě.');
+    const bad: unknown[] = [];
+    let n = 0;
+    for (const clients of permutations([1, 2, 3])) {
+      for (const order of permutations([0, 1, 2])) {
+        for (const each of [true, false]) {
+          for (const place of ['a', 'z']) {
+            const all = people(clients, ['k1']);
+            const [a, b, c] = all;
+            const updates = [back(b, place), b.write('k1', f), back(a)];
+            for (const i of order) {
+              Y.applyUpdate(c.e.doc, updates[i], REMOTE_ORIGIN);
+              if (each) c.read();
+            }
+            c.read();
+            if (each) give(c, a);
+            const end = settle(all);
+            const got = [end, a.p.blocks.filter((x) => x.id === 'k1').map((x) => x.text), a.p.blocks.length, records(a.p)];
+            n++;
+            if (JSON.stringify(got) !== JSON.stringify(['', [want], 6, []])) bad.push([clients, order, each, place, got]);
+          }
+        }
+      }
+    }
+    eq(`${name}: the script has it, no record (${n} orders)`, [bad.length, bad[0]], [0, undefined]);
+  }
+}
+
+// ---- typing on while the others hear of it (a slow connection), three people returning it
+{
+  const bad: unknown[] = [];
+  let n = 0;
+  for (const clients of permutations([1, 2, 3])) {
+    for (const steps of permutations(['A', 'C', 'a', 'c'])) {
+      const all = people(clients, ['k1']);
+      const [a, b, c] = all;
+      for (const x of all) back(x);
+      for (const [i, s] of steps.entries()) {
+        b.write('k1', (t) => `${t}${' ježek'.slice(i * 2, i * 2 + 2)}`);
+        // Capitals: hears of what B has; small ones: and B hears of them, its next letters are written over that.
+        const x = s.toUpperCase() === 'A' ? a : c;
+        give(b, x);
+        x.read();
+        if (s === 'a' || s === 'c') {
+          give(x, b);
+          if (n % 2) b.read();
+        }
+      }
+      const end = settle(all);
+      const got = [end, a.text('k1'), a.p.blocks.length, records(a.p)];
+      n++;
+      if (JSON.stringify(got) !== JSON.stringify(['', 'Klid v domě. ježek', 6, []])) bad.push([clients, steps, got]);
+    }
+  }
+  eq(`three returned it, one types on meanwhile: all of it once, no record (${n} orders)`, [bad.length, bad[0]], [0, undefined]);
+}
+
+// ---- both wrote into it: one in the script, the other one in the list – as before
+for (const clients of [[1, 2], [2, 1]]) {
+  const all = people(clients, ['k1']);
+  const [a, b] = all;
+  for (const x of all) back(x);
+  a.write('k1', (t) => `${t} Prší.`);
+  b.write('k1', (t) => `${t} Sněží.`);
+  const end = settle(all);
+  eq(`written into by both (${clients}): one in the script, the other one told`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort(), records(a.p).length], ['', ['Klid v domě. Prší.', 'Klid v domě. Sněží.'], 1]);
+}
+{
+  // The stash item edited by one of them before it is returned: its new words are never taken for an untouched copy.
+  for (const clients of [[1, 2], [2, 1]]) {
+    for (const f of [(t: string) => `${t} Sněží.`, (t: string) => t.replace('domě', '')]) {
+      const all = people(clients, ['k1']);
+      const [a, b] = all;
+      const x = a.p.stash!.paras.find((y) => y.id === 'k1')!;
+      x.text = 'Klid v lese.';
+      a.push();
+      back(a);
+      back(b);
+      const mine = f('Klid v domě.');
+      b.write('k1', () => mine);
+      const end = settle(all);
+      eq(`edited in the stash by one, written into by the other (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort()], ['', [mine, 'Klid v lese.'].sort()]);
+    }
+  }
+}
+
+// ---- formatting, a footnote, a synopsis and a colour are joined
+for (const clients of [[1, 2], [2, 1]]) {
+  const all = people(clients, ['k1']);
+  const [a, b] = all;
+  back(a);
+  back(b);
+  a.marks.set('k1', [{ s: 0, e: 4, k: 'bold' }]);
+  Object.assign(a.p.blocks.find((x) => x.id === 'k1')!, { synopsis: 'Shrnutí' });
+  a.push();
+  b.write('k1', (t) => `Noc. ${t}`);
+  b.marks.set('k1', [{ s: 0, e: 3, k: 'italic' }, { s: 7, e: 8, k: 'footnote', n: { id: 'f1', text: 'Pozn.' } }]);
+  Object.assign(b.p.blocks.find((x) => x.id === 'k1')!, { color: 'l1' });
+  b.push();
+  const end = settle(all);
+  const k = a.p.blocks.find((x) => x.id === 'k1')!;
+  eq(`the values of both are joined (${clients})`, [end, k.text, k.synopsis, k.color, (a.marks.get('k1') ?? []).map((m) => `${m.k} ${m.s}-${m.e} ${m.n?.text ?? ''}`.trim()).sort(), records(a.p)], ['', 'Noc. Klid v domě.', 'Shrnutí', 'l1', ['bold 5-9', 'footnote 7-8 Pozn.', 'italic 0-3'], []]);
+}
+
+// ---- more paragraphs at once, each written into by somebody else; at one place and at two
+for (const clients of permutations([1, 2, 3])) {
+  for (const place of ['a', 'z']) {
+    const all = people(clients, ['k1', 'k2', 'k3']);
+    const [a, b, c] = all;
+    back(a);
+    back(b, place);
+    back(c, place);
+    a.write('k1', (t) => `${t} A.`);
+    b.write('k2', (t) => `B. ${t}`);
+    c.write('k3', (t) => t.replace('spí', 'štěká'));
+    const end = settle(all);
+    const texts = a.p.blocks.map((x) => x.text);
+    eq(`three paragraphs, three people (${clients}, ${place}): all the edits, in order`, [end, texts.filter((t) => t !== 'Ticho.' && t !== 'Konec.').slice(1), records(a.p)], ['', ['Klid v domě. A.', 'B. Hodiny tikají.', 'Pes štěká.'], []]);
+  }
+}
+
+// ---- an omitted scene restored by two
+for (const clients of [[1, 2], [2, 1]]) {
+  const all = people(clients, []);
+  const [a, b] = all;
+  a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+  a.push();
+  give(a, b);
+  a.read();
+  b.read();
+  for (const x of all) {
+    x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+    x.push();
+  }
+  b.write('k2', (t) => `${t} Bije půlnoc.`);
+  const end = settle(all);
+  eq(`an omitted scene restored by two, written into by one (${clients})`, [end, a.p.blocks.map((x) => x.text), records(a.p), a.p.stash?.items.length ?? 0], ['', START.map((x) => (x.id === 'k2' ? 'Hodiny tikají. Bije půlnoc.' : x.text)), [], 0]);
+}
+
+// ---- the same alternate taken in by two (one shared text of the paragraph wins, D-219)
+for (const clients of [[1, 2], [2, 1]]) {
+  const all = people(clients, [], (x) => {
+    x.p.alts = [{ id: 'v1', b: 'k1', type: 'action', text: 'Klid v lese.', at: 1, o: 0 }];
+    x.push();
+  });
+  const [a, b] = all;
+  for (const x of all) {
+    const k = x.p.blocks.find((y) => y.id === 'k1')!;
+    const v = cycleAlt(x.p, k, 1, 5, `x${x.client}`)!;
+    Object.assign(k, { type: v.type, text: v.text });
+    x.push();
+  }
+  b.write('k1', (t) => `${t} Sova houká.`);
+  const end = settle(all);
+  eq(`the same alternate taken in by two, written into by one (${clients})`, [end, a.text('k1'), records(a.p)], ['', 'Klid v lese. Sova houká.', []]);
+}
+
+// ---- split after it was returned: as before, nothing lost
+for (const clients of [[1, 2], [2, 1]]) {
+  const all = people(clients, ['k1']);
+  const [a, b] = all;
+  back(a);
+  back(b, 'z');
+  const i = b.p.blocks.findIndex((x) => x.id === 'k1');
+  b.p.blocks.splice(i, 1, B('k1', 'Klid'), B('q', ' v domě. Prší.'));
+  b.push();
+  const end = settle(all);
+  eq(`split by one (${clients}): its words are there`, [end, a.p.blocks.some((x) => x.text.includes('Prší.')), [a.text('k1'), ...records(a.p).flat()].some((t) => t === 'Klid v domě.')], ['', true, true]);
+}
+
+// ---- random orders: returned at different places, written into, deleted from, heard of now and then
+{
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (const n of [2, 3]) {
+    const bad: unknown[] = [];
+    let merged = 0;
+    for (let seed = 1; seed <= 1200; seed++) {
+      const R = rng(seed * 7919 + n);
+      const int = (k: number) => Math.floor(R() * k);
+      const all = people([1, 2, 3].slice(0, n).sort(() => R() - 0.5), ['k1', 'k2', 'k3']);
+      const log: string[] = [];
+      let next = 0x4e00;
+      const cut = new Set<string>();
+      const by = new Map<string, Set<Person>>();
+      const last = new Map<string, string>();
+      for (const x of all) back(x, R() < 0.6 ? 'a' : 'z');
+      for (let i = 0; i < 4 + int(10); i++) {
+        const x = all[int(n)];
+        if (R() < 0.4) {
+          const y = all.filter((z) => z !== x)[int(n - 1)];
+          give(x, y);
+          const reads = R() < 0.7;
+          if (reads) y.read();
+          log.push(`${x.client}⇒${y.client}${reads ? '' : ' (nečte)'}`);
+          continue;
+        }
+        const id = ['k1', 'k2', 'k3'][int(3)];
+        const t = x.text(id)!;
+        const [s, e] = [int(t.length + 1), int(t.length + 1)].sort((p, q) => p - q);
+        if (R() < 0.75) {
+          const c = String.fromCharCode(next++);
+          x.write(id, () => t.slice(0, s) + c + t.slice(s));
+        } else if (e > s) {
+          for (const c of t.slice(s, e)) cut.add(c);
+          x.write(id, () => t.slice(0, s) + t.slice(e));
+        } else continue;
+        by.set(id, (by.get(id) ?? new Set()).add(x));
+        last.set(id, x.text(id)!);
+        log.push(`${x.client} ${id}=${x.text(id)}`);
+      }
+      const end = settle(all);
+      const p = all[0].p;
+      const why: string[] = end ? [end] : [];
+      const ids = p.blocks.map((b) => b.id).filter((id) => /^k\d$/.test(id));
+      if (ids.join() !== 'k1,k2,k3') why.push(`order ${ids}`);
+      const there = [...p.blocks.map((b) => b.text), ...records(p).flat()].join('\n');
+      for (let c = 0x4e00; c < next; c++) if (!there.includes(String.fromCharCode(c)) && !cut.has(String.fromCharCode(c))) why.push(`lost ${String.fromCharCode(c)}`);
+      for (const id of ['k1', 'k2', 'k3']) {
+        if ((by.get(id)?.size ?? 0) > 1) continue;
+        const want = last.get(id) ?? START.find((b) => b.id === id)!.text;
+        if (all[0].text(id) !== want) why.push(`${id}: ${all[0].text(id)} ≠ ${want}`);
+        if ((p.mergeConflicts ?? []).some((c) => c.place?.item === id && c.state === 'open')) why.push(`${id}: record`);
+        if (by.has(id)) merged++;
+      }
+      if (why.length) bad.push([seed, why, log]);
+    }
+    eq(`${n} people, 1200 random orders: the only one who wrote has it all, nothing lost, the same everywhere`, [bad.length, ...bad.sort((x, y) => JSON.stringify(x).length - JSON.stringify(y).length).slice(0, 5)], [0]);
+    eq(`… many of them written into by one only`, merged > 500, true);
+  }
+}
+
+// ---- a long script: reading without two copies costs nothing more, with a whole script twice it ends
+{
+  const long = (x: Person) => {
+    x.p.blocks = [...x.p.blocks, ...Array.from({ length: 3000 }, (_, i) => B(`l${i}`, `Odstavec číslo ${i}, trochu textu navíc.`))];
+    x.push();
+  };
+  const [a, b] = people([1, 2], ['k1'], long);
+  a.read();
+  const dedupe = (x: Person) => (x.e as unknown as { dedupe(): void }).dedupe();
+  const t0 = cpuMs();
+  for (let i = 0; i < 20; i++) dedupe(a);
+  const plain = (cpuMs() - t0) / 20;
+  console.log(`NOTE dedupe of 3000 paragraphs, no copies: ${plain.toFixed(2)} ms`);
+  eq('3000 paragraphs without copies: a few ms', plain < 25, true);
+  back(a);
+  back(b);
+  b.write('k1', (t) => `${t} Prší.`);
+  give(b, a);
+  const t1 = cpuMs();
+  dedupe(a);
+  console.log(`NOTE … with one paragraph twice: ${(cpuMs() - t1).toFixed(2)} ms`);
+  eq('… one of them twice', [settle([a, b]), a.text('k1'), records(a.p)], ['', 'Klid v domě. Prší.', []]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

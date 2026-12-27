@@ -33,6 +33,7 @@ import { besides, conflictRecord, isBesides, MERGED_MAP, mergeRecords } from './
 import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
+import { editsSince, redo } from './twocopies';
 
 export { GONE_PARAS };
 /** Kept at most: entries, characters of them all (numbers and ids), days. The oldest go first. */
@@ -684,6 +685,39 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       placed({ key: own ?? key, text }, yt);
       return;
     }
+  };
+
+  // ---------------------------------------------------------------- one paragraph returned by two people at once (#772)
+
+  /** Whether the paragraph `id` had this very text when it was deleted (put into the stash). */
+  const hadText = (id: string, text: string): boolean => {
+    readAll();
+    const h = valueHash(text);
+    return [...(byId.get(id) ?? [])].some((key) => {
+      const e = known.get(key)!.e!;
+      return !e.a && e.h === h && total(e.r) === text.length;
+    });
+  };
+  /** Whether a part of `m` was split off, or a neighbour joined to it: its text alone says too little. */
+  const inParts = (m: Y.Map<unknown>): boolean => {
+    const yt = m.get('text');
+    if (!m._item || !(yt instanceof Y.Text)) return true;
+    if (entriesOf(keyOf(m._item.id)).some((e) => e.a && e.n)) return true;
+    const ids = idsOf(yt);
+    const id = str(m.get('id'));
+    return [...known.values()].some(({ e }) => !!e?.n && e.i !== id && e.n.some(([c, from, len]) => ids.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)));
+  };
+  /**
+   * What was written into `copy` since it was put there goes into `kept` (nobody has written there), which has the text
+   * `copy` began as. Marked as anything put in from elsewhere: done by several devices at once, one of them stays.
+   */
+  const takeOver = (copy: Y.Map<unknown>, kept: Y.Map<unknown>) => {
+    const [from, to] = [copy.get('text'), kept.get('text')];
+    const x = copy._item && kept._item && from instanceof Y.Text && to instanceof Y.Text ? editsSince(from, to.toString()) : null;
+    if (!x) return;
+    const w = redo(to as Y.Text, x);
+    if (w.length) pd().set(`w:${keyOf(copy._item!.id)}|${doc.clientID}|${w[0][3]}`, JSON.stringify({ w, m: keyOf(kept._item!.id) }));
+    marks = null;
   };
 
   // ---------------------------------------------------------------- alternates taken in at once (#619)
@@ -2980,5 +3014,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * another device may still tell, a place still to come. Infinity = nothing waits.
    */
   const nextLook = () => Math.min(due, askAt, leftAt);
-  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said, hadText, inParts, takeOver };
 }
