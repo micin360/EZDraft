@@ -34,6 +34,17 @@ g.Highlight = class {
 };
 (CSS as unknown as { highlights: unknown }).highlights = new Map();
 Element.prototype.scrollIntoView = () => {};
+// The browser tells of a caret's move only after the letter typed there (a real one does it later, on its own;
+// happy-dom at once).
+let late = false;
+let waiting = 0;
+const told: (() => void)[] = [];
+const listen = document.addEventListener.bind(document) as (type: string, f: unknown, o?: unknown) => void;
+(document as unknown as { addEventListener: unknown }).addEventListener = (type: string, f: (e: Event) => void, o?: unknown) => {
+  if (type !== 'selectionchange') return listen(type, f, o);
+  told.push(() => f(new Event(type)));
+  listen(type, (e: Event) => (late ? void waiting++ : f(e)), o);
+};
 const { ScriptEditor } = await import('../src/editor');
 const { SpellCheck } = await import('../src/spell/spellview');
 const { newProject } = await import('../src/types');
@@ -86,11 +97,6 @@ const where = () => {
   }
   return panel.contains(a) ? 'panel' : 'elsewhere';
 };
-/** The browser tells of a caret's move only after the letter typed there (a real one does it later, on its own). */
-let late = false;
-const tell = document.dispatchEvent.bind(document);
-// (happy-dom tells at once.)
-document.dispatchEvent = (e: Event) => (late && e.type === 'selectionchange' ? true : tell(e));
 /** What the browser does when nothing prevented it: text at the caret of the script. */
 function insert(data: string, inputType = 'insertText') {
   const at = document.activeElement as HTMLElement;
@@ -110,7 +116,7 @@ function insert(data: string, inputType = 'insertText') {
   sel.addRange(c);
   if (!late) document.dispatchEvent(new Event('selectionchange'));
   root.dispatchEvent(new InputEvent('input', { inputType, data, bubbles: true }));
-  if (late) tell(new Event('selectionchange'));
+  if (late) for (const f of told) f();
 }
 /** A key pressed where the focus is, with what the browser does by it. */
 function press(key: string, init: KeyboardEventInit = {}): boolean {
@@ -170,6 +176,7 @@ press('Enter');
 type(' a dál');
 late = false;
 await settle();
+eq('(setup) the caret’s move was told late', [told.length > 0, waiting > 0], [true, true]);
 editor.undo();
 eq('fixed in another element than the caret was in: the writing is one step of Zpět', text(), 'Jde domů. | Je tu ryba v textu.');
 editor.undo();
