@@ -235,5 +235,24 @@ for (const first of [0, 1]) {
   eq('… of this place: nothing more', [x.t.jobs.length, x.t.said], [0, []]);
 }
 
+// ------------------------------------------------------------------ a record told besides (#703, D-249)
+{
+  const x = setup();
+  const [short, gone] = [text(' a'), text(' a okno do dvora')];
+  x.type(short);
+  x.type(text(' a za barem'));
+  x.p.mergeConflicts = [{ id: 'mc-1abcdef', state: 'open', kind: 'value', place: PLACE, kept: short, other: gone, at: '2026-12-27T00:00:00.000Z' }];
+  x.s.look();
+  x.rest();
+  eq('told besides at a place just written in: left as it is, nothing said', [x.p.mergeConflicts, x.t.said, x.t.changes, x.t.jobs.length], [[{ id: 'mc-1abcdef', state: 'open', kind: 'value', place: PLACE, kept: short, other: gone, at: '2026-12-27T00:00:00.000Z' }], [], 0, 0]);
+  // (Beside one of the merging: that one is put right as ever, without a word about the other.)
+  x.type(text(' a za b'));
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za b'), text(' i')]);
+  x.rest();
+  const open = x.p.mergeConflicts!.filter((c) => c.state === 'open').map((c) => [c.kept, c.other]);
+  eq('… beside one of the merging: only that one is put right', [open, x.t.said], [[[short, gone], [text(' a za barem'), text(' i')]], [CLASH_MSG]]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

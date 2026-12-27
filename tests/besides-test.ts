@@ -1,0 +1,356 @@
+// What #703 (D-249) adds may only add: the same orders are run twice, once as the app is and once with everything it
+// writes besides (its records and marks) thrown away. Whatever is in the script, the stash, the alternates, the formatting
+// and the records of the merging has to be the same after every step – so nothing decided about an edit went by it.
+// Four devices, words and letters that repeat ("ne" in "Eva ne"), spaces alone, formatting, one who is gone for a while.
+import * as Y from 'yjs';
+import { cycleAlt } from '../src/alts';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
+import { omitScene } from '../src/stash';
+import { flatMarks, groupMarks, shiftMany, type Span } from '../src/textmarks';
+import { type Block, newProject, type Project } from '../src/types';
+import * as otherEngine from '../src/cloud/engine';
+import * as otherOverwrites from '../src/cloud/overwrites';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+let clock = 1_800_000_000_000;
+Date.now = () => clock;
+
+class Dev {
+  e!: SyncEngine;
+  p: Project = newProject([]);
+  fm = new Map<string, Span[]>();
+  was: { blocks: Block[]; fm: Map<string, Span[]> }[] = [];
+  readonly rows = new Map<string, AncestorRow>();
+  constructor(public client: number, readonly plain: boolean) {
+    this.start();
+  }
+  private start() {
+    const store = { put: (l: readonly AncestorRow[]) => l.forEach((x) => this.rows.set(x.id, clone(x))), del: (ids: readonly string[]) => ids.forEach((i) => this.rows.delete(i)) };
+    if (!this.plain) {
+      this.e = new SyncEngine();
+      this.e.doc.clientID = this.client;
+      const h = watchOverwrites(this.e, [REMOTE_ORIGIN], store);
+      h.ancestors.load([...this.rows.values()]);
+      h.ancestors.wroteAs(this.client);
+      return;
+    }
+    this.e = new otherEngine.SyncEngine() as unknown as SyncEngine;
+    this.e.doc.clientID = this.client;
+    const h = otherOverwrites.watchOverwrites(this.e as never, [REMOTE_ORIGIN], store);
+    h.ancestors.load([...this.rows.values()]);
+    h.ancestors.wroteAs(this.client);
+    // (Nothing of #703 gets into this document.)
+    const add = this.e.addRecords.bind(this.e);
+    this.e.addRecords = (recs) => add(new Map([...recs].filter(([id]) => !id.startsWith('mc-'))));
+    const pd = this.e.doc.getMap<string>('pd');
+    const set = pd.set.bind(pd);
+    pd.set = ((key: string, v: string) => (key.includes('|cut|') ? v : set(key, v))) as typeof pd.set;
+  }
+  restart() {
+    const state = Y.encodeStateAsUpdate(this.e.doc);
+    this.client += 10;
+    this.start();
+    Y.applyUpdate(this.e.doc, state, 'local copy');
+    this.read();
+  }
+  read() {
+    this.p = clone(this.e.read(this.p));
+    this.fm = new Map([...groupMarks(this.p.textMarks)].map(([id, l]) => [id, clone(l) as Span[]]));
+    this.was = [];
+  }
+  push() {
+    this.p.textMarks = flatMarks(this.fm, this.p.blocks);
+    this.e.pushBlocks(this.p.blocks, this.fm, () => this.p.alts);
+    this.e.pushData(this.p);
+  }
+  step(f: (blocks: Block[]) => void) {
+    this.was.push(clone({ blocks: this.p.blocks, fm: [] }) as never);
+    this.was[this.was.length - 1].fm = new Map([...this.fm].map(([id, l]) => [id, clone(l)]));
+    f(this.p.blocks);
+    this.push();
+  }
+  text(now: string, id = 'p') {
+    this.step((l) => {
+      const b = l.find((x) => x.id === id)!;
+      const had = this.fm.get(id);
+      if (had) this.fm.set(id, shiftMany(had, b.text, now));
+      b.text = now;
+    });
+  }
+  bold(from: number, to: number, on: boolean, id = 'p') {
+    this.step(() => {
+      const left = (this.fm.get(id) ?? []).filter((x) => x.k !== 'bold');
+      this.fm.set(id, on ? [...left, { s: from, e: to, k: 'bold' }] : left);
+    });
+  }
+  split(at: number, id: string, as: string) {
+    this.step((l) => {
+      const i = l.findIndex((b) => b.id === id);
+      const spans = this.fm.get(id) ?? [];
+      l.splice(i + 1, 0, { id: as, type: 'action', text: l[i].text.slice(at) });
+      l[i].text = l[i].text.slice(0, at);
+      this.fm.set(id, spans.filter((x) => x.s < at).map((x) => ({ ...x, e: Math.min(x.e, at) })));
+      this.fm.set(as, spans.filter((x) => x.e > at).map((x) => ({ ...x, s: Math.max(0, x.s - at), e: x.e - at })));
+    });
+  }
+  drop(id: string) {
+    this.step((l) => void l.splice(l.findIndex((b) => b.id === id), 1));
+  }
+  move(id: string, to: number) {
+    this.step((l) => void l.splice(to, 0, l.splice(l.findIndex((b) => b.id === id), 1)[0]));
+  }
+  join(id: string) {
+    this.step((l) => {
+      const i = l.findIndex((b) => b.id === id);
+      const n = l[i - 1].text.length;
+      this.fm.set(l[i - 1].id, [...(this.fm.get(l[i - 1].id) ?? []), ...(this.fm.get(id) ?? []).map((x) => ({ ...x, s: x.s + n, e: x.e + n }))]);
+      l[i - 1].text += l.splice(i, 1)[0].text;
+    });
+  }
+  undo() {
+    const { blocks, fm } = this.was.pop()!;
+    this.p.blocks = blocks;
+    this.fm = fm;
+    this.push();
+  }
+  stash(id: string) {
+    const [b] = this.p.blocks.splice(this.p.blocks.findIndex((x) => x.id === id), 1);
+    const fm = this.fm.get(id);
+    this.p.stash = {
+      items: [...(this.p.stash?.items ?? []).filter((x) => x.id !== `s${id}`), { id: `s${id}`, title: '', at: 1, o: 1 }],
+      paras: [...(this.p.stash?.paras ?? []).filter((x) => x.id !== id), { id, s: `s${id}`, type: b.type, text: b.text, o: 0, ...(fm?.length ? { fm } : {}) }],
+    } as unknown as Project['stash'];
+    this.was = [];
+    this.push();
+  }
+  unstash(id: string) {
+    const x = this.p.stash!.paras.find((y) => y.id === id)!;
+    this.p.stash = { items: this.p.stash!.items.filter((y) => y.id !== `s${id}`), paras: this.p.stash!.paras.filter((y) => y !== x) } as unknown as Project['stash'];
+    this.p.blocks.splice(1, 0, { id, type: 'action', text: x.text });
+    if (x.fm) this.fm.set(id, x.fm);
+    this.was = [];
+    this.push();
+  }
+  alt(id: string, as: string) {
+    const b = this.p.blocks.find((x) => x.id === id)!;
+    const fm = this.fm.get(id);
+    const v = cycleAlt(this.p, fm?.length ? { ...b, fm } : b, 1, 1000, as);
+    if (!v) return;
+    Object.assign(b, { type: v.type, text: v.text });
+    this.fm.set(id, (v as { fm?: Span[] }).fm ?? []);
+    this.was = [];
+    this.push();
+  }
+  omit(as: string) {
+    const r = omitScene(this.p, this.p.blocks, 's', 1000, () => as);
+    if ('error' in r) return;
+    this.p.blocks = (r as { script: Block[] }).script;
+    this.was = [];
+    this.push();
+  }
+}
+const give = (from: Dev, to: Dev) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const take = (from: Dev, to: Dev) => {
+  give(from, to);
+  to.read();
+};
+const start = (texts: Record<string, string>, ids: readonly number[], plain: boolean): Dev[] => {
+  const devs = ids.map((c) => new Dev(c, plain));
+  const p = newProject([{ id: 's', type: 'scene', text: 'INT. BYT - DEN' }, ...Object.entries(texts).map(([id, text]): Block => ({ id, type: 'action', text }))]);
+  p.alts = Object.keys(texts).map((b) => ({ id: `a${b}`, b, type: 'action', text: 'Ne, Eva jde.', at: 1, o: 0 }));
+  devs[0].e.seed(p);
+  devs[0].e.pushData(p);
+  for (const x of devs) {
+    if (x !== devs[0]) give(devs[0], x);
+    x.read();
+  }
+  return devs;
+};
+/** Everything to everybody, also what is told only after a while. */
+const settle = (devs: readonly Dev[]) => {
+  for (let i = 0; i < 8; i++) {
+    if (i === 4) clock += 120_000;
+    for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
+    for (const x of devs) x.read();
+  }
+};
+/**
+ * All that is there but the records told besides: records and saved alternates by what they say. Names made of the
+ * document's clocks (an alternate given back, a paragraph moved) are left out, as is which of two equal ones stayed (its time).
+ */
+const NAMES = /"(av|my)[a-z0-9]{8,}"/g;
+const view = ({ p }: Dev) => JSON.stringify({
+  blocks: p.blocks.map((b) => [b.id.replace(/^my[a-z0-9]{8,}$/, 'my'), b.type, b.text]),
+  marks: JSON.parse(JSON.stringify(p.textMarks ?? []).replace(NAMES, '"$1"')),
+  stash: JSON.parse(JSON.stringify(p.stash ?? null).replace(NAMES, '"$1"')),
+  alts: (p.alts ?? []).map((a) => JSON.stringify(/^av[a-z0-9]{8,}$/.test(a.id) ? { ...a, id: 'av', at: 0 } : a)).sort(),
+  records: (p.mergeConflicts ?? []).filter((c) => !c.id.startsWith('mc-')).map((c) => JSON.stringify([c.state, c.kind, c.place, c.kept, c.other, c.cut]).replace(NAMES, '"$1"')).sort(),
+});
+const besides = ({ p }: Dev) => (p.mergeConflicts ?? []).filter((c) => c.id.startsWith('mc-') && c.state === 'open');
+const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => String(c.other ?? ''))];
+
+// ---------------------------------------------------------------- random orders
+const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
+let told = 0;
+/** One order of steps, run by both at once: the first step after which they are not the same. */
+const run = (seed: number): string | null => {
+  const R = rng(seed);
+  const int = (n: number) => Math.floor(R() * n);
+  clock = 1_800_000_000_000;
+  const ids = [1, 2, 3, 4].map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
+  const texts = { p: 'Petr jde ven. Eva ne.', q: 'Ne, Eva ne.' };
+  const worlds = [start(texts, ids, false), start(texts, ids, true)];
+  const log: string[] = [`(${ids.join()})`];
+  let made = 0;
+  const same = (devs = [0, 1, 2, 3]): string | null => {
+    for (const i of devs) {
+      const [x, y] = worlds.map((w) => view(w[i]));
+      if (x !== y) return `seed ${seed}, device ${worlds[0][i].client}: ${log.join(' ; ')}\n       with ${x}\n       main ${y}`;
+    }
+    return null;
+  };
+  const both = (what: string, f: (devs: Dev[]) => void) => {
+    log.push(what);
+    clock += 1000;
+    const at = clock;
+    for (const w of worlds) {
+      clock = at;
+      f(w);
+    }
+    return same();
+  };
+  let bad = same();
+  // Every other one begins as #703 does: one deletes and takes it back, another one reads the deletion only, a third
+  // one puts the paragraph away.
+  if (seed % 2 && !bad) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
+    const [from, to] = R() < 0.4 ? [0, 20] : [int(10), 10 + int(11)];
+    const [t, at, how] = [TYPED[int(TYPED.length)], int(20), R()];
+    bad = both(`${a} p ${from}-${to} = ""`, (w) => w[a].text(texts.p.slice(0, from) + texts.p.slice(to)));
+    bad ??= both(`${a} ⇒ ${c}`, (w) => take(w[a], w[c]));
+    const left = worlds[0][c].p.blocks.find((x) => x.id === 'p')!.text;
+    if (R() < 0.2) bad ??= both(`${c} types " " at the end of p`, (w) => w[c].text(`${left} `));
+    if (R() < 0.2 && left) bad ??= both(`${c} bold p`, (w) => w[c].bold(0, left.length, true));
+    bad ??= both(`${a} takes back`, (w) => w[a].undo());
+    if (R() < 0.5) bad ??= both(`${a} types "${t}" at ${at} of p`, (w) => w[a].text(texts.p.slice(0, at) + t + texts.p.slice(at)));
+    if (R() < 0.5) bad ??= both(`${a} ⇒ ${d}`, (w) => take(w[a], w[d]));
+    bad ??= both(`${b} ${how < 0.4 ? 'stashes' : how < 0.8 ? 'alternate of' : 'splits'} p`, (w) => (how < 0.4 ? w[b].stash('p') : how < 0.8 ? w[b].alt('p', 'x1') : w[b].split(at || 1, 'p', 'n0')));
+    if (R() < 0.7) bad ??= both(`${b} ⇒ ${c}`, (w) => take(w[b], w[c]));
+  }
+  const steps = seed % 2 ? int(8) : 8 + int(10);
+  for (let i = 0; i < steps && !bad; i++) {
+    const n = int(4);
+    const w = worlds[0][n];
+    const { blocks } = w.p;
+    const b = blocks[blocks.length > 1 ? 1 + int(blocks.length - 1) : 0];
+    const op = R();
+    const as = `n${++made}`;
+    // (As they are before the step: the first of the two makes it at once.)
+    const { id, text } = b;
+    const len = text.length;
+    const last = blocks.length - 1;
+    const [x, y] = [int(len + 1), int(len + 1)].sort((p, q) => p - q);
+    if (op < 0.32) {
+      const v = (n + 1 + int(3)) % 4;
+      const reads = R() < 0.85;
+      bad = both(`${n} ⇒ ${v}${reads ? '' : ' (unread)'}`, (d) => (reads ? take : give)(d[n], d[v]));
+    } else if (op < 0.46 && w.was.length) bad = both(`${n} takes back`, (d) => d[n].undo());
+    else if (op < 0.56) {
+      const t = TYPED[int(TYPED.length)];
+      bad = both(`${n} types "${t}" at ${x} of ${id}`, (d) => d[n].text(text.slice(0, x) + t + text.slice(x), id));
+    } else if (op < 0.68 && len) {
+      const [from, to] = R() < 0.35 ? [0, len] : [x, y];
+      const t = R() < 0.25 ? 'Eva jde ne' : '';
+      bad = both(`${n} ${id} ${from}-${to} = "${t}"`, (d) => d[n].text(text.slice(0, from) + t + text.slice(to), id));
+    } else if (op < 0.74 && x < y) {
+      const on = R() < 0.7;
+      bad = both(`${n} bold ${on} ${x}-${y} of ${id}`, (d) => d[n].bold(x, y, on, id));
+    } else if (op < 0.81 && id !== 's') bad = both(`${n} stashes ${id}`, (d) => d[n].stash(id));
+    else if (op < 0.88 && id !== 's') bad = both(`${n} alternate of ${id}`, (d) => d[n].alt(id, as));
+    else if (op < 0.91 && x > 0 && x < len) bad = both(`${n} splits ${id} at ${x}`, (d) => d[n].split(x, id, as));
+    else if (op < 0.92 && id !== 's') bad = both(`${n} deletes ${id}`, (d) => d[n].drop(id));
+    else if (op < 0.935 && blocks.indexOf(b) > 1) bad = both(`${n} joins ${id}`, (d) => d[n].join(id));
+    else if (op < 0.95 && id !== 's') bad = both(`${n} moves ${id}`, (d) => d[n].move(id, last));
+    else if (op < 0.96) bad = both(`${n} opens the app again`, (d) => d[n].restart());
+    else if (op < 0.97 && w.p.stash?.paras.some((z) => !blocks.some((k) => k.id === z.id) && w.p.stash!.items.some((k) => k.id === `s${z.id}`))) {
+      const back = w.p.stash.paras.find((z) => !blocks.some((k) => k.id === z.id) && w.p.stash!.items.some((k) => k.id === `s${z.id}`))!.id;
+      bad = both(`${n} takes ${back} from the stash`, (d) => d[n].unstash(back));
+    } else if (op < 0.98) bad = both(`${n} leaves the scene out`, (d) => d[n].omit(as));
+    else bad = both('a minute and a half', () => void (clock += 90_000));
+  }
+  // One of them is gone for a while, then all are there.
+  const away = int(5);
+  const here = [0, 1, 2, 3].filter((i) => i !== away);
+  bad ??= both(`all but ${away}`, (d) => settle(here.map((i) => d[i])));
+  bad ??= both('all', settle);
+  if (besides(worlds[0][0]).length) told++;
+  return bad;
+};
+{
+  const [from, count] = [1, 700];
+  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 7919)).filter((x) => x !== null);
+  eq('random orders: nothing but records more', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
+  eq('some of them have a record besides', told > count / 50, true);
+  console.log(`NOTE ${told} of ${count} orders with a record besides`);
+}
+
+// ---------------------------------------------------------------- what the readings found
+const ORDERS = [[1, 2, 3, 4], [4, 3, 2, 1], [2, 1, 4, 3], [3, 4, 1, 2], [2, 4, 1, 3], [3, 1, 4, 2]];
+for (const [how, go] of [['stash', (x: Dev) => x.stash('p')], ['alternates', (x: Dev) => x.alt('p', 'x1')]] as const) {
+  const [lost, space, bold]: string[][] = [[], [], []];
+  for (const ids of ORDERS) {
+    // A word typed that is in the text already: whoever brings it later is not to be stopped by the record of the text before.
+    const texts = ['Petr jde ven. Eva ne.', 'Petr nejde ven. Eva ne.'];
+    {
+      const [a, b, c, d] = start({ p: texts[0], z: 'Konec.' }, ids, false);
+      a.text('');
+      take(a, c);
+      a.undo();
+      const back = Y.encodeStateAsUpdate(a.e.doc); // (sent before the word was typed)
+      a.text(texts[1]);
+      take(a, d);
+      go(b);
+      take(b, c);
+      Y.applyUpdate(c.e.doc, back, REMOTE_ORIGIN);
+      c.read();
+      settle([b, c]);
+      if (!besides(c).length) lost.push(`${ids.join('')}: no record besides`);
+      settle([b, c, d]);
+      if (!everywhere(d).some((t) => t.includes('nejde'))) lost.push(ids.join(''));
+    }
+    // A space alone, or formatting, of the one who takes the deletion along stays.
+    for (const [what, out] of [['space', space], ['bold', bold]] as const) {
+      const [a, b, c] = start({ p: 'abcd', z: 'Konec.' }, ids, false);
+      a.text('ab');
+      take(a, c);
+      a.text('abc');
+      take(a, c);
+      if (what === 'space') c.text('ab c');
+      else c.bold(2, 3, true);
+      go(b);
+      a.text('abcd');
+      take(b, a);
+      take(a, c);
+      const all = JSON.stringify([c.p.stash?.paras, c.p.alts]);
+      if (what === 'space' ? !all.includes('ab c') : !all.includes('"bold"')) out.push(ids.join(''));
+    }
+  }
+  eq(`${how}: a word that is there already typed once more, brought by a later one`, lost, []);
+  eq(`${how}: a space typed there stays`, space, []);
+  eq(`${how}: formatting put there stays`, bold, []);
+}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

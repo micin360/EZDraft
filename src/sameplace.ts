@@ -1,4 +1,5 @@
 import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten, placeValue, valueHash } from './conflicts';
+import { isBesides } from './cloud/overwrites';
 import { isTextPlace } from './local/merge';
 import { writtenOn } from './local/mergetext';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from './types';
@@ -165,7 +166,7 @@ export class SamePlace {
     for (const c of list) {
       if (this.known.has(c.id)) continue;
       this.known.add(c.id);
-      if (c.state !== 'open' || c.kind !== 'value' || !c.place) continue;
+      if (c.state !== 'open' || c.kind !== 'value' || !c.place || isBesides(c.id)) continue; // (one told besides, D-249, is about no writing)
       const key = keyOf(c.place);
       const had = this.writing.get(key);
       const own = !!had?.texts.length && now - had.typed < RECENT_MS;
@@ -222,7 +223,7 @@ export class SamePlace {
     const put = (kept: string, other: string, instead?: MergeConflict) => {
       if (keepOverwritten(p, w.place, kept, other, instead && { kept: instead.kept!, other: instead.other! })) changed = true;
       for (const c of p.mergeConflicts ?? [])
-        if (!this.known.has(c.id) && samePlace(c.place, w.place)) {
+        if (!this.known.has(c.id) && !isBesides(c.id) && samePlace(c.place, w.place)) {
           this.known.add(c.id);
           w.ids.add(c.id);
         }
