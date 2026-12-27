@@ -338,7 +338,7 @@ export const meeting = (n: number) => {
 let LOG: string[] | null = null;
 (globalThis as any).LOGM = (x: string) => LOG?.push(x);
 export const traced = (seed: number, people: number, kind: Kind, together: boolean) => {
-  LOG = [];
+  LOG = []; fails++;
   const r = run(seed, people, kind, together);
   for (const x of LOG) console.log(`FAIL T ${x}`);
   console.log(`FAIL T END ${r.say}`);
