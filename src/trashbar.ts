@@ -14,20 +14,43 @@ export function trashText(s: TrashState): string {
   const it = s.folder ? 'ji' : 'ho';
   return s.own
     ? `${what} Obnovte ${it}, nebo projekt uložte jinam. Když ${it} obnovíte na webu Disku, hláška zmizí s dalším uložením.`
-    : `${what} Patří jinému účtu: požádejte vlastníka, ať ${it} obnoví, nebo projekt uložte jinam. Po obnovení hláška zmizí s dalším uložením.`;
+    : `${what} ${s.folder ? 'Soubor patří' : 'Patří'} jinému účtu: požádejte vlastníka${s.folder ? ' složky' : ''}, ať ${it} obnoví, nebo projekt uložte jinam. Po obnovení hláška zmizí s dalším uložením.`;
 }
 export const trashShort = (s: TrashState): string => (s.kind === 'gone' ? '⚠ Soubor na Google Disku chybí' : '⚠ Na Google Disku v koši');
 
 /** Why it is still there. */
 export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'gone'>, string> = {
   other: 'Obnovit se nepodařilo: soubor patří jinému účtu, může to jen jeho vlastník.',
-  above: 'Obnovit se nepodařilo: v koši je složka, kterou EZDraft nemění. Obnovte ji na drive.google.com.',
+  above: 'Obnovit se nepodařilo: v koši je složka, kterou EZDraft nemění. Obnovte ji na drive.google.com, nebo o to požádejte jejího vlastníka.',
   still: 'Google Disk obnovení přijal, soubor je ale pořád v koši. Zkuste to za chvíli znovu, nebo ho obnovte na drive.google.com.',
+  unsure: 'Google Disk nepotvrdil, že je soubor venku z koše. Zkuste to za chvíli znovu, nebo se podívejte na drive.google.com.',
 };
 export const RESTORED_MSG = 'Projekt už není v koši na Google Disku.';
 /** A save of a project that is not open went there. */
-export const sentToTrashMsg = (name: string): string =>
-  `Změny ${name ? `projektu „${name}“` : 'jednoho projektu'} se odeslaly na Google Disk, jeho soubor je tam ale v koši a Google ho po 30 dnech smaže. Obnovíte ho na drive.google.com.`;
+export const sentToTrashMsg = (name: string, own: boolean): string =>
+  `Změny ${name ? `projektu „${name}“` : 'jednoho projektu'} se odeslaly na Google Disk, jeho soubor je tam ale v koši a Google ho po 30 dnech smaže. ${own ? 'Obnovíte ho na drive.google.com.' : 'Obnovit ho může jen jeho vlastník.'}`;
+
+/**
+ * The messages about projects that are not open. While the app starts or shows Projekty the message bar is under the
+ * page and opening a project drops it unseen: they wait until a project is shown.
+ */
+export class SentToTrash {
+  private waiting = new Map<string, string>();
+  constructor(private host: { covered(): boolean; file(): string | null; say(text: string): void }) {}
+
+  add(id: string, name: string, own: boolean): void {
+    this.waiting.set(id, sentToTrashMsg(name, own));
+    this.show();
+  }
+
+  show(): void {
+    if (this.host.covered()) return;
+    const all = [...this.waiting];
+    this.waiting.clear();
+    // The open project has its bar; one taken out meanwhile needs no message.
+    for (const [id, text] of all) if (id !== this.host.file() && trashState(id)?.kind === 'trash') this.host.say(text);
+  }
+}
 
 export interface TrashBarHost {
   /** The open project's file on Drive; null = none (saved elsewhere, a colleague's shared project). */
@@ -48,8 +71,8 @@ export class TrashBar {
   private restoreBtn = document.getElementById('trash-restore') as HTMLButtonElement;
   private status = document.getElementById('trash-status')!;
   private said = '';
-  /** The file being taken out, and why the last try with a file failed. */
-  private busy: string | null = null;
+  /** The files being taken out, and why the last try with a file failed. */
+  private busy = new Set<string>();
   private why: { id: string; text: string } | null = null;
 
   constructor(private host: TrashBarHost) {
@@ -70,7 +93,7 @@ export class TrashBar {
     }
     const why = s.kind === 'trash' && this.why?.id === id ? this.why.text : '';
     const text = why ? `${why} ${trashText(s)}` : trashText(s);
-    const busy = this.busy === id;
+    const busy = this.busy.has(id);
     const mine = s.kind === 'trash' && s.own;
     if (!mine && document.activeElement === this.restoreBtn) document.getElementById('trash-save')!.focus();
     this.restoreBtn.hidden = !mine;
@@ -81,6 +104,8 @@ export class TrashBar {
     if (this.text.textContent !== text) this.text.textContent = text;
     this.status.textContent = trashShort(s);
     this.status.title = trashText(s);
+    // Being taken out: only that is said, the result when it comes.
+    if (busy) return;
     const now = `${id}\n${text}`;
     if (now === this.said) return;
     this.said = now;
@@ -89,10 +114,11 @@ export class TrashBar {
 
   private async restore(): Promise<void> {
     const id = this.host.file();
-    if (!id || this.busy) return;
-    this.busy = id;
+    if (!id || this.busy.has(id)) return;
+    this.busy.add(id);
     this.why = null;
     this.render();
+    announce('Obnovuji…');
     let why = '';
     let done = false;
     try {
@@ -102,10 +128,13 @@ export class TrashBar {
     } catch (e) {
       why = `Obnovit se nepodařilo: ${this.host.errText(e)}`;
     }
-    this.busy = null;
+    this.busy.delete(id);
     // Another project meanwhile: nothing about this one is said there.
     const here = this.host.file() === id;
-    if (why) this.why = { id, text: why };
+    if (why && here) {
+      this.why = { id, text: why };
+      this.said = ''; // the same reason again is said again
+    }
     this.render();
     if (!done) return;
     if (here) this.host.say(RESTORED_MSG);

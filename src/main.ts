@@ -130,7 +130,7 @@ import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProje
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, restoreDriveProject, rootFolderId, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
-import { sentToTrashMsg, TrashBar } from './trashbar';
+import { SentToTrash, TrashBar } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
@@ -2044,6 +2044,7 @@ function sprintSayPending() {
   const p = sprintPending;
   sprintPending = null;
   if (p) sprintSay(p.text, p.stay, p.urgent);
+  sentToTrash.show(); // the same wait (#731)
 }
 /** The window no longer holds its sprint (#555): its messages – waiting or shown – are no longer true. */
 function sprintUnsay() {
@@ -2512,20 +2513,25 @@ const openDriveFile = () => (store.loc.kind === 'drive' && !cloud.isGuest && !st
 trashBar = new TrashBar({
   file: openDriveFile,
   restore: (id) => restoreDriveProject(id),
-  saveAs: () => void cmdSaveAs('local'),
+  // On the web a file is only downloaded and the project stays where it was: a new one on Drive there.
+  saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),
   say: (t) => showNotice(t, 0),
   errText: (e) => errMsg(e),
   left: () => {
-    if (state.view === 'editor' && !editor.restoreCaret()) editor.focusStart();
+    if (state.view !== 'editor') document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
+    else if (!editor.restoreCaret()) editor.focusStart();
   },
   restored: () => syncQueue.retryRefused(0),
 });
 onTrashChange(() => trashBar?.render());
 onAccountChange(() => trashBar?.render());
 onTrashNews((what) => projectLocks.news(what));
-onSentToTrash((id, name) => {
-  if (openDriveFile() !== id) showNotice(sentToTrashMsg(iso(projectNameFromFile(name))), 0, 0, undefined, undefined, true);
+const sentToTrash = new SentToTrash({
+  covered: () => sprintStarting || document.body.classList.contains('hub-open'),
+  file: openDriveFile,
+  say: (t) => showNotice(t, 0, 0, undefined, undefined, true),
 });
+onSentToTrash((id, name, own) => sentToTrash.add(id, iso(projectNameFromFile(name)), own));
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
 

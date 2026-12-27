@@ -104,7 +104,7 @@ export class FocusView {
     // The bar of another window's lock (D-071) is above the page: the corner's buttons and panels stay below it.
     for (const id of BANNERS) {
       const banner = document.getElementById(id);
-      if (banner) new MutationObserver(() => this.on && this.place()).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
+      if (banner) new MutationObserver(() => this.on && this.place()).observe(banner, { attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true }); // a longer text is higher
     }
     registerCommands([
       { id: 'focus.toggle', label: 'Režim soustředění', group: 'Zobrazení', keys: FOCUS_KEY, keywords: 'focus bez rušení skrýt lišty panely zen', when: { views: ['editor'] }, enabled: () => this.host.inEditor(), run: () => this.toggle() },

@@ -67,6 +67,8 @@ async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise
   try {
     const r = await ask();
     noteTrash(uid, id, r, at, sent);
+    // In the trash with a folder above it: that may be „AIDraft“ itself – the next new project asks for it again.
+    if (r.trashed && r.explicitlyTrashed === false) rootPromise = null;
     return r;
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) noteTrash(uid, id, null, at);
@@ -885,7 +887,8 @@ const RESTORE_WAIT_MS = 1_000;
 /**
  * Takes the project's file out of the Drive trash (#731, D-260) – asked for by the user, the account's own file only.
  * In the trash with its folder: the project's own folder is taken out (marked by this app, never one above it or
- * another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there.
+ * another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
+ * 'unsure' = no answer that says so (Drive may have done it).
  */
 export async function restoreDriveProject(id: string): Promise<RestoreResult> {
   if (!isDriveId(id)) return 'gone';
@@ -898,39 +901,52 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
     });
   const takeOut = async (x: string) => {
     same();
-    await gfetch(`${API}/files/${encodeURIComponent(x)}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: false }) }, nothing);
+    sent.add(x);
+    await gfetch(`${API}/files/${encodeURIComponent(x)}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: false }) }, nothing).catch((e: unknown) => {
+      if (e instanceof DriveError && e.status) refusal = e;
+      throw e;
+    });
     same();
   };
   const sent = new Set<string>();
-  for (let i = 0; ; i++) {
-    const uid = currentAccount();
-    const at = trashTurn();
-    const f = await look(id);
+  let refusal: unknown = null;
+  try {
+    return await restoring();
+  } catch (e) {
     same();
-    if (!f) {
-      noteTrash(uid, id, null, at);
-      return 'gone';
+    // Drive refused: it says why. Any other failure once it was asked: the file may be out.
+    if (e instanceof DriveTimeout || (sent.size && e !== refusal)) return 'unsure';
+    throw e;
+  }
+  async function restoring(): Promise<RestoreResult> {
+    for (let i = 0; ; i++) {
+      const uid = currentAccount();
+      const at = trashTurn();
+      const f = await look(id);
+      same();
+      if (!f) {
+        noteTrash(uid, id, null, at);
+        return 'gone';
+      }
+      const parent = f.parents?.[0];
+      const dir = parent ? await look(parent) : null;
+      same();
+      if (typeof f.trashed !== 'boolean' || (dir && typeof dir.trashed !== 'boolean')) return 'unsure';
+      // What is seen on the way is noted too: the file out and only its folder left there is said so.
+      if (f.trashed || !dir?.trashed) noteTrash(uid, id, f, at);
+      if (!f.trashed && !dir?.trashed) return 'ok';
+      if (f.ownedByMe !== true) return 'other';
+      if (i >= RESTORE_LOOKS) return 'still';
+      if (f.trashed && f.explicitlyTrashed !== false && !sent.has(id)) {
+        await takeOut(id);
+      } else if (parent && dir?.trashed && !sent.has(parent)) {
+        const ours = dir.ownedByMe === true && dir.mimeType === FOLDER_MIME && dir.appProperties?.aidraft === 'projectFolder';
+        // A folder above it, someone else's, or the user's own: not this project's to touch.
+        if (!ours || dir.explicitlyTrashed === false) return 'above';
+        await takeOut(parent);
+      } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
+      else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));
     }
-    const parent = f.parents?.[0];
-    const dir = parent ? await look(parent) : null;
-    same();
-    if (!f.trashed && !dir?.trashed) {
-      noteTrash(uid, id, f, at);
-      return 'ok';
-    }
-    if (f.ownedByMe !== true) return 'other';
-    if (i >= RESTORE_LOOKS) return 'still';
-    if (f.trashed && f.explicitlyTrashed !== false && !sent.has(id)) {
-      sent.add(id);
-      await takeOut(id);
-    } else if (parent && dir?.trashed && !sent.has(parent)) {
-      const ours = dir.ownedByMe === true && dir.mimeType === FOLDER_MIME && dir.appProperties?.aidraft === 'projectFolder';
-      // A folder above it, someone else's, or the user's own: not this project's to touch.
-      if (!ours || dir.explicitlyTrashed === false) return 'above';
-      sent.add(parent);
-      await takeOut(parent);
-    } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
-    else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));
   }
 }
 

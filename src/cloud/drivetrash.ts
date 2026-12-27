@@ -42,10 +42,19 @@ let post: ((what: string) => void) | null = null;
 export function onTrashNews(fn: (what: string) => void): void {
   post = fn;
 }
-let sentThere: ((id: string, name: string) => void) | null = null;
+let sentThere: ((id: string, name: string, own: boolean) => void) | null = null;
 /** A save was uploaded into a file in the trash: said once for a file until it is out again. */
-export function onSentToTrash(fn: (id: string, name: string) => void): void {
+export function onSentToTrash(fn: (id: string, name: string, own: boolean) => void): void {
   sentThere = fn;
+}
+
+/** Telling others never fails the request whose answer is noted (an upload that went through stays one). */
+function tell(fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    console.error(e);
+  }
 }
 
 /** The state of the signed-in account's file, null = not in the trash as far as is known. */
@@ -59,7 +68,7 @@ function put(k: string, s: TrashState | null): boolean {
   if (s) states.set(k, s);
   else states.delete(k);
   if (s?.kind !== 'trash') told.delete(k);
-  for (const fn of [...listeners]) fn();
+  for (const fn of [...listeners]) tell(fn);
   return true;
 }
 
@@ -70,14 +79,19 @@ function put(k: string, s: TrashState | null): boolean {
 export function noteTrash(uid: string | null, id: string, f: TrashFields | null, at: number, sent = false): void {
   if (!uid || currentAccount() !== uid) return; // another account's token may have been answered
   const k = keyOf(uid, id);
-  if ((from.get(k) ?? 0) > at || (f && typeof f.trashed !== 'boolean')) return;
-  from.set(k, at);
-  // Not found: only what follows after the trash is said here, any other missing file as before (the outbox).
-  const s: TrashState | null = !f ? (states.has(k) ? { kind: 'gone' } : null) : f.trashed ? { kind: 'trash', own: f.ownedByMe === true, folder: f.explicitlyTrashed === false } : null;
-  if (put(k, s)) post?.(NEWS + JSON.stringify([uid, id, s]));
-  if (sent && s?.kind === 'trash' && !told.has(k)) {
+  if (f && typeof f.trashed !== 'boolean') return;
+  if ((from.get(k) ?? 0) <= at) {
+    const first = !from.has(k);
+    from.set(k, at);
+    // Not found: only what follows after the trash is said here, any other missing file as before (the outbox).
+    const s: TrashState | null = !f ? (states.has(k) ? { kind: 'gone' } : null) : f.trashed ? { kind: 'trash', own: f.ownedByMe === true, folder: f.explicitlyTrashed === false } : null;
+    // The first thing known here is news too: another window may still show what was true before this one began.
+    if (put(k, s) || first) tell(() => post?.(NEWS + JSON.stringify([uid, id, f ? s : { kind: 'gone' }])));
+  }
+  // A long upload is overtaken by later questions: that it went there holds, unless the file is known to be out since.
+  if (sent && f?.trashed && states.get(k)?.kind === 'trash' && !told.has(k)) {
     told.add(k);
-    sentThere?.(id, f?.name ?? '');
+    tell(() => sentThere?.(id, f.name ?? '', f.ownedByMe === true));
   }
 }
 
@@ -90,12 +104,12 @@ export function takeTrashNews(what: string): boolean {
     if (typeof uid !== 'string' || typeof id !== 'string') return true;
     const k = keyOf(uid, id);
     from.set(k, trashTurn());
-    put(k, s?.kind === 'trash' ? { kind: 'trash', own: s.own === true, folder: s.folder === true } : s?.kind === 'gone' ? { kind: 'gone' } : null);
+    put(k, s?.kind === 'trash' ? { kind: 'trash', own: s.own === true, folder: s.folder === true } : s?.kind === 'gone' && states.has(k) ? { kind: 'gone' } : null);
   } catch {
     /* not ours */
   }
   return true;
 }
 
-/** Why the file could not be taken out of the trash. */
-export type RestoreResult = 'ok' | 'gone' | 'other' | 'above' | 'still';
+/** How taking the file out of the trash ended; `unsure` = Drive did not say. */
+export type RestoreResult = 'ok' | 'gone' | 'other' | 'above' | 'still' | 'unsure';
