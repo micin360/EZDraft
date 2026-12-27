@@ -264,6 +264,8 @@ each3('the old text saved as an alternate', (devs) => {
  * new text and word is in the paragraph or in a record, unless somebody who had it on the screen threw it away.
  */
 const random = (seed: number): string => {
+  // (A word may stand in the middle of a text.)
+  const has = (all: string, t: string) => all.includes(t) || all.replace(/[①-⑧]/g, '').includes(t);
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   const n = 2 + int(3);
@@ -272,7 +274,7 @@ const random = (seed: number): string => {
   const known = new Set<string>();
   const log: string[] = [devs.map((d) => d.client).join()];
   const queue: { u: Uint8Array; to: Dev }[] = [];
-  const seen = (d: Dev) => wrote.filter((x) => d.now.includes(x)).forEach((x) => known.add(x));
+  const seen = (d: Dev) => wrote.filter((x) => has(d.now, x)).forEach((x) => known.add(x));
   let words = 0;
   for (let i = 4 + int(14); i > 0; i--) {
     clock += 1000;
@@ -320,8 +322,6 @@ const random = (seed: number): string => {
   for (const d of devs) d.read();
   settle(devs);
   const [a] = devs;
-  // (A word may stand in the middle of a text.)
-  const has = (all: string, t: string) => all.includes(t) || all.replace(/[①-⑧]/g, '').includes(t);
   const why = !same(devs) ? 'not the same'
     : wrote.find((t) => !known.has(t) && !has(a.now, t) && !a.open.some((c) => has(String(c.other), t))) ? 'lost'
       : wrote.find((t) => times(a.now, t) > 1) ? 'twice' : '';
