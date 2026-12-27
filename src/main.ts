@@ -107,6 +107,7 @@ import { RevisionsView } from './revisionsview';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
+import { paperMarks } from './papermarks';
 import { SamePlace } from './sameplace';
 import { forgetWritten, onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
@@ -641,7 +642,7 @@ function refreshSceneCards() {
 
 const scriptNotes = new ScriptNotes({
   editor,
-  paperWrap: $('#paper-wrap'),
+  paperWrap: $('#paper-box'),
   panel: $('#notes-panel'),
   project: () => state.project,
   lost: lostEdit,
@@ -664,10 +665,26 @@ const scriptNotes = new ScriptNotes({
 
 const revisions = new Revisions({
   editor,
-  paperWrap: $('#paper-wrap'),
+  paperWrap: $('#paper-box'),
   project: () => state.project,
   change: () => revChanged(),
 });
+
+/** The marks beside the script (#724): drawn again when the paper changed without an edit (papermarks.ts). */
+const paper = paperMarks(
+  $('#paper-box'),
+  $('#script'),
+  () => {
+    if (!state.localEdit) editor.measureNotes(); // (first: it moves the paragraphs)
+    scriptNotes.layout();
+    revisions.paintAsterisks();
+    citeMarks.refresh();
+    bdMode.refresh();
+    altsView.refresh();
+    cloud.layout();
+  },
+  () => state.localEdit,
+);
 
 /** The revisions or locked pages changed (#345): drawn, saved and sent. */
 function revChanged() {
@@ -1020,7 +1037,7 @@ function citeStep(f: (p: Project) => boolean): boolean {
 
 const citeMarks = new CiteMarks({
   editor,
-  paperWrap: $('#paper-wrap'),
+  paperWrap: $('#paper-box'),
   project: () => state.project,
   readOnly: isReadOnly,
   step: (f) => citeStep(f),
@@ -1099,7 +1116,7 @@ async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null)
 const altsView: AltsView = new AltsView($('#alts-panel'), {
   twinOf: (id) => cloud.altTwin(id),
   editor,
-  paperWrap: $('#paper-wrap'),
+  paperWrap: $('#paper-box'),
   project: () => state.project,
   scenes: () => state.scenes,
   refused,
@@ -2698,7 +2715,7 @@ document.addEventListener('keydown', (e) => {
 
 const cloud = new CloudController({
   editor,
-  paperWrap: $('#paper-wrap'),
+  paperWrap: $('#paper-box'),
   // Typing not yet tracked (refresh runs 200 ms after the last key) goes into the revision marks and the locked
   // pages' anchors first (#345): what is sent – also right before a colleague's change is read – carries it.
   project: () => {
@@ -5194,13 +5211,7 @@ function showView(v: View) {
   beatBoard.setVisible(v === 'beats');
   beatBoard.setSplit(state.split);
   cloud.setView(v);
-  requestAnimationFrame(() => {
-    scriptNotes.layout();
-    citeMarks.refresh();
-    bdMode.refresh();
-    altsView.refresh();
-    cloud.layout();
-  });
+  paper.soon();
 }
 
 /** The toolbar for the layout (issue #83, D-081): switcher state, tools shown / disabled, context bar. */
@@ -5398,13 +5409,7 @@ function setZoom(z: number) {
   zoom = Math.min(2, Math.max(0.5, Math.round(z * 100) / 100));
   $('#paper-wrap').style.setProperty('--zoom', String(zoom));
   $('#zoom-label').textContent = `${Math.round(zoom * 100)} %`;
-  requestAnimationFrame(() => {
-    scriptNotes.layout();
-    citeMarks.refresh();
-    bdMode.refresh();
-    altsView.refresh();
-    cloud.layout();
-  });
+  paper.soon();
   try {
     localStorage.setItem(ZOOM_KEY, String(zoom));
   } catch {
@@ -6060,13 +6065,7 @@ let layoutTimer = 0;
 window.addEventListener('resize', () => {
   editor.hidePopup();
   clearTimeout(layoutTimer);
-  layoutTimer = window.setTimeout(() => {
-    scriptNotes.layout();
-    citeMarks.refresh();
-    bdMode.refresh();
-    altsView.refresh();
-    cloud.layout();
-  }, 120);
+  layoutTimer = window.setTimeout(() => paper.soon(), 120);
 });
 const syncViewportHeight = () => {
   const vv = window.visualViewport;

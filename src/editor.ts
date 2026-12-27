@@ -18,6 +18,7 @@ import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
 import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { writeStyle } from './domwrite';
+import { cssZoomOf } from './contentzoom';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
@@ -1723,8 +1724,9 @@ export class ScriptEditor {
   applyPagination(p: Pagination, rules?: PageRules) {
     this.pageRules = rules;
     const els = this.els();
+    this.paged = { p, els };
     // The columns first: the marks of page breaks inside them use their widths.
-    const tail = this.applyDuals(p, els);
+    this.drawColumns(p, els);
     els.forEach((el, i) => {
       const br = p.breaks.get(i);
       if (br) {
@@ -1735,6 +1737,23 @@ export class ScriptEditor {
       } else this.dropBreak(el);
       this.applySplits(el, p.splits?.get(i));
     });
+  }
+
+  /** The pages last drawn and the elements they were drawn for. */
+  private paged: { p: Pagination; els: readonly HTMLElement[] } | null = null;
+
+  /**
+   * The columns of the dual dialogues with a working note in them again (#724): measured while the script was not on
+   * screen, the note had no height; another zoom or font may wrap it elsewhere. Only for the script as it was last paged.
+   */
+  measureNotes() {
+    const { p, els } = this.paged ?? {};
+    if (!p || els !== this.els() || !p.duals?.some((d) => els.slice(d.start, d.end).some((el) => el.dataset.type === 'note'))) return;
+    this.drawColumns(p, els);
+  }
+
+  private drawColumns(p: Pagination, els: readonly HTMLElement[]) {
+    const tail = this.applyDuals(p, els);
     writeStyle(this.root, '--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
   }
 
@@ -1782,6 +1801,8 @@ export class ScriptEditor {
         }
       } else if (el.dataset.dual) delete el.dataset.dual;
     }
+    // A box measured on screen is as large as the paper's zoom makes it, a length written into the paper is not (#724).
+    let zoom = 0;
     for (const d of p.duals ?? []) {
       const height = (c: { lines: number; pads: number; marks: number }) => `(var(--line) * ${c.lines + c.pads} + (var(--mb) + var(--gap) + var(--mt)) * ${c.marks})`;
       // Working notes in a column (D-165) take room on screen the pages never count: measured here.
@@ -1790,7 +1811,7 @@ export class ScriptEditor {
         for (let i = a; i < b && i < els.length; i++) {
           const el = els[i];
           if (el.dataset.type !== 'note') continue;
-          px += el.getBoundingClientRect().height + (parseFloat(getComputedStyle(el).marginTop) || 0);
+          px += el.getBoundingClientRect().height / (zoom ||= cssZoomOf(this.root)) + (parseFloat(getComputedStyle(el).marginTop) || 0);
         }
         return px ? ` + ${Math.round(px * 100) / 100}px` : '';
       };
