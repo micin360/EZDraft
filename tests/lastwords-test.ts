@@ -84,7 +84,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
   let hidden = 'visible';
   Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
   const script = doc.body.appendChild(doc.createElement('div'));
-  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[] };
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[], same: [] as boolean[] };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
     io,
@@ -115,7 +115,8 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     backups,
     attempts,
     writer,
-    load: (p) => {
+    load: (p, same = false) => {
+      w.same.push(same);
       writer.projectLoaded();
       w.shown = p;
       w.dirty = false;
@@ -1124,6 +1125,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   await card(A, 'qk1');
   const withBackup = asked;
   eq('#739 a card: the last words are in the project, said, to be saved', [texts(A.w.shown), A.w.notes.map((n) => [/nestihly uložit\. Doplnil/.test(n.text), !!n.backup]), A.store.pending], [WHOLE, [[true, false]], true]);
+  eq('#761 … put into it as into the same project (what is written and not sent stays)', A.w.same, [false, true]);
   await A.store.flush();
   eq('#739 … saved once, nothing left on the start page', [texts(JSON.parse((await queued('qk1'))[0].payload as string)), (await queued('qk1')).length, (await A.backups.list()).length], [WHOLE, 1, 0]);
   await end(A, 'QK2');
