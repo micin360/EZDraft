@@ -1799,7 +1799,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       writeRecords(s.records);
     } finally {
       pending.clear();
-      for (const [k, r] of rest.pending) if (!here.some(([x]) => x === k)) pending.set(k, r);
+      for (const [k, r] of rest.pending) if (!here.some(([, x]) => x === r)) pending.set(k, r);
       for (const [k, r] of rest.revived) revived.set(k, r);
       for (const k of rest.parts) parts.add(k);
       for (const k of rest.arrived) arrived.add(k);

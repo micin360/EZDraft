@@ -1237,6 +1237,8 @@ export class SyncEngine {
     // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
     // (Moved by two people at once, only one of them having changed it: that value, no record, #769.)
     const copyValues = (id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>) => {
+      // (What waits to be merged in either of them first: the copy goes, and one of its versions with it.)
+      values.push(() => [kept, m].forEach((x) => this.settleAt(x, id)));
       for (const key of ['synopsis', 'type', 'color', 'dual'] as const) values.push(() => {
         const [k, c] = [kept.get(key), m.get(key)];
         if (c === k) return;
@@ -1313,6 +1315,15 @@ export class SyncEngine {
         console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
       }
     }, LOCAL_ORIGIN);
+  }
+
+  /** (Never in the way of writing or reading: a value nobody expected ends only the merging.) */
+  private settleAt(m: Y.Map<unknown>, id: string) {
+    try {
+      this.concurrent?.settleAt(m, id);
+    } catch (e) {
+      console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
+    }
   }
 
   /** Texts of this device that went among the alternates since it was asked last (#619), by the paragraph's id. */
@@ -1823,12 +1834,7 @@ export class SyncEngine {
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
-        // (Never in the way of writing: a value nobody expected ends only the merging.)
-        try {
-          this.concurrent?.settleAt(old, b.id);
-        } catch (e) {
-          console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
-        }
+        this.settleAt(old, b.id);
         const cur = mapToBlock(old, this.stillShown(false).get(old)); // (with what it has shown while a text is awaited, #757)
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
