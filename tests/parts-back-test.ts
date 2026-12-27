@@ -77,10 +77,10 @@ const ITEMS: Item[] = [
 class App {
   e = new SyncEngine();
   p: Project = base();
-  constructor(client: number) {
+  private anc;
+  constructor(client: number, private rows = new Map<string, AncestorRow>()) {
     this.e.doc.clientID = client;
-    const rows = new Map<string, AncestorRow>();
-    watchOverwrites(this.e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
+    this.anc = watchOverwrites(this.e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) }).ancestors;
   }
   push() {
     this.e.pushBlocks(this.p.blocks);
@@ -98,6 +98,14 @@ class App {
     f(this.p);
     this.push();
     return Y.encodeStateAsUpdate(this.e.doc, had);
+  }
+  /** Closed and opened again: the kept versions first, then the stored copy. */
+  restart(client: number): App {
+    const n = new App(client, this.rows);
+    n.anc.load([...this.rows.values()]);
+    n.get(all(this));
+    n.p = clone(n.e.read(base()));
+    return n;
   }
 }
 const all = (from: App) => Y.encodeStateAsUpdate(from.e.doc);
@@ -121,21 +129,25 @@ const converge = (...apps: App[]): boolean => {
 type Step = 'gone' | 'one' | 'two' | 'del' | 'back';
 const orders = (list: Step[]): Step[][] => (list.length < 2 ? [list] : list.flatMap((x, i) => orders([...list.slice(0, i), ...list.slice(i + 1)]).map((r) => [x, ...r])));
 const STEPS = [...orders(['gone', 'one', 'two', 'del']), ...orders(['gone', 'one', 'two', 'del', 'back']).filter((l) => l.indexOf('del') < l.indexOf('back'))];
+const HOW = ['plain', 'read', 'three parts', 'restarted'] as const;
 const IDS = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
 
-const run = (it: Item, ids: number[], mine: boolean, steps: Step[], reads: boolean, together: boolean) => {
+const run = (it: Item, ids: number[], mine: boolean, steps: Step[], how: (typeof HOW)[number], together: boolean) => {
+  const reads = how !== 'plain';
   const a = new App(ids[0]);
   a.e.seed(a.p);
   a.read();
-  const [b, c] = ids.slice(1).map((id) => {
+  const [first, c] = ids.slice(1).map((id) => {
     const d = new App(id);
     d.get(all(a));
     d.p = clone(d.e.read(base()));
     return d;
   });
+  let b = first;
   const type = (v: string) => (p: Project) => void (it.of(p)![it.text] = v);
   if (mine) b.edit(type('Ráno prší je tma'));
-  const one = c.edit(type('Dnes Ráno je tma'));
+  const one = [c.edit(type('Dnes Ráno je tma'))];
+  if (how === 'three parts') one.push(c.edit(type('Dnes Ráno je tma a')));
   const two = c.edit(type('Dnes Ráno je tma venku'));
   for (const x of mine ? [b, c] : [c]) {
     a.get(all(x));
@@ -145,11 +157,16 @@ const run = (it: Item, ids: number[], mine: boolean, steps: Step[], reads: boole
   let was: Project | null = null;
   // (Both at once: when the later of them comes.)
   const last = steps.indexOf('one') > steps.indexOf('two') ? 'one' : 'two';
-  for (const s of steps) {
+  for (const [i, s] of steps.entries()) {
+    if (how === 'restarted' && i === steps.length - 1) b = b.restart(ids[1] + 10);
     if (s === 'gone') b.get(gone);
     else if (s === 'one' || s === 'two') {
-      if (!together) b.get(s === 'one' ? one : two);
-      else if (s === last) b.get(Y.mergeUpdates([one, two]));
+      if (together) {
+        if (s === last) b.get(Y.mergeUpdates([...one, two]));
+      } else for (const u of s === 'one' ? one : [two]) {
+        b.get(u);
+        if (reads) b.read();
+      }
     } else if (s === 'del') {
       if (it.of(b.p)) {
         was = clone(b.p);
@@ -185,17 +202,19 @@ for (const it of ITEMS)
       let runs = 0;
       for (const steps of STEPS.filter((x) => x.includes('back') === back))
         for (const ids of IDS)
-          for (const reads of [false, true]) {
+          for (const how of HOW) {
             runs++;
-            const say = `${ids.join('/')}, ${steps.join(' ')}${reads ? ', read' : ''}`;
-            const [x, y] = [false, true].map((together) => run(it, ids, mine, steps, reads, together));
+            const say = `${ids.join('/')}, ${steps.join(' ')}${how === 'plain' ? '' : `, ${how}`}`;
+            const [x, y] = [false, true].map((together) => run(it, ids, mine, steps, how, together));
             const both = `${say}: ${JSON.stringify(x.got)} instead of ${JSON.stringify(y.got)}`;
             if (!x.ends) bad.ends.push(say);
             if (!x.same) bad.differ.push(say);
             const has = (z: typeof x) => ['Dnes', 'venku'].every((w) => JSON.stringify(z.got).includes(w));
             if (has(y) && !has(x)) bad.lost.push(both);
             if (JSON.stringify(x.got.parts) !== JSON.stringify(y.got.parts)) bad.parts.push(both);
-            if (JSON.stringify(x.got.r) !== JSON.stringify(y.got.r)) bad.records.push(both);
+            // (Its text may be the first part only: the rest is an edit of what is back.)
+            const kinds = (z: typeof x) => z.got.r.map((v) => v.slice(0, v.indexOf(':'))).join();
+            if (kinds(x) !== kinds(y)) bad.records.push(both);
           }
       const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', lost: 'the other text lost', parts: 'other parts', records: 'other records' };
       for (const [k, list] of Object.entries(bad)) eq(`${it.name}${mine ? ' edited here' : ''} deleted${back ? ', taken back, a part of it deleted' : ''}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 3)], [0, []]);
