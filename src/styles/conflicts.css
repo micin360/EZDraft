@@ -321,11 +321,11 @@ dialog[open].under-notice:not(.palette) {
   display: none;
 }
 /* Text made larger by the user (#749): up to 36 of its own `em` the text has a row of its own (less the lock icon or
-   the closing cross) and the buttons go below; with more room it keeps 15em beside them. At 100 % (13px) none of it
+   the closing cross) and the buttons go below; with more room it keeps 12em beside them. At 100 % (13px) none of it
    comes to more than 200px. */
 .notice-text {
   flex: 1;
-  min-width: max(200px, min(100% - 54px, max(15em, min(1em - 15px, 36em - 100%) * 999)));
+  min-width: max(200px, min(100% - 54px, max(12em, min(1em - 15px, 36em - 100%) * 999)));
   overflow-wrap: anywhere;
 }
 .notice .btn {

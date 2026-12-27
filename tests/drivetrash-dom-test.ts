@@ -208,6 +208,7 @@ const press = async () => {
 }
 // The folder stays, the file is there by itself: it comes out alone, where it is and why is said (#749)
 type Fresh = ReturnType<typeof fresh>;
+const project = (id: string, parent: string, more: object = {}) => drive.add({ id, name: `${id}.aidraft.json`, parents: [parent], appProperties: { aidraft: 'project' }, content: content(id), ...more });
 const refuse = (path: string, status: number) => (m: string, u: URL) => (m === 'PATCH' && u.pathname === `/drive/v3/files/${path}` ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: status === 404 ? 'notFound' : 'insufficientFilePermissions' }] } }), { status }) : undefined);
 for (const [why, set, asked] of [
   ['more', (x: Fresh) => void project(`more${n}`, x.dir.id), false],
@@ -579,7 +580,6 @@ for (const how of ['this window asked', 'another window told it'] as const) {
 }
 
 // ------------------------------------------------------------------ 5b. whose the folder is (#737, D-262)
-const project = (id: string, parent: string, more: object = {}) => drive.add({ id, name: `${id}.aidraft.json`, parents: [parent], appProperties: { aidraft: 'project' }, content: content(id), ...more });
 /** Into the trash as main.ts does it: what is asked, then done. */
 const bin = async (id: string) => {
   const folder = await D.driveTrashFolder(id);
