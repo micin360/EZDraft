@@ -3902,18 +3902,21 @@ for (const role of ['owner', 'editor'] as const) {
   // #720: the tab hidden or closed – what waits its 150 ms goes out in that very step; stored once the queue has it
   {
     const { s, localWrites } = await open('editor', project());
+    priv.info = { pid: 'pLast720', title: 'Kolegův', role: 'editor', link: 'off', local: false, ownerName: 'A' };
+    let queue = false; // whether its edits go through the device's queue, as a cloud session's do
+    Object.defineProperty(s, 'queued', { get: () => queue });
     const before = localWrites();
     editorBlocks = [...editorBlocks, { id: 'posledni', type: 'action', text: 'poslední slovo' }] as typeof editorBlocks;
     local.blocks = editorBlocks;
     ctrl.changed();
     const waits = localWrites() - before;
-    (s as unknown as { queued: boolean }).queued = true; // (as a cloud session's edits)
+    queue = true;
     const early = ctrl.guestStored;
-    (s as unknown as { queued: boolean }).queued = false;
+    queue = false;
     ctrl.sendNow();
-    (s as unknown as { queued: boolean }).queued = true;
+    queue = true;
     eq('#720: an edit still waiting: not stored; sent at once when asked', [waits, early, localWrites() > before, ctrl.guestStored], [0, false, true, true]);
-    (s as unknown as { queued: boolean }).queued = false;
+    queue = false;
     const n = localWrites();
     ctrl.sendNow();
     eq('#720: … nothing waiting: nothing sent', localWrites() - n, 0);
