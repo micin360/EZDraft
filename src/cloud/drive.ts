@@ -1024,10 +1024,10 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
         const top = !dir?.parents?.length;
         if (!was?.from || parent === was.from || !top) return 'ok';
         if (was.stays?.dir !== was.from) return 'moved';
-        // Left there by an earlier try: the user may have taken it out since.
-        const out = !stays && (await lookAtFolder(was.from))?.trashed === false;
+        // Left there by an earlier try: said only when it still is seen there. (The file is out whatever the answer.)
+        const left = !!stays || (await lookAtFolder(was.from).then((d) => d?.trashed === true, () => false));
         same();
-        return out ? 'moved' : `alone-${was.stays.why}`;
+        return left ? `alone-${was.stays.why}` : 'moved';
       }
       if (f.ownedByMe !== true) return 'other';
       const itself = f.trashed && f.explicitlyTrashed !== false;

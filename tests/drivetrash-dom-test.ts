@@ -312,15 +312,18 @@ const refusal = (status: number, reason: string) => new Response(JSON.stringify(
   await press();
   eq('moved to My Drive all the same: said', [x.dir.trashed, view(), said.splice(0)], [false, null, [MOVED_MSG]]);
   // No answer after the file was taken out: the next try still says where it is and why
-  for (const back of [false, true]) {
+  for (const since of ['', 'taken out by hand', 'deleted for good', 'no answer about it']) {
     const z = fresh();
     z.file.trashed = z.dir.trashed = true;
     z.dir.ownedByMe = false;
     drive.intercept = (m, u) => (m === 'GET' && u.pathname === `/drive/v3/files/${z.id}` && !z.file.trashed ? refusal(503, 'backendError') : undefined);
     const lost = await D.restoreDriveProject(z.id);
     drive.intercept = null;
-    if (back) z.dir.trashed = false;
-    eq(`no answer, tried again${back ? ', the folder taken out by hand meanwhile' : ''}: where it is and why`, [lost, await D.restoreDriveProject(z.id), await D.restoreDriveProject(z.id)], ['unsure', back ? 'moved' : 'alone-theirs', 'ok']);
+    if (since === 'taken out by hand') z.dir.trashed = false;
+    if (since === 'deleted for good') drive.files.delete(z.dir.id);
+    if (since === 'no answer about it') drive.intercept = (m, u) => (u.pathname === `/drive/v3/files/${z.dir.id}` ? refusal(503, 'backendError') : undefined);
+    eq(`no answer, tried again${since && `, the folder meanwhile: ${since}`}: where it is and why`, [lost, await D.restoreDriveProject(z.id), await D.restoreDriveProject(z.id)], ['unsure', since ? 'moved' : 'alone-theirs', 'ok']);
+    drive.intercept = null;
   }
   // The file taken out alone, but Drive goes on showing it under its folder
   const y = fresh();
