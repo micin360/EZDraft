@@ -355,6 +355,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Something a kept text may wait for has come (`tellCuts`), or its time has. */
   let asked = true;
   let askAt = Infinity;
+  /** Records of a paragraph's text withdrawn by this very read, its edit put where the paragraph is now (`tellLeft`). */
+  const left = new Map<string, string>();
   const learn = (key: string) => {
     asked = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
@@ -1631,6 +1633,34 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return wrote;
   };
 
+  /**
+   * A record withdrawn because its edit went where the paragraph is now – but the text is not there: the one who wrote
+   * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list.
+   */
+  const tellLeft = (): boolean => {
+    const list = [...left];
+    left.clear();
+    let wrote = false;
+    for (const [was, raw] of list) {
+      const r = obj(raw);
+      const at = r?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
+      const [item, text] = [str(at?.item), wellFormed(str(r?.other))];
+      if (!text.trim() || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk')) continue;
+      const block = engine.blocks.toArray().find((m) => m instanceof Y.Map && m.get('id') === item) as Y.Map<unknown> | undefined;
+      const stashed = obj(doc.getMap<string>('sblk').get(item));
+      const now = block ? String(block.get('text') ?? '') : stashed ? wellFormed(str(stashed.text)) : null;
+      const alts = [...doc.getMap<string>('alt').values()].map(obj).filter((a) => a?.b === item).map((a) => wellFormed(str(a!.text)));
+      if ([now, stashed?.text, ...alts].some((t) => str(t).includes(text)) || isTold([item], text)) continue;
+      const id = besides(conflictId(['left', was]));
+      if (doc.getMap('conflicts').has(id) || doc.getMap('cgone').has(id)) continue;
+      // (A long one, or of a paragraph that is no more: as it was told.)
+      const fits = now !== null && Math.max(now.length, text.length) <= CONFLICT_LIMITS.value;
+      engine.addRecords(new Map([[id, fits ? conflictRecord({ kind: 'value', place: { col: block ? 'blocks' : 'sblk', item, field: 'text' }, kept: now, other: text }, new Date().toISOString())[1] : raw]]));
+      wrote = true;
+    }
+    return wrote;
+  };
+
   /** Puts `m` where the characters of `e` are now (it had none: into `empty`); false = they are nowhere in the script. */
   const apply = (s: Shot, e: Entry, m: Merge, empty?: Y.Text): boolean => {
     const len = total(e.r);
@@ -2304,6 +2334,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const id of ids) {
         // (Nor one another edit of the paragraph has told: a footnote that went on with it.)
         if (!conflicts.has(id) || needed.has(id) || shots().some(([k, o]) => k !== key && o.told?.includes(id))) continue;
+        left.set(id, str(conflicts.get(id)));
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
         doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
@@ -2857,7 +2888,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** (Whatever goes wrong here is in nobody's way.) */
   const tellMore = (): boolean => {
     try {
-      return tellCuts();
+      const wrote = tellLeft();
+      return tellCuts() || wrote;
     } catch (e) {
       console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
       return false;
