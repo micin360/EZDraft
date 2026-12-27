@@ -8,6 +8,8 @@ import type { MenuItem, MenuOptions } from '../src/contextmenu';
 const { ScriptEditor } = await import('../src/editor');
 const { showContextMenu } = await import('../src/contextmenu');
 const { ChatView } = await import('../src/chatview');
+const { ConflictPanel } = await import('../src/conflictview');
+const { newProject } = await import('../src/types');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -266,6 +268,16 @@ eq('the chat opened: the focus in it', chat.el.contains(document.activeElement),
 put(document.body, 0);
 chat.close();
 eq('the chat closed: the selection back in the script', at(), PLACE);
+
+// … and Konflikty sloučení, an item of „Soubor“.
+const side = add('aside', 'conflicts');
+const conflicts = new ConflictPanel({ panel: side, project: () => newProject([]), goTo: () => {}, resolve: () => null, removeMarker: () => null, bulk: () => ({ done: 0, failed: 0 }), confirm: async () => false, showPanel: () => {}, count: () => {}, readOnly: () => false } as unknown as ConstructorParameters<typeof ConflictPanel>[0]);
+write();
+conflicts.open(true);
+eq('Konflikty opened: the focus in it', side.contains(document.activeElement), true);
+put(document.body, 0);
+conflicts.open(false);
+eq('Konflikty closed: the selection back in the script', at(), PLACE);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

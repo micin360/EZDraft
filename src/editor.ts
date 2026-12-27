@@ -307,7 +307,7 @@ export class ScriptEditor {
       },
       back: () => {
         // The nodes replaced meanwhile: the range is only near them.
-        if (kept && kept.range.startContainer === kept.from && kept.range.endContainer === kept.to) return void this.restoreSelection(kept.range);
+        if (kept && root.contains(kept.from) && kept.range.startContainer === kept.from && kept.range.endContainer === kept.to) return void this.restoreSelection(kept.range);
         // (The focus alone has put the caret at the start – maybe already noted as the last one.)
         const index = last?.id ? this.els().findIndex((e) => e.dataset.id === last!.id) : -1;
         if (last && index >= 0) this.lastCaret = { ...last, index };
