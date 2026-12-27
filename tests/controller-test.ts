@@ -4144,8 +4144,46 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(50);
     eq(`#767 ${what}: not joined, said once, the backup never joins it`, [joined(), ctrl.shownGuestPid, ctrl.pendingShared, apartSaid(), kept.length], [null, null, null, 1, 0]);
     await ctrl.openCloud('pG767r', false, false, true);
-    eq(`#767 ${what}: opened on purpose, joined`, joined(), 'pG767r');
+    eq(`#767 ${what}: opened on purpose, joined – what has no copy goes into one first`, [joined(), kept.splice(0).length], ['pG767r', what === 'newerCopyFailed' ? 1 : 0]);
   }
+  // Edits this device had no room for (neither the queue nor its copy): a copy before the shared version replaces them
+  await show('pG767r');
+  const se = priv.session as unknown as { unqueued: number; persist(): Promise<boolean> };
+  se.unqueued = 1;
+  se.persist = async () => false;
+  await ctrl.leaveForSwitch();
+  const unsentNow = ctrl.guestUnsent(false);
+  local.meta.title = 'Jen v okně';
+  await ctrl.reconnect(true);
+  eq('#767 not stored on the device: said in the backup, kept as a copy, joined', [unsentNow, joined(), kept.splice(0).length], [true, 'pG767r', 1]);
+  // The joining given up for another opening that then came to nothing: joined all the same
+  await ctrl.leaveForSwitch();
+  const pause = pauseShareInfo('pG767r');
+  const given = ctrl.reconnect(true);
+  await wait(30);
+  await ctrl.leaveForSwitch();
+  pause.open();
+  await given;
+  await ctrl.reconnect(true);
+  eq('#767 the joining given up for an opening that failed: joined again', joined(), 'pG767r');
+  // Saved as an own file while it waits, or while it is being joined: the colleague's never takes its place
+  for (const running of [false, true]) {
+    await show('pG767r');
+    await switchTo(projectB());
+    ctrl.restoredShared('pG767r');
+    const p2 = running ? pauseShareInfo('pG767r') : null;
+    const run = running ? ctrl.reconnect(true) : null;
+    await wait(30);
+    fileLoc = 'local:/projekty/Moje/Moje.aidraft.json';
+    ctrl.setCopyOwner(null);
+    p2?.open();
+    await run;
+    await ctrl.reconnect(true);
+    await wait(50);
+    eq(`#767 saved as an own file${running ? ' while it is being joined' : ''}: stays`, [joined(), local.meta.title, ctrl.pendingShared, ctrl.shownGuestPid], [null, 'Projekt B', null, null]);
+    fileLoc = null;
+  }
+  await show('pG767r');
   // Left on purpose
   await ctrl.leave();
   await ctrl.reconnect(true);

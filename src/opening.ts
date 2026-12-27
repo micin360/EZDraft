@@ -581,6 +581,9 @@ export function copiedNote(title: string, kept = true): string {
   return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
 
+/** Of a colleague's project loaded again that is not joined to any sharing (#767). */
+export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
+
 /** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
 export const unjoinedCopyNote = (title: string): string =>
   `Do sdíleného projektu „${title || 'Bez názvu'}“ jste psali, když zrovna nebyl připojený ke sdílení. Kolegům se to neodeslalo. Verzi s těmito úpravami najdete na stránce Projekty jako kopii.`;
@@ -1129,12 +1132,15 @@ export class ProjectOpener {
       // A colleague's project is joined to its sharing right away: saving it elsewhere is advised only when it isn't (#739).
       const joins = !!taken.data.guestPid && !!currentAccount();
       const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && (!taken.own || o.older) && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
+      // A colleague's project that is never joined again by itself (#767): said also by the same tab.
+      const apart = o.used && taken.own && !!taken.data.owner && !taken.data.guestPid && (taken.data.loc?.kind ?? 'memory') === 'memory';
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
+        : apart ? UNJOINED + (o.older ? OLDER_NOTE : '')
         : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);
@@ -1153,7 +1159,7 @@ export class ProjectOpener {
       }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.lost || o.older ? { lacks: true as const } : {}), ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || apart || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.lost || o.older ? { lacks: true as const } : {}), ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
     } finally {
       off();
       release();
@@ -1522,7 +1528,10 @@ export class ProjectOpener {
         unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
       );
       if (o.r !== true) {
-        if (o.r === false) this.h.backups.unopened?.(id);
+        if (o.r === false) {
+          this.h.backups.unopened?.(id);
+          this.h.rejoin?.(); // the project still shown (#767)
+        }
         const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
         return { msg: o.r === 'stale' ? null : (o.why ?? (other ? this.h.noCloud ? NO_CLOUD : 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
       }
@@ -1686,6 +1695,7 @@ export class ProjectOpener {
       this.h.load(p);
     } catch (e) {
       this.h.attempts.fail(o);
+      this.rejoinIf(o);
       throw e;
     }
     try {

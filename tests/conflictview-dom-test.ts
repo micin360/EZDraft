@@ -54,6 +54,7 @@ const device: DevicePanelHost = {
   },
   useOther: async () => null,
 };
+let whileAsked: (() => void) | null = null;
 const panelEl = document.createElement('aside');
 document.body.append(panelEl);
 const host: ConflictPanelHost = {
@@ -69,6 +70,7 @@ const host: ConflictPanelHost = {
   },
   confirm: async (m) => {
     calls.push(`confirm ${m.slice(0, 30)}`);
+    whileAsked?.();
     return confirmAnswer;
   },
   showPanel: () => undefined,
@@ -82,6 +84,24 @@ panel.open(true, 'all');
 await settle();
 const item = (id: string) => panelEl.querySelector<HTMLElement>(`li[data-id="${id}"]`)!;
 const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a')].map((b) => b.textContent!.trim());
+
+// ---- #767: loaded again while a question is open: the same project goes on, another one does not
+{
+  const bulk = () => (panel as unknown as { bulkResolve(ids: string[], a: 'keep'): Promise<void> }).bulkResolve(['mcNone'], 'keep');
+  const answerWas = confirmAnswer;
+  confirmAnswer = true;
+  const n = () => calls.filter((c) => c === 'bulk keep mcNone').length;
+  whileAsked = () => panel.discardPending(true);
+  await bulk();
+  const same = n();
+  whileAsked = () => panel.discardPending();
+  await bulk();
+  eq('#767 the panel’s question: done in the same project loaded again, not in another', [same, n()], [1, 1]);
+  whileAsked = null;
+  confirmAnswer = answerWas;
+  calls.length = 0;
+  await settle();
+}
 
 // ---- the project copy's card
 {

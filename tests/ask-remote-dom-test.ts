@@ -432,6 +432,16 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   board.load(p.beatBoard, true);
   plan(again(true));
   eq('#767 Beat Board: another project – no template, said', [await priv.useTemplate(STRUCTURE_TEMPLATES[0].id), acts()[0], host.textContent!.includes(OTHER_PROJECT)], [false, 'Od kolegy', true]);
+  p.beatBoard = clone(was);
+  board.load(p.beatBoard, true);
+  const [d1, d2] = [add('Smazat 1'), add('Smazat 2')];
+  board.refreshExternal();
+  plan(again(true));
+  await del(d1, d2);
+  const still2 = cards().includes('Smazat 1');
+  plan(again(false));
+  await del(d1, d2);
+  eq('#767 Beat Board: cards deleted in the same project loaded again, not in another', [still2, cards().includes('Smazat 1')], [true, false]);
   const chrono = board as unknown as { clearChronoAsk(): Promise<void>; chronoEdit(f: () => string[]): boolean };
   let cleared = 0;
   const editWas = chrono.chronoEdit;

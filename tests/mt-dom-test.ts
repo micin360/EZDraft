@@ -7,6 +7,7 @@
 import { settle } from './dom-setup';
 const { TranslationView } = await import('../src/translationview');
 const { newProject } = await import('../src/types');
+const { anotherProject } = await import('../src/projectturn');
 const { getScenes } = await import('../src/scenes');
 const { trMap } = await import('../src/translation');
 const { MT_CONSENT_KEY, MT_PROVIDER_KEY } = await import('../src/mt');
@@ -195,6 +196,24 @@ g.__TAURI_INTERNALS__ = {
   view.undo();
 }
 
+// ---- #767: the same project loaded again while waiting: the answer goes into what is shown now
+{
+  keychain.set('translate', FAKE_KEY);
+  let release = () => {};
+  hold = new Promise<void>((r) => (release = r));
+  const run = view.machineTranslate('a2');
+  await settle(50);
+  await submit();
+  project = JSON.parse(JSON.stringify(project)) as typeof project;
+  const had = trMap(project, 'en').size;
+  view.load();
+  release();
+  hold = null;
+  await run;
+  eq('#767 loaded again meanwhile: the answer is used', [/jiný projekt/.test(last()), trMap(project, 'en').size > had], [false, true]);
+  view.undo();
+}
+
 // ---- another project while waiting: the answer dropped
 {
   keychain.set('translate', FAKE_KEY);
@@ -204,6 +223,7 @@ g.__TAURI_INTERNALS__ = {
   await settle(50);
   await submit();
   project = newProject([B('x1', 'action', 'Jiný projekt.')]);
+  anotherProject();
   view.load();
   release();
   hold = null;

@@ -1033,7 +1033,7 @@ export class BeatBoard {
   private async deleteBeatsAsk(ids: string[]) {
     if (this.readOnly || this.asking) return;
     const current = () => ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
-    const data = this.data;
+    const still = sameProjectStill();
     let list = current();
     if (!list.length) return;
     const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || moreScenes(this.data, b.id).length || hasLinks(this.data, b));
@@ -1047,7 +1047,7 @@ export class BeatBoard {
         // What the cards hold, not their places: a card a collaborator writes into while asking is asked about again (#575).
         const answer = await askDelete({
           now: () => {
-            if (this.data !== data) return null; // another project opened while asking
+            if (!still()) return null; // another project opened while asking
             list = current();
             return new Map(list.map((b) => [b.id, this.cardWork(b)]));
           },
@@ -5046,18 +5046,18 @@ export class BeatBoard {
           const made = ep ? this.season?.colNote(a.id) === 'Scénář vytvořen' : false;
           const why = made ? '\n\nEpizoda už má scénář: jeho soubor zůstane a propojené kartičky se do série dál převezmou.' : '';
           const count = () => this.data.beats.filter((b) => actIndexAt(this.data, b.start) === at()).length;
-          const data = this.data;
+          const still = sameProjectStill();
           // The act as it is after the question (#575): its cards stay, its name and sequences go.
           const now = () => {
-            const x = this.data === data ? data.acts[at()] : undefined;
-            return x && [x.name, x.length, Object.entries(data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
+            const x = still() ? this.data.acts[at()] : undefined;
+            return x && [x.name, x.length, Object.entries(this.data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
           };
-          const text = () => `Smazat „${iso(data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
+          const text = () => `Smazat „${iso(this.data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
           if (count() || made) {
             const answer = await askDelete({ now, text, readOnly: () => this.readOnly });
             if (!goesOn(answer, (t) => this.showNotice(t))) return;
           }
-          if (at() < 0) return;
+          if (at() < 0 || !still()) return;
           this.record();
           removeAct(this.data, at());
           this.sel = null;

@@ -3878,7 +3878,7 @@ function loadProject(p: Project, same = false) {
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
-  conflictPanel.discardPending();
+  conflictPanel.discardPending(same);
   // Typing into an alternate belongs to the previous project (#346): ended before the project changes.
   altsView.endTyping();
   stashView.endTyping();
@@ -3886,8 +3886,10 @@ function loadProject(p: Project, same = false) {
   footnotes.close(true);
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
+  const was = state.project;
   state.project = p;
   if (!same) anotherProject();
+  else bibleView.loadedAgain(was);
   forgetWritten();
   sameplace.reset();
   projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });
@@ -4566,15 +4568,18 @@ async function cmdRename() {
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
   if (!still()) return showNotice(OTHER_PROJECT, 0); // (#575; loaded again meanwhile it is the same one, #767)
+  if (cloud.isGuest) return void cloud.renameShared(); // (joined to its sharing meanwhile)
   if (store.readOnly) return flashLockBanner();
+  if (isReadOnly()) return showNotice(NOW_READONLY, 0);
   await renameProject(name);
 }
 
 async function renameProject(name: string) {
   const old = store.name;
   try {
-    await store.flush();
     const still = sameProjectStill();
+    await store.flush();
+    if (!still()) return;
     const fromKey = versionProj();
     try {
       await store.rename(name);

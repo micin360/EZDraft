@@ -27,7 +27,7 @@ const { db, deleteDocs, getDoc, putDoc, setCurrentAccount } = await import('../s
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
-const { BackupWriter, OpenAttempts, ProjectOpener, unjoinedCopyNote } = await import('../src/opening');
+const { BackupWriter, OpenAttempts, ProjectOpener, UNJOINED, unjoinedCopyNote } = await import('../src/opening');
 const { WindowBackups } = await import('../src/local/backup');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
@@ -243,6 +243,7 @@ for (const big of [false, true]) {
     await until(() => W.joined() === pid);
     eq(`${size}, ${times}×: joined, the shared version shown`, [W.joined(), texts(W.w.shown)], [pid, PAGE(big)]);
     eq(`${size}, ${times}×: the word is in one copy, said, nothing sent`, [await copies(pid), said, await outbox(pid)], [[[...PAGE(big), 'slovo před připojením']], 1, 0]);
+    eq(`${size}, ${times}×: nothing sent`, sentTo.includes(pid), false);
     await W.end();
   }
 }
@@ -303,7 +304,15 @@ for (const big of [false, true]) {
   await W.cloud.reconnect();
   await wait(50);
   eq('no room for the copy: it stays, not joined, said once', [W.joined(), texts(W.w.shown), alerts.filter((a) => a.includes('Uložit jako')).length, W.cloud.shownGuestPid, W.w.readOnly], [null, ['jejich', 'nemá kam'], 1, null, false]);
+  await W.writer.write();
   await W.end();
+  const X = open('FullC', tab);
+  X.signIn();
+  const r = await X.restore();
+  await X.cloud.reconnect();
+  await wait(50);
+  eq('… loaded again: still there, not joined, said again', [texts(X.w.shown), X.joined(), r.note, r.stay], [['jejich', 'nemá kam'], null, UNJOINED, true]);
+  await X.end();
 }
 
 // A new run of the desktop app (another window storage, no reload of a tab)
@@ -352,6 +361,7 @@ for (const big of [false, true]) {
   await wait(1500);
   eq('… nobody asks the server again in short intervals', (starts.get(pid) ?? 0) - before <= 2, true);
   const quiet = starts.get(pid) ?? 0;
+  eq('… the next time in 10 s, then less often', (X.cloud as unknown as { ownWait: { gap: number } }).ownWait?.gap, 10_000);
   down = false;
   connectivity.report(true);
   await until(() => X.joined() === pid);
@@ -371,7 +381,7 @@ for (const big of [false, true]) {
     fn('function loadProject(').includes('if (!same) anotherProject();'),
     fn('async function openShared(').includes('cloud.openCloud(pid, false, false, true)'),
   ], [true, true, true, true]);
-  eq('main.ts: no question about the open project compares its object', [rename.includes('sameProjectStill()'), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|shown)\b/.test(main)], [true, true, false]);
+  eq('main.ts: no question about the open project compares its object', [(rename.match(/sameProjectStill\(\)/g) ?? []).length, fn('async function cmdRename()').lastIndexOf('if (cloud.isGuest)') > fn('async function cmdRename()').indexOf('if (!still())'), main.includes('else bibleView.loadedAgain(was);'), main.includes('conflictPanel.discardPending(same);'), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|shown)\b/.test(main)], [2, true, true, true, true, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

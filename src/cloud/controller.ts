@@ -458,7 +458,7 @@ export class CloudController {
   }
   /** The colleague's project shown can't be joined: its shared version would replace what is nowhere else. Said once. */
   private apart: string | null = null;
-  /** The colleague's project as it was when its session was left, or loaded from its backup: all of that is sent, queued or in a copy. */
+  /** The colleague's project as it was when its session was left, or loaded from its backup: all of that is sent, queued or in a copy ('' = some of it is not). */
   private leftPrint: { pid: string; print: string } | null = null;
 
   /** The opening of `failed` ended in vain: the project still shown is joined to its sharing again. */
@@ -474,7 +474,7 @@ export class CloudController {
 
   /** Written in the colleague's project shown since it was left or restored – nothing sends that. */
   private changedApart(pid: string): boolean {
-    return this.leftPrint?.pid === pid && this.leftPrint.print !== workPrint(this.host.project());
+    return this.leftPrint?.pid !== pid || this.leftPrint.print !== workPrint(this.host.project()); // (not known: changed)
   }
 
   /**
@@ -842,7 +842,16 @@ export class CloudController {
   /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
   setCopyOwner(uid: string | null) {
     this.guestOwner = uid;
-    if (!uid) this.shownPid = this.rejoin = this.apart = null; // (an own file now)
+    if (uid) return;
+    // An own file now: never joined to the colleague's sharing any more, nor by an attempt that runs (#767).
+    const was = this.rejoin;
+    this.shownPid = this.rejoin = this.apart = null;
+    if (!was) return;
+    if (this.pendingShared === was) this.pendingShared = null;
+    this.ownWaitOver();
+    if (this.openingNow?.pid !== was) return;
+    this.requests++;
+    void this.endSession();
   }
 
   /**
@@ -995,7 +1004,7 @@ export class CloudController {
       if (this.host.mayOpenOwn?.() === false) return;
       await this.openCloud(share.pid, true, byItself);
     }
-    else if (this.pendingShared) await this.openCloud(this.pendingShared, false, byItself);
+    else if (this.pendingShared ?? this.rejoinPid) await this.openCloud((this.pendingShared ?? this.rejoinPid)!, false, byItself);
     else if (this.apart && this.shows(this.apart)) this.staysApart();
   }
 
@@ -1192,7 +1201,7 @@ export class CloudController {
     const user = this.user;
     const uid = user.uid;
     const done = waiting('Opouštím projekt – čekám na server…');
-    const wasOpen = this.isGuest && this.info?.pid === pid;
+    const wasOpen = (this.isGuest && this.info?.pid === pid) || this.rejoinPid === pid;
     // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
     // what was typed since.
     const { loads, accountTurn } = this;
@@ -1599,7 +1608,8 @@ export class CloudController {
         }
       }
     } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
-    if (this.loaded && this.guestJoined) {
+    const guest = this.loaded && this.guestJoined;
+    if (guest) {
       const pid = this.shownGuest!;
       try {
         this.host.refresh?.(); // the last keys typed
@@ -1607,6 +1617,7 @@ export class CloudController {
       } catch {
         this.leftPrint = { pid, print: '' }; // (unknown: kept as a copy)
       }
+      if (this.newerCopyFailed || this.newerKeepOwn) this.leftPrint.print = ''; // (its copy failed, or is only being saved)
       // What is shown could not follow the shared project, or was never sent and has no copy.
       if (this.remoteApplyFailed || this.newerCopyFailed) [this.rejoin, this.apart] = [null, pid];
     }
@@ -1626,7 +1637,9 @@ export class CloudController {
     this.statusMsg = '';
     this.statusDetail = '';
     this.errorSaid.reset();
+    const left = guest ? this.leftPrint : null;
     await s.stop().catch(() => undefined);
+    if (left && s.lost) left.print = ''; // no room on the device: only what is shown has it
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
     this.host.setReadOnly(this.holdReadOnly);
@@ -1729,7 +1742,8 @@ export class CloudController {
     if (agreed && !own && this.shows(pid)) {
       this.apart = null;
       this.rejoin = pid;
-      this.leftPrint = { pid, print: workPrint(this.host.project()) };
+      // (What has no copy, the user was never asked about: it goes into one first.)
+      if (this.leftPrint?.pid !== pid || this.leftPrint.print) this.leftPrint = { pid, print: workPrint(this.host.project()) };
     }
     this.openWait = () => done(); // a newer one takes back this, also while leaving
     await left.catch((e: unknown) => {
@@ -2292,6 +2306,7 @@ export class CloudController {
       return;
     }
     if (this.rejoin === pid) this.rejoin = null; // nothing to join
+    const here = showing || this.shows(pid); // (the open one, not joined just now)
     // The project still shown is joined again, unless this one takes its place.
     const back = () => void (!showing && still() && this.stayWithOpen(pid));
     const cached = await this.cachedShare(uid, pid);
@@ -2342,7 +2357,7 @@ export class CloudController {
         ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
         : state
           ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
-          : showing
+          : here
             ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
             : ended,
     );
@@ -2836,7 +2851,7 @@ export class CloudController {
       shared = true;
       this.loadedPrint = { pid, print: seeded, held: null };
       this.host.setShare({ pid, owner: user.uid });
-      this.guestOwner = null; // shared by this account now: its own project (D-204)
+      this.setCopyOwner(null); // shared by this account now: its own project (D-204)
       done();
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {

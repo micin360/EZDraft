@@ -241,6 +241,11 @@ export class ChatApp {
     const me = await this.ensureMe();
     // (the name was asked for: another project opened meanwhile gets nothing of this one)
     if (!me || !still()) return false;
+    const now = this.blocked(); // (the same project loaded again meanwhile, read-only – #767)
+    if (now) {
+      this.host.notice(now);
+      return false;
+    }
     const m = newMessage(me, text, Date.now(), id, quote, kind);
     if (!m) return false;
     const step = sendMessage(this.host.project(), m);
