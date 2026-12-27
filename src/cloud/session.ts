@@ -396,7 +396,7 @@ export const PERSIST_MAX_MS = 3_000;
 const PERSIST_LONGEST_MS = 15_000;
 
 /** When what another window left is looked for after it was told of: a hidden one may write it into the copy itself, a write to the database may come later (#788). */
-const TAIL_LOOKS = [1_000, 3_000, 10_000];
+const TAIL_LOOKS = [1_500, 3_000, 10_000];
 /** … then this often while it can't be taken over. */
 const TAIL_AGAIN_MS = 30_000;
 
@@ -650,7 +650,7 @@ export class CollabSession {
       // Never "the same row": the account's copy is written for the first time (merged, see persist).
       if (row) row = { ...row, version: undefined };
     }
-    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, new Set([...clientsOf(queued), ...tails.flatMap((t) => t.client ?? [])]));
+    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, new Set([...clientsOf(queued), ...tails.flatMap((t) => [t.client ?? [], t.mine ?? []].flat())]));
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {
@@ -740,11 +740,13 @@ export class CollabSession {
    * Also what the copy has and the queue doesn't: another window learns of it only from here (#788).
    */
   storeNow() {
-    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.unstored.length)) return;
+    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.notQueued.length)) return;
     const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
     const lacks = Y.encodeStateAsUpdate(this.engine.doc, this.savedSv);
-    if (!putTail({ key, state: this.unstored.length ? Y.mergeUpdates([...this.unstored, lacks]) : lacks, bases, at, client: this.engine.doc.clientID })) return;
+    const state = this.notQueued.length ? Y.mergeUpdates([...this.notQueued, lacks]) : lacks;
+    const mine = [...clientsOf([state])].filter((c) => this.ancestors?.isMine(`${c}:0`));
+    if (!putTail({ key, state, bases, at, client: this.engine.doc.clientID, mine, unqueued: this.notQueued.length > 0 }, this.savedAt === this.updates ? undefined : lacks)) return;
     this.tailAt = this.updates;
     this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
   }
@@ -778,16 +780,15 @@ export class CollabSession {
     }, ms));
   }
 
-  /** Those of other windows that aren't in this document yet. */
+  /** Those of other windows with edits that are nowhere else to be sent from, and aren't in this document yet. */
   private async othersTails(): Promise<Tail[]> {
     const own = tailKey(this.uid, this.pid!, this.tagBase);
-    return (await readTails(this.uid, this.pid!)).filter((t) => t.key !== own && !this.tails.some((x) => x.key === t.key && x.at >= t.at));
+    return (await readTails(this.uid, this.pid!)).filter((t) => t.key !== own && t.unqueued !== false && !this.tails.some((x) => x.key === t.key && x.at >= t.at));
   }
 
-  /** How many of them wait to be taken over (only to be read: just those with edits of their own – the others are what came from the server). */
+  /** How many of them wait to be taken over. */
   async tailsWaiting(): Promise<number> {
-    if (!this.pid || this.stopped) return 0;
-    return (await this.othersTails()).filter((t) => this.canWrite || (t.client !== undefined && clientsOf([t.state]).has(t.client))).length;
+    return this.pid && !this.stopped ? (await this.othersTails()).length : 0;
   }
 
   /** One window after another: the next one finds nothing any more, and gets it as other edits of this device (`OtherWindows`). True = something is left. */
@@ -816,6 +817,9 @@ export class CollabSession {
     const queued = await this.ownQueue();
     if (!may()) return true;
     const doc = this.engine.doc;
+    // (Nothing new since it could not be taken over: not tried again.)
+    const now = [this.updates, queued.length, ...tails.map((t) => `${t.key} ${t.at} ${t.state.length}`)].join();
+    if (this.tailsTried === now) return true;
     const whole = (tail: Tail) => {
       const trial = new Y.Doc();
       try {
@@ -833,19 +837,34 @@ export class CollabSession {
     for (const tail of tails) {
       if (!whole(tail)) continue;
       // (This device's edits – known before they are applied, #571.)
-      for (const c of [...clientsOf(queued), ...(tail.client !== undefined ? [tail.client] : [])]) this.ancestors?.wroteAs(c);
+      const own = new Set([...(tail.client !== undefined ? [tail.client] : []), ...(tail.mine ?? [])]);
+      for (const c of [...clientsOf(queued), ...own]) this.ancestors?.wroteAs(c);
       applyQueued(doc, queued, REMOTE_ORIGIN);
-      const sv = Y.encodeStateVector(doc);
-      if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.unstored.push(Y.diffUpdate(tail.state, sv));
+      const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+      // (What collaborators wrote came from the server: never into the queue – all in it is this device's.)
+      for (const c of clientsOf([tail.state])) if (!own.has(c)) sv.set(c, Number.MAX_SAFE_INTEGER);
+      if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(sv)));
       taken.push(tail);
     }
-    if (!taken.length) return true;
-    this.store();
-    await this.allStored();
+    if (!taken.length) {
+      this.tailsTried = now;
+      return true;
+    }
+    // Refused (no room): it stays beside the copy, and is tried again – it is in the document already.
+    const parts = [...this.toQueue];
+    if (parts.length) {
+      others.tell('wrote', this.pid!, this.uid);
+      if (!(await syncQueue.enqueueAll('yjs', this.pid!, parts.map(([, u]) => u), this.uid).catch(() => false))) return true;
+      for (const [key] of parts) this.toQueue.delete(key);
+    }
     if (this.stopped || !(await this.persist())) return true;
     await dropTails(taken);
     return taken.length < tails.length;
   }
+  /** What was taken over and isn't in the queue yet. */
+  private toQueue = new Map<string, Uint8Array>();
+  /** What there was when nothing could be taken over. */
+  private tailsTried = '';
 
   /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
   private persistBy = 0;
@@ -866,6 +885,11 @@ export class CollabSession {
 
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
   private unqueued = 0;
+  /** … they themselves: another window may have room for them (#788). */
+  private refused: Uint8Array[] = [];
+  private get notQueued(): Uint8Array[] {
+    return [...this.refused, ...this.unstored];
+  }
   /** Edits on their way into the queue, in order; the first `storing` of them are being written now. */
   private unstored: Uint8Array[] = [];
   private storing = 0;
@@ -885,9 +909,12 @@ export class CollabSession {
     this.queueing = syncQueue.enqueueAll('yjs', this.pid!, now, this.uid).then((ok) => ok, () => false).then((ok) => {
       this.unstored.splice(0, now.length);
       this.storing = 0;
-      if (!ok) this.unqueued += now.length;
+      if (!ok) {
+        this.unqueued += now.length;
+        this.refused.push(...now);
+      }
       this.store();
-      if (this.tails.length && !this.unstored.length && !this.stopped) this.schedulePersist(); // (it waited for the queue)
+      if (this.tails.length && !this.notQueued.length && !this.stopped) this.schedulePersist(); // (it waited for the queue)
     });
   }
 
@@ -951,7 +978,7 @@ export class CollabSession {
       this.savedAt = at;
       // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue lacks some of it, #788.)
       if (this.tails.length && this.tailAt <= at) {
-        const own = this.unstored.length ? tailKey(this.uid, this.pid, this.tagBase) : '';
+        const own = this.notQueued.length ? tailKey(this.uid, this.pid, this.tagBase) : '';
         const had = this.tails;
         this.tails = had.filter((t) => t.key === own);
         await dropTails(had.filter((t) => t.key !== own));
@@ -1110,6 +1137,7 @@ export class CollabSession {
       const failed = this.unqueued;
       if (this.canWrite && missing.length > 2) others.tell('wrote', this.pid, this.uid);
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      if (queuedAll) this.refused.splice(0, failed);
       if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
       if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();

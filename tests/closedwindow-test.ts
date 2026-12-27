@@ -310,7 +310,7 @@ for (const how of ['said', 'came back'] as const) {
   putTail({ ...t, key: tailKey('u1', 'p788other', 'w') });
   for (const key of ['aidraft.' + tailKey('u2', pid, 'w'), 'aidraft.' + tailKey('u1', 'p788other', 'w'), 'aidraft.recent', null]) fire('storage', { key });
   fire('focus');
-  await wait(1_500);
+  await wait(2_200);
   eq('another account\'s, another project\'s: nothing taken over, sent nor counted', [text(b), await queued(pid), server.sent.length, await waits(b), left(pid, 'u2').length, left('p788other').length], ['Petr jde.', 0, 0, 0, 1, 1]);
   await b.stop();
   localStorage.removeItem(left('p788other')[0]);
@@ -318,14 +318,14 @@ for (const how of ['said', 'came back'] as const) {
   const v = await opened(pid, server, 'viewer');
   await v.start();
   putTail({ ...t, key: tailKey('u1', pid, 'w') });
-  putTail({ ...t, key: tailKey('u1', pid, 'w2'), client: 12345 });
+  putTail({ ...t, key: tailKey('u1', pid, 'w2'), unqueued: false });
   news(pid);
-  await wait(1_500);
+  await wait(2_200);
   eq('a window only to be read takes nothing over, and says it waits', [text(v), await queued(pid), server.sent.length, left(pid).length, await waits(v)], ['Petr jde.', 0, 0, 2, 1]);
   await v.stop();
   // Stopped: nothing any more.
   news(pid);
-  await wait(1_200);
+  await wait(1_700);
   eq('… left: nothing is looked for any more', [await waits(v), left(pid).length], [0, 2]);
   left(pid).forEach((k) => localStorage.removeItem(k));
   // The access was lost: the same; given back, it is taken over.
@@ -334,7 +334,7 @@ for (const how of ['said', 'came back'] as const) {
   l.noAccess = 'pryč';
   putTail({ ...t, key: tailKey('u1', pid, 'w') });
   news(pid);
-  await wait(1_500);
+  await wait(2_200);
   eq('without access: it waits', [text(l), await waits(l)], ['Petr jde.', 1]);
   l.noAccess = '';
   eq('… given back: taken over by itself', await until(() => text(l) === 'Cizí text.'), true);
@@ -358,7 +358,7 @@ for (const how of ['said', 'came back'] as const) {
   });
   localStorage.setItem('aidraft.' + tailKey('u1', pid, 'bad'), JSON.stringify({ state: btoa('nesmysl'), bases: [], at: 1 }));
   news(pid);
-  await wait(1_500);
+  await wait(2_200);
   eq('it goes on from what isn\'t here yet: stays, nothing broken', [text(b), b.incomplete, await queued(pid), left(pid).length, await waits(b)], ['Petr jde.', false, 0, 2, 2]);
   await b.start();
   eq('… taken over once it is here, an unreadable one never', [await until(() => text(b) === 'Petr jde. Jana spí.'), await until(() => left(pid).length === 1)], [true, true]);
@@ -384,12 +384,129 @@ for (const how of ['said', 'came back'] as const) {
   news(pid);
   await until(() => text(b) === 'Petr jde. Konec.');
   await wait(300);
+  eq('refused by the queue: said to wait', await waits(b), 1);
   eq('no room for it: shown, and it stays beside the copy', [text(b), left(pid).length], ['Petr jde. Konec.', 1]);
   db.docs.hook('updating').unsubscribe(refuse);
   syncQueue.enqueueAll = real;
   eq('… some room: in the copy', await until(() => !left(pid).length), true);
   await b.start();
   eq('… and sent, once', [await until(async () => (await queued(pid)) === 0 && server.sent.length > 0), server.shows.blocks[1].text], [true, 'Petr jde. Konec.']);
+  await b.stop();
+}
+
+{
+  // Connected all the time, the queue refuses it once: tried again, sent without opening anything.
+  const pid = 'p788f';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  busy(() => {
+    write(a, more(' Konec.'));
+    a.storeNow();
+    cut(a);
+  });
+  let tries = 0;
+  syncQueue.enqueueAll = function (this: typeof syncQueue, ...x: Parameters<typeof real>) {
+    return tries++ ? real.apply(this, x) : Promise.resolve(false);
+  } as typeof real;
+  news(pid);
+  await until(() => tries > 0);
+  await b.persistNow();
+  eq('the queue refused it once: it stays, and waits', [text(b), left(pid).length, await waits(b)], ['Petr jde. Konec.', 1, 1]);
+  eq('… tried again and sent, once', [await until(() => server.shows.blocks[1].text === 'Petr jde. Konec.', 8_000), await until(() => !left(pid).length), tries], [true, true, 2]);
+  syncQueue.enqueueAll = real;
+  await b.stop();
+  // What this window's own queue refused is left for the other one.
+  const [c, d] = [await opened(pid, server), await opened(pid, server)];
+  await d.start();
+  syncQueue.enqueueAll = () => Promise.resolve(false);
+  write(c, more(' Odmítnuto.'));
+  await until(() => !c.stored && (c as unknown as { unqueued: number }).unqueued === 1);
+  syncQueue.enqueueAll = real;
+  await c.persistNow();
+  c.storeNow();
+  cut(c);
+  news(pid);
+  eq('refused in the window that closed: the other one sends it', await until(() => server.shows.blocks[1].text === 'Petr jde. Konec. Odmítnuto.'), true);
+  await d.stop();
+}
+{
+  // A collaborator's words left there too: shown, never queued as this device's; the windows' clients are known.
+  const pid = 'p788j';
+  await copy(pid);
+  const server = new Server();
+  const [c, a, b] = [await opened(pid, server), await opened(pid, server), await opened(pid, server)];
+  busy(() => {
+    write(c, more(' Třetí.'));
+    c.storeNow();
+    cut(c);
+  });
+  syncQueue.enqueueAll = () => Promise.resolve(false); // (what `a` takes over gets no further than its document)
+  news(pid);
+  await until(() => text(a) === 'Petr jde. Třetí.' || text(b) === 'Petr jde. Třetí.');
+  syncQueue.enqueueAll = real;
+  await until(() => !left(pid).length);
+  const jana = server.edits((p) => (p.schedule.days[0].title = 'Jana'));
+  const who = [...Y.parseUpdateMeta(jana).to.keys()][0];
+  Y.applyUpdate(a.engine.doc, jana, REMOTE_ORIGIN);
+  a.read(p0);
+  busy(() => {
+    write(a, (p) => (p.schedule.days[0].notes = 'Moje'));
+    a.storeNow();
+    cut(a);
+  });
+  const mine = (await readTails('u1', pid))[0]?.mine ?? [];
+  news(pid);
+  await until(() => notes(b) === 'Moje');
+  await until(() => !left(pid).length);
+  const from = (await db.sync_queue.where('key').equals(pid).toArray()).flatMap((i) => [...Y.parseUpdateMeta(i.payload as Uint8Array).to.keys()]);
+  const isMine = (n: number) => (b as unknown as { ancestors: { isMine(k: string): boolean } }).ancestors.isMine(`${n}:0`);
+  eq('a collaborator\'s words in it: shown, not queued, not taken for this device\'s', [b.peek(p0).schedule.days[0].title, from.includes(who), from.includes(a.engine.doc.clientID), isMine(who), isMine(a.engine.doc.clientID), isMine(c.engine.doc.clientID), mine.includes(who)], ['Jana', false, true, false, true, true, false]);
+  await b.start();
+  eq('… sent', await until(() => server.shows.schedule.days[0].notes === 'Moje'), true);
+  await b.stop();
+}
+{
+  // The whole too big for localStorage: what the copy lacks stays there for sure, the whole in the database.
+  const pid = 'p788b';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  const big = ' ' + 'x'.repeat(260_000);
+  busy(() => write(a, (p) => (p.schedule.days[0].notes = big)));
+  await a.persistNow();
+  busy(() => {
+    write(a, more(' Slovo.'));
+    a.storeNow();
+    cut(a);
+  });
+  const sure = left(pid).map((k) => localStorage.getItem(k)!.length < 100_000);
+  await until(async () => !!(await getDoc(tailKey('u1', pid, own(a)))));
+  news(pid);
+  eq('too big with what only the queue lacks: the last word is surely kept, and all is taken over', [sure, await until(() => text(b) === 'Petr jde. Slovo.' && notes(b) === big), await until(async () => !left(pid).length && !(await getDoc(tailKey('u1', pid, own(a)))))], [[true], true, true]);
+  await b.stop();
+}
+{
+  // Only switched to: all is in the queue, the other window does nothing.
+  const pid = 'p788n';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  await until(() => !(b as unknown as { persisting: unknown }).persisting);
+  write(a, more(' Ve frontě.'));
+  await until(() => a.stored);
+  a.storeNow();
+  cut(a);
+  await until(async () => (await queued(pid)) === 0);
+  await wait(700); // (sent: the other window has it, and writes its copy)
+  const version = (await getDoc(`y:u1:${pid}`))!.version;
+  const waiting = await waits(b);
+  news(pid);
+  await wait(2_000);
+  eq('all of it in the queue: nothing to take over, nothing written', [waiting, (await getDoc(`y:u1:${pid}`))!.version === version, left(pid).length], [0, true, 1]);
   await b.stop();
 }
 
@@ -435,7 +552,7 @@ for (const client of [3, 4294967290]) {
   } as typeof real;
   news(pid);
   await until(() => !left(pid).length);
-  await wait(1_500);
+  await wait(2_200);
   syncQueue.enqueueAll = real;
   eq('three windows: queued by one of them only', adds, [1]);
   eq('… the collaborator has it once', [await until(async () => (await queued(pid)) === 0), server.shows.blocks[1].text], [true, 'Petr jde. Konec.']);

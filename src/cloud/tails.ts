@@ -14,7 +14,13 @@ export interface Tail {
   at: number;
   /** The document's client in that window: its edits are this device's. */
   client?: number;
+  /** Other clients in it that are this device's too (windows it took over from, #788). */
+  mine?: number[];
+  /** Some of it is not in the queue: only such a one is taken over by a running window. Not told (an earlier version's) = it may be. */
+  unqueued?: boolean;
 }
+/** What is kept beside its state. */
+const infoOf = ({ bases, client, mine, unqueued }: Tail) => ({ bases, client, mine, unqueued });
 
 export const prefixOf = (uid: string, pid: string) => `ytail:${uid}:${pid}:`;
 export const tailKey = (uid: string, pid: string, win: string) => prefixOf(uid, pid) + win;
@@ -38,9 +44,14 @@ if (typeof window !== 'undefined') {
   window.addEventListener('focus', () => tell(null));
 }
 
-/** Written in this very step; false = nowhere. */
-export function putTail(t: Tail): boolean {
-  const there = store(t);
+/**
+ * Written in this very step; false = nowhere. `less`: what the copy lacks alone – kept where it surely stays when the whole
+ * is too big for that (the rest is in the copy; only the other windows need it).
+ */
+export function putTail(t: Tail, less?: Uint8Array): boolean {
+  const sure = keepSure(t);
+  const part = !sure && !!less && keepSure({ ...t, state: less });
+  const there = sure || putDocNow({ key: t.key, state: t.state, info: infoOf(t), updatedAt: t.at }) || part;
   try {
     if (there) bus?.post(t.key);
   } catch {
@@ -49,20 +60,19 @@ export function putTail(t: Tail): boolean {
   return there;
 }
 
-function store(t: Tail): boolean {
-  let there = false;
+function keepSure(t: Tail): boolean {
   try {
     // (An older one stays until this one is there: the newest is read.)
     if (t.state.length * 1.34 < TAIL_MAX) {
       let s = '';
       for (let i = 0; i < t.state.length; i += 8192) s += String.fromCharCode(...t.state.subarray(i, i + 8192));
-      localStorage.setItem(LS + t.key, JSON.stringify({ state: btoa(s), bases: t.bases, at: t.at, client: t.client }));
-      there = true;
+      localStorage.setItem(LS + t.key, JSON.stringify({ state: btoa(s), at: t.at, ...infoOf(t) }));
+      return true;
     }
   } catch {
     /* no room */
   }
-  return there || putDocNow({ key: t.key, state: t.state, info: { bases: t.bases, client: t.client }, updatedAt: t.at });
+  return false;
 }
 
 function stored(prefix: string): string[] {
@@ -79,16 +89,17 @@ export async function readTails(uid: string, pid: string): Promise<Tail[]> {
   const out = new Map<string, Tail>();
   for (const key of stored(prefix)) {
     try {
-      const v = JSON.parse(localStorage.getItem(LS + key)!) as { state: string; bases: string[]; at: number; client?: number };
-      out.set(key, { key, state: Uint8Array.from(atob(v.state), (c) => c.charCodeAt(0)), bases: v.bases, at: v.at, client: v.client });
+      const v = JSON.parse(localStorage.getItem(LS + key)!) as Omit<Tail, 'state'> & { state: string };
+      out.set(key, { ...infoOf(v as never), key, state: Uint8Array.from(atob(v.state), (c) => c.charCodeAt(0)), at: v.at });
     } catch {
       /* unreadable */
     }
   }
   for (const r of await db.docs.where('key').startsWith(prefix).toArray().catch(() => [])) {
     const had = out.get(r.key);
-    const info = r.info as { bases?: string[]; client?: number } | undefined;
-    if (r.state && !(had && had.at >= r.updatedAt)) out.set(r.key, { key: r.key, state: r.state, bases: info?.bases ?? [], at: r.updatedAt, client: info?.client });
+    const info = r.info as Partial<Tail> | undefined;
+    // (Of the same moment: the one here is the whole, `putTail`.)
+    if (r.state && !(had && had.at > r.updatedAt)) out.set(r.key, { ...infoOf({ bases: [], ...info } as never), key: r.key, state: r.state, at: r.updatedAt });
   }
   return [...out.values()].sort((a, b) => a.at - b.at);
 }
