@@ -139,7 +139,7 @@ export class SamePlace {
     const now = this.host.now();
     const state = new Map(list.map((c) => [c.id, c.state]));
     for (const [key, w] of this.writing) {
-      if (!w.waits && now - w.typed > RECENT_MS) {
+      if (!w.waits && now - Math.max(w.typed, w.at) > RECENT_MS) {
         this.writing.delete(key); // (over long ago: what changes there now is an ordinary edit)
         continue;
       }
@@ -168,7 +168,7 @@ export class SamePlace {
       if (c.state !== 'open' || c.kind !== 'value' || !c.place) continue;
       const key = keyOf(c.place);
       const had = this.writing.get(key);
-      const own = !!had?.texts.length && now - had.typed < RECENT_MS;
+      const own = !!had?.texts.length && now - Math.max(had.typed, had.at) < RECENT_MS;
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);
