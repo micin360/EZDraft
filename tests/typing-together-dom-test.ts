@@ -455,7 +455,20 @@ for (const f of FIELDS) {
     const ends = (i: number, w: string) => all.includes(` ${w.slice(0, i)}`) && new RegExp(`${w.slice(i)}(?![\\p{L}])`, 'u').test(all);
     const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w) && ![...w].some((_, i) => i > 0 && ends(i, w)));
     if (words.length || a.text !== b.text || a.open.length !== b.open.length || a.markers + b.markers) lost.push(`${from}: ${JSON.stringify([words, a.text === b.text, a.open.length, b.open.length, a.markers, a.text])}`);
-    if (words.length) for (const l of TR.log) console.log(l);
+    if (words.length) {
+      const had: Record<string, string> = {};
+      let keys = '';
+      for (const l of TR.log) {
+        const [, t, d, k, x] = /^T (\d+) dev(\d+) (\w+) (.*)$/.exec(l)!;
+        if (k === 'key') keys += `${d}${x} `;
+        else if (had[d] !== x) {
+          had[d] = x;
+          if (keys) console.log(`FAIL T    keys ${keys}`);
+          keys = '';
+          console.log(`FAIL T ${t} dev${d} ${x.replaceAll('Kavárna má dva vchody', 'KMV').replaceAll('Do sálu se chodí dvorem.', 'DSD')}`);
+        }
+      }
+    }
     most = Math.max(most, a.open.length);
     records += a.open.length;
   }
