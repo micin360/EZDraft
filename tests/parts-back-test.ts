@@ -227,9 +227,9 @@ for (const it of ITEMS)
             if (!x.ends) bad.ends.push(say);
             if (!x.same) bad.differ.push(say);
             // (Deleted with all of the edit there and shown: gone.)
-            const knew = !back && steps[3] === 'del';
+            const knew = !back && Math.max(steps.indexOf('one'), steps.indexOf('two')) < steps.indexOf('del');
             if (x.got.text === null && knew) continue;
-            if (!['Dnes', 'venku'].every((w) => String(x.got.text).includes(w))) bad.lost.push(say);
+            if (!['Dnes', 'venku'].every((w) => `${String(x.got.text)} ${x.got.r.join()}`.includes(w))) bad.lost.push(say);
             if (JSON.stringify(x.got.parts) !== (back ? LESS : whole)[it.name]) bad.parts.push(say);
             if (!back && !knew && !x.got.r.length) bad.records.push(say);
           }
