@@ -1237,7 +1237,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   {
     // A file on the device: always decided by the user (D-073)
     await clean();
-    const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
+    const g = window as unknown as { __TAURI_INTERNALS__?: unknown };
     g.__TAURI_INTERNALS__ = {
       invoke: async (cmd: string, a: { path?: string }) => {
         const p = String(a?.path ?? '').replace(/\\/g, '/');
