@@ -348,6 +348,16 @@ function endsOf(update: Uint8Array): Map<number, number> {
   }
 }
 
+/** The updates, in order, have all that `update` has of these clients, without a gap. */
+function covers(updates: readonly Uint8Array[], update: Uint8Array, clients: ReadonlySet<number>): boolean {
+  const upTo = startsOf([update]);
+  for (const u of updates) {
+    const to = endsOf(u);
+    for (const [c, n] of startsOf([u])) if (n <= (upTo.get(c) ?? 0)) upTo.set(c, Math.max(upTo.get(c) ?? 0, to.get(c) ?? 0));
+  }
+  return [...endsOf(update)].every(([c, n]) => !clients.has(c) || n <= (upTo.get(c) ?? 0));
+}
+
 /** Where the updates begin, by client. */
 function startsOf(updates: readonly Uint8Array[]): Map<number, number> {
   const out = new Map<number, number>();
@@ -888,7 +898,7 @@ export class CollabSession {
       for (const c of clientsOf([tail.state])) if (!own.has(c)) sv.set(c, Number.MAX_SAFE_INTEGER);
       if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(sv)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
-      else if (!this.connected && [...endsOf(tail.state)].some(([c, n]) => own.has(c) && n > (inQueue.get(c) ?? 0))) this.lacking([tail.state]);
+      else if (!this.connected && !covers(queued, tail.state, own)) this.lacking([tail.state]);
       taken.push(tail);
     }
     if (!taken.length) {

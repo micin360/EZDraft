@@ -824,6 +824,28 @@ for (const client of [3, 4294967290]) {
   window.setTimeout = slow;
   await b.stop();
 }
+{
+  // The queue refused one edit and took the next: a window that knows both from the copy leaves them, too.
+  const pid = 'p788v';
+  await copy(pid);
+  const server = new Server();
+  const a = await opened(pid, server);
+  syncQueue.enqueueAll = () => Promise.resolve(false);
+  write(a, more(' První.'));
+  await until(() => (a as unknown as { unqueued: number }).unqueued === 1);
+  syncQueue.enqueueAll = real;
+  write(a, more(' Druhá.'));
+  await until(async () => (await queued(pid)) === 1);
+  await a.persistNow();
+  const b = await opened(pid, server);
+  a.storeNow();
+  cut(a);
+  news(pid);
+  eq('one refused, the next in the queue: known from the copy', [text(b), await until(() => !left(pid).length)], ['Petr jde. První. Druhá.', true]);
+  b.storeNow();
+  cut(b);
+  eq('… left again', left(pid).length, 1);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
