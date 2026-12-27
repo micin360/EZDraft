@@ -42,7 +42,7 @@ const first = (): Project => {
       { id: `f${s}`, type: 'dialogue', text: 'To jsem já.' },
     ]).flat(),
   );
-  p.blocks.push({ id: 'i0', type: 'image', text: 'Mapa', img: { src: 'a'.repeat(64), w: 800, h: 600 } });
+  p.blocks.push({ id: 'i0', type: 'image', text: 'Mapa', img: { src: `1.${'a'.repeat(32)}`, w: 800, h: 600 } });
   p.alts = [{ id: 'v0', b: 'a0', type: 'action', text: 'Petr stojí u dveří.', at: 5, o: 0 }, { id: 'v1', b: 'a1', type: 'action', text: 'Nikdo tu není.', at: 5, o: 0 }];
   return p;
 };
