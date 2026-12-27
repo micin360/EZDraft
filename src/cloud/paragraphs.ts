@@ -677,6 +677,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (total(n) === total(e.r)) put(g.key, { ...e, n });
   };
+  /** Whether the paragraph's map `at` was written right after the entry `key`, by the same one: moved in that very step. */
+  const isCopyBy = (key: string, at: Y.ID) => ((w) => w[0] === at.client && w[1] === at.clock - 1)(writerOf(key));
   /**
    * Of two copies of the paragraph `id` (moved by two people at once, #769), the first and the second one: the one whose
    * value only came with the move, while whoever made the other copy knew it – the other one's value is the later one.
@@ -688,7 +690,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // stash – has a value of its own.)
     const [a, b] = copies.map((m) => {
       const at = m._item!.id;
-      const key = [...(byId.get(id) ?? [])].find((x) => writerOf(x)[0] === at.client && writerOf(x)[1] === at.clock - 1 && !known.get(x)!.e!.a);
+      const key = [...(byId.get(id) ?? [])].find((x) => isCopyBy(x, at) && !known.get(x)!.e!.a);
       return key ? { map: mapOf(key), e: known.get(key)!.e! } : null;
     });
     if (!a || !b || a.map !== b.map) return null;
@@ -2875,6 +2877,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     /** The other values, into the copy `cur` / `write` show (none: a deleted paragraph – its synopsis is told). */
     const values = (place: { col: string; item: string }, cur: (k: Key) => string, write: (k: Key, v: string) => void, fresh: (k: Key) => boolean, y?: Y.Map<unknown>) => {
       if (!e || thrown) return;
+      // (Made by the very step `e` tells of – not another one's copy of the paragraph.)
+      const from = [...(byMap.get(s.m) ?? [])].find((key) => known.get(key)!.e === e);
+      const isCopy = !!from && !!y?._item && isCopyBy(from, y._item.id);
+      const came = (k: Key) => isCopy && fresh(k);
       for (const k of KEYS) for (const v of newValues(s, e, k)) {
         // (The type of an alternate taken in goes with it – not one chosen after that.)
         if (gaveWay && k === 'type' && v.id === `${writerOf(mineIn!)[0]}:${known.get(mineIn!)!.e!.s!.z}`) continue;
@@ -2906,14 +2912,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         };
         // (An earlier version of the same edit, put there by another device: what this one goes on from.)
         const isPutIn = (id: string) => ((x) => !!x && (typeof x.at === 'string' ? goesOn(x.at) : valueAt(s.v[k]!, id) === now))(mark(id));
-        const common = v.now ? commonValue(s, e, k, v.id, fresh(k) ? now : null, isPutIn) : { value: (v.free && fresh(k)) || s.v[k]!.ch.some(([c, , to]) => isPutIn(`${c}:${to}`)) ? now : v.base, free: false, put: false };
+        const common = v.now ? commonValue(s, e, k, v.id, came(k) ? now : null, isPutIn) : { value: (v.free && came(k)) || s.v[k]!.ch.some(([c, , to]) => isPutIn(`${c}:${to}`)) ? now : v.base, free: false, put: false };
         if (common) {
           if (common.value === v.now) continue;
           // (No version went with the paragraph, yet something is there: brought while a text to come was awaited, or typed anew
           // after a clearing. What it was made from is not known.)
           if (v.now && now && !e.v[k] && !common.put) common.value = null;
           // Not changed by the other one – neither before the move nor since; or nothing is there.
-          if (!now || (common.value === null ? common.free && fresh(k) : now === common.value)) {
+          if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k)) : now === common.value)) {
             put(v.now);
             continue;
           }
@@ -2926,7 +2932,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           }
           // (Cleared by one, changed by the other: the change stays, as anywhere. Told with another one: only the one shown
           // there is still to be compared with this one.)
-          if (!v.now || (told && (v.hidden || (!told.rec && fresh(k) && told.of.includes(e.v[k] ?? ''))))) {
+          if (!v.now || (told && (v.hidden || (!told.rec && came(k) && told.of.includes(e.v[k] ?? ''))))) {
             pd().set(done, '{}');
             wrote = true;
             continue;
