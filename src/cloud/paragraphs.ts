@@ -746,16 +746,21 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const yt = m?.get('text');
     if (!m || !(yt instanceof Y.Text)) return false;
     const letters = (it: Y.Item) => !it.deleted && it.content instanceof Y.ContentString;
-    const all = [...(byMap.get(s.m) ?? [])].filter((key) => known.get(key)!.e!.a === 2).map((key) => ({ at: writerOf(key), e: known.get(key)!.e! }));
+    const all = [...(byMap.get(s.m) ?? [])].filter((key) => known.get(key)!.e!.a === 2 && !known.get(key)!.e!.n).map((key) => ({ at: writerOf(key), e: known.get(key)!.e! }));
     /** Whose heading over „OMITTED“ the character is of (of one written over it: that one's); none = of no heading there. */
-    const rankOf = (c: number, k: number, deep = 0): number => {
-      const by = all.filter((x) => x.at[0] === c && x.at[1] < k).sort((x, y) => y.at[1] - x.at[1])[0];
-      if (!by || deep > 50) return Infinity;
-      return by.e.h === valueHash(OMITTED) ? c : Math.min(...by.e.r.map(([c2, k2]) => rankOf(c2, k2, deep + 1)));
+    const ranks = new Map<Entry, number>();
+    const rankOf = (c: number, k: number): number => {
+      const e = all.filter((x) => x.at[0] === c && x.at[1] < k).sort((x, y) => y.at[1] - x.at[1])[0]?.e;
+      if (!e) return Infinity;
+      if (!ranks.has(e)) {
+        ranks.set(e, Infinity); // (one that speaks of itself)
+        ranks.set(e, e.h === valueHash(OMITTED) ? c : Math.min(...e.r.map(([c2, k2]) => rankOf(c2, k2))));
+      }
+      return ranks.get(e)!;
     };
     /** Of each writer: the heading there, whether something of it is deleted; where its characters are (clocks). */
     const texts = new Map<number, { text: string; short: boolean; rank: number }>();
-    const put = new Map<number, [number, number]>();
+    const put = new Map<number, [from: number, to: number, rank: number]>();
     for (const c of new Set(all.map((x) => x.at[0]))) {
       const starts = all.filter((x) => x.at[0] === c && rankOf(c, x.at[1] + 1) < Infinity).map((x) => x.at[1]).sort((x, y) => x - y);
       if (!starts.length) continue;
@@ -774,20 +779,24 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         }
         if (!run.length) continue;
         const end = run[run.length - 1];
-        put.set(c, [run[0].id.clock, end.id.clock + end.length]);
+        put.set(c, [run[0].id.clock, end.id.clock + end.length, rankOf(c, k + 1)]);
         if (run.some(letters)) texts.set(c, { text: own.filter(letters).map((it) => (it.content as Y.ContentString).str).join(''), short: run.some((it) => it.deleted), rank: rankOf(c, k + 1) });
       }
     }
-    const [stays, ...rest] = [...texts].sort(([c, x], [d, y]) => x.rank - y.rank || c - d);
-    if (!stays) return false;
-    const mine = s.run.some((p) => p.c === stays[0]) ? undefined : s.run.find((p) => isOwn(p.c))?.c;
+    const list = [...texts].sort(([c, x], [d, y]) => x.rank - y.rank || c - d);
+    if (!list.length) return false;
+    // (Nothing left of the lowest one, which nobody here leaves out: written over bit by bit, what is there instead stays.)
+    const gone = [...put].filter(([c, x]) => !texts.has(c) && x[2] < list[0][1].rank).sort(([, x], [, y]) => x[2] - y[2])[0]?.[0];
+    const stays = gone !== undefined && idsOf(yt).some(([c]) => !texts.has(c)) ? gone : list[0][0];
+    const rest = list.filter(([c]) => c !== stays);
+    const mine = s.run.some((p) => p.c === stays) ? undefined : s.run.find((p) => isOwn(p.c) && put.has(p.c))?.c;
     const inShot = (c: number, k: number) => mine !== undefined && s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length);
     const goes = each(idsOf(yt)).filter(([c, k]) => rest.some(([x]) => x === c) || inShot(c, k));
     if (goes.length) erase(goes);
     const kept = yt.toString();
     const others: { text: string; short: boolean }[] = rest.filter(([c]) => c !== mine).map(([, x]) => x);
     if (mine !== undefined) {
-      const [from, to] = put.get(mine) ?? [0, 0];
+      const [from, to] = put.get(mine)!;
       others.push({ text, short: Array.from({ length: to - from }, (_, i) => from + i).some((k) => !inShot(mine, k)) });
     }
     for (const { text: other, short } of others) {

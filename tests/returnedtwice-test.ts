@@ -608,6 +608,40 @@ for (const clients of permutations([1, 2, 3])) {
   }
   eq(`restored by two, written over by a third one (${clients})`, [bad.length, bad[0] ?? null], [0, null]);
 }
+// … written over bit by bit by its writer (or a third one) before hearing of the other one; split and written on in
+for (const clients of permutations([1, 2, 3])) {
+  for (const who of ['its writer', 'a third one', 'split'] as const) {
+    const all = people(clients, []);
+    const [a, b, c] = all;
+    a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+    a.push();
+    for (const x of [b, c]) {
+      give(a, x);
+      x.read();
+    }
+    for (const x of [a, b]) {
+      x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+      x.push();
+    }
+    give(a, b);
+    b.read();
+    const w = who === 'its writer' ? a : c;
+    give(a, c);
+    c.read();
+    if (who === 'split') {
+      w.p.blocks = w.p.blocks.flatMap((x) => (x.id === 's1' ? [{ ...x, text: 'INT. DŮM' }, B('s1b', ' - NOC')] : [x]));
+      w.push();
+      w.write('s1', (t) => `${t} 2`);
+    } else {
+      w.write('s1', () => 'EXT. LES - NOC');
+      w.write('s1', () => 'EXT. LES');
+    }
+    const end = settle(all);
+    const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+    const want = who === 'split' ? '2' : 'EXT. LES';
+    eq(`the heading changed bit by bit, ${who} (${clients})`, [end, there[0] !== '', (there[0].match(/INT|EXT/g) ?? []).length, there.some((t) => t.includes(want))], ['', true, 1, true]);
+  }
+}
 // … a heading with a letter of „OMITTED“; written over whole since by both; shortened; an alternate with the same text
 for (const clients of [[1, 2], [2, 1]]) {
   const restored = (change?: (p: Person) => void) => {
