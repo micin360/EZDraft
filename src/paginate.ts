@@ -714,7 +714,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         for (let k = j; k < end; k++) {
           if (!rules.notes.has(blocks[k].id) || h[k] <= most) continue;
           const text = wrap(blocks[k].text, widthOf(k));
-          if (blocks[k].type !== 'dialogue' || text < MIN_SPLIT_LINES * 2) setHeight(k, Math.max(text, most));
+          if (blocks[k].type !== 'dialogue' || text <= Math.max(most, MIN_SPLIT_LINES * 2 - 1)) setHeight(k, Math.max(text, most));
         }
       }
       if (longCue(cueLines)) {
@@ -810,14 +810,17 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       for (let k = from; k < to; k++) n += h[k];
       return n;
     };
-    const tall = Math.max(height(pr.start, pr.mid), height(pr.mid, pr.end)) > LPP;
+    // The pair's footnotes are counted on its cues, the same lines on both: they alone never make it tall.
+    const cueText = [pr.start, pr.mid].map((cue) => Math.min(h[cue], wrap(blocks[cue].text, widthOf(cue))));
+    const notes = h[pr.start] - cueText[0];
+    const text = Math.max(height(pr.start, pr.mid) - notes, height(pr.mid, pr.end) - (h[pr.mid] - cueText[1]));
+    const tall = text > LPP;
     const split = tall || !!rules.splitDual;
-    if (tall && rules.notes)
-      // The pair's footnotes (counted on its cues) always leave room for some of its text.
-      for (const cue of [pr.start, pr.mid]) {
-        const text = wrap(blocks[cue].text, widthOf(cue));
-        setHeight(cue, Math.min(h[cue], Math.max(text, LPP - 1 - MIN_SPLIT_LINES)));
-      }
+    if (rules.notes && text + notes > LPP) {
+      // They take the room there is: under a pair that fits on a page; of a tall one they leave some for its text.
+      const room = Math.max(0, tall ? LPP - 1 - MIN_SPLIT_LINES - Math.max(...cueText) : LPP - text);
+      [pr.start, pr.mid].forEach((cue, k) => setHeight(cue, cueText[k] + Math.min(notes, room)));
+    }
     const column = (cue: number, end: number) => {
       const contd = contdOn(blocks[cue].text, dualWidth('character'), LPP);
       const long = tall && longCue(wrap(blocks[cue].text, widthOf(cue)));

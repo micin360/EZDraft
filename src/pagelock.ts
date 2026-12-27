@@ -8,7 +8,7 @@
  * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
  * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
  */
-import { MORE_TEXT, contdOn, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { MORE_TEXT, STANDARD_RULES, contdOn, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
 import { inPageRange, type PageRange } from './exportopts';
 import { textDiff } from './textdiff';
@@ -146,14 +146,14 @@ interface Pos {
   p: number;
 }
 
-/** An offset inside a text snapped back to the start of a word (0 = the element's start). */
-function snap(text: string, o: number): number {
+/** An offset inside a text with `width` characters on a line, snapped back to the start of a word (0 = the element's start). */
+function snap(text: string, o: number, width: number): number {
   if (o <= 0) return 0;
   if (o >= text.length) return -1;
   let k = o;
   while (k > 0 && !/\s/.test(text[k - 1])) k--;
-  // (A word longer than any line is cut between lines anyway: a page may start inside it, #745.)
-  return o - k > 61 ? o : k;
+  // (A word longer than a line is cut between lines anyway: a page may start inside it, #745.)
+  return o - k >= width ? o : k;
 }
 
 /**
@@ -161,14 +161,14 @@ function snap(text: string, o: number): number {
  * increasing run – a page moved elsewhere loses only its own anchor, not the pages after it); one whose
  * element is gone, past its end or inside a dual dialogue (the pair is never cut) is skipped.
  */
-export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
+export function resolveAnchors(blocks: Block[], lock: PageLock, rules: PageRules = STANDARD_RULES): Pos[] {
   const index = new Map(blocks.map((b, i) => [b.id, i]));
   const pairs = dualPairs(blocks);
   const all: Pos[] = [];
   for (const a of lock.pages) {
     const i = index.get(a.b);
     if (i === undefined) continue;
-    const o = snap(blocks[i].text, a.o);
+    const o = snap(blocks[i].text, a.o, lineWidth(blocks[i].type, rules));
     if (o >= 0 && !inPair(pairs, i, o)) all.push({ i, o, p: a.p });
   }
   // Longest strictly increasing subsequence by (i, o), O(n log n): tails[k] = the index in `all` of the smallest
@@ -252,7 +252,7 @@ function segmentLabels(base: number, own: number, count: number, before: boolean
  * No anchor that fits = the plain pagination (numbered as it would be).
  */
 export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, lock: PageLock): Pagination {
-  const anchors = withText(blocks, resolveAnchors(blocks, lock));
+  const anchors = withText(blocks, resolveAnchors(blocks, lock, rules));
   if (!anchors.length || !blocks.length) return paginateLines(blocks, LPP, undefined, rules);
   // Segments: [start, end) positions; the first starts at the script's start.
   const starts: (Pos & { before?: boolean })[] = [];

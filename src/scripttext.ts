@@ -106,12 +106,12 @@ function titleText(m: TitleMeta, width: number): string[] {
 }
 
 /** A footnote's lines (#359, D-177): its number, then its text at the full width – as the pagination counts them. */
-export function footnoteText(no: number, text: string, width: number): string[] {
+export function footnoteText(no: number | null, text: string, width: number): string[] {
   // A placeholder word as wide as the number and its space (the wrap counts no leading spaces) – as paginate.ts.
   const t = 'x'.repeat(FOOTNOTE_INDENT - 1) + ' ' + text.replace(/\s+/g, ' ').trim();
   const starts = lineStarts(t, width);
   const lines = starts.map((s, k) => t.slice(s, k + 1 < starts.length ? starts[k + 1] : t.length).replace(/\s+$/, ''));
-  lines[0] = `${no} `.padEnd(FOOTNOTE_INDENT) + lines[0].slice(FOOTNOTE_INDENT);
+  lines[0] = `${no ?? '→'} `.padEnd(FOOTNOTE_INDENT) + lines[0].slice(FOOTNOTE_INDENT);
   return lines;
 }
 
@@ -266,7 +266,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     if (!pag || !notes) continue;
     const fit = fitFootnotes(notes, pag.linesPerPage - lines.length, rules);
     fit.left.forEach((f, k) => out.push(gutter + (k ? '' : FOOTNOTE_RULE), ...footnoteText(f.n, f.text, width).map((l) => gutter + l)));
-    if (fit.say) out.push(gutter + (fit.left.length ? '' : FOOTNOTE_RULE), gutter + fit.say);
+    if (fit.say) out.push(gutter + (fit.left.length ? '' : FOOTNOTE_RULE), ...footnoteText(null, fit.say, width).map((l) => gutter + l));
     for (const f of fit.out) rest.push({ ...f, page: pageLabel(pag, n) });
   }
   if (rest.length) {

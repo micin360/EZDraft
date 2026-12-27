@@ -153,6 +153,16 @@ for (const how of ['enter', 'button'] as const) {
   editor.undo();
   eq('… and then the replacement', text(), 'Je tu chiba v textu. | Jde domů.');
 }
+// The caret was in another element: the browser tells of its move only after the first letter.
+await start('Jde domů.', 'Je tu chiba v textu.');
+editor.writeAt('a', 0);
+field().focus();
+await fix();
+type(' a dál');
+editor.undo();
+eq('fixed in another element than the caret was in: the writing is one step of Zpět', text(), 'Jde domů. | Je tu ryba v textu.');
+editor.undo();
+eq('… and the replacement another', text(), 'Jde domů. | Je tu chiba v textu.');
 // At once, before the check answers.
 await start();
 hold = true;

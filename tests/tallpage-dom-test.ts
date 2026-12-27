@@ -7,7 +7,7 @@ import type { Block, ElementType, PageSize, Project } from '../src/types';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { printProject, DEFAULT_PRINT } = await import('../src/print');
 const { lockPages, pageLabel, pagesOf } = await import('../src/pagelock');
-const { linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
+const { fitFootnotes, linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
 const { dualWidth } = await import('../src/dual');
 const { scriptText } = await import('../src/scripttext');
 const { titlePageEls } = await import('../src/titlepage');
@@ -247,6 +247,39 @@ for (const [name, rows] of [
   later.textMarks = flatMarks(new Map([[later.blocks[0].id, [fn(end, 'z', 'U konce.')]]]), later.blocks);
   const t = scriptText({ meta: emptyMeta(), blocks: later.blocks, size: 'letter', rules: pageRules(later), labels: new Map(), marks: groupMarks(later.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
   eq('a footnote at the end of a long element: on that page, in the PDF and in the text', [print(later).map((x) => notesOn(x).length), t.indexOf('U konce.') > t.indexOf(' 2.'), t.includes('celé znění')], [[0, 1], true, false]);
+  // Long footnotes alone never break what fits on a page.
+  const twoLong: [number, string][] = [[1, long[0]], [1, long[1]]];
+  const pair = make(bl([['character', 'ANNA'], ['dialogue', lines(19)], ['character', 'BOB', 1], ['dialogue', lines(3)]]), twoLong);
+  eq('a pair that fits on a page with footnotes that do not: whole', [pagesOf(pair, pair.blocks).pageCount, pagesOf(pair, pair.blocks).splits.size, fits(print(pair))], [1, 0, true]);
+  const cut: number[] = [];
+  for (let n = 5; n <= 100; n += 5) {
+    const p = make(bl([['character', 'ANNA'], ['dialogue', lines(10)]]), [...twoLong, [1, words(n)]]);
+    if (pagesOf(p, p.blocks).pageCount !== 1 || !fits(print(p))) cut.push(n);
+  }
+  eq('a speech that fits on a page with footnotes of any length: whole', cut, []);
+  // Cues of one and two lines: the first page of both columns is as tall.
+  const uneven = make(bl([['character', 'ANNA'], ['dialogue', lines(70)], ['character', 'DLOUHÉ JMÉNO DRUHÉ POSTAVY', 1], ['dialogue', lines(70)]]), long.map((t) => [1, t]));
+  const first = (c: number) => {
+    const s = pagesOf(uneven, uneven.blocks).splits.get(c + 1)![0];
+    return textLines(uneven.blocks[c].text, dualWidth('character')) + textLines(uneven.blocks[c + 1].text.slice(0, s.offset), dualWidth('dialogue')) + s.pad;
+  };
+  eq('… the first pages of a broken pair with footnotes are as tall in both columns', first(0), first(2));
+  // Room for a note, but not for the line about the other one: both after the script.
+  const few = fitFootnotes([{ n: 1, text: 'Krátká.' }, { n: 2, text: words(40) }], 2);
+  eq('the line about the notes left out counts too', [few.left.length, few.out.map((f) => f.n), few.low], [0, [1, 2], false]);
+  // Many of them: the line about them wraps in the plain text.
+  const many = make(bl([['action', words(3)]]), Array.from({ length: 60 }, () => [0, words(30)] as [number, string]));
+  const plain = scriptText({ meta: emptyMeta(), blocks: many.blocks, size: 'letter', rules: pageRules(many), labels: new Map(), marks: groupMarks(many.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
+  eq('the plain text wraps a long list of the notes left out', [plain.includes('Celé znění na konci:'), Math.max(...plain.split(/\r?\n/).map((l) => l.length)) <= 60], [true, true]);
+  // A page that starts at the first break inside a long word keeps its start when locked.
+  const moved: string[] = [];
+  for (const type of ['action', 'dialogue'] as const)
+    for (let n = 40; n <= 54; n++) {
+      const p = project(bl([['action', lines(n)], ...(type === 'dialogue' ? [['character', 'ANNA'] as Row] : []), [type, `Podívej se na ${'u'.repeat(150)} ${words(700)}`]]), 'letter', { pageLayout: { top: 1, bottom: 1, lpi: 6, breakAnywhere: true } });
+      const own = pagesOf(p, p.blocks);
+      if (JSON.stringify(shape(own)) !== JSON.stringify(shape(pagesOf({ ...p, pageLock: lockPages(p.blocks, own) }, p.blocks)))) moved.push(`${type} ${n}`);
+    }
+  eq('locked pages that start inside a long word: the same', moved, []);
   // The editor draws no footnotes: the columns are as tall as their text.
   const two = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['character', 'BOB', 1], ['dialogue', lines(2)]]), [[1, 'Pozn.']]);
   eq('a pair with a footnote: the columns are as tall as drawn', pagesOf(two, two.blocks).duals?.[0].cols.map((c) => c.lines), [4, 3]);
