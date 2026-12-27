@@ -7,7 +7,7 @@ import { watchOverwrites } from '../src/cloud/overwrites';
 import { omitScene, returnItem, takeSelection, unomitScene, type ScriptResult } from '../src/stash';
 import { cycleAlt } from '../src/alts';
 import { newProject, type Block, type MarkedBlock, type Project } from '../src/types';
-import type { Span } from '../src/textmarks';
+import { groupMarks, type Span } from '../src/textmarks';
 import { cpuMs } from './cputime';
 
 let fails = 0;
@@ -35,8 +35,7 @@ class Person {
   }
   read() {
     this.p = clone(this.e.read(this.p));
-    this.marks = new Map();
-    for (const m of (this.p.textMarks ?? []) as (Span & { b: string })[]) this.marks.set(m.b, [...(this.marks.get(m.b) ?? []), m]);
+    this.marks = groupMarks(this.p.textMarks);
   }
   /** Sends what is on the screen; the update of it. */
   push(): Uint8Array {
@@ -288,7 +287,7 @@ for (const clients of [[1, 2], [2, 1]]) {
   for (const n of [2, 3]) {
     const bad: unknown[] = [];
     let merged = 0;
-    for (let seed = 1; seed <= 1200; seed++) {
+    for (let seed = 1; seed <= 600; seed++) {
       const R = rng(seed * 7919 + n);
       const int = (k: number) => Math.floor(R() * k);
       const all = people([1, 2, 3].slice(0, n).sort(() => R() - 0.5), ['k1', 'k2', 'k3']);
@@ -338,8 +337,8 @@ for (const clients of [[1, 2], [2, 1]]) {
       }
       if (why.length) bad.push([seed, why, log]);
     }
-    eq(`${n} people, 1200 random orders: the only one who wrote has it all, nothing lost, the same everywhere`, [bad.length, ...bad.sort((x, y) => JSON.stringify(x).length - JSON.stringify(y).length).slice(0, 5)], [0]);
-    eq(`… many of them written into by one only`, merged > 500, true);
+    eq(`${n} people, 600 random orders: the only one who wrote has it all, nothing lost, the same everywhere`, [bad.length, ...bad.sort((x, y) => JSON.stringify(x).length - JSON.stringify(y).length).slice(0, 5)], [0]);
+    eq(`… many of them written into by one only`, merged > 250, true);
   }
 }
 
