@@ -570,6 +570,27 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   }
 }
 eq('each of those was told besides somewhere', [decided, short, parts, headings].map((n) => n > 0), [true, true, true, true]);
+// A word written into a paragraph put away as an alternate, then deleted there by somebody who saw it (#778): nothing is
+// told – not even when the others merge something else at the same time.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) for (const other of [false, true]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const [a, b, c] = devs;
+  a.text('Petr jde pomalu ven.');
+  b.alt('p', 'x1');
+  round(devs);
+  const put = () => c.p.alts?.find((x) => x.id === 'x1');
+  const there = put()?.text;
+  clock += 5_000;
+  if (put()) put()!.text = 'Petr jde ven.';
+  c.push();
+  if (other) {
+    a.text('Konec filmu.', 'z');
+    b.stash('z');
+  }
+  round(devs);
+  settle(devs);
+  eq(`${ids.join('')}: a word in an alternate deleted by hand${other ? ', another paragraph merged' : ''}`, [there, put()?.text, devs.map((d) => (d.p.mergeConflicts ?? []).filter((x) => String(x.other).includes('pomalu')).length)], ['Petr jde pomalu ven.', 'Petr jde ven.', [0, 0, 0]]);
+}
 // A heading written over while its scene is left out (#750): „OMITTED“ stands there alone, the new heading is to be found.
 for (const ids of [[1, 2], [2, 1]]) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
@@ -703,7 +724,7 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => ![...done].some((x) => x.includes(t)) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => ![...done].some((x) => String(x).includes(t)) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
