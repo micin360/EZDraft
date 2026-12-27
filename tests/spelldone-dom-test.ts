@@ -159,6 +159,7 @@ for (const how of ['enter', 'button'] as const) {
 // The caret was in another element: the browser tells of its move only after the first letter.
 await start('Jde domů.', 'Je tu chiba v textu.');
 editor.writeAt('a', 0);
+document.dispatchEvent(new Event('selectionchange'));
 field().focus();
 field().value = 'ryba';
 late = true;
