@@ -32,6 +32,7 @@ const make = (scroll = false) => {
 const PAGE = 14;
 const refresh = (ed: Ed) => {
   const blocks = ed.getBlocks();
+  ed.applyColors((ed as unknown as { colors: ReadonlyMap<string, string> }).colors);
   ed.applyPagination(paginateLines(blocks, PAGE));
   ed.applySceneLabels(new Map(getScenes(blocks).map((s) => [s.id, s.label])));
   ed.applyOmitted(new Set(blocks.filter((b) => b.type === 'scene' && b.text.includes('ulice')).map((b) => b.id)));
@@ -51,7 +52,10 @@ const shown = (root: HTMLElement, all: boolean): string[] =>
     }
     const css = (el.getAttribute('style') ?? '').split(/;(?![^(]*\))/).map((x) => x.trim()).filter(Boolean).sort().join(';');
     const attrs = [...el.attributes].filter((a) => a.name !== 'style').map((a) => `${a.name}=${a.value}`).sort().join(' ');
-    return `${el.tagName} ${attrs} [${css}] ${el.innerHTML}`;
+    // (A page break leaves the span it was in as two of the same format side by side: it looks the same.)
+    let html = el.innerHTML;
+    for (let was = ''; was !== html; ) html = (was = html).replace(/(<span class="([^"]+)">[^<]*)<\/span><span class="\2">/, '$1');
+    return `${el.tagName} ${attrs} [${css}] ${html}`;
   });
 /** How many times the page of the script changed, by paragraph (an id, or „+“ / „-“ for one put in or taken out). */
 const touched = (root: HTMLElement, f: () => void): string[] => {
