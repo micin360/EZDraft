@@ -296,14 +296,23 @@ export class ScriptEditor {
     root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
-    let kept: Range | null = null;
+    let kept: { range: Range; from: Node; to: Node } | null = null;
+    let last: Caret | null = null;
     keepsCaret(root, {
       seen: () => {
         const sel = window.getSelection();
         const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
-        kept = r && root.contains(r.startContainer) && root.contains(r.endContainer) ? r.cloneRange() : null;
+        kept = r && root.contains(r.startContainer) && root.contains(r.endContainer) ? { range: r.cloneRange(), from: r.startContainer, to: r.endContainer } : null;
+        last = this.lastCaret;
       },
-      back: () => void (kept ? this.restoreSelection(kept) : this.restoreCaret()),
+      back: () => {
+        // The nodes replaced meanwhile: the range is only near them.
+        if (kept && kept.range.startContainer === kept.from && kept.range.endContainer === kept.to) return void this.restoreSelection(kept.range);
+        // (The focus alone has put the caret at the start – maybe already noted as the last one.)
+        const index = last?.id ? this.els().findIndex((e) => e.dataset.id === last!.id) : -1;
+        if (last && index >= 0) this.lastCaret = { ...last, index };
+        this.restoreCaret();
+      },
     });
   }
 

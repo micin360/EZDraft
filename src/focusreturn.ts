@@ -8,6 +8,8 @@ export interface FocusReturn {
   el: HTMLElement;
   /** The selection inside an editing host. */
   range: Range | null;
+  /** The node its start was in (another one later: the text was drawn again, the range is only near it). */
+  node: Node | null;
   /** The selection of an input / textarea, with its value then. */
   text: { start: number; end: number; dir: 'forward' | 'backward' | 'none'; value: string } | null;
 }
@@ -69,7 +71,7 @@ export function captureFocus(doc: Document = document, hold = true): FocusReturn
   const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
   carets.get(el)?.seen();
   if (hold) held = el;
-  return { el, range, text };
+  return { el, range, node: range?.startContainer ?? null, text };
 }
 
 /** Back to the element and its selection; false = it is gone or could not take the focus (hidden meanwhile). */
@@ -122,9 +124,9 @@ export function returnFocus(f: FocusReturn | null, doc: Document = document): bo
     before.setEnd(r.startContainer, r.startOffset);
     if (!r.collapsed || before.toString()) return true;
   }
-  // (Whole blocks replaced: the range fell back onto the host itself, which knows better.)
-  const drawn = !f.range || f.range.startContainer === f.el;
-  if ((drawn && carets.has(f.el)) || !toRange(f, doc)) carets.get(f.el)?.back();
+  // Drawn again meanwhile: the host knows better.
+  const drawn = f.range?.startContainer !== f.node;
+  if (((drawn || !f.range) && carets.has(f.el)) || !toRange(f, doc)) carets.get(f.el)?.back();
   return true;
 }
 

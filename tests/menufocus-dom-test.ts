@@ -178,6 +178,11 @@ const fresh = old.cloneNode(true);
 old.replaceWith(fresh);
 key('Escape');
 eq('the paragraph drawn again: the caret stays in it, never at the start of the script', at().slice(0, 2), ['script', 'a1']);
+write();
+await mouse(file);
+text('a1').replaceWith(document.createTextNode('Petr sedí u okna a pije.'));
+key('Escape');
+eq('only its text replaced: the caret at its place, not at the start of the paragraph', [at()[1], Number(at()[2]) > 0], ['a1', true]);
 
 // --- the keyboard
 write();
