@@ -187,13 +187,17 @@ const settle = (devs: readonly Dev[]) => {
     for (const x of devs) x.read();
   }
 };
-/** All that is there but the records told besides: records and saved alternates by what they say (their names go by the clocks). */
+/**
+ * All that is there but the records told besides: records and saved alternates by what they say. Names made of the
+ * document's clocks (an alternate given back, a paragraph moved) are left out, as is which of two equal ones stayed (its time).
+ */
+const NAMES = /"(av|my)[a-z0-9]{8,}"/g;
 const view = ({ p }: Dev) => JSON.stringify({
-  blocks: p.blocks.map((b) => [b.id, b.type, b.text]),
-  marks: p.textMarks ?? [],
-  stash: p.stash ?? null,
-  alts: (p.alts ?? []).map((a) => JSON.stringify({ ...a, id: a.id.replace(/^av[a-z0-9]{8,}$/, 'av') })).sort(),
-  records: (p.mergeConflicts ?? []).filter((c) => !c.id.startsWith('mc-')).map((c) => JSON.stringify([c.state, c.kind, c.place, c.kept, c.other, c.cut])).sort(),
+  blocks: p.blocks.map((b) => [b.id.replace(/^my[a-z0-9]{8,}$/, 'my'), b.type, b.text]),
+  marks: JSON.parse(JSON.stringify(p.textMarks ?? []).replace(NAMES, '"$1"')),
+  stash: JSON.parse(JSON.stringify(p.stash ?? null).replace(NAMES, '"$1"')),
+  alts: (p.alts ?? []).map((a) => JSON.stringify(/^av[a-z0-9]{8,}$/.test(a.id) ? { ...a, id: 'av', at: 0 } : a)).sort(),
+  records: (p.mergeConflicts ?? []).filter((c) => !c.id.startsWith('mc-')).map((c) => JSON.stringify([c.state, c.kind, c.place, c.kept, c.other, c.cut]).replace(NAMES, '"$1"')).sort(),
 });
 const besides = ({ p }: Dev) => (p.mergeConflicts ?? []).filter((c) => c.id.startsWith('mc-') && c.state === 'open');
 const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => String(c.other ?? ''))];
