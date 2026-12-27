@@ -311,8 +311,8 @@ function clientsOf(updates: readonly unknown[]): Set<number> {
 }
 
 /**
- * Queued edits in order, what one window made in a row as one update: applied as a whole it is one more look for
- * concurrent edits, not tens of them, and two windows' edits are still compared (#742). A deletion alone names no
+ * Queued edits in order, what one window made in a row together: applied as a whole it is one look for concurrent
+ * edits, not tens of them, and two windows' edits are still compared (#742). A deletion alone names no
  * window: it stays with those before it.
  */
 export function windowRuns(updates: readonly Uint8Array[]): Uint8Array[][] {
@@ -327,23 +327,32 @@ export function windowRuns(updates: readonly Uint8Array[]): Uint8Array[][] {
   return out;
 }
 
-/** Applies queued edits; one that cannot be read is skipped – it never costs the others (#742). */
-function applyQueued(doc: Y.Doc, updates: readonly Uint8Array[], origin?: unknown) {
+/**
+ * Applies queued edits; one that cannot be read is skipped – it never costs the others (#742). True = something new.
+ * (In one transaction each run, never merged first: merging thousands of small updates is slow.)
+ */
+function applyQueued(doc: Y.Doc, updates: readonly Uint8Array[], origin?: unknown): boolean {
+  let news = false;
+  const on = () => (news = true);
+  doc.on('update', on);
   for (const run of windowRuns(updates)) {
-    try {
-      Y.applyUpdate(doc, run.length > 1 ? Y.mergeUpdates(run) : run[0], origin);
-      continue;
-    } catch {
-      /* one by one */
-    }
-    for (const u of run) {
-      try {
-        Y.applyUpdate(doc, u, origin);
-      } catch {
-        /* skipped: it stays in the queue */
-      }
-    }
+    Y.transact(
+      doc,
+      () => {
+        for (const u of run) {
+          try {
+            Y.applyUpdate(doc, u, origin);
+          } catch {
+            /* skipped: it stays in the queue */
+          }
+        }
+      },
+      origin,
+      false,
+    );
   }
+  doc.off('update', on);
+  return news;
 }
 
 /** `doc` holds edits that wait for something it doesn't have yet (Yjs shows them once that arrives). */
@@ -525,7 +534,7 @@ export class CollabSession {
       for (const u of this.parts.base) Y.applyUpdate(e.doc, u);
       if (here()) return true;
       for (const u of this.parts.queued) {
-        applyQueued(e.doc, [u]);
+        if (!applyQueued(e.doc, [u])) continue; // the copy had it already
         if (Date.now() > end) return false;
         if (here()) return true;
       }
@@ -609,14 +618,7 @@ export class CollabSession {
       }
     }
     this.parts = { base, queued };
-    if (base.length && queued.length) {
-      let news = false;
-      const on = () => (news = true);
-      this.engine.doc.on('update', on);
-      applyQueued(this.engine.doc, queued, PERSIST_ORIGIN);
-      this.engine.doc.off('update', on);
-      if (news) this.schedulePersist();
-    }
+    if (base.length && applyQueued(this.engine.doc, queued, PERSIST_ORIGIN)) this.schedulePersist();
     return !this.engine.isEmpty();
   }
 

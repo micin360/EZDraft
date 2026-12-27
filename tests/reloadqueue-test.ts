@@ -4,7 +4,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { CollabSession, PERSIST_MAX_MS, windowRuns } from '../src/cloud/session';
-import { SyncEngine } from '../src/cloud/engine';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { workPrint } from '../src/cloud/ownersync';
 import type { Role } from '../src/cloud/firestore';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
@@ -255,7 +255,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   const server = new Server();
   const { s: w } = await opened(pid, server);
   // A collaborator's words come, the next ones follow them; the copy isn't written any more.
-  Y.applyUpdate(w.engine.doc, server.edits((p) => (p.blocks[1].text = 'Petr jde. Jana')), { remote: true });
+  Y.applyUpdate(w.engine.doc, server.edits((p) => (p.blocks[1].text = 'Petr jde. Jana')), REMOTE_ORIGIN);
   write(w, (p) => (p.blocks[1].text = 'Petr jde. Jana spí.'));
   await gone(w);
   const { s } = await opened(pid, server);
