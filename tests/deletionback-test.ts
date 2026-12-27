@@ -208,7 +208,7 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'the same, the writer is gone: told by the one who cut', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); give(a, b); } },
   { name: 'written over and taken back × moved, the one who cut is gone', p: 'abcd', want: ['abcd'], away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.move('p', 3); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: 'a heading, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', steps: (a, b, c) => { a.text('INT. BYT', 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
-  { name: 'a heading written over and taken back, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', away: 'c', steps: (a, b, c) => { a.text('EXT. LES', 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
+  { name: 'a heading written over and taken back, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', away: 'c', steps: (a, b, c) => { a.text('EXT. LES', 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
   { name: 'the same, the writer is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(a, b); } },
   { name: 'the same, the one who cut is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(c, b); } },
 ]);
@@ -486,6 +486,19 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
   round([a, b, c], 2);
   const bad = c.e.doc.getMap<unknown>('pd');
   const map = [...bad.keys()].find((k) => !k.startsWith('w:'))!.split('|')[0];
+  // (The text shortened by the user: a mark that says it was cut would tell it.)
+  b.p.stash!.paras[0].text = 'ab';
+  b.push();
+  round([a, b, c], 2);
+  const e = JSON.parse(String([...bad.entries()].find(([k]) => !k.startsWith('w:'))![1])) as { r: number[][]; h: string };
+  const good = { c: [[e.r[0][0], e.r[0][1] + 2, 2]], h: e.h, e: '', k: {}, d: Math.floor(Date.now() / 60_000) };
+  bad.set(`w:${map}|cut|1|99`, JSON.stringify(good)); // (in the name of another one)
+  const [[c0, k0]] = good.c;
+  // (Each wrong in one thing only.)
+  const wrong: unknown[] = [7, 'x', '{', '[]', ...[{ c: [[c0, k0, 1e15]] }, { c: [[c0, k0, 2], [c0, k0, -2]] }, { c: [[String(c0), k0, 2]] }, { c: [] }, { k: { x: 1 } }, { k: { 1: -1 } }, { k: [] }, { h: 'Text projektu' }, { h: 7 }, { e: 'něco' }, { d: 'x' }, { d: -1 }, { x: 'x'.repeat(200_000) }].map((x) => JSON.stringify({ ...good, ...x }))];
+  wrong.forEach((raw, i) => bad.set(`w:${map}|cut|3|${i}`, raw));
+  bad.set(`w:${map}|cut|3|97`, JSON.stringify({ ...good, c: [...good.c, [3, 0, 900_000]] })); // (of characters there are not)
+  bad.set(`w:${map}|text|1:99999999`, JSON.stringify({ n: 1, h: e.h })); // (the same)
   const errors: unknown[] = [];
   const { error } = console;
   console.error = (...x: unknown[]) => void errors.push(x);

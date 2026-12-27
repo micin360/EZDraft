@@ -2800,7 +2800,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Typed again as it was, but the alternate has it no more: a part of the paragraph split and joined again meanwhile.)
     if (same && e?.a === 1 && home) {
       const places = [...engine.blocks.toArray().map((x) => String((x as Y.Map<unknown>).get('text') ?? '')), ...['alt', 'sblk'].flatMap((col) => [...doc.getMap<string>(col).values()].map((x) => wellFormed(str(obj(x)?.text))))];
-      own = written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim()))) || (isCutOut(places) && !isTold([s.id, ...putIds(s.id).keys()], text));
+      own = (written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim()))) || isCutOut(places)) && !(cutsOf(s.m).length && isTold([s.id, ...putIds(s.id).keys()], text));
     }
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.
