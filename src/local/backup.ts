@@ -485,7 +485,9 @@ export class WindowBackups {
   /** No room for one of this project. */
   private noSpare: string | null = null;
   /** One being stored, of this project. */
-  private sparing: { whose: string; done: Promise<void> } | null = null;
+  private sparing: { whose: string; epoch: number; done: Promise<void> } | null = null;
+  /** With no room even for its name (`cut`): a row that got there after all, and the backup it belongs to. */
+  private unnamed: { raw: string; whose: string; snap: unknown } | null = null;
   /** The row a read content came from, as it was there. */
   private readonly source = new WeakMap<BackupData, { row: string; project: unknown }>();
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
@@ -692,12 +694,15 @@ export class WindowBackups {
     try {
       const rows = await big.keys();
       if (!rows.length) return;
+      // A row beside a saved project serves only the window that stored it (#759): it goes once that one ended.
+      const running = this.supported ? await this.held() : null;
       // Read after the rows, and never guessed: storage that can't be read clears nothing.
       const named = new Set<string>();
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
-        for (const r of rowsOf(raw)) named.add(r);
+        const ended = !!running?.ok && k !== LEGACY_KEY && !running.backups.has(idOf(k ?? ''));
+        for (const r of ended ? rowsOf(raw).filter((x) => x !== fromOf(raw)) : rowsOf(raw)) named.add(r);
         const cut = raw && /,"cut":[01][,}]/.test(raw) ? parseBackup(raw) : null;
         const unnamed = cut?.cut !== undefined ? lastAsked(rows, rowsOf(raw), idOf(k!), cut) : null;
         if (unnamed) named.add(unnamed);
@@ -1097,7 +1102,11 @@ export class WindowBackups {
         /* unavailable */
       }
     };
-    if (text !== null) return tab(this.put(UNTOLD_KEY, JSON.stringify(Object.fromEntries([...Object.entries(rest), [place, text]].slice(-UNTOLD_MAX)))) ? '' : JSON.stringify([place, text]));
+    if (text !== null) {
+      if (!this.put(UNTOLD_KEY, JSON.stringify(Object.fromEntries([...Object.entries(rest), [place, text]].slice(-UNTOLD_MAX))))) tab(JSON.stringify([place, text]));
+      else if (this.tabUntold(place) !== null) tab('');
+      return;
+    }
     if (this.tabUntold(place) !== null) tab('');
     if (had === undefined) return;
     if (Object.keys(rest).length) this.put(UNTOLD_KEY, JSON.stringify(rest));
@@ -1516,8 +1525,8 @@ export class WindowBackups {
       const spare = this.spare;
       this.spare = null;
       // Not a part of this write: who asked for it doesn't wait.
-      if (r === 'ok' && spare && this.sparing?.whose !== whose(spare.place)) {
-        const now = { whose: whose(spare.place), done: this.putSpare(spare, () => epoch === this.epoch).catch(() => undefined) };
+      if (r === 'ok' && spare && !(this.sparing?.epoch === epoch && this.sparing.whose === whose(spare.place))) {
+        const now = { whose: whose(spare.place), epoch, done: this.putSpare(spare, () => epoch === this.epoch).catch(() => undefined) };
         this.sparing = now;
         void now.done.then(() => void (this.sparing === now && (this.sparing = null)));
       }
@@ -1564,6 +1573,13 @@ export class WindowBackups {
     }
     const title = titleOf(project, place.name);
     const before = this.get(key);
+    const got = this.unnamed;
+    this.unnamed = null;
+    if (got && got.raw === before && got.whose === whose(data) && !changeOf(got.snap, project)) {
+      this.unnamed = got;
+      written();
+      return { r: 'ok' };
+    }
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock()) ?? null;
     const next = put ? { next: [put.key] } : {};
     const plain = put ? JSON.stringify({ big: put.key, title, ...place }) : '';
@@ -1571,6 +1587,10 @@ export class WindowBackups {
     const took = (now: string, snap: unknown): boolean => {
       const cur = this.get(key);
       if (cur !== now || !this.put(key, plain)) {
+        if (cur === now && snap !== undefined && parseBackup(now)?.cut !== undefined) {
+          this.unnamed = { raw: now, whose: whose(data), snap }; // (`cutOff` finds it)
+          return true;
+        }
         if (!rowsOf(cur).includes(put!.key)) this.dropRow(put!.key);
         return false;
       }

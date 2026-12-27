@@ -1995,6 +1995,33 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await over(N, 'ZM2');
   }
   {
+    // Not a character of room; the user stays on the question for a moment, the row gets there: nothing more is needed
+    await wipe();
+    const { W, P, session } = await bare('ZW', 'zw');
+    // (Closed before its spare row was there.)
+    const place = ls.getItem(slotKey(W.backups.id!))!.replace(/"from":"[^"]+",/, '');
+    ls.setItem(slotKey(W.backups.id!), place);
+    (W.backups as unknown as { last: string }).last = place;
+    ls.limit = used();
+    W.type('SLOVO');
+    const ask = W.leave();
+    await P.finish();
+    const again = W.leave();
+    const asked = P.asked.length;
+    const named = !!rawOf(W)!.big;
+    await kill(W, P, 'ZW');
+    ls.limit = null;
+    const { N, r } = await next('ZW2', session);
+    eq('#759 no room for the name, the row got there before the page went: whole', [ask, again, asked, named, texts(N.w.shown).at(-1), r.stay ?? false], [true, false, 0, false, 'SLOVO', false]);
+    // The message of one project never removes another's kept in the tab
+    ls.limit = used();
+    N.backups.untold('a', 'chybí a'.repeat(9));
+    ls.limit = null;
+    N.backups.untold('b', 'chybí b');
+    eq('#759 a message kept in the tab stays beside another project’s', [N.backups.stillUntold('a')?.slice(0, 7), N.backups.stillUntold('b')], ['chybí a', 'chybí b']);
+    await over(N, 'ZW2');
+  }
+  {
     // Not a character of room, twice: only the row of the last moment is the last state
     await wipe();
     const { W, P, session } = await begin('ZN', 'zn');
@@ -2087,7 +2114,12 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const late = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('ZS3'), newId: () => 'zs3', big: real, now: () => Date.now() + 3 * 3600_000 });
     await (late as unknown as { sweep(): Promise<void> }).sweep();
     eq('#759 the spare row is never swept away', (await rows()).includes(rawOf(y.W)!.from!), true);
+    const from = rawOf(y.W)!.from!;
     await kill(y.W, y.P, 'ZS');
+    await until(async () => !(await hub.client('ZS4').query()).held?.length, 500);
+    const later = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('ZS4'), newId: () => 'zs4', big: real, now: () => Date.now() + 3 * 3600_000 });
+    await (later as unknown as { sweep(): Promise<void> }).sweep();
+    eq('#759 … it goes once its window ended', [Object.values(ls.snapshot()).some((v) => v.includes(from)), (await rows()).includes(from)], [true, false]);
     await wipe();
     let asks = 0;
     const T = open('ZT', { big: { ...real, put: async (_p, _c, _i, _n, spare) => (spare && asks++, null) }, sudden: true });
@@ -2157,7 +2189,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await kill(W, P, id);
     const N = open(`${id}n`, { sudden: true, session });
     const r = await N.opener.restoreLast();
-    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, raw.patch, raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, [1, {}], 1, null, false, saved ? 'zapsané' : 'velký']);
+    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, Object.keys((raw.patch as [1, object] | undefined)?.[1] ?? { chybí: 1 }), raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, saved ? [] : ['rev'], 1, null, false, saved ? 'zapsané' : 'velký']);
     await over(N, `${id}n`);
   }
 

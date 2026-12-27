@@ -475,7 +475,9 @@ export class BackupWriter {
   /** A big project just opened: its backup is ready for the first changes before the user makes them (#759). */
   private soonTimer = 0;
   private soon(id: string) {
-    if (id !== this.id || !this.h.backups.soon?.(this.h.shown())) return;
+    const p = this.h.shown();
+    // (A shared project without a file, maybe still waiting to be joined, isn't written any sooner than it was.)
+    if (id !== this.id || (p.share && this.h.store.loc.kind === 'memory') || !this.h.backups.soon?.(p)) return;
     if (!this.blocked() && !this.h.attempts.midSwitch()) void this.write();
     else if (this.holds) this.soonTimer = this.timers.set(() => this.soon(id), SOON_MS);
   }
