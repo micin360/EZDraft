@@ -238,12 +238,12 @@ export class SamePlace {
     // (Those right already first: another one put right may become the very same record.)
     pairs.sort((a, b) => Number(b.same) - Number(a.same));
     const done: string[] = [];
-    for (const x of pairs) {
+    for (const [i, x] of pairs.entries()) {
       const id = JSON.stringify([x.kept, x.other].sort());
       // (One with a part of the other text only, beside one with all of it.)
       const rest = (y: { kept: string; other: string }) => (y.kept === now ? y.other : y.other === now ? y.kept : null);
       const [part, all] = [rest(x), pairs.map(rest)];
-      const less = part !== null && all.some((y) => y !== null && y !== part && this.inside(w, part, y));
+      const less = part !== null && all.some((y, j) => y !== null && y !== part && this.inside(w, part, y) && (j < i || !this.inside(w, y, part))); // (they differ in a space only: the first one stays)
       if (x.kept === x.other || done.includes(id) || less) {
         if (x.c) put('', '', x.c);
       } else {

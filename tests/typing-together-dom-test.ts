@@ -416,10 +416,13 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
 }
 // ---- What the collaborator takes back meanwhile is taken back
 for (const ids of [[1, 2], [2, 1]] as const) {
-  for (const typing of [false, true]) {
+  for (const [typing, old] of [[false, false], [true, false], [false, true], [true, true]] as const) {
     for (const [was, now, end] of [['dva', 'tři', true], [' Do sálu se chodí dvorem.', '', false], ['Kavárna', 'Kavárna U Jelena', true]] as const) {
       const { clock, a, b } = pair(ids, 300);
       a.caret = end ? NOTE.length : 'Kavárna'.length;
+      // (The note may have a record not decided since long ago.)
+      if (old) keepOverwritten(a.p, NOTE_PLACE, 'Starý text.', 'Jiný text.');
+      a.push();
       write(clock, a, ' Vrchní spí.', 250);
       const edit = (text: string) => {
         if (typing) b['at'](NOTE_PLACE);
@@ -431,12 +434,28 @@ for (const ids of [[1, 2], [2, 1]] as const) {
       clock.at(200, () => edit(b.text.replace(was, now)));
       clock.at(1900, () => edit(now ? b.text.replace(now, was) : `${b.text}${was}`));
       clock.run();
-      const name = `„${was}“ changed and put back, klienti ${ids.join('/')}${typing ? ', written' : ''}`;
+      const name = `„${was}“ changed and put back, klienti ${ids.join('/')}${typing ? ', written' : ''}${old ? ', an old record there' : ''}`;
       // (Half of the note gone: a conflict – nothing is lost.)
-      if (!end) eq(`${name}: all of it is there`, [b.text === a.text, texts(a).some((t) => t.includes(was)), texts(a).some((t) => t.includes(' Vrchní spí.'))], [true, true, true]);
+      if (!end || old) eq(`${name}: all of it is there`, [b.text === a.text, texts(a).some((t) => t.includes(was === 'dva' ? 'má dva vchody' : was)), texts(a).some((t) => t.includes(' Vrchní spí.'))], [true, true, true]);
       else eq(`${name}: it is there as it was, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length], [`${NOTE} Vrchní spí.`, true, 0, 0]);
     }
   }
+}
+// ---- The text of an old record is not lost when another conflict comes at the same place
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 60);
+  const put = (d: Device, t: string) => {
+    d.field.set(d.p, NOTE.slice(0, AT) + t + NOTE.slice(AT));
+    d.push();
+  };
+  put(a, ' a za barem');
+  put(b, ' i okno');
+  b.waiting = [];
+  clock.at(5_000, () => put(b, ' i okno na dvůr'));
+  write(clock, a, ' tam', 200, 80_000);
+  clock.at(80_500, () => b.online());
+  clock.run();
+  eq(`an old record and another conflict, klienti ${ids.join('/')}: all texts are there`, [a.text === b.text, [' a za barem', 'i okno na dvůr', ' tam'].filter((w) => !texts(a).some((t) => t.includes(w)))], [true, []]);
 }
 // ---- Saved once each, sent over the other's edit not read yet: no marker, one record
 for (const ids of [[1, 2], [2, 1]] as const) {

@@ -914,7 +914,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const v = versionsOf(id);
     if (v.length < 2) return v;
     const [k, o] = v.slice(0, 2).map((x) => fieldOf(where, rawAt(x), field));
-    return k !== rec.kept && o !== rec.other && (k === rec.other || o === rec.kept) ? [v[1], v[0], ...v.slice(2)] : v;
+    return k !== rec.kept && o !== rec.other && ((k !== undefined && k === rec.other) || (o !== undefined && o === rec.kept)) ? [v[1], v[0], ...v.slice(2)] : v;
   };
   const originIn = (where: Where, field: string, x: Side) => originOf(where, x.v, field, rawAt(x.v), x.text).split(':');
   /** Whether both texts are one session's, one of them written on from the other (the versions may be another device's). */
@@ -1017,11 +1017,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const base = by && b.over && !closure([by]).set.has(b.over) ? fieldOf(where, baseOf(r, [b.over], by)?.value, f) : b.base;
     if (base === undefined) return null;
     const number = /^-?[\d.]*$/;
-    const m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
+    let m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
     // Nothing to decide either way: against the last version both know – only that one tells what each of them took
     // back or out since the writing began. (Not once there was a conflict: a text left out for the record looks
     // taken out there.)
     if (clean && !clashed(b.place) && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
+    // … then what one of them took back or out is not decided silently: their text goes to a record too.
+    const merged = clean && m.other === undefined ? fieldOf(where, into, f) : undefined;
+    if (merged !== undefined && writtenOn(merged, m.text) !== 'whole' && (m.text === other || writtenOn(other, m.text) !== 'whole')) m = { text: m.text === other ? b.own : m.text, other };
     if (m.text === other) {
       // Theirs has all of the user's too: written on from there.
       const value = withField(where, into, f, there);
@@ -1340,7 +1343,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const x of found.splice(0)) {
           if (!samePlace(x.c.place, b.place)) found.push(x);
           else if (!(both(x) || [had, over, text].includes(x.c.other))) found.push({ ...x, c: { ...x.c, kept: text } });
-          else if (x.old && !both(x) && ![had, over, text].includes(x.c.kept)) out.gone.delete(x.old); // (nothing else has its version)
+          else if (x.old && ![x.c.kept, x.c.other].every((t) => [had, over, text].some((y) => y !== undefined && writtenOn(t, y) !== null))) out.gone.delete(x.old); // (a text of it is nowhere else)
         }
         if (kept.c) found.push({ c: kept.c, of: [b.v, theirs] });
         if (kept.value !== value) b.back++;

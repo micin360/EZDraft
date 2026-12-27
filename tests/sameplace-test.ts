@@ -131,6 +131,13 @@ for (const first of [0, 1]) {
   eq('all of both is in the text: no record, nothing said', [x.open(), x.t.said], [[], []]);
 }
 {
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')], [text(' a za barem'), text(' i okno ')]);
+  x.rest();
+  eq('two records that differ in a space only: one stays', [x.open().length, x.open()[0]?.[1]?.includes(' i okno')], [1, true]);
+}
+{
   // The collaborator took a sentence out: never „a part of what is there“.
   const x = setup();
   x.type(text(' a za barem'));
