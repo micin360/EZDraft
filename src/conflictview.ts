@@ -152,7 +152,7 @@ export class ConflictPanel {
     menuButton(this.bulkBtn);
     this.bulkBtn.addEventListener('click', () => {
       const r = this.bulkBtn.getBoundingClientRect();
-      showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { returnFocus: this.bulkBtn, opener: this.bulkBtn });
+      showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { opener: this.bulkBtn });
     });
     filters.append(this.bulkBtn);
     this.list = h('ul', 'cf-list');

@@ -10,7 +10,7 @@
 import { showNote } from './announce';
 import type { ChatMessage, ChatQuote } from './chatdata';
 import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from './chat';
-import { captureFocus, returnFocus, type FocusReturn } from './focusreturn';
+import { captureFocus, returnFocus, writtenIn, type FocusReturn } from './focusreturn';
 import { formatDate } from './identity';
 import { shortcutLetter } from './keys';
 
@@ -106,6 +106,10 @@ export class ChatView {
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
     el.append(head, this.lock, this.list, this.empty, form);
     el.addEventListener('keydown', (e) => this.onKey(e));
+    // Written elsewhere meanwhile, then back to the chat: closing it returns there (#763).
+    el.addEventListener('pointerdown', () => {
+      if (!el.contains(document.activeElement) && writtenIn(document.activeElement)) this.returnTo = captureFocus(document, false);
+    }, true);
     document.body.append(el);
   }
 

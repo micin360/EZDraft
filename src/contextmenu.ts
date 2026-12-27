@@ -76,7 +76,6 @@ let touch = false;
 /** The field an item's command was given the focus in: a second menu it opens goes back there too. */
 let given: FocusReturn | null = null;
 const writing = (): FocusReturn | null => (writtenIn(document.activeElement) ? captureFocus(document, false) : null);
-const inMenu = (): boolean => stack.some((m) => m.contains(document.activeElement));
 if (typeof document !== 'undefined') {
   // (A button pressed by a key later on is not the one pressed by the mouse before.)
   document.addEventListener?.('keydown', () => void (press = given = null), true);
@@ -87,7 +86,7 @@ if (typeof document !== 'undefined') {
       touch = !!e.pointerType && e.pointerType !== 'mouse';
       // (Another menu's button pressed while one is open: the field before that one.)
       given = null;
-      press = { on, field: inMenu() ? wrote : document.activeElement?.contains(on) ? null : writing() };
+      press = { on, field: stack.length ? wrote : document.activeElement?.contains(on) ? null : writing() };
     },
     true,
   );
@@ -113,10 +112,11 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
   const chained = given?.el === document.activeElement ? given : null;
   given = null;
-  const field = pressed ?? chained;
+  // (A menu without a button only remembers the field, for a button pressed while it is open.)
+  const field = pressed ?? chained ?? (opts.opener ? null : writing());
   close('api');
   wrote = field;
-  toField = !!field && opts.returnFocus === undefined && !opts.restore;
+  toField = !!(opts.opener || chained) && opts.returnFocus === undefined && !opts.restore;
   returnTo =
     opts.returnFocus === false
       ? null

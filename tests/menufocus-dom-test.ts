@@ -156,6 +156,17 @@ await mouse(file);
 await mouse(colors);
 key('Escape');
 eq('the menu of another button opened from it: the script', at(), PLACE);
+write();
+showContextMenu(0, 0, [{ label: 'Jiné' }]); // (a right click in the text)
+await settle();
+await mouse(file);
+key('Escape');
+eq('a button pressed while the menu of a right click is open: the script', at(), PLACE);
+await mouse(file);
+(document.activeElement as HTMLElement).blur(); // (a separator pressed)
+await mouse(colors);
+key('Escape');
+eq('… or while the focus has left the menu: the script', at(), PLACE);
 note.focus();
 note.setSelectionRange(3, 8);
 await mouse(file);
@@ -269,8 +280,8 @@ eq('the dialog left the focus elsewhere: it stays there', at()[0], 'note');
 write();
 await mouse(file);
 await mouse(item('Okno'));
-root.focus({ preventScroll: true });
 put(text('s1'), 0);
+root.focus({ preventScroll: true });
 dlg!.close();
 dlg!.remove();
 eq('its command put the caret elsewhere in the script: it stays there', at(), ['script', 's1', 0, 0]);
@@ -310,6 +321,13 @@ root.focus({ preventScroll: true });
 put(text('s1'), 0);
 chat.close();
 eq('the start of the script clicked while the chat was open: it stays there', at(), ['script', 's1', 0, 0]);
+chat.open();
+write();
+press(chat.el);
+chat.el.querySelector('textarea')!.focus();
+put(document.body, 0);
+chat.close();
+eq('written elsewhere while the chat was open, then back in the chat: there', at(), PLACE);
 
 // … and Konflikty sloučení, an item of „Soubor“.
 const side = add('aside', 'conflicts');

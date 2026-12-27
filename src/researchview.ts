@@ -1058,6 +1058,8 @@ export class ResearchView {
     if (this.host.readOnly()) return void this.host.say(NOW_READONLY);
     let summary = '';
     this.edit((p) => (summary = importSummaryText(applyImport(p, parsed, mode))));
+    // (A note's field written in would hand its caret to the same field of a source, #763.)
+    if (this.tab !== 'refs' && writtenIn(document.activeElement)) document.activeElement.blur();
     this.tab = 'refs';
     this.render();
     this.host.say(`${summary} Celý import vrátíte jedním Zpět (Ctrl+Z).`);
