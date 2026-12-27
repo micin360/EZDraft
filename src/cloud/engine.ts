@@ -94,7 +94,10 @@ export interface ConcurrentHooks {
   markCleared(tr: Y.Transaction): void;
   /** What the project goes on showing where a text is awaited, by the document's map and key (#757); `commit` = a read. */
   still(commit: boolean): { type: Y.AbstractType<unknown>; key: string; value: unknown }[];
-  /** An awaited value cleared here (an item deleted; the document has nothing to delete): what was shown is not to come back. */
+  /**
+   * An awaited value about to be cleared here (an item deleted), nothing in the document to delete: the one shown is
+   * written first, so that its deletion is one as any other – with its mark, and its parts back with it (#757).
+   */
   clearedAwaited(place: string): void;
   /**
    * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
@@ -224,7 +227,7 @@ function mapText(m: Y.Map<unknown>): string {
 
 function mapToBlock(m: Y.Map<unknown>, still?: ReadonlyMap<string, unknown>): Block {
   const get = (k: string) => m.get(k) ?? still?.get(k);
-  const t = m.get('type') as ElementType;
+  const t = get('type') as ElementType;
   const text = m.get('text');
   const b: Block = {
     id: blockId(m),
@@ -782,8 +785,7 @@ export class SyncEngine {
     const items = new Map<string, string>();
     const notes = noteIndex(this.doc);
     // (Nobody cleared these: what the project had stays there until the text written over it comes, #757.)
-    const still = new Map<unknown, Map<string, unknown>>();
-    for (const { type, key, value } of this.concurrent?.still(commit) ?? []) still.set(type, (still.get(type) ?? new Map<string, unknown>()).set(key, value));
+    const still = this.stillShown(commit);
     const blocks = this.blocks
       .toArray()
       .filter((m) => {
@@ -1136,6 +1138,13 @@ export class SyncEngine {
     return null;
   }
 
+  /** What stays shown while a text is awaited: by the map of the document and its key (#757). */
+  private stillShown(commit: boolean): Map<unknown, Map<string, unknown>> {
+    const out = new Map<unknown, Map<string, unknown>>();
+    for (const { type, key, value } of this.concurrent?.still(commit) ?? []) out.set(type, (out.get(type) ?? new Map<string, unknown>()).set(key, value));
+    return out;
+  }
+
   /** The shared content now, without any effect (the next push still sees the last read state). */
   peek(base: Project): Project {
     return this.read(base, false);
@@ -1422,7 +1431,10 @@ export class SyncEngine {
         clash(2, 'color', b.color ?? '', m.get('color'));
         // (Cleared where the text shown is awaited: nothing in the document to delete, #757.)
         const has = metaOf(b).split('\u0000');
-        for (const [i, field] of [[1, 'synopsis'], [2, 'color']] as const) if (was?.[i] && !has[i] && !m.has(field)) this.concurrent?.clearedAwaited(`blocks/${b.id}/${field}`);
+        for (const [i, field] of [[1, 'synopsis'], [2, 'color']] as const) if (was?.[i] && !has[i] && !m.has(field)) {
+          this.concurrent?.clearedAwaited(`blocks/${b.id}/${field}`);
+          m.delete(field);
+        }
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (met) m.set('synopsis', met.value);
         else if (mine(1, syn, synThere)) syn ? m.set('synopsis', syn) : m.delete('synopsis');
@@ -1802,7 +1814,7 @@ export class SyncEngine {
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
-        const cur = mapToBlock(old);
+        const cur = mapToBlock(old, this.stillShown(false).get(old)); // (with what it has shown while a text is awaited, #757)
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
         const g = paras?.gone(old, b.id);

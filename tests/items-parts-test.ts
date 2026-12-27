@@ -18,11 +18,13 @@ const eq = (name: string, a: unknown, b: unknown) => {
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 const START = 'Ráno je tma';
 const base = (): Project => {
-  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN', synopsis: START }]);
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN', synopsis: START }, { id: 'x1', type: 'action', text: 'Prší.' }]);
   p.meta.title = 'Film';
   p.meta.author = START;
   for (const [i, id] of ['k1', 'k2'].entries()) p.beatBoard.beats.push({ id, title: 'Karta', text: START, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: i * 6, length: 5, comments: [] });
   p.research = { notes: [{ ...newNote({ text: START }), id: 'n1' }, { ...newNote({ text: 'Druhá' }), id: 'n2' }], refs: [], cites: [] } as never;
+  p.beatBoard.canvas.pos.k1 = { x: 40, y: 60 } as never;
+  p.schedule.days.push({ id: 'd1', date: '2027-01-01', title: 'Den', callTime: '07:00', notes: START, items: [{ id: 'b1', isBanner: true, bannerKind: 'note', label: 'Oběd' } as never] });
   p.shots = [newShot('s1', { id: 'z1', name: '1A', description: START }), newShot('s1', { id: 'z2', name: '1B', description: 'Druhý' })];
   return p;
 };
@@ -113,7 +115,7 @@ for (const f of FIELDS) {
     return { a, b, c };
   };
   // What went wrong: how many runs, the first ones named.
-  const bad: Record<string, string[]> = { ends: [], differ: [], lost: [], text: [], records: [], order: [] };
+  const bad: Record<string, string[]> = { ends: [], differ: [], lost: [], text: [], records: [], order: [], hidden: [] };
   let runs = 0;
   for (const [ca, cb, cc] of [[1, 2, 9], [2, 1, 9], [1, 9, 2]])
     for (const merges of [false, true])
@@ -152,12 +154,12 @@ for (const f of FIELDS) {
                 }
                 if (types === i) {
                   const now = f.get(d.p);
-                  // (Not shown just now: nobody can write there.)
+                  // (Not shown just now, only after a restart: nobody can write there.)
                   if (now?.includes('prší')) {
                     d.edit((p) => f.set(p, now.replace('prší', 'prší a hřmí')));
                     words = [...words, 'hřmí'];
                     whole = 'Dnes Ráno prší a hřmí je tma venku';
-                  }
+                  } else if (again === NEVER || again > i) bad.hidden.push(`clients ${ca}/${cb}/${cc}, order ${perm.join('')}, read ${reads}, writes ${types}: ${now}`);
                 }
                 d.get(units[u]);
                 fresh ||= u > 0;
@@ -176,7 +178,7 @@ for (const f of FIELDS) {
               if (x.r.length) bad.records.push(`${say}: ${JSON.stringify(x)}`);
               if ([a, d].some((z) => z.p.beatBoard.beats.length !== 2 || z.p.research!.notes.map((q) => q.id).join() !== 'n1,n2' || z.p.shots!.map((q) => q.id).join() !== 'z1,z2')) bad.order.push(say);
             }
-  for (const [k, list] of Object.entries(bad)) eq(`${f.name}, ${runs} runs: ${{ ends: 'an exchange that never ends', differ: 'the two devices differ', lost: 'a word is lost', text: 'not all in the text', records: 'a record', order: 'an item missing or elsewhere' }[k]}`, [list.length, list.slice(0, 4)], [0, []]);
+  for (const [k, list] of Object.entries(bad)) eq(`${f.name}, ${runs} runs: ${{ ends: 'an exchange that never ends', differ: 'the two devices differ', lost: 'a word is lost', text: 'not all in the text', records: 'a record', order: 'an item missing or elsewhere', hidden: 'what was written is not shown while the other text is awaited' }[k]}`, [list.length, list.slice(0, 4)], [0, []]);
 
   // While the other text is on its way: the project shows what it had; taken out meanwhile, it stays out after a read.
   for (const [ca, cb, cc] of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
@@ -240,7 +242,124 @@ for (const f of FIELDS) {
     b.get(all(c));
     b.read();
     eq(`${f.name} deleted here while the other text is on its way: it ends`, converge(a, b), true);
-    eq(`${f.name} deleted here while the other text is on its way: what was deleted knowingly is not there alone`, [a, b].map((z) => (f.get(z.p) ?? 'Dnes').includes('Dnes')), [true, true]);
+    eq(`${f.name} deleted here while the other text is on its way: the item is there with it, the same on both`, [a, b].map((z) => f.get(z.p)?.includes('Dnes') && f.get(z.p) === f.get(a.p)), [true, true]);
+  }
+}
+
+// More that goes on while the other text is on its way: three devices, `a` has it all, `b` knows only what is gone.
+const day = (p: Project) => p.schedule.days.find((x) => x.id === 'd1');
+const card = (p: Project) => p.beatBoard.beats.find((x) => x.id === 'k1');
+const scene = (p: Project) => p.blocks.find((x) => x.id === 's1');
+const devices = (...ids: number[]): App[] => {
+  const a = new App(ids[0]);
+  a.e.seed(a.p);
+  a.read();
+  return [a, ...ids.slice(1).map((id) => {
+    const d = new App(id);
+    d.get(all(a));
+    d.p = clone(d.e.read(base()));
+    return d;
+  })];
+};
+const waiting = (ids: number[], mine: (p: Project) => void, theirs: (p: Project) => void): App[] => {
+  const [a, b, c] = devices(...ids);
+  b.edit(mine);
+  c.edit(theirs);
+  for (const x of [b, c]) {
+    a.get(all(x));
+    a.read();
+  }
+  b.get(gone(a));
+  b.read();
+  return [a, b, c];
+};
+const said = (z: App, get: (p: Project) => unknown) => JSON.stringify([get(z.p) ?? null, records(z.p).map((r) => [r.kind, r.kept, r.other])]);
+for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
+  const n = (x: string) => `clients ${ids.join('/')}: ${x}`;
+  {
+    // A part edited here, its whole deleted there: the word of the deletion comes after a read.
+    const [a, b] = devices(ids[0], ids[1]);
+    const before = a.edit((p) => void (p.meta.title = 'Jiný název'));
+    const del = a.edit((p) => void (p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd1')));
+    b.edit((p) => void ((day(p)!.items[0] as { label?: string }).label = 'Oběd ve 13:15'));
+    b.get(del);
+    b.read();
+    b.get(before);
+    b.read();
+    eq(n('a banner of a deleted day, the word of it later: it ends'), converge(a, b), true);
+    eq(n('a banner of a deleted day, the word of it later: told on both'), [a, b].map((z) => [day(z.p) ?? null, said(z, () => 0).includes('Oběd ve 13:15')]), Array(2).fill([null, true]));
+  }
+  {
+    // An awaited item deleted here with its parts: back with them.
+    const [a, b, c] = waiting(ids, (p) => { day(p)!.notes = 'Ráno prší je tma'; card(p)!.text = 'Ráno prší je tma'; }, (p) => { day(p)!.notes = 'Dnes Ráno je tma'; card(p)!.text = 'Dnes Ráno je tma'; });
+    b.edit((p) => {
+      p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd1');
+      p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1');
+      delete p.beatBoard.canvas.pos.k1;
+    });
+    b.read();
+    eq(n('awaited and deleted here: gone'), [day(b.p) ?? null, card(b.p) ?? null], [null, null]);
+    b.get(all(c));
+    b.read();
+    eq(n('awaited and deleted here: it ends'), converge(a, b), true);
+    eq(n('awaited and deleted here: back with the other text and all its parts'), [a, b].map((z) => [day(z.p)?.notes.includes('Dnes'), day(z.p)?.items.map((x) => x.id), card(z.p)?.text.includes('Dnes'), z.p.beatBoard.canvas.pos.k1?.x]), Array(2).fill([true, ['b1'], true, 40]));
+  }
+  {
+    // … and taken back.
+    const [a, b, c] = waiting(ids, (p) => void (card(p)!.text = 'Ráno prší je tma'), (p) => void (card(p)!.text = 'Dnes Ráno je tma'));
+    const was = clone(b.p);
+    b.edit((p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+    b.edit((p) => void (p.beatBoard.beats = clone(was.beatBoard.beats)));
+    b.read();
+    b.get(all(c));
+    b.read();
+    eq(n('awaited, deleted here and taken back: it ends'), converge(a, b), true);
+    eq(n('awaited, deleted here and taken back: both texts, no record'), [a, b].map((z) => said(z, (p) => card(p)?.text)), Array(2).fill('["Dnes Ráno prší je tma",[]]'));
+  }
+  {
+    // Deleted by the one who has it all.
+    const [a, b] = waiting(ids, (p) => void (card(p)!.text = 'Ráno prší je tma'), (p) => void (card(p)!.text = 'Dnes Ráno je tma'));
+    a.edit((p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+    b.get(gone(a));
+    b.read();
+    b.get(all(a));
+    b.read();
+    eq(n('awaited and deleted by a third: it ends'), converge(a, b), true);
+    eq(n('awaited and deleted by a third: gone, no record'), [a, b].map((z) => said(z, (p) => card(p)?.text)), Array(2).fill('[null,[]]'));
+  }
+  {
+    // Another field of it edited meanwhile.
+    const [a, b, c] = waiting(ids, (p) => void (card(p)!.text = 'Ráno prší je tma'), (p) => void (card(p)!.text = 'Dnes Ráno je tma'));
+    b.edit((p) => void (card(p)!.title = 'Nová'));
+    b.read();
+    b.get(all(c));
+    b.read();
+    eq(n('another field of an awaited card: it ends'), converge(a, b), true);
+    eq(n('another field of an awaited card: all is there, no record'), [a, b].map((z) => said(z, (p) => [card(p)?.title, card(p)?.text])), Array(2).fill('[["Nová","Dnes Ráno prší je tma"],[]]'));
+  }
+  {
+    // A paragraph's colour and type: shown; the colour cleared stays so.
+    const line = (p: Project) => p.blocks.find((x) => x.id === 'x1')!;
+    const [a, b, c] = waiting(ids, (p) => { line(p).color = '#ff0000'; line(p).type = 'general'; }, (p) => { line(p).color = '#0000ff'; line(p).type = 'dialogue'; });
+    eq(n('an awaited colour and type stay shown'), [line(b.p).color, line(b.p).type], ['#ff0000', 'general']);
+    b.edit((p) => void delete line(p).color);
+    b.read();
+    eq(n('an awaited colour cleared here: it stays so'), line(b.p).color ?? '', '');
+    b.get(all(c));
+    b.read();
+    eq(n('an awaited colour and type: it ends'), converge(a, b), true);
+    eq(n('an awaited colour and type: the same on both'), line(a.p), line(b.p));
+  }
+  {
+    // A scene moved while its synopsis is awaited.
+    const [a, b, c] = waiting(ids, (p) => void (scene(p)!.synopsis = 'Ráno prší je tma'), (p) => void (scene(p)!.synopsis = 'Dnes Ráno je tma'));
+    b.edit((p) => void p.blocks.reverse());
+    b.read();
+    eq(n('a scene moved with an awaited synopsis: it goes with it'), [b.p.blocks.map((x) => x.id), scene(b.p)?.synopsis], [['x1', 's1'], 'Ráno prší je tma']);
+    b.get(all(c));
+    b.read();
+    eq(n('a scene moved with an awaited synopsis: it ends'), converge(a, b), true);
+    eq(n('a scene moved with an awaited synopsis: both texts are there'), [a, b].map((z) => ['prší', 'Dnes'].filter((w) => !said(z, (p) => scene(p)?.synopsis).includes(w))), [[], []]);
   }
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

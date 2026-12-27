@@ -1049,7 +1049,6 @@ for (const [ca, cb] of [
       const p = clone(b.e.read(base()));
       Y.applyUpdate(b.e.doc, gone(a.e), REMOTE_ORIGIN);
       Y.applyUpdate(b.e.doc, parts[0], REMOTE_ORIGIN);
-      if (read && name === 'a card') continue; // (not shown then: nobody can write there)
       if (read) change(b.e, (q) => set(q, how === 'read' ? 'Večer' : 'Ráno je tma'));
       else {
         set(p, 'Ráno prší a hřmí je tma');

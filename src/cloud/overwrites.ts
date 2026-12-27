@@ -498,6 +498,8 @@ interface Settled {
   deletes: { map: Y.Map<unknown>; key: string; over: string; item: string }[];
   /** The parts deleted together with an item that comes back (its version deleted). */
   parts: Set<string>;
+  /** Parts whose whole is gone with no word yet of who deleted it. */
+  later: Set<string>;
 }
 
 /** A conflict record as the document has it. */
@@ -1215,7 +1217,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   // ---------------------------------------------------------------- on the next read
 
   const settle = (): Settled => {
-    const out: Settled = { records: new Map(), gone: new Set(), writes: [], deletes: [], parts: new Set(), again: new Set() };
+    const out: Settled = { records: new Map(), gone: new Set(), writes: [], deletes: [], parts: new Set(), later: new Set(), again: new Set() };
     const at = new Date().toISOString();
     const recs = doc.getMap<string>('conflicts');
     const goneMap = doc.getMap<string>('cgone');
@@ -1644,6 +1646,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const now = parse(map.get(item));
       // The device that wrote it tells it (it always gets the deletion of the whole).
       const tip = versionId(map, item);
+      // (Its whole is gone, but nobody has said yet who deleted it: looked at again once it is known.)
+      if (now !== undefined && !doc.getMap(WHOLE[col].col).has(String((now as Record<string, unknown>)[WHOLE[col].field])) && wholeOf(col, now)) out.later.add(k);
       if (now === undefined || !tip || wholeOf(col, now) || !anc.isMine(tip) || !editedPart(col, item, tip, map.get(item))) continue;
       const w = WHOLE[col];
       const whole = String((now as Record<string, unknown>)[w.field]);
@@ -1931,6 +1935,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       revived.clear();
       parts.clear();
+      for (const k of s.later) parts.add(k);
       arrived.clear();
       for (const id of s.again) arrived.add(id);
       marked = false;
@@ -2093,13 +2098,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     clearedAwaited: (place) => {
       const h = had.get(place);
-      if (!h || !waitsFor(h)) return;
-      const r = pending.get(place);
-      const own = [...(r?.others.keys() ?? [])].filter((id) => anc.isMine(id) && !unseen.has(id));
-      if (TOLD.has(h.where.col)) setMark('g', `${h.where.col}/${h.where.item}`, [...new Set([h.id, ...own])].join(' '));
-      else for (const id of new Set([...own, h.id])) setCleared(h.where, id);
-      for (const id of own) r!.others.delete(id);
-      had.delete(place);
+      const cur = h && h.type._map.get(h.key);
+      const value = h && waitsFor(h) ? rawAt(h.id) : undefined;
+      if (!h || !cur || value === undefined) return;
+      const map = h.where.json ? doc.getMap<unknown>(h.where.metaField !== undefined ? 'meta' : h.where.col) : (h.type as Y.Map<unknown>);
+      map.set(h.key, value);
+      continues(h.where, h.type, h.key, map._map.get(h.key)!, idKey(verId(cur)), () => false);
     },
     cleared: (col, key, seen, there) => {
       const out = new Map<string, string>();
