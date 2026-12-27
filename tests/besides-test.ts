@@ -562,6 +562,20 @@ for (const [ia, ib] of [[1, 2], [2, 1]]) for (const who of ['the one who wrote i
   round([a, b]);
   eq(`${ia}${ib}: withdrawn, then ${who} writes on: nothing told`, [told, was, [a, b].map((d) => besides(d).length)], [1, ['Petr jde pomalu ven.', 0], [0, 0]]);
 }
+// … written on right after the only read that withdrew it, or an hour later: nothing was merged since.
+for (const [ia, ib] of [[1, 2], [2, 1]]) for (const later of [5_000, 3_600_000]) {
+  const [a, b] = start({ p: 'Petr jde ven.', z: 'Konec.' }, [ia, ib], false);
+  a.text('');
+  b.text('Petr jde pomalu ven.');
+  take(a, b);
+  a.undo();
+  take(a, b);
+  clock += later;
+  b.text('Petr moc jde velmi pomalu ven.');
+  a.text('Konec dne.', 'z');
+  take(a, b);
+  eq(`${ia}${ib}: … at once, ${later / 1000} s after: nothing told`, [b.p.blocks[1].text, besides(b).length], ['Petr moc jde velmi pomalu ven.', 0]);
+}
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
 const lose = (seed: number, people: number, calm = false): string | null => {
   const R = rng(seed);

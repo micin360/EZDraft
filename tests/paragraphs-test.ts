@@ -1442,6 +1442,15 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const us = [...a.out];
     Y.applyUpdate(b.e.doc, us[us.length - 1], REMOTE_ORIGIN);
     eq(n('a deletion nothing is known of yet: nothing told'), [recs(b.e.read(base())), b.e.doc.store.pendingStructs !== null], [[], true]);
+    // (It never comes, nobody writes: a day later the device looks by itself and tells, #703.)
+    {
+      const x = dev(cb + 20, new Map([...b.rows].map(([id, r]) => [id, clone(r)])));
+      x.load();
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+      x.e.read(base());
+      const due = x.e.concurrent!.paras.nextLook() - Date.now();
+      later(Number.isFinite(due) ? due + 1_000 : 0, () => eq(n('… nor a day later: told'), [due > 23 * 3_600_000, recs(x.e.read(base())).length, x.e.concurrent!.paras.nextLook()], [true, 1, Infinity]));
+    }
     const w = dev(cb + 10, b.rows);
     later(20 * 3_600_000, () => {
       w.load();

@@ -361,11 +361,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const unlisted = new Map<string, { raw: string; at: number; /** The record that tells it, and whether it was with the paragraph, when looked at last. */ told?: string; there?: boolean }>();
   /** Something was merged, here or by another device, since that was looked at. */
   let merged = false;
+  /** … looked at in this very transaction, at its end. */
+  let lookedNow = false;
   /** When something here waits no longer, though nothing comes (`nextLook`); Infinity = nothing waits. */
   let due = Infinity;
   const learn = (key: string) => {
     asked = true;
-    if (key.startsWith('w:')) merged = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
     if (key.startsWith('w:')) {
       marked = true;
@@ -405,8 +406,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     read = true;
     for (const key of pd().keys()) learn(key);
   };
-  doc.getMap(MERGED_MAP).observe(() => void (merged = true));
-  pd().observe((ev) => {
+  // (What a read wrote itself is known to it: `tellLeft` has looked since.)
+  const byOthers = (tr: Y.Transaction) => {
+    if (!tr.local || !lookedNow) merged = true;
+  };
+  doc.getMap(MERGED_MAP).observe((_, tr) => byOthers(tr));
+  pd().observe((ev, tr) => {
+    if ([...ev.keysChanged].some((key) => key.startsWith('w:'))) byOthers(tr);
     if (read) for (const key of ev.keysChanged) learn(key);
   });
   const entriesOf = (map: string): Entry[] => {
@@ -1650,7 +1656,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const tellLeft = (): boolean => {
     let wrote = false;
     const byMerge = merged;
-    merged = false;
+    [merged, lookedNow] = [false, true];
     if (!unlisted.size) return false;
     const blocks = new Map(engine.blocks.toArray().flatMap((m): [string, Y.Map<unknown>][] => (m instanceof Y.Map ? [[str(m.get('id')), m as Y.Map<unknown>]] : [])).reverse());
     const values = (col: string) => [...doc.getMap<string>(col).entries()].map(([id, raw]) => ({ id, x: obj(raw) }));
@@ -2931,6 +2937,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
 
   doc.on('afterTransaction', (tr: Y.Transaction) => {
+    lookedNow = false;
     try {
       look(tr);
     } catch (e) {
@@ -2939,8 +2946,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
   });
   /** (Whatever goes wrong here is in nobody's way.) */
-  const tellMore = (): boolean => {
+  const tellMore = (mergedHere = false): boolean => {
     let wrote = false;
+    if (mergedHere) merged = true;
     for (const tell of [tellLeft, tellCuts])
       try {
         if (tell()) wrote = true;

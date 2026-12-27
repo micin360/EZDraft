@@ -32,7 +32,13 @@ globalThis.setTimeout = ((f: () => void, ms = 0, ...rest: unknown[]) => {
 globalThis.clearTimeout = ((id: number) => (long.delete(id) ? undefined : realClear(id))) as typeof clearTimeout;
 const wait = (ms: number) => new Promise<void>((r) => void realSet(r, ms));
 /** What is on its way arrives and is read. */
-const calm = () => wait(120);
+let steps = 0;
+const calm = async () => {
+  for (let was = -1; was !== steps; ) {
+    was = steps;
+    await wait(100);
+  }
+};
 /** How many of the long timers went off. */
 const pass = async (ms: number): Promise<number> => {
   const end = Date.now() + ms;
@@ -72,6 +78,7 @@ class Net implements Transport {
   send(u: Uint8Array) {
     if (!this.me) return;
     this.server.writes++;
+    steps++;
     Y.applyUpdate(this.server.doc, u);
     for (const x of this.server.on) if (x !== this.me) x.h.update(u);
   }
@@ -110,6 +117,7 @@ class Dev {
   }
   read() {
     this.reads++;
+    steps++;
     this.p = clone(this.s.read(this.p));
   }
   step(f: (p: Project) => void) {
@@ -229,6 +237,22 @@ for (const [what, before] of [['before the time is over', 20_000], ['after it', 
   await a.close();
   eq('one who only reads waits for nothing', [await pass(120_000), v.reads - reads], [0, 0]);
   await v.close();
+}
+// Whatever goes wrong at the look: it is not tried round and round.
+{
+  const [, a, b, c] = await eight();
+  const all = [a, b, c];
+  for (const d of all) d.s.engine.concurrent!.settle = () => {
+    throw new Error('test');
+  };
+  const reads = all.map((d) => d.reads);
+  const error = console.error;
+  console.error = () => undefined;
+  await pass(3_600_000);
+  await wait(300);
+  console.error = error;
+  eq('a look that fails is one look', all.map((d, i) => d.reads - reads[i] <= 1), [true, true, true]);
+  for (const d of all) await d.close();
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

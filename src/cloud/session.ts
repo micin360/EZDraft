@@ -857,8 +857,9 @@ export class CollabSession {
   private lookLater(from: number) {
     clearTimeout(this.lookTimer);
     const at = this.engine.concurrent?.paras.nextLook() ?? Infinity;
-    if (this.stopped || !this.canWrite || this.engine.noWrites || at <= from || at === Infinity) return;
-    this.lookTimer = window.setTimeout(() => this.scheduleRemote(), Math.max(0, at - Date.now()));
+    if (this.stopped || this.engine.noWrites || at <= from || at === Infinity) return;
+    // (A day at most: a longer one would go off at once – the clock was set back.)
+    this.lookTimer = window.setTimeout(() => this.scheduleRemote(), Math.min(86_400_000, Math.max(0, at - Date.now())));
   }
 
   /** The shared content now, without any effect on what is pushed next (see SyncEngine.peek). */
