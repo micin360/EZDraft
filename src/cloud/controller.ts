@@ -1535,7 +1535,7 @@ export class CloudController {
         }
       }
     } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
-    if (this.loaded) this.leftPrint = this.isGuest && this.info ? { pid: this.info.pid, print: this.newerCopyFailed ? null : this.printNow() } : null;
+    if (this.loaded) this.leftPrint = this.isGuest && this.info?.pid ? { pid: this.info.pid, print: this.newerCopyFailed ? null : this.printNow() } : null;
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
