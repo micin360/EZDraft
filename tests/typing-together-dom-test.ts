@@ -53,6 +53,7 @@ const RATE_PLACE: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
 
+const LOG: string[] = []; // TEMP
 /** The test's clock: what is to happen, in the order of time. */
 class Clock {
   now = 0;
@@ -66,7 +67,8 @@ class Clock {
   run() {
     const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000 || performance.now() - from > 20_000) throw new Error('the devices never settle');
+      if (k > 20_000 || performance.now() - from > 12_000) for (const x of LOG.slice(-36)) console.log(x); // TEMP
+      if (k > 20_000 || performance.now() - from > 12_000) throw new Error('the devices never settle');
       this.list.sort((a, b) => a.t - b.t || a.n - b.n);
       const x = this.list.shift()!;
       this.now = x.t;
@@ -189,6 +191,12 @@ class Device {
     this.cancel = this.clock.at(PUSH_MS, () => this.push());
   }
   /** As a session does (session.ts). */
+  // TEMP
+  note(what: string) {
+    const it = this.e.doc.getMap('rnote')._map.get('n1')!;
+    LOG.push(`FAIL T ${this.clock.now} ${what} ${this.e.doc.clientID} shown ${it.lastId.client}:${it.lastId.clock} ${JSON.stringify(this.text.slice(8, 90))} ${this.p.research!.notes[0].title} ${this.open.map((c) => `[${c.id} ${(c.kept ?? '').slice(8, 70)}|${(c.other ?? '').slice(8, 70)}]`).join('')} gone ${this.e.doc.getMap('cgone').size}`);
+    if (LOG.length > 80) LOG.splice(0, 40);
+  }
   push() {
     this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
@@ -198,6 +206,7 @@ class Device {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
     this.push();
     this.read();
+    this.note('got');
   }
   read() {
     const next = this.e.read(this.p);
