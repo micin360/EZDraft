@@ -83,6 +83,8 @@ export interface ConcurrentHooks {
   settleAt(m: Y.Map<unknown>, id: string): void;
   /** The same for a text of an element (`field`, plain): changes at different places of it are both kept (#695). */
   mergeText(m: Y.Map<unknown>, id: string, field: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
+  /** Merges the texts of footnotes written at once and not read yet (#791), before their paragraph is put away. */
+  mergeNotes(): boolean;
   /** The same for the text of a footnote (`key`, noterecords.ts, #791); null = nothing to merge. */
   mergeNote(key: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
   /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
@@ -1439,6 +1441,8 @@ export class SyncEngine {
         settleOrphans(this.doc);
         this.orphans = false;
       }
+      const newAlts = paras ? this.newAlts(alts) : null;
+      if (order !== this.shadowOrder || newAlts?.size) this.concurrent?.mergeNotes();
       const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks, ctx) : { joins: [], added: new Set<string>() };
       // Looked up only when a paragraph changed here (#715: this runs with every key).
       let byId: Map<string, Y.Map<unknown>> | null = null;
@@ -1457,7 +1461,6 @@ export class SyncEngine {
       const dual = new Set<string>();
       for (const m of arr.toArray()) if (m instanceof Y.Map && m.has('dual')) dual.add(blockId(m));
       const clashes: (() => void)[] = [];
-      const newAlts = paras ? this.newAlts(alts) : null;
       /** Alternates put away again under the id they had (Zpět). */
       const returned = new Set<string>();
       let scene = '';

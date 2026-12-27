@@ -1823,8 +1823,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
     if (here.length) settleOnly(here);
   };
-  /** Merges only these of the versions waiting. */
-  const settleOnly = (here: [string, Replaced][]) => {
+  /** Merges only these of the versions waiting; true = something written. */
+  const settleOnly = (here: [string, Replaced][]): boolean => {
     const rest = { pending: [...pending], revived: [...revived], parts: [...parts], arrived: [...arrived], marked };
     for (const x of [pending, revived, parts, arrived]) x.clear();
     marked = false;
@@ -1836,6 +1836,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       withdraw(s.gone);
       replaced.push(...s.gone);
       writeRecords(s.records);
+      return s.writes.length + s.records.size + s.gone.size > 0;
     } finally {
       pending.clear();
       for (const [k, r] of rest.pending) if (!here.some(([, x]) => x === r)) pending.set(k, r);
@@ -1851,8 +1852,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /** `VersionLinks.mergeNotes` */
   const mergeNotes = (): boolean => {
     const here = [...pending].filter(([, r]) => r.where.note !== undefined && r.others.size > 0 && !awaitsNote(r));
-    if (here.length) settleOnly(here);
-    return here.length > 0;
+    // (Never in the way of what is being done with the paragraph: tried again on the next read.)
+    try {
+      return here.length > 0 && settleOnly(here);
+    } catch (e) {
+      for (const [k, r] of here) pending.set(k, r);
+      console.error('EZDraft: souběžné úpravy poznámky se nepodařilo sloučit', e);
+      return false;
+    }
   };
 
   /** This device's own version waiting to be merged with the one shown (a local edit continues it). */
@@ -2056,6 +2063,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return m && { value: m.value as string, done: m.done };
     },
     settleAt,
+    mergeNotes,
     waits: (place) => pending.has(place) && pending.get(place)!.others.size > 0,
     mergeText: (m, id, field, seen, local, there) => {
       const where: Where = { col: 'blocks', item: id, field, json: false };
@@ -2148,11 +2156,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (over) setMark('b', item, `${idKey(verId(cur))} ${over}`);
         }
       }
-      // (A footnote deleted: this session's own text still waiting to be merged was deleted knowingly too.)
+      // (A footnote deleted: this session's own text still waiting to be merged was deleted knowingly too – not one with
+      // a collaborator's words not read yet.)
       for (const key of tr.changed.get(goneNotes(doc).maps[0] as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
         const where = key === null ? null : noteAt(key);
         const r = where && pending.get(placeKey(where));
-        if (where && r) for (const id of [...r.others.keys()]) if (isOwn(id)) r.others.delete(id);
+        if (where && r) for (const id of [...r.others.keys()]) if (isOwn(id) && !merged(id).length) r.others.delete(id);
       }
       markCleared(tr);
       // A value typed again where it was cleared (a metadata field, a setting, a synopsis): a new one, not the old one kept.

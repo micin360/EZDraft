@@ -222,21 +222,35 @@ for (const [away, step] of AWAY) {
       ['at different places', ['Starý dům stojí na rohu ulice.', 'Dům stojí na rohu ulice Dlouhé.'], ['Starý', 'Dlouhé']],
       ['anew', [WORDS[0], WORDS[1]], ['Chata', 'Statek']],
     ] as const) {
-      for (const first of [0, 1, 2]) {
+      // (`first` 3: one of the two puts it away, the other one's text here but not read yet.)
+      for (const first of [0, 1, 2, 3]) {
         const list = devs(ids);
         const [a, b, c] = list;
-        change(b, put(texts[0]));
-        change(c, put(texts[1]));
-        change(a, step);
+        const syn = (t: string): Step => (p) => void (p.blocks.find((x) => x.id === 's1')!.synopsis = t);
+        change(b, (p) => (put(texts[0])(p), syn('Ráno je mlha')(p)));
+        change(c, (p) => (put(texts[1])(p), syn('Večer prší')(p)));
+        if (first < 3) change(a, step);
+        else {
+          const p = read(b);
+          send(c, b);
+          step(p);
+          push(b, p);
+        }
         // (Two of them meet first, the third one gets all of it at once.)
         if (first < 2) settle([a, first ? b : c]);
+        // (Deleted by the one who wrote it: theirs is gone knowingly.)
+        const left = first === 3 && away === 'deleted' ? words.slice(1) : words;
         settle(list);
         const p = read(a);
         const all = JSON.stringify([p.textMarks, p.alts, p.stash, open(p)]);
-        const name = `${away} while two rewrite it ${kind} (${ids.join('/')}, ${['the third first', 'the second first', 'all at once'][first]})`;
-        eq(`${name}: both are somewhere`, words.filter((w) => !all.includes(w)), []);
+        const name = `${away} while two rewrite it ${kind} (${ids.join('/')}, ${['the third first', 'the second first', 'all at once', 'by one of them'][first]})`;
+        eq(`${name}: both are somewhere`, left.filter((w) => !all.includes(w)), []);
+        eq(`${name}: the synopsis both wrote as well is merged as ever`, open(p).filter((x) => x.place?.col === 'blocks').map((x) => [x.kept, x.other].sort()), [['Ráno je mlha', 'Večer prší']]);
         const state = list.map((d) => ((q) => JSON.stringify([q.textMarks, q.alts, q.stash, open(q).map((x) => [x.id, x.kept, x.other]).sort()]))(read(d)));
         eq(`${name}: the same everywhere`, state.every((x) => x === state[0]), true);
+        const now = list.map((d) => String(Y.encodeStateVector(d.e.doc)));
+        for (const d of list) read(d);
+        eq(`${name}: nothing more is written`, list.map((d) => String(Y.encodeStateVector(d.e.doc))), now);
       }
     }
   }
@@ -253,6 +267,35 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   push(list[0], p);
   read(list[0]);
   eq(`one's own text deleted with the footnote (${ca}/${cb}): only the other one is told`, recs(read(list[0])).map((c) => c.other), [WORDS[1]]);
+}
+
+// … but not a collaborator's words it was merged with unread.
+{
+  const list = devs([2, 1, 3]);
+  const [a, b, c] = list;
+  change(b, put('Starý dům stojí na rohu ulice.'));
+  const p = read(a);
+  send(b, a);
+  put('Dům stojí na rohu ulice Dlouhé.')(p);
+  push(a, p);
+  change(c, put(WORDS[2]));
+  send(c, a);
+  drop(p);
+  push(a, p);
+  read(a);
+  eq('deleted with a text merged with an unread one: that one is told as well', ['Starý', WORDS[2]].filter((w) => !recs(read(a)).some((x) => String(x.other).includes(w))), []);
+}
+
+// What is gone comes before the text written at the same time: the own one counts all the same.
+{
+  const [a, b] = devs([2, 5]);
+  change(a, put(WORDS[0]));
+  change(b, put(WORDS[1]));
+  send(a, b);
+  Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc, Y.encodeStateVector(b.e.doc)), REMOTE_ORIGIN);
+  read(a);
+  send(b, a);
+  eq('gone before the other one comes: both are there', said(read(a)), [WORDS[0], WORDS[1]].sort());
 }
 
 // The window closed while its text waits for one still to come: told by the next one.
