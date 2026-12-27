@@ -237,7 +237,8 @@ for (const it of ITEMS)
       for (const [k, list] of Object.entries(bad)) eq(`${it.name}${mine ? ' edited here' : ''} deleted${back ? ', taken back, a part of it deleted' : ''}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 3)], [0, []]);
     }
 
-// Deleted by two; one of them takes it back, without its link, and writes on: the link never returns, whatever comes first.
+// Deleted by two; one of them takes it back, without its link, and writes on: the link never returns, when the
+// version taken back is written over before it comes.
 for (const ids of IDS)
   for (const reads of [false, true]) {
     const card = ITEMS[0];
@@ -252,7 +253,7 @@ for (const ids of IDS)
     });
     b.edit(card.del);
     const was = clone(d.p);
-    d.edit(card.del);
+    const his = d.edit(card.del);
     d.read();
     const returned = d.edit((p) => {
       p.beatBoard = clone(was.beatBoard);
@@ -263,6 +264,8 @@ for (const ids of IDS)
     a.get(all(d));
     a.read();
     b.get(Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(a.e.doc)));
+    if (reads) b.read();
+    b.get(his);
     if (reads) b.read();
     b.get(returned);
     if (reads) b.read();
