@@ -127,7 +127,7 @@ interface Part {
   misfit: boolean;
   /** Whether a sentence of the part is one of those before it or after it too (then it is not there once). */
   elsewhere(key: string): boolean;
-  /** Whether a text put together from the part's begins and ends as they do. */
+  /** Whether a text put together from the part's begins and ends as they do (else the cuts would not hold for it). */
   fits(t: string): boolean;
 }
 
@@ -732,7 +732,7 @@ function pieces(base: string, local: string, remote: string, part?: Part): Piece
     return n;
   };
   const kr = keysOf(R);
-  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !part?.elsewhere(k) && !sentenceIn(part?.base ?? base, k)).map(([k]) => k));
+  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !sentenceIn(part?.base ?? base, k)).map(([k]) => k));
   const mL = sentenceMatch(B, L, both, part);
   const mR = sentenceMatch(B, R, both, part);
   // Regions (base / local / remote text) and the agreed tokens between them.

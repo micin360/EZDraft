@@ -5,6 +5,7 @@ import * as was from './mergetext-before';
 import { mergeSpans, tidy, type Span } from '../src/textmarks';
 import { mergeSpans as mergeSpansWas } from './mergespans-before';
 import { inPair, textDiff } from '../src/textdiff';
+import { isMarker } from '../src/conflicts';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -30,7 +31,7 @@ const times = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n
 
 const FEW = ['a', 'i', 'Petr', 'jde', 'jde', 'okno', 'Ano', 'ne'];
 const WORDS = [...FEW, 'káva', 'káva'.normalize('NFD'), 'Žlutý', 'kůň'.normalize('NFD'), 'sedí', 'u', 'okna', 'např', 'dr', 'tj', 'atd', '3', '12', 'B', '😀', '👨‍👩‍👧', '🇨🇿', 'Dé', 'Řekl', '\u0301', 'slovo_dvě', '„ano', 'x-y', '(tak)', '[viz', 'dál]', '{', '}', '@', '|'];
-const MARKS = ['[@Novák 2020|src-1a2b]', '[@Novák|src-1a2b, s. 5]', '[@|src-9]', '[[Petr]]', '[[Dům u lesa. Starý]]', '[[', ']]', '[@', '[[ ]]', '[@Kdo. Co|src-1a2b,\n s. 1]'];
+const MARKS = ['[@Novák 2020|src-1a2b]', '[@Novák|src-1a2b, s. 5]', '[@|src-9]', '[[Petr]]', '[[Dům u lesa. Starý]]', '[[', ']]', '[@', '[[ ]]', '[@Kdo. Co|src-1a2b,\n s. 1]', '[[Dům u lesa.]]', '[@Kdo ví.|src-3]'];
 const MARKERS = [' ⟦druhá verze: Petr jde.⟧', ' {{druhá verze: Ano. Ne.}}', ' ⟦druhá verze: ⟧', '⟦', '{{'];
 const ENDS = ['.', '.', '.', '.', '!', '?', '…', '...', '?!', '.“', '.)', '."', '', ',', ':'];
 const GAPS = [' ', ' ', ' ', ' ', ' ', ' ', '  ', '\n', '\n\n', ' \n', '\n ', '\u00a0', '\r\n', '', '\t'];
@@ -162,6 +163,33 @@ const more = Number(env.EZDRAFT_MERGE_TIMES ?? 1);
 run('short texts', from, 4000 * more, () => 1 + int(5));
 run('longer texts', from, 1200 * more, () => 6 + int(30));
 run('long texts', from, 40 * more, () => 150 + int(500));
+
+// Both rewrite one sentence and put in the same one – often one said before or after it already.
+{
+  const before = fails;
+  for (let s = from; s < from + 1500 * more; s++) {
+    seed = Math.imul(s, 104729) + 5;
+    const k: Kind = { words: rnd() < 0.5 ? FEW : WORDS, marks: rnd() < 0.5 ? 0.25 : 0, markers: 0, again: 0.2 };
+    const said: string[] = [];
+    const list = times(2 + int(8), () => sentence(k, said));
+    const i = int(list.length);
+    const put = rnd() < 0.7 ? pick(list) : sentence(k, said);
+    const other = () => (rnd() < 0.3 ? edit(list[i], int(9), k, said) : sentence(k, said));
+    const side = () => {
+      const mine = rnd() < 0.2 ? [] : [rnd() < 0.2 ? list[i] : other()];
+      return [...list.slice(0, i), ...(rnd() < 0.5 ? [put, ...mine] : [...mine, put]), ...list.slice(i + 1)].join(gap);
+    };
+    const gap = pick([' ', ' ', ' ', '\n']);
+    same(`the same sentence put in, seed ${s}:`, list.join(gap), side(), side());
+  }
+  check('the same sentence put in by both: 1500 random texts merge as before', fails === before, `${fails - before} differ`);
+}
+
+// Lines put in by both in the middle of a line, right after a sentence: not at a line's start (D-098).
+same('lines after a sentence:', 'Ano. Petr jde dál. Konec dne.', 'Ano. Pavel\nPetr jde dál. Konec dne.', 'Ano. Pan\nPetr jde dál. Konec dne.');
+same('lines at a line start:', 'Ano.\nPetr jde dál. Konec dne.', 'Ano.\nPavel\nPetr jde dál. Konec dne.', 'Ano.\nPan\nPetr jde dál. Konec dne.');
+
+eq('what is a marker', ['⟦druhá verze: x⟧', ' {{druhá verze: x}}', 'druhá verze: x⟧', '{{x}}', '}', '⟦druhá verze: x⟧ ', '⟦druhá verze: x⟧\n'].map(isMarker), [true, true, false, false, false, false, false]);
 
 // ---- formatting
 {
