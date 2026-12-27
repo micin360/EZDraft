@@ -213,8 +213,8 @@ for (const it of ITEMS)
             if (has(y) && !has(x)) bad.lost.push(both);
             if (JSON.stringify(x.got.parts) !== JSON.stringify(y.got.parts)) bad.parts.push(both);
             // (Its text may be the first part only: the rest is an edit of what is back.)
-            const kinds = (z: typeof x) => z.got.r.map((v) => v.slice(0, v.indexOf(':'))).join();
-            if (kinds(x) !== kinds(y)) bad.records.push(both);
+            // (One record more says it once more: which of two merged versions is told depends on what came first.)
+            if (y.got.r.length && !x.got.r.length) bad.records.push(both);
           }
       const NAMES: Record<string, string> = { ends: 'an exchange that never ends', differ: 'the devices differ', lost: 'the other text lost', parts: 'other parts', records: 'other records' };
       for (const [k, list] of Object.entries(bad)) eq(`${it.name}${mine ? ' edited here' : ''} deleted${back ? ', taken back, a part of it deleted' : ''}, ${runs} runs: ${NAMES[k]}`, [list.length, list.slice(0, 3)], [0, []]);
