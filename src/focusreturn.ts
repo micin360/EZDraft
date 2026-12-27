@@ -219,7 +219,7 @@ if (typeof document !== 'undefined') {
 
 /** The focus and the caret as they are now; null = nothing has the focus. Nothing is held. */
 export function noteFocus(): FocusNote | null {
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !document.activeElement) return null;
   const doc = document;
   const now = captureFocus(doc, false);
   if (!now) return null;

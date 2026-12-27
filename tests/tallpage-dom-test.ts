@@ -342,13 +342,13 @@ for (const [name, rows] of [
   // Equally long ones (#781): the first ones stay at the bottom, the last ones go after the script.
   const alike = Array.from({ length: 5 }, (_, i) => ({ n: i + 1, text: `Poznámka ${i + 1}.` }));
   const each = footnoteLines('Poznámka 1.');
-  const kept = (room: number, list = alike) => {
+  const fitted = (room: number, list = alike) => {
     const f = fitFootnotes(list, room);
     return [f.left.map((x) => x.n), f.out.map((x) => x.n), f.say];
   };
-  eq('five equally long footnotes, room for three and the line: 1–3 stay', kept(4 * each), [[1, 2, 3], [4, 5], 'Celé znění na konci: 4, 5']);
-  eq('… all fit: nothing changes', kept(5 * each), [[1, 2, 3, 4, 5], [], '']);
-  eq('… a longer one goes before them', kept(4 * each, alike.map((f) => (f.n === 2 ? { n: 2, text: words(40) } : f))), [[1, 3, 4], [2, 5], 'Celé znění na konci: 2, 5']);
+  eq('five equally long footnotes, room for three and the line: 1–3 stay', fitted(4 * each), [[1, 2, 3], [4, 5], 'Celé znění na konci: 4, 5']);
+  eq('… all fit: nothing changes', fitted(5 * each), [[1, 2, 3, 4, 5], [], '']);
+  eq('… a longer one goes before them', fitted(4 * each, alike.map((f) => (f.n === 2 ? { n: 2, text: words(40) } : f))), [[1, 3, 4], [2, 5], 'Celé znění na konci: 2, 5']);
   // Many of them: the line about them wraps in the plain text.
   const many = make(bl([['action', words(3)]]), Array.from({ length: 60 }, () => [0, words(30)] as [number, string]));
   const plain = scriptText({ meta: emptyMeta(), blocks: many.blocks, size: 'letter', rules: pageRules(many), labels: new Map(), marks: groupMarks(many.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });
