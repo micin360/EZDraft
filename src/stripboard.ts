@@ -466,7 +466,8 @@ export class Stripboard {
             const day = this.dayNow(d.id);
             if (!day) return;
             addBanner(day, kind);
-            this.changed();
+            this.changed(false);
+            this.render(true); // the focus stays: in the field written in, or on this button (#763)
           },
         });
         showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')], { opener: more });
@@ -682,7 +683,11 @@ export class Stripboard {
         // The totals of the day at once, not only when the focus leaves the board.
         this.refresh();
       };
-      if (onceLeft(this.root, later)) return;
+      if (onceLeft(this.root, later)) {
+        // (Done, only not taken away yet: a menu opened by the click never gives the focus back to it, #763.)
+        input.disabled = true;
+        return;
+      }
       input.blur();
       this.render();
     };

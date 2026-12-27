@@ -142,7 +142,32 @@ for (const colleague of [false, true]) {
   eq(`Zdroj: title -> a menu of the bar (${who})`, [!!document.querySelector('[role="menu"]'), exp.isConnected], [true, true]);
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await settle();
-  eq('… closed: drawn, the focus on its button', [exp.isConnected, (document.activeElement as HTMLElement).textContent === exp.textContent], [false, true]);
+  // The writing goes on in the field, no longer on the button (#763) – so what the first click changed waits on, as
+  // while it is written in, and is drawn once the field is really left. A collaborator's change shows at once.
+  eq('… closed: the focus back in the title', [t2.isConnected, document.activeElement === t2], [true, true]);
+  if (colleague) {
+    p.research = clone(p.research);
+    researchOf(p).refs[0].year = '1933';
+    v.refresh();
+    await settle();
+    eq('… a collaborator’s change meanwhile: shown around it', [field('year').value, document.activeElement === t2], ['1933', true]);
+  }
+  const name = () => root.querySelector('.rs-item-name')!.textContent!;
+  await move(t2, null, { changed: false });
+  eq('… then left: drawn, nothing waits any more', [t2.isConnected, field('title').value, name().includes('Kniha 2'), (v as unknown as { pending: boolean }).pending], [false, 'Kniha 2', true, false]);
+  // By the keyboard (Tab to the button, Enter): the focus stays on it.
+  const t4 = field('title');
+  t4.focus();
+  type(t4, 'Kniha 3');
+  await move(t4, bar.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
+  const at = document.activeElement as HTMLElement;
+  at.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  at.click();
+  await settle();
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  const back = document.activeElement as HTMLElement;
+  eq('… by the keyboard: closed, drawn, the focus on the button', [back.isConnected && bar.contains(back), back.textContent === exp.textContent, field('title').value], [true, true, 'Kniha 3']);
   const t3 = field('title');
   t3.focus();
   type(t3, 'Kniha 2');
@@ -391,6 +416,27 @@ for (const colleague of [false, true]) {
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await settle();
   eq('… closed: the focus on its button, the total drawn', [document.activeElement === more(), root.querySelector('.sched-day-stats b')!.textContent], [true, '4']);
+  // (The length is only a field while it is written: done, it never gets the focus back, #763.)
+  const strips = () => p.schedule.days[0].items.length;
+  const pick = async (label: string) => {
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes(label))!.click();
+    await settle();
+  };
+  const before = strips();
+  await move(await edit('5'), more(), { press: true });
+  await pick('Oběd');
+  eq('… an item of it instead: done, the focus on the button drawn now, the total too', [strips(), document.activeElement === more(), root.querySelector('.sched-day-stats b')!.textContent, root.querySelector('.strip-pages-input')], [before + 1, true, '5', null]);
+  // … from the title, a field that stays: the writing goes on there.
+  const dayTitle = root.querySelector<HTMLInputElement>('.sched-day-title')!;
+  dayTitle.focus();
+  type(dayTitle, 'Den u řeky');
+  await move(dayTitle, more(), { press: true });
+  await pick('Oběd');
+  eq('… from the title: the item done, the focus back in the title', [strips(), dayTitle.isConnected, document.activeElement === dayTitle, p.schedule.days[0].title], [before + 2, true, true, 'Den u řeky']);
+  p.schedule.days[0].items.splice(before);
+  dayTitle.blur();
+  v.refresh();
+  await settle();
   // Nothing typed: only `blur` comes (no `change`).
   root.querySelector<HTMLElement>('.sched-day-title')!.blur();
   await edit('4').then(async (from) => {
