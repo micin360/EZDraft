@@ -489,7 +489,7 @@ for (const [name, said, open, end] of kinds) {
     /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
     (main.match(/\bcloud\.openCloud\(/g) ?? []).length,
     main.includes('  openShared: (pid) => openShared(pid),\n  mayReplace: () => agreed.mayReplace(),'),
-    main.includes('await agreed.during(() => cloud.openCloud(pid));'),
+    main.includes('await agreed.during(() => cloud.openCloud(pid, false, false, true));'),
   ], [true, true, true, true, 2, true, true]);
   const load = fn('function loadProject(');
   eq('main.ts: the project is replaced in one place, what is written stays with the same one', [

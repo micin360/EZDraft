@@ -3985,7 +3985,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     local.meta.title = 'Psáno mezi tím';
     if (purpose) {
       await ctrl.leaveForSwitch();
-      await ctrl.openCloud('pG761b');
+      await ctrl.openCloud('pG761b', false, false, true);
       one.open();
     } else {
       local.meta.title = titleB;
@@ -4050,6 +4050,125 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, (await wait(300), local.share?.pid), (priv.info as { pid: string } | null)?.pid], [3, 0, 'pG761own', 'pG761own']);
   delete hs.mayReplace;
   await switchTo(projectB());
+  fileLoc = locBefore;
+}
+
+// #767. A colleague's project shown is joined to its sharing again after every opening of another one that failed; the
+// window's backup knows it meanwhile; what can't be joined is said once and never joined.
+{
+  const cu = ctrl as unknown as { setUser(u: unknown): void };
+  const flags = ctrl as unknown as { remoteApplyFailed: boolean; newerCopyFailed: boolean };
+  const locBefore = fileLoc;
+  fileLoc = null;
+  const h = host as unknown as Record<string, unknown>;
+  const kept: unknown[] = [];
+  let room = true;
+  h.keepGuestCopy = async (uid: string, pid: string) => {
+    kept.push([uid, pid, local.meta.title, readOnly]);
+    await wait(20);
+    return room;
+  };
+  const failStart = (pid: string, e: Error) => {
+    const f = Promise.reject(e);
+    f.catch(() => undefined);
+    ftGate.set(pid, f);
+  };
+  const S = Y.encodeStateAsUpdate(seeded(sharedProject()).doc);
+  const show = async (pid: string) => {
+    server.set(pid, S);
+    await cacheShare(pid, 'editor');
+    await putDoc({ key: `y:u1:${pid}`, state: S });
+    await switchTo(projectB());
+    await ctrl.openCloud(pid);
+  };
+  const joined = () => (priv.loaded ? ((priv.info as { pid: string } | null)?.pid ?? null) : null);
+  const till = async (c: () => boolean) => {
+    for (let i = 0; i < 100 && !c(); i++) await wait(10);
+  };
+  const apartSaid = () => alerts.filter((a) => a.includes('kolegové ještě nemají')).length;
+  connectivity.report(true);
+  for (const [name, err] of [['no access', new NoAccessError()], ['gone', new SharedGoneError()], ['network', new Error('Failed to get document because the client is offline.')]] as const) {
+    const [pid, other] = [`pG767${name[0]}`, `pG767${name[0]}x`];
+    await show(pid);
+    await cacheShare(other, 'editor');
+    failStart(other, err);
+    alerts.length = 0;
+    const loads = sameLoads.length;
+    await ctrl.openCloud(other);
+    await till(() => joined() === pid);
+    eq(`#767 another project not opened (${name}): said, the one shown is joined again, nothing copied`, [joined(), alerts.length, sameLoads.slice(loads), ctrl.shownGuestPid, kept.length], [pid, 1, [true], pid, 0]);
+    // … written in it while the other one was tried
+    let go!: (e: Error) => void;
+    const gate = new Promise<void>((_, no) => (go = no));
+    gate.catch(() => undefined);
+    ftGate.set(other, gate);
+    await cacheShare(other, 'editor');
+    const trying = ctrl.openCloud(other);
+    await wait(50);
+    eq(`#767 … while it is tried, the backup knows the one shown (${name})`, ctrl.shownGuestPid, pid);
+    local.meta.title = 'Psáno při čekání';
+    eq(`#767 … and that something of it is nowhere else (${name})`, ctrl.guestUnsent(false), true);
+    go(err);
+    await trying;
+    await till(() => joined() === pid);
+    eq(`#767 … what was written goes into a copy first, read-only meanwhile (${name})`, [joined(), kept.splice(0), local.meta.title, readOnly, apartSaid()], [pid, [['u1', pid, 'Psáno při čekání', true]], 'Sdílený film', false, 0]);
+    ftGate.delete(other);
+  }
+  // Restored from its backup
+  await show('pG767r');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  eq('#767 restored: known to the backup before it is joined, nothing unsent', [ctrl.shownGuestPid, ctrl.guestUnsent(false), ctrl.guestUnsent(true)], ['pG767r', false, true]);
+  await switchTo(projectB());
+  eq('#767 … another project loaded: no more', ctrl.shownGuestPid, null);
+  // No room for the copy
+  ctrl.restoredShared('pG767r');
+  ctrl.setCopyOwner('u1');
+  ctrl.restoredShared('pG767r');
+  local.meta.title = 'Nemá kam';
+  room = false;
+  alerts.length = 0;
+  await ctrl.reconnect();
+  await ctrl.reconnect(true);
+  await wait(50);
+  eq('#767 no room for the copy: it stays, not joined, said once', [joined(), local.meta.title, ctrl.shownGuestPid, apartSaid(), readOnly, kept.splice(0).length], [null, 'Nemá kam', null, 1, false, 1]);
+  room = true;
+  // What must not be joined: said once, whatever happens then
+  for (const what of ['remoteApplyFailed', 'newerCopyFailed'] as const) {
+    await show('pG767r');
+    flags[what] = true;
+    alerts.length = 0;
+    await ctrl.leaveForSwitch();
+    await ctrl.reconnect(true);
+    await ctrl.reconnect(true);
+    await wait(50);
+    eq(`#767 ${what}: not joined, said once, the backup never joins it`, [joined(), ctrl.shownGuestPid, ctrl.pendingShared, apartSaid(), kept.length], [null, null, null, 1, 0]);
+    await ctrl.openCloud('pG767r', false, false, true);
+    eq(`#767 ${what}: opened on purpose, joined`, joined(), 'pG767r');
+  }
+  // Left on purpose
+  await ctrl.leave();
+  await ctrl.reconnect(true);
+  eq('#767 disconnected on purpose: not joined again', [joined(), ctrl.shownGuestPid], [null, null]);
+  // No access to the one shown: said what to do, not tried again
+  await deleteDocs('y:u1:pG767r');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  failStart('pG767r', new NoAccessError());
+  alerts.length = 0;
+  await ctrl.reconnect(true);
+  eq('#767 no access to the one shown: said, Uložit jako, not joined any more', [alerts.length, alerts[0]?.includes('Uložit jako'), ctrl.shownGuestPid, ctrl.pendingShared], [1, true, null, null]);
+  ftGate.delete('pG767r');
+  // Another account
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  cu.setUser({ uid: 'u9', name: 'Cizí', email: '', photo: null });
+  await ctrl.reconnect();
+  eq('#767 another account: never joined under it', [joined(), ctrl.shownGuestPid, ctrl.pendingShared], [null, null, null]);
+  cu.setUser({ uid: 'u1', name: 'Eva', email: '', photo: null });
+  await switchTo(projectB());
+  delete h.keepGuestCopy;
+  connectivity.report(false);
   fileLoc = locBefore;
 }
 
