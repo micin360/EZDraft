@@ -308,6 +308,11 @@ for (const [name, set, state] of [
   file.trashed = true;
   await save(id);
   await wait(850);
+  // A try that failed first: its reason leaves the bar with the next press, which must not read the bar again
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.startsWith('/drive/') ? new Response('{}', { status: 503 }) : undefined);
+  await press();
+  eq('Drive failed when asked: it may have done it, not said to be refused', (view() as string[])[0].startsWith(RESTORE_WHY.unsure), true);
+  await wait(850);
   document.querySelectorAll('.sr-say [data-say] > div').forEach((x) => x.remove());
   let go!: () => void;
   const gate = new Promise<void>((r) => (go = r));
@@ -458,6 +463,20 @@ for (const [name, set, state] of [
   s.show();
   s.show();
   eq('under Projekty: kept, then said once; not for the open project nor one taken out meanwhile', [hidden, told], [0, [sentToTrashMsg('A', true)]]);
+}
+for (const how of ['this window asked', 'another window told it'] as const) {
+  // „AIDraft“ itself in the trash: a project saved as a new one never lands there with it
+  const { root, id } = fresh();
+  D.scaleDriveTimeouts(0.01);
+  await D.readDriveProject(id);
+  T.noteTrash('u1', id, { trashed: false }, T.trashTurn());
+  await D.rootFolderId();
+  root.trashed = true;
+  if (how === 'this window asked') await D.driveFileState(id);
+  else T.takeTrashNews(`drive-trash:${JSON.stringify(['u1', id, DIR])}`);
+  const made = await D.createDriveProject('Jinam', content('jinam'));
+  const at = drive.files.get(made.file.id)!;
+  eq(`„Uložit jako…“ with AIDraft in the trash (${how}): the new project is out of it`, [drive.inTrash(at), at.content === content('jinam') || at.content!.includes('jinam')], [false, true]);
 }
 {
   // What listens can fail: the upload went through all the same

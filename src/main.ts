@@ -4449,6 +4449,10 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     });
     if (saved) {
       setDirty(false);
+      // The window's backup says where the project is from this step on: closed right away, the next start would open
+      // the file it was saved away from (#731: one in the Drive trash).
+      writer.changed();
+      writer.writeNow();
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
       if (fromKey.startsWith('mem:') && store.locKey) {

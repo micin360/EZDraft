@@ -13,7 +13,7 @@ import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 import { fromDrive } from '../neterror';
-import { noteTrash, TRASH_FIELDS, trashTurn, type RestoreResult, type TrashFields } from './drivetrash';
+import { noteTrash, onTrashChange, TRASH_FIELDS, trashTurn, type RestoreResult, type TrashFields } from './drivetrash';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -67,8 +67,6 @@ async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise
   try {
     const r = await ask();
     noteTrash(uid, id, r, at, sent);
-    // In the trash with a folder above it: that may be „AIDraft“ itself – the next new project asks for it again.
-    if (r.trashed && r.explicitlyTrashed === false) rootPromise = null;
     return r;
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) noteTrash(uid, id, null, at);
@@ -437,6 +435,10 @@ export const fileTitle = (name: string) => name.replace(/\.aidraft\.json$/i, '')
 let rootPromise: Promise<string> | null = null;
 // Another account: its own folder (the previous account's is not reachable with its token, D-080).
 onAccountChange(() => {
+  rootPromise = null;
+});
+// A project in the trash (told by any window): „AIDraft“ may be there too – the next new project asks for it again (#731).
+onTrashChange(() => {
   rootPromise = null;
 });
 
@@ -903,7 +905,7 @@ export async function restoreDriveProject(id: string): Promise<RestoreResult> {
     same();
     sent.add(x);
     await gfetch(`${API}/files/${encodeURIComponent(x)}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: false }) }, nothing).catch((e: unknown) => {
-      if (e instanceof DriveError && e.status) refusal = e;
+      if (e instanceof DriveError && e.status >= 400 && e.status < 500) refusal = e;
       throw e;
     });
     same();
