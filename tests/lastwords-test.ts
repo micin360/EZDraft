@@ -1472,6 +1472,17 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await Promise.all([pn, cn]);
     eq('#739 … with nothing to go on with, the card is opened', [N.store.locKey, texts(N.w.shown)], ['drive:qn10', WHOLE]);
     await end(N, 'QN10');
+    // … a file opened from the menu after the card: the file
+    await cutAfter('QN11a', 'qn11');
+    const M = open('QN11');
+    const pm = M.opener.restoreLast(() => new Promise<void>((x) => (go = x)));
+    const cm = card(M, 'qn11');
+    await wait(5);
+    await M.opener.openChosen(async () => ({ path: null, name: 'z.fountain', content: 'INT. Z - DEN\n\nZ menu.\n' }));
+    go();
+    await Promise.all([pm, cm]);
+    eq('#739 … a file opened from the menu after the card: that one', [M.store.loc.kind, texts(M.w.shown).at(-1)], ['memory', 'Z menu.']);
+    await end(M, 'QN11');
   }
   {
     // Another account's backup of the same file: not a word, not touched
