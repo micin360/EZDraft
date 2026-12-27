@@ -1144,11 +1144,22 @@ export class CloudController {
   changed() {
     if (!this.session || !this.canSend) return;
     clearTimeout(this.dataTimer);
-    this.dataTimer = window.setTimeout(() => {
-      if (!this.canSend) return;
-      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
-      this.session?.pushData(this.host.project());
-    }, 150);
+    this.dataTimer = window.setTimeout(() => this.sendNow(), 150);
+  }
+
+  /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
+  sendNow() {
+    if (!this.dataTimer) return;
+    clearTimeout(this.dataTimer);
+    this.dataTimer = 0;
+    if (!this.canSend) return;
+    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
+    this.session?.pushData(this.host.project());
+  }
+
+  /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
+  get guestStored(): boolean {
+    return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
   }
 
   /**
@@ -1170,6 +1181,7 @@ export class CloudController {
       this.remoteApplyFailed = true;
       this.remoteApplyDetail = errMsg(e);
       clearTimeout(this.dataTimer);
+      this.dataTimer = 0;
       this.host.setReadOnly(true);
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
@@ -1402,6 +1414,7 @@ export class CloudController {
       return;
     }
     clearTimeout(this.dataTimer);
+    this.dataTimer = 0;
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.
     if (this.canSend) {
@@ -1894,6 +1907,7 @@ export class CloudController {
     this.docTooNew = true;
     s.engine.noWrites = true;
     clearTimeout(this.dataTimer);
+    this.dataTimer = 0;
     this.host.setReadOnly(true);
     this.setStatus('error', NEWER_SHARED);
     if (!unsent || !s.engine.differsFromRead(unsent)) return;

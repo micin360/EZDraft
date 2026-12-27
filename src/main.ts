@@ -152,6 +152,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
+import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -3493,6 +3494,7 @@ function setDirty(d: boolean) {
     versionClock.edited = Date.now();
     cloud.changed();
     if (!cloud.isGuest) store.changed();
+    writer.changed();
     // Another window edits the project: nothing here is saved – shown (D-071).
     if (store.readOnly) flashLockBanner();
   }
@@ -6071,10 +6073,26 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncViewportHeight);
   window.visualViewport.addEventListener('scroll', syncViewportHeight);
 }
-window.addEventListener('beforeunload', (e) => {
-  // Also a project on Drive whose last save failed ("⚠ Neuloženo").
-  if ((state.dirty || bibleView.isDirty() || titleView.isDirty() || (store.pending && store.error) || cloud.signingOut) && !isTauri()) e.preventDefault();
-});
+// The last words typed before the tab is hidden or closed (#720, D-256). The desktop's own closing is below.
+if (!isTauri() || mobileApp) {
+  installLastWords(window, document, {
+    script: $('#script'),
+    settle: () => {
+      if (state.localEdit) refresh();
+      cloud.sendNow();
+    },
+    closeDialogs: (all) => {
+      footnotes.close(true);
+      if (all) titleView.finish();
+    },
+    atRisk: () => store.pending || state.dirty,
+    // A colleague's project is also safe in the device's queue of edits.
+    backup: () => writer.writeNow() || cloud.guestStored,
+    save: () => store.saveNow(),
+    // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut,
+  });
+}
 
 // The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
 if (desktopWindows) {
