@@ -410,7 +410,7 @@ for (const big of [false, true]) {
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const fn = (from: string) => main.slice(main.indexOf(from), main.indexOf('\n}', main.indexOf(from)));
-  const rename = fn('async function cmdRename()') + fn('async function renameProject(');
+  const rename = fn('async function cmdRename()') + fn('async function renameNow(');
   eq('main.ts: the backup, the copy and the project’s turn', [
     main.includes('unsent: () => cloud.guestUnsent(state.localEdit),'),
     /keepGuestCopy: async \(uid, pid\) => \{[\s\S]{0,300}keepGuestCopy\(uid, pid, title, p\)[\s\S]{0,60}copiedTell = unjoinedCopyNote\(title\);/.test(main),

@@ -16,6 +16,8 @@ export type DamagedToken = { mtime: string; len: number; hash: string };
  */
 export type Expect =
   | { kind: 'absent' }
+  /** A new file in a new folder, made together or not at all (#765); `exists` = the folder is there already. */
+  | { kind: 'newfolder' }
   | { kind: 'exists' }
   | { kind: 'mtime'; mtime: string }
   | ({ kind: 'damaged'; label: string } & DamagedToken);

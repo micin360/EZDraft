@@ -131,7 +131,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
+import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
 import { SentToTrash, TrashBar, trashProject } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -157,7 +157,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
-import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -1253,6 +1253,7 @@ const seasonView: SeasonView = new SeasonView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
+  during: (run) => store.place(run),
   createNear: (p, title, near) => createProjectNear(p, title, near),
   // Taken from the other file as a colleague's change would be: never a step of this window's Zpět.
   apply: (next) => {
@@ -2876,6 +2877,7 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
+  beforeSignOut: (signal) => placedBefore(store, signal),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
@@ -3717,6 +3719,10 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
   beforeSwitch: (same) => beforeSwitch(same),
+  moved: (from, to) => {
+    carryVersions(from, to);
+    moveCheckIgnored(from, to);
+  },
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
@@ -3935,11 +3941,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
     if (isTauri() && !guest) {
-      const { join } = await import('@tauri-apps/api/path');
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
-      const u = await store.claimDir(await store.localBase(), sanitizeName(name));
-      await writeTextFile(await join(u.dir, u.name + '.aidraft.json'), JSON.stringify(copy), { createNew: true });
+      const u = await store.createLocalDetached(name, await store.localBase(), copy);
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
       return { name: u.name, content: JSON.stringify(copy) };
     } else {
@@ -4337,7 +4340,7 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
   if (!still() || !store.locKey) return { error: 'Okno mezitím otevřelo jiný projekt.' };
   setDirty(false);
   scheduleAutosave();
-  void moveVersions(fromKey, store.locKey);
+  carryVersions(fromKey, store.locKey);
   return { key: store.locKey };
 }
 
@@ -4352,14 +4355,13 @@ async function createProjectNear(p: Project, title: string, near: string): Promi
   try {
     if (near.startsWith('drive:')) {
       if (!cloud.hasDrive) return { error: 'Google Disk teď není dostupný (přihlaste se).' };
-      const made = await createDriveProject(sanitizeName(title), content);
-      return { key: `drive:${made.file.id}` };
+      return { key: `drive:${await store.createDriveDetached(title, content)}` };
     }
     if (!isTauri()) return { error: 'projekt na lokálním disku jde založit jen v desktopové aplikaci' };
     const { dirname } = await import('@tauri-apps/api/path');
     const parent = await dirname(await dirname(pathOfKey(near)));
     // Its own new folder and a new file: an existing project is never overwritten (#71).
-    const write = () => store.createLocalDetached(title, parent, copy);
+    const write = async () => (await store.createLocalDetached(title, parent, copy)).path;
     let path: string;
     try {
       path = await write();
@@ -4550,7 +4552,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
       if (fromKey.startsWith('mem:') && store.locKey) {
-        void moveVersions(fromKey, store.locKey);
+        carryVersions(fromKey, store.locKey);
         moveCheckIgnored(fromKey, store.locKey); // the hidden findings too (D-123)
       }
     }
@@ -4575,7 +4577,12 @@ async function cmdRename() {
   await renameProject(name);
 }
 
-async function renameProject(name: string) {
+/** The versions go with their project; the window isn't closed before (#765). */
+const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
+
+/** … with the question about access and what follows it (#765). */
+const renameProject = (name: string) => store.place(() => renameNow(name));
+async function renameNow(name: string) {
   const old = store.name;
   try {
     const still = sameProjectStill();
@@ -4596,7 +4603,7 @@ async function renameProject(name: string) {
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
     if (still() && toKey) {
-      void moveVersions(fromKey, toKey);
+      carryVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
@@ -6274,7 +6281,7 @@ if (!isTauri() || mobileApp) {
     backup: () => writer.writeNow() || cloud.guestStored,
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
-    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0,
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0 || store.placing,
     // An entry of the Bible finished on leaving: its fields write into a new draft.
     back: () => bibleView.discard(),
   });
@@ -6303,7 +6310,10 @@ if (isTauri()) {
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
     save: async () => !store.pending || store.saveCurrent(),
+    placed: () => store.placed(),
     unsaved: () => state.dirty,
+    busy: () => store.placing || store.pending,
+    backup: () => writer.settle(),
     closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
@@ -6312,7 +6322,7 @@ if (isTauri()) {
     },
     refused: closeRefused,
   });
-  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0);
+  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0 || store.placing);
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested((e) => closing.request(e)));
 }
 
