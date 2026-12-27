@@ -243,6 +243,53 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n(`cleared by one away, written on after the move by ${who}`), a, b, c);
     eq(n(`… what was written on is there, ${who}`), missing(a, 'synopsis', ['dnes', 'venku']), []);
   }
+  // Two wrote at once and nobody merged it; a third one opens the project only then (the text not shown is gone from the
+  // document, its number is not), it and the one whose text it was both move the scene.
+  for (const k of ['synopsis', 'color'] as const) {
+    const [x, y] = devices(ids);
+    const [one, two] = k === 'color' ? ['#ff0000', '#0000ff'] : ['První', 'Druhá'];
+    x.edit((p) => void (scene(p)[k] = one));
+    y.edit((p) => void (scene(p)[k] = two));
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, all(x));
+    Y.applyUpdate(stored, all(y));
+    const c = new App(ids[2]);
+    c.get(Y.encodeStateAsUpdate(stored));
+    c.p = clone(c.e.read(base()));
+    c.edit(move(3));
+    x.edit(move(1));
+    ends(n(`${k} not known to one of the two who moved it`), x, c);
+    eq(n(`… ${k}: both are there`), missing(c, k, [one, two]), []);
+  }
+  // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
+  {
+    const [d, x, m] = devices(ids);
+    d.edit(syn('Ráno je tma venku'));
+    d.get(x.edit(syn('Dnes Ráno je tma')));
+    const next = x.edit(syn('Dnes Ráno je tma pořád'));
+    d.get(Y.mergeUpdates([next, m.edit(move(3))]));
+    ends(n('the next text together with the move'), d, m);
+    eq(n('… what was here before the move is there'), missing(d, 'synopsis', ['venku', 'Dnes']), []);
+  }
+  // Which texts are this device's own is not known (its stored rows lost); moved by an older version of the app, unmerged.
+  {
+    const [d, y, m] = devices(ids);
+    d.edit(syn('Ráno je tma venku'));
+    y.edit(syn('Dnes Ráno je tma'));
+    const again = new App(ids[0] + 10);
+    (again as unknown as { anc: { opened(copy: boolean, queued: number[]): void } }).anc.opened(true, []);
+    again.get(all(d));
+    again.p = clone(again.e.read(base()));
+    m.get(all(d));
+    m.get(all(y));
+    (m.e as unknown as { concurrent: { settleAt(): void } }).concurrent.settleAt = () => {};
+    m.edit(move(3));
+    for (const [k, v] of [...m.e.doc.getMap<string>('pd').entries()]) m.e.doc.getMap<string>('pd').set(k, v.replace(',"w":1', ''));
+    again.get(all(y));
+    again.get(all(m));
+    ends(n('own texts not known, moved by an older version'), again, m);
+    eq(n('… both are there'), missing(again, 'synopsis', ['venku', 'Dnes']), []);
+  }
   // Cleared and moved by one, only moved by the other one, who hears of it once the two copies are one again.
   for (const [at, other] of [[1, 3], [3, 1]]) {
     const [a, b] = devices(ids);
