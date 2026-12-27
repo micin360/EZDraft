@@ -57,6 +57,48 @@
     display: none;
   }
 }
+/* A refused delivery (#706): its buttons are always whole. What gives way, in this order: the save state and the
+   sharing, the reason, the project name and the words „⚠ Neodesláno“; the workspaces show icons (narrow.css). */
+.sync-refused .bar-start > .btn {
+  flex: none;
+}
+.sync-refused .doc-id {
+  flex: 0 1 auto;
+}
+.sync-refused .doc-id > * {
+  flex: 0 1000000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync-refused .doc-id > .doc-name {
+  flex-shrink: 1;
+}
+.sync-refused #sync-status:not([hidden]) {
+  display: flex;
+  flex-shrink: 1;
+  align-items: baseline;
+  gap: 4px;
+}
+.sync-refused #sync-status > * {
+  flex: none;
+}
+.sync-refused #sync-status > .sync-text,
+.sync-refused #sync-status > .sync-why {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync-refused #sync-status > .sync-why {
+  flex-shrink: 1000;
+}
+@media (max-width: 1440px) {
+  .sync-refused #save-status:not([data-state='error']),
+  .sync-refused #cloud-status {
+    display: none;
+  }
+}
 .save-status .sync-fix:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;

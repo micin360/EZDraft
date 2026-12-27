@@ -1194,16 +1194,6 @@ let accountNow = false;
   await db.sync_queue.clear();
   b.q.recount();
   eq('#706 … sent by another window: said no more', await until(() => b.now().refused === null && b.now().pending === 0, 4_000), true);
-  const c = await mk(async () => {
-    throw new Error('network offline');
-  });
-  await row('drive-save', 'd706c');
-  await c.q.flush();
-  eq('#706 no connection: said', c.now().down, ['drive']);
-  await db.sync_queue.clear();
-  c.q.recount();
-  eq('#706 … sent by another window: said no more', await until(() => c.now().down.length === 0 && c.now().pending === 0, 1_800), true);
-
   // Something else still waits: that one stays said
   const d = await mk(async () => {
     throw new Refused('Soubor je poškozený.', 60_000, 'soubor je poškozený', 'drive-gone');
@@ -1228,6 +1218,16 @@ let accountNow = false;
   await e.q.flush();
   await until(() => left >= 0);
   eq('#706 the window that sent it tells the others, once it is sent', [told, left], [['drive-save d706f'], 0]);
+  // No connection (last: its queue would report it down again)
+  const c = await mk(async () => {
+    throw new Error('network offline');
+  });
+  await row('drive-save', 'd706c');
+  await c.q.flush();
+  eq('#706 no connection: said', c.now().down, ['drive']);
+  await db.sync_queue.clear();
+  c.q.recount();
+  eq('#706 … sent by another window: said no more', await until(() => c.now().down.length === 0 && c.now().pending === 0, 1_800), true);
   connectivity.report(true);
 }
 

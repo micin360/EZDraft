@@ -19,6 +19,19 @@
     max-width: 16ch;
   }
 }
+/* The same on any width while a delivery is refused: its buttons need the room (#706). */
+.sync-refused .ws-switch .btn:not([aria-pressed='true']) {
+  padding: 0;
+  min-width: var(--ctl-h);
+}
+.sync-refused .ws-switch .btn:not([aria-pressed='true']) .ws-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 @media (max-width: 1100px) {
   .views.split {
     grid-template-columns: minmax(0, 1fr);

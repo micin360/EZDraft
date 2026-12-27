@@ -2824,8 +2824,16 @@ syncQueue.subscribe((s) => {
     el.dataset.sig = sig;
     el.textContent = text;
     el.dataset.state = refused ? 'error' : '';
+    // Everything else in the bar gives way to its buttons (#706, cloud.css).
+    $('#global-bar').classList.toggle('sync-refused', !!refused);
+    if (refused) {
+      const said = document.createElement('span');
+      said.className = 'sync-text';
+      said.textContent = text;
+      el.replaceChildren(said);
+    }
     // The reason after „⚠ Neodesláno“ and its buttons (left out on a narrow window – the Hub explains it):
-    // last, so a bar too narrow for it cuts the reason, never the buttons (#218).
+    // last, so a bar too narrow for it cuts the reason, never the buttons (#218, #706).
     let why: HTMLElement | null = null;
     if (refused) {
       why = document.createElement('span');

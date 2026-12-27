@@ -1508,8 +1508,8 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   let news = 0;
   const opts = { account: () => 'u1', changed: () => void news++, inFile: async (uid: string, fileId: string, p: unknown) => (asked.push(`${uid} ${fileId} ${(p as { meta: { title: string } }).meta.title}`), fileId === 'f1') };
   const [x, y] = [d.win('x706', undefined, opts), d.win('y706', undefined, { ...opts, inFile: async () => false })];
-  await x.b.start(false);
-  await y.b.start(false);
+  await x.b.start({ abandoned: false });
+  await y.b.start({ abandoned: false });
   const ids = async (w: typeof x) => (await w.b.list()).map((i) => i.id).sort();
   eq('#706 (a window that can’t tell: all of them listed)', await ids(y), ['else1', 'loc1', 'sent1', 'wait1']);
   eq('#706 the changes reached the file: the card goes', await ids(x), ['else1', 'loc1', 'wait1']);
@@ -1522,7 +1522,7 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const newer = JSON.stringify(bk('Novější', drive('f3'), unsent));
   const d2 = device(at('race1', bk('Souběh', drive('f3'), unsent)));
   const z = d2.win('z706', undefined, { account: () => 'u1', inFile: async () => (d2.ls.setItem(slotKey('race1'), newer), true) });
-  await z.b.start(false);
+  await z.b.start({ abandoned: false });
   await z.b.list();
   eq('#706 changed while it was judged: left as it is', d2.ls.getItem(slotKey('race1')), newer);
   // Held by a running window: not asked
@@ -1530,14 +1530,14 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   void d3.locks.client('other').request(lockName.backup('live1'), {}, () => new Promise(() => undefined));
   let judged = 0;
   const v = d3.win('v706', undefined, { account: () => 'u1', inFile: async () => (judged++, true) });
-  await v.b.start(false);
+  await v.b.start({ abandoned: false });
   eq('#706 a running window’s backup is its own', [await ids(v), judged], [[], 0]);
 
   // Taken over or discarded: the other windows are told
   let told = 0;
   const d4 = device({ ...at('take1', bk('Převzatý')), ...at('drop1', bk('Zahozený')) });
   const w = d4.win('w706', undefined, { changed: () => void told++ });
-  await w.b.start(false);
+  await w.b.start({ abandoned: false });
   const t = await w.b.take('take1');
   const opened = told;
   t!.adopt();
