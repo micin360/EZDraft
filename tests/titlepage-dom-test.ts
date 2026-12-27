@@ -317,6 +317,31 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('accepted: the paper changed, the dialog closed', [asked, q.pageSize, dlg.open], [2, other, false]);
 }
 
+// ---- the preview of the header shows a page as it is printed (#719)
+{
+  const q = newProject([B('a', 'action', 'x')]);
+  const dlg = document.body.appendChild(document.createElement('dialog'));
+  const view = new TitlePageView(dlg, { project: () => q, locked: () => null, save: () => true, revName: () => '', pages: () => 12 });
+  view.open('hf');
+  await settle();
+  const put = (name: string, set: (x: HTMLInputElement) => void) => {
+    const x = dlg.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    set(x);
+    x.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const shown = () => [dlg.textContent!.match(/Náhled strany \d+/)?.[0], dlg.querySelector('.tpv-paper .phf-top .phf-r')?.textContent];
+  eq('#719: no template: page 2 with its number', shown(), ['Náhled strany 2', '2.']);
+  put('hfFirst', (x) => (x.checked = true));
+  eq('… also with „i na první straně“ ticked (page 1 has no number)', shown(), ['Náhled strany 2', '2.']);
+  put('hdrL', (x) => (x.value = '   '));
+  eq('… only spaces are no template', shown(), ['Náhled strany 2', '2.']);
+  put('hdrR', (x) => (x.value = 'str. {{pg}}'));
+  eq('… with a template and ticked: page 1', shown(), ['Náhled strany 1', 'str. 1']);
+  put('hfFirst', (x) => (x.checked = false));
+  eq('… with a template, not ticked: page 2', shown(), ['Náhled strany 2', 'str. 2']);
+  dlg.remove();
+}
+
 // The export dialog's checkbox (exportdialog.ts) needs RadioNodeList.value, which happy-dom can't set: checked in the browser (/browser).
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

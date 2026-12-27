@@ -6,6 +6,7 @@ import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { altEntries, altsFor, applyAltStep, type AltStep, cycleAlt, diffAlts, promoteAlt, type Version } from '../src/alts';
 import { flatMarks, groupMarks, type Span } from '../src/textmarks';
 import { type Alt, newProject, type Project } from '../src/types';
+import { tally } from './rnd';
 
 let fails = 0;
 let checks = 0;
@@ -902,6 +903,8 @@ let made = 0;
 const nextId = () => `x${((++made * 7919) % 46_656).toString(36).padStart(3, '0')}${made}`;
 /** The failed ones: what each device showed after each step and while they met – the shortest are told. */
 const lost: { kind: string; steps: number; trace: string[] }[] = [];
+/** What was done in the steps, by the kind of a run: a random test that tries only a few things says nothing (#715). */
+const kinds: Record<string, ReturnType<typeof tally>> = {};
 /** How many runs ended with something in „Konflikty sloučení“. */
 const told: Record<string, number> = {};
 const random = (s: number, devices: number, words: boolean, moves = false) => {
@@ -924,7 +927,8 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   for (let step = 0; step < steps; step++) {
     const i = rnd(devices);
     const d = list[i];
-    const what = rnd(moves ? 9 : words ? 8 : 6);
+    const of = moves ? 9 : words ? 8 : 6;
+    const what = (kinds[`${devices} ${words} ${moves}`] ??= tally(of)).add(rnd(of));
     if (what < 2) {
       const j = (i + 1 + rnd(devices - 1)) % devices;
       send(list[j], d);
@@ -996,6 +1000,7 @@ for (const kind of new Set(lost.map((x) => x.kind))) {
 }
 // (Words that could not be put where they belong are told – seldom; moved by two at once the other copy's text always is, D-200.)
 for (const [kind, n] of Object.entries(told)) eq(`random runs with a record, ${kind}: few`, n <= (kind.endsWith('true true') ? 60 : 30) ? 'few' : n, 'few');
+for (const [kind, t] of Object.entries(kinds)) eq(`random runs, ${kind}: every kind of a step was tried`, t.even(), true);
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
