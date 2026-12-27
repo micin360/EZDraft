@@ -15,7 +15,7 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
+import { decideOpened, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
@@ -298,6 +298,9 @@ const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapn�
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
+
+/** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window. */
+type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null };
 
 export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
 
@@ -1634,8 +1637,11 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null };
-      if (persisted) {
+      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null };
+      // Edits of this device follow up on what only the server has, and the file isn't simply shown: decided once it
+      // answers, as without a copy (#742).
+      const waits = persisted && own && s.incomplete && this.undecided(s, keepCanvas, prints);
+      if (persisted && !waits) {
         // Instant, works offline.
         s.markReady();
         this.checkWriteLevel(s);
@@ -1657,7 +1663,7 @@ export class CloudController {
       } else {
         if (!connectivity.browser) {
           noAnswer = true;
-          throw notHere();
+          throw waits ? new Error('Jste offline. Poslední úpravy navazují na změny, které v tomto zařízení ještě nejsou – projekt se se sdíleným spojí sám, až server odpoví.') : notHere();
         }
         await answered(s.start(), OPEN_WAIT_MS).catch((e: unknown) => {
           noAnswer = isNetworkError(e);
@@ -1672,7 +1678,7 @@ export class CloudController {
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d1 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
+          const d1 = this.decideOwn(s, file, server, keepCanvas, prints);
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
           const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
           if (typedOn) {
@@ -1723,6 +1729,7 @@ export class CloudController {
           }
         }
       }
+      s.settled();
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
       if (this.session === s) this.sayNotCarried();
@@ -1938,17 +1945,35 @@ export class CloudController {
       });
   }
 
+  /**
+   * `decideOpened`, and (#742): the file is what this device wrote and the shared copy went through that very state
+   * before edits still waiting to be sent – nothing in the file is missing there, so it is shown, never copied.
+   */
+  private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints): OwnerDecision {
+    const d = decideOpened(file, shared, keep, prints, prints.loaded);
+    if (d !== 'copy' || !prints.wrote || prints.wrote.loc !== prints.loc || prints.wrote.print !== workPrint(file)) return d;
+    return s.wentThrough(file, (state) => workPrint(file, { keep, shared: state }) === workPrint(state)) ? 'show' : d;
+  }
+
+  /** The file would be copied or replayed over a shared copy that isn't complete here (`incomplete`). */
+  private undecided(s: CollabSession, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints): boolean {
+    this.host.refresh?.();
+    const file = this.host.project();
+    const d = this.decideOwn(s, file, s.peek(file), keep, prints);
+    return d === 'copy' || d === 'replay';
+  }
+
   private async reconcileOwner(
     s: CollabSession,
     keepCanvas: ReadonlySet<CanvasCollection>,
-    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null },
+    prints: OwnPrints,
     live: () => boolean,
     uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
     this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
     const file = this.host.project();
     const shared = s.peek(file);
-    const d0 = decideOpened(file, shared, keepCanvas, prints, prints.loaded);
+    const d0 = this.decideOwn(s, file, shared, keepCanvas, prints);
     // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy,
     // once per content of the file (it is not saved from the session: the next opening finds it the same).
     const memo = this.docTooNew && this.info?.pid ? `newercopy:${this.info.pid}` : null;

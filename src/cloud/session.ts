@@ -25,6 +25,7 @@ import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
 import { writingNow } from '../writingplace';
+import { soundBlock } from '../shorttext';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -309,6 +310,53 @@ function clientsOf(updates: readonly unknown[]): Set<number> {
   return out;
 }
 
+/**
+ * Queued edits in order, what one window made in a row as one update: applied as a whole it is one more look for
+ * concurrent edits, not tens of them, and two windows' edits are still compared (#742). A deletion alone names no
+ * window: it stays with those before it.
+ */
+export function windowRuns(updates: readonly Uint8Array[]): Uint8Array[][] {
+  const out: Uint8Array[][] = [];
+  let by = '';
+  for (const u of updates) {
+    const who = [...clientsOf([u])].sort().join();
+    if (out.length && (!who || !by || who === by)) out[out.length - 1].push(u);
+    else out.push([u]);
+    by = who || by;
+  }
+  return out;
+}
+
+/** Applies queued edits; one that cannot be read is skipped – it never costs the others (#742). */
+function applyQueued(doc: Y.Doc, updates: readonly Uint8Array[], origin?: unknown) {
+  for (const run of windowRuns(updates)) {
+    try {
+      Y.applyUpdate(doc, run.length > 1 ? Y.mergeUpdates(run) : run[0], origin);
+      continue;
+    } catch {
+      /* one by one */
+    }
+    for (const u of run) {
+      try {
+        Y.applyUpdate(doc, u, origin);
+      } catch {
+        /* skipped: it stays in the queue */
+      }
+    }
+  }
+}
+
+/** `doc` holds edits that wait for something it doesn't have yet (Yjs shows them once that arrives). */
+const waitsForMore = (doc: Y.Doc) => !!doc.store.pendingStructs || !!doc.store.pendingDs;
+
+/** Both documents hold the same edits and deletions. */
+const sameState = (a: Y.Doc, b: Y.Doc) => !waitsForMore(a) && !waitsForMore(b) && Y.equalSnapshots(Y.snapshot(a), Y.snapshot(b));
+
+/** While edits keep coming, the local copy is written at least this often (#742). */
+export const PERSIST_MAX_MS = 3_000;
+/** Going through the states before the queued edits takes at most this long (`wentThrough`). */
+const STAGES_MS = 2_000;
+
 let ancestorsCleaned = false;
 /** The kept versions of projects not opened any more: after ANC_DAYS too, once per start of the application. */
 function cleanAncestors() {
@@ -447,10 +495,51 @@ export class CollabSession {
     cleanAncestors();
   }
 
-  /** The clients that wrote the edits still waiting to be sent: this device's (also an earlier version's). */
-  private async queuedClients(): Promise<Set<number>> {
+  /** This account's edits still waiting to be sent, in order (also another window's and an earlier version's). */
+  private async ownQueue(): Promise<Uint8Array[]> {
     const items = await syncQueue.pendingFor('yjs', this.pid!);
-    return clientsOf(items.filter((i) => mine(i, this.uid)).map((i) => i.payload));
+    return items.filter((i) => mine(i, this.uid)).map((i) => i.payload).filter((u): u is Uint8Array => u instanceof Uint8Array);
+  }
+
+  /** What the opening was made of (`wentThrough`), until it is decided what is shown (`settled`). */
+  private parts: { base: Uint8Array[]; queued: Uint8Array[] } | null = null;
+
+  /** Some queued edits follow up on what only the server has: they show once it answers (#742). */
+  get incomplete(): boolean {
+    return waitsForMore(this.engine.doc);
+  }
+
+  /**
+   * The shared document was once what `file` is – before some of this account's edits still in the queue (#742):
+   * everything in the file is in the shared copy. `same` compares a state with the file.
+   */
+  wentThrough(file: Project, same: (state: Project) => boolean): boolean {
+    if (!this.parts) return false;
+    const texts = new Map(file.blocks.map(soundBlock).map((b) => [b.id, b.text]));
+    const e = new SyncEngine();
+    const end = Date.now() + STAGES_MS;
+    // (The whole is compared only when the texts are the same: a cheap look first, there may be tens of states.)
+    const here = () =>
+      e.blocks.length === texts.size && e.blocks.toArray().every((m) => texts.get(String(m.get('id'))) === String(m.get('text') ?? '')) && same(e.peek(file));
+    try {
+      for (const u of this.parts.base) Y.applyUpdate(e.doc, u);
+      if (here()) return true;
+      for (const u of this.parts.queued) {
+        applyQueued(e.doc, [u]);
+        if (Date.now() > end) return false;
+        if (here()) return true;
+      }
+    } catch {
+      /* unreadable: not known */
+    } finally {
+      e.doc.destroy();
+    }
+    return false;
+  }
+
+  /** What is shown is decided. */
+  settled() {
+    this.parts = null;
   }
 
   private get queued(): boolean {
@@ -470,19 +559,23 @@ export class CollabSession {
   /**
    * Loads this account's local copy of the shared document (an earlier version's copy for the account
    * that owns that data – read only, the copy is then written under the account). True = there is one.
+   * The account's edits still in the queue go into it (#742): the copy is written a moment after them, so the last
+   * ones made before the window was closed may be only there. Without a copy they wait for the server's content (`start`).
    */
   async loadPersisted(): Promise<boolean> {
     if (!this.pid) return false;
-    await this.loadAncestors();
+    // (The queue before the copy: an edit sent meanwhile is in what was read here.)
+    const [queued] = await Promise.all([this.ownQueue(), this.loadAncestors()]);
     let row = await getDoc(copyKey(this.uid, this.pid));
     if (!row && ownsLegacy(this.uid)) {
       row = await getDoc(legacyCopyKey(this.pid));
       // Never "the same row": the account's copy is written for the first time (merged, see persist).
       if (row) row = { ...row, version: undefined };
     }
-    if (this.ancestors) this.ancestors.opened(!!row?.state, await this.queuedClients());
+    if (this.ancestors) this.ancestors.opened(!!row?.state, clientsOf(queued));
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
+    const base: Uint8Array[] = [];
     if (row?.state) {
       // Two windows' work met in the copy (`persist`): one after the other, so what they edited at once is found (#571).
       const own = (row.info as { own?: unknown } | undefined)?.own;
@@ -494,6 +587,7 @@ export class CollabSession {
         }
       }
       Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
+      base.push(row.state);
       this.rowTag = row.version ?? null;
       this.persistedAt = row.updatedAt;
     }
@@ -505,6 +599,7 @@ export class CollabSession {
       if (kept?.state) {
         try {
           Y.applyUpdate(this.engine.doc, kept.state, PERSIST_ORIGIN);
+          base.push(kept.state);
           this.adoptedRescue = kept.updatedAt;
           this.rowTag = null; // the stored copy lacks it: merged on the next write
           this.schedulePersist();
@@ -512,6 +607,15 @@ export class CollabSession {
           /* unreadable: it stays kept (Hub) */
         }
       }
+    }
+    this.parts = { base, queued };
+    if (base.length && queued.length) {
+      let news = false;
+      const on = () => (news = true);
+      this.engine.doc.on('update', on);
+      applyQueued(this.engine.doc, queued, PERSIST_ORIGIN);
+      this.engine.doc.off('update', on);
+      if (news) this.schedulePersist();
     }
     return !this.engine.isEmpty();
   }
@@ -540,9 +644,20 @@ export class CollabSession {
     if (!this.stopped) this.ready = true;
   }
 
+  /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
+  private persistBy = 0;
+  private persisting = false;
+
   private schedulePersist() {
     clearTimeout(this.persistTimer);
-    this.persistTimer = window.setTimeout(() => void this.persist(), 400);
+    const now = Date.now();
+    this.persistBy ||= now + PERSIST_MAX_MS;
+    this.persistTimer = window.setTimeout(() => {
+      // (Never two writes at once: the second would take the first one for another window's.)
+      if (this.persisting) return this.schedulePersist();
+      this.persisting = true;
+      void this.persist().finally(() => (this.persisting = false));
+    }, this.persisting ? 400 : Math.max(0, Math.min(400, this.persistBy - now)));
   }
 
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
@@ -562,6 +677,7 @@ export class CollabSession {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
     // an empty document and would overwrite the stored copy – with unsent offline edits – with it.
     if (!this.pid || !this.hasState) return false;
+    this.persistBy = 0;
     const doc = this.engine.doc;
     const mine = Y.encodeStateAsUpdate(doc);
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
@@ -718,8 +834,19 @@ export class CollabSession {
     if (this.role === 'owner' && this.canWrite) this.engine.ownerReady();
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
-      // Everything we have that the server doesn't (offline edits, lost queue entries …).
-      const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
+      // The edits in the queue (#742): shown with what the server has – those this session doesn't have yet (no local
+      // copy, another window's, or they waited for the server's content).
+      const queued = await this.ownQueue();
+      if (this.stopped) {
+        server.destroy();
+        await this.transport.stop().catch(() => undefined);
+        throw new Error('Relace byla ukončena.');
+      }
+      if (this.parts) this.parts = { base: [...this.parts.base, Y.encodeStateAsUpdate(server)], queued };
+      applyQueued(this.engine.doc, queued, REMOTE_ORIGIN);
+      // Everything we have that neither the server nor the queue does (lost queue entries, a kept version …).
+      applyQueued(server, queued);
+      const missing = sameState(server, this.engine.doc) ? new Uint8Array() : Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
       let queuedAll = true;
       const failed = this.unqueued;
@@ -959,6 +1086,7 @@ export class CollabSession {
     if (this.stopped) return; // once – a second call must not persist / destroy again
     this.stopped = true;
     this.ready = false;
+    this.parts = null;
     clearTimeout(this.persistTimer);
     clearTimeout(this.lookTimer);
     try {
