@@ -1343,7 +1343,7 @@ export class SyncEngine {
       const start = paras.asReturned(still, other);
       const edits = start === null ? null : editsSince(other.get('text') as Y.Text, start);
       if (start === null || !edits) continue;
-      const sure = !edits.at.includes(-1) || paras.hadText(id, start);
+      const sure = !edits.at.includes(-1) || paras.hadText(id, start, edits.most);
       if (sure || Math.max(start.length, edits.now.length) <= CONFLICT_LIMITS.value) return { copy, sure, start, edits };
     }
     return null;

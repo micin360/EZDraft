@@ -694,12 +694,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   // ---------------------------------------------------------------- one paragraph returned by two people at once (#772)
 
   /**
-   * Whether the paragraph `id` had this very text when it was deleted (put into the stash) – and no other one of the same
-   * length whenever it was: which of the two a copy with something deleted began as is not known, both texts are kept then.
+   * Whether the paragraph `id` had this very text when it was deleted (put into the stash) – and no other one of its
+   * length (up to `most`) whenever it was: which of them a copy with something deleted began as is not known, both texts
+   * are kept then.
    */
-  const hadText = (id: string, text: string): boolean => {
+  const hadText = (id: string, text: string, most: number): boolean => {
     readAll();
-    const same = [...(byId.get(id) ?? [])].map((key) => known.get(key)!.e!).filter((e) => !e.a && total(e.r) === text.length);
+    const same = [...(byId.get(id) ?? [])].map((key) => known.get(key)!.e!).filter((e) => !e.a && total(e.r) >= text.length && total(e.r) <= most);
     const h = valueHash(text);
     return same.length > 0 && same.every((e) => e.h === h);
   };

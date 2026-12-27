@@ -313,6 +313,31 @@ for (const clients of [[1, 2], [2, 1]]) {
   }
 }
 
+// … the other one was longer, all of it from that word on deleted; not edited there, but another text as long once: told too
+for (const clients of [[1, 2], [2, 1]]) {
+  for (const now of ['Klid v domě dnes.', 'Klid v domě.']) {
+    const all = people(clients, ['k1'], (x) => {
+      x.write('k1', () => 'Klid v lese.');
+      const k = x.p.blocks.find((y) => y.id === 'k1')!;
+      x.p.blocks = [...x.p.blocks.filter((y) => y !== k), k];
+      x.push();
+      x.write('k1', () => now);
+      x.read();
+    });
+    const [a, b] = all;
+    const edited = now !== 'Klid v domě.';
+    if (edited) {
+      a.p.stash!.paras.find((y) => y.id === 'k1')!.text = 'Klid v lese.';
+      a.push();
+    }
+    back(a);
+    back(b);
+    b.write('k1', (t) => t.slice(0, 7));
+    const end = settle(all);
+    eq(`${now} deleted from its word on (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])]], ['', ['Klid v ', edited ? 'Klid v lese.' : now]]);
+  }
+}
+
 // ---- formatted when it was returned: the bold word deleted by one, no longer bold for the other one who has not written
 for (const clients of [[1, 2], [2, 1]]) {
   const bold: Span[] = [{ s: 5, e: 11, k: 'bold' }];
