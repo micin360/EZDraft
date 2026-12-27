@@ -514,13 +514,13 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     round(devs);
     eq(`${name}: a record ${how} by the user is not told again`, [ok, devs.map((d) => besides(d).length)], [true, [0, 0, 0]]);
   }
-  // Short ones: „Ne“ is not in „Nevím.“, nor is it told by a record of another paragraph.
+  // Short ones: „Ano“ is not in „Anonym.“, nor is it told by a record of another paragraph.
   {
-    const devs = over(ids, { p: 'Petr jde ven.', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ne', 'Nevím.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
-      a.text('Ne', 'q');
-      b.text('Ano.', 'q');
+    const devs = over(ids, { p: 'Petr jde ven.', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
+      a.text('Ano', 'q');
+      b.text('Kdo tam je?', 'q');
     });
-    const found = ({ p }: Dev) => [...p.blocks.filter((b) => b.id === 'p').map((b) => b.text), ...(p.alts ?? []).filter((x) => x.b === 'p').map((x) => x.text), ...(p.mergeConflicts ?? []).filter((r) => r.state === 'open' && r.place?.item !== 'q').flatMap((r) => ((v) => [v.mine, v.other, v.was ?? ''])(viewConflict(p, r)))].includes('Ne');
+    const found = ({ p }: Dev) => [...p.blocks.filter((b) => b.id === 'p').map((b) => b.text), ...(p.alts ?? []).filter((x) => x.b === 'p').map((x) => x.text), ...(p.mergeConflicts ?? []).filter((r) => r.state === 'open' && r.place?.item !== 'q').flatMap((r) => ((v) => [v.mine, v.other, v.was ?? ''])(viewConflict(p, r)))].includes('Ano');
     eq(`${name}: a short text written over is to be found too`, devs.map(found), [true, true, true]);
     short += besides(devs[0]).length;
   }
@@ -534,7 +534,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   }
   // The heading of a scene left out: told where it waits, in the stash – never over „OMITTED“.
   {
-    const heads = ['INT. BYT - NOC', 'EXT. LES - DEN'];
+    const heads = ['EXT. LES - NOC', 'Kuchyň'];
     const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 's', heads, (c) => c.omit('o1'));
     eq(`${name}: a heading written over and left out is to be found`, devs.map((d) => heads.filter((h) => ![...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes(h)))), [[], [], []]);
     const [d] = devs;
@@ -570,7 +570,7 @@ const lose = (seed: number, people: number, calm = false): string | null => {
   const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   const wrote: string[] = [];
-  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ne', 'Nevím.', 'Ano, ne'];
+  const words = seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Anonym.', 'Kdo?'];
   const log = [`(${ids.join()})`];
   const write = (n: number) => {
     const t = words[wrote.length];
