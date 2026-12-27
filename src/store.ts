@@ -5242,6 +5242,7 @@ export class ProjectStore {
         const needs = localLockKey(to.dir, '') !== localLockKey(loc.dir, '') ? await dirname(loc.dir) : loc.dir;
         const revs = [...way.revs, to.rev];
         const ours = (p: Project) => revs.every((rev) => sameLine(p, rev));
+        let unread = false;
         try {
           if (way === ways[0]) {
             own = !to.until;
@@ -5260,6 +5261,7 @@ export class ProjectStore {
             const path = await join(to.dir, file);
             if (!(await exists(path))) continue;
             const there = tryParse(await readTextFile(path));
+            unread ||= !there;
             if (!there || !ours(there)) continue; // another project came there: it went on
             const now: Location = { kind: 'local', dir: to.dir, file };
             // The owner's sync prints didn't get there with it (F6b).
@@ -5269,8 +5271,10 @@ export class ProjectStore {
           }
         } catch (e) {
           if (isForbidden(e)) throw new FileForbidden(needs);
-          // Not readable: maybe it went on.
+          unread = true;
         }
+        // Not readable: maybe it went on. (Nothing known of what it held: further on any project would pass for it.)
+        if (unread && !revs.some(Boolean)) continue;
         const on = { kind: 'local' as const, dir: to.dir, file: to.file };
         const key = JSON.stringify([moveKey(on), [...new Set(revs.map((r) => r?.id ?? ''))].sort()]);
         if (seen.has(key) || ways.length > 100) continue;

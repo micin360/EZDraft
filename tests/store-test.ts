@@ -4411,6 +4411,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const start = { kind: 'local' as const, dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' };
     const vlak = { kind: 'local' as const, dir: `${ROOT}/Vlak`, file: 'Vlak.aidraft.json' };
     eq('#765: … two projects by the same places, an unreadable file on the way', [(await store.movedOff(start, 5))?.name, (await store.movedOff(vlak, 5))?.name], ['Cil', 'Depo']);
+    await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Bez rev`, 'Bez rev.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Uzel`, file: 'Uzel.aidraft.json', name: 'Uzel' }]), updatedAt: 1 });
+    const blind = { kind: 'local' as const, dir: `${ROOT}/Bez rev`, file: 'Bez rev.aidraft.json' };
+    const unread = await store.movedOff(blind, 5);
+    files.delete(pathOf('Uzel'));
+    eq('#765: … nothing known of what the project held: not past a file that can not be read, past a missing one yes', [unread, (await store.movedOff(blind, 5))?.name], [null, 'Uzel stary']);
     // Opened again where it was before the end: the note is void, a copy at the new place is not taken for it
     await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Cesta3`, 'Cesta3.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'x', rev: V.shown.rev }]), updatedAt: 1 });
     await openIn(win('KU'), pathOf('Cesta3'));
