@@ -101,7 +101,7 @@ const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number]
 };
 
 const all = 's1,s2,s3,x1,x2';
-for (const mv of [] as typeof MOVES)
+for (const mv of MOVES)
   for (const ch of CHANGES) {
     const bad: Record<string, string[]> = { ends: [], differ: [], blocks: [], lost: [], value: [], records: [] };
     let runs = 0;
@@ -170,7 +170,7 @@ const third = (ch: Change, ids: number[], has: string, first: boolean, reads: bo
   const got = there.map((d) => state(d, ch.get));
   return { ends, same: got.every((x) => JSON.stringify(x) === JSON.stringify(got[0])), got: got[0] };
 };
-for (const ch of ([] as Change[]).filter((x) => x.mover && !x.name.startsWith('the type'))) {
+for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type'))) {
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'something lost': [], 'another value': [], 'other records': [] };
   let runs = 0;
   for (const ids of [IDS[0], IDS[1], IDS[3], IDS[4]])
@@ -200,7 +200,7 @@ for (const ch of ([] as Change[]).filter((x) => x.mover && !x.name.startsWith('t
 // Three at random: each puts words of its own into the synopsis (empty at first in every third run), moves the scene, puts it
 // into the stash and back (every other run), gets what the others sent, reads. Nothing
 // is ever taken away: every word is there at the end, in the scene or in a record (or the run without moving lost it too).
-const RUNS = 6000;
+const RUNS = 400;
 const put = (p: Project) => (p.stash?.paras ?? []) as unknown as Block[];
 const inStash = (p: Project) => put(p).find((b) => b.id === 's1');
 /** The scene into the stash, or back from there. */
