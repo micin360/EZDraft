@@ -29,7 +29,7 @@ import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from '
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, keepOverwritten, markerRange, placeValue, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
-import type { MergeConflict } from './types';
+import type { ConflictPlace, MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
@@ -767,8 +767,11 @@ function lostEdit(...a: Parameters<LostEdit>) {
 /** Characters of the other version in a message (these fields are names, much shorter). */
 const OTHER_SHOWN = 500;
 // The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
+/** The value of a place: the script's own (a synopsis, a footnote) are in the editor first, in the project a moment later. */
+const valueNow = (place: ConflictPlace) =>
+  placeValue(place.col === 'blocks' ? { ...state.project, blocks: editor.getBlocks() } : place.col === 'footnote' ? { ...state.project, textMarks: editor.getTextMarks() } : state.project, place);
 onClash({
-  value: (place) => placeValue(state.project, place),
+  value: valueNow,
   keep: ({ place, kept, other, instead }) => {
     // Read-only since the text was begun: nothing is saved, the project has theirs.
     if (isReadOnly()) {
@@ -794,6 +797,8 @@ onClash({
 /** Two people writing at one place at once: said once, when it is over (#695). */
 const sameplace = new SamePlace({
   project: () => state.project,
+  value: valueNow,
+  readOnly: isReadOnly,
   changed: () => {
     setDirty(true);
     scheduleAutosave();
@@ -2298,7 +2303,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker',
     how === 'other',
     c?.place?.col === 'blocks' ? c.place.item : undefined,
   );
-  sameplace.reset();
+  if (!why && c?.place) sameplace.decided(c.place);
   return why;
 }
 
@@ -2361,6 +2366,7 @@ async function openDeviceCopy(key: string): Promise<string | null> {
 function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { done: number; failed: number; why?: string } {
   let done = 0;
   let failed = 0;
+  const places = (currentProject().mergeConflicts ?? []).flatMap((c) => (ids.includes(c.id) && c.place ? [c.place] : []));
   const why = applyFromPanel((p) => {
     if (action === 'delete') {
       done = deleteConflicts(p, ids).length;
@@ -2372,7 +2378,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
     }
     return done ? null : 'Nic se nezměnilo.';
   }, false);
-  sameplace.reset();
+  if (!why) for (const x of places) sameplace.decided(x);
   return why ? { done: 0, failed: ids.length, why } : { done, failed };
 }
 
@@ -3199,9 +3205,9 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  sameplace.before();
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
+  sameplace.before();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // All of them: a comment may be started after the card is gone (its inspector stays while written in).
   const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);

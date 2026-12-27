@@ -87,14 +87,19 @@ export const composingIn = (root: Element): boolean => !!composing?.isConnected 
 // What is typed and saved: where the user is writing (writingplace.ts) – after the field's own save, on the way up.
 if (typeof document !== 'undefined') {
   let was: { place: ConflictPlace; value?: string } | undefined;
-  document.addEventListener('input', (e) => {
-    const place = places.get(e.target as Element);
-    was = place && { place, value: sink?.value(place) };
-  }, true);
-  document.addEventListener('input', (e) => {
-    const place = places.get(e.target as Element);
-    if (place) wrote(place, sink?.value(place), was?.place === place ? was.value : undefined);
-  });
+  for (const type of ['input', 'change']) {
+    document.addEventListener(type, (e) => {
+      const place = places.get(e.target as Element);
+      was = place && { place, value: sink?.value(place) };
+    }, true);
+    document.addEventListener(type, (e) => {
+      const place = places.get(e.target as Element);
+      if (!place) return;
+      const [value, before] = [sink?.value(place), was?.place === place ? was.value : undefined];
+      // (`change`: the fields saved only once they are left.)
+      if (type === 'input' || value !== before) wrote(place, value, before);
+    });
+  }
 }
 
 /** A field of plain text: a change of another part of it can be merged into it. */

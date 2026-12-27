@@ -77,7 +77,7 @@ class Clock {
 class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
-  other: Device | null = null;
+  others: Device[] = [];
   caret = AT;
   /** The letter it writes by mistake. */
   readonly wrong: string;
@@ -91,7 +91,7 @@ class Device {
   told: [string, string | undefined][] = [];
   readonly together: InstanceType<typeof SamePlace>;
   private cancel = () => {};
-  private watch: ReturnType<typeof watchOverwrites>;
+  readonly watch: ReturnType<typeof watchOverwrites>;
 
   constructor(private clock: Clock, client: number, private delay: number) {
     this.e.doc.clientID = client;
@@ -105,7 +105,7 @@ class Device {
       later: (f, ms) => clock.at(ms, f),
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE_ORIGIN && this.other) this.clock.at(this.delay, () => this.other!.receive(u));
+      if (origin !== REMOTE_ORIGIN) for (const d of this.others) this.clock.at(this.delay, () => d.receive(u));
     });
   }
   /** The text it writes in. */
@@ -220,10 +220,21 @@ const pair = (ids: readonly [number, number], delay: number, at = NOTES, text = 
   Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
   b.read();
   a.read();
-  [a.other, b.other] = [b, a];
+  [a.others, b.others] = [[b], [a]];
   a.caret = b.caret = AT;
-  return { clock, a, b };
+  /** Another device with the project as it is. */
+  const more = (client: number) => {
+    const c = new Device(clock, client, delay);
+    c.field = at;
+    Y.applyUpdate(c.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+    c.read();
+    c.caret = AT;
+    for (const d of [a, b]) (d.others.push(c), c.others.push(d));
+    return c;
+  };
+  return { clock, a, b, more };
 };
+const texts = (d: Device) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])];
 const write = (clock: Clock, d: Device, text: string, every: number, from = 0) => [...text].forEach((ch, i) => clock.at(from + i * every, () => d.key(ch)));
 /** What a device was told: once, and by what the field has. */
 const truth = (d: Device, own: (v: string) => boolean) => {
@@ -260,6 +271,37 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   }
 }
 
+// ---- Two collaborators beside the one who writes, their edits read at once
+for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
+  const { clock, a, b, more } = pair([ids[0], ids[1]], 300);
+  const c = more(ids[2]);
+  write(clock, a, A, 120);
+  clock.at(2000, () => {
+    // (Both arrive before the next read.)
+    for (const [d, was, now] of [[b, 'dva vchody', 'dva velké vchody'], [c, 'chodí dvorem', 'chodí zadním dvorem']] as const) {
+      d.field.set(d.p, NOTE.replace(was, now));
+      const u: Uint8Array[] = [];
+      const add = (x: Uint8Array) => void u.push(x);
+      d.e.doc.on('update', add);
+      d.push();
+      d.e.doc.off('update', add);
+      for (const x of u) Y.applyUpdate(a.e.doc, x, REMOTE_ORIGIN);
+    }
+    a.push();
+    a.read();
+  });
+  clock.run();
+  eq(`three people in one note, klienti ${ids.join('/')}: the words of all are there`, [a.text === b.text && b.text === c.text, [A.trim(), 'velké', 'zadním'].map((w) => texts(a).some((t) => t.includes(w)))], [true, [true, true, true]]);
+}
+// ---- Two windows of one person: what the other one wrote is not lost either
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 300);
+  for (const d of [a, b]) for (const id of ids) (d.watch.ancestors as unknown as { mine: Set<string> }).mine.add(String(id));
+  write(clock, a, A, 170);
+  write(clock, b, B, 210, 90);
+  clock.run();
+  eq(`two windows of one person, klienti ${ids.join('/')}: both texts are there, one record`, [a.text === b.text, [A, B].map((w) => texts(a).some((t) => t.includes(w))), a.open.length], [true, [true, true], 1]);
+}
 // ---- A note too long for a record
 {
   const long = `${NOTE} ${'Slovo za slovem o kavárně. '.repeat(700)}`;
@@ -350,6 +392,22 @@ for (const ids of [[1, 2], [2, 1]] as const) {
       eq(`${name}: „Použít druhou“ goes on both`, [usable(a), usable(b)], [true, true]);
       if (what !== 'one after the other') eq(`${name}: told once at most, by what the field has`, [a, b].map((d, i) => !d.told.length || truth(d, (v) => v === ['157', '200'][i])), [true, true]);
     }
+  }
+}
+
+// ---- One value on the way to the other (15 and 157): neither is lost, whichever stays
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const delay of [60, 300, 700]) {
+    const { clock, a, b } = pair(ids, delay);
+    a.enter();
+    b.enter();
+    ['1', '15', '157'].forEach((v, i) => clock.at(i * 200, () => a.digits(v)));
+    ['1', '15'].forEach((v, i) => clock.at(100 + i * 200, () => b.digits(v)));
+    clock.at(8000, () => a.leave());
+    clock.at(8100, () => b.leave());
+    clock.run();
+    const all = (d: Device) => new Set([String(d.rate), ...d.open.flatMap((c) => [c.kept, c.other])]);
+    eq(`Rozpočet, 157 a 15, klienti ${ids.join('/')}, zpoždění ${delay} ms: both are there`, [a.rate === b.rate, ...[a, b].flatMap((d) => ['157', '15'].map((v) => all(d).has(v)))], [true, true, true, true, true]);
   }
 }
 

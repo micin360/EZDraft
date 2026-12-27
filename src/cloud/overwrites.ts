@@ -185,6 +185,8 @@ export const ANC_DAYS = 90;
 const SERIES_MS = 60_000;
 /** How many times in a row the user's text goes back over the collaborator's without another letter typed. */
 const BACK_MAX = 3;
+/** A record older than this is about another writing: a new one never takes its place. */
+const WRITING_AGE_MS = 10 * 60_000;
 
 /**
  * The versions this device's edits wrote over (the common ancestors of a later concurrent edit, D-199) and the
@@ -518,6 +520,7 @@ interface RecordLike {
   place?: Candidate['place'];
   kept?: unknown;
   other?: unknown;
+  at?: unknown;
 }
 
 /** The value of a base: `value` undefined = the item is new on both sides; null = not known. */
@@ -853,7 +856,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /** Records withdrawn by an edit of this device since the last `replaced()`: the project here still has them. */
   let replaced: string[] = [];
-  const isOwn = (id: string) => anc.isMine(id) || id.startsWith(`${doc.clientID}:`);
+  /** Written in this session – what another window of the same person wrote is not in the text here. */
+  const isOwn = (id: string) => id.startsWith(`${doc.clientID}:`);
   const mapOf = (where: Where): Y.Map<unknown> | undefined =>
     where.json ? doc.getMap<unknown>(where.metaField !== undefined ? 'meta' : where.col) : engine.blocks.toArray().find((m) => m instanceof Y.Map && m.get('id') === where.item);
   const keyOf = (where: Where) => where.metaField ?? where.field ?? where.item;
@@ -906,11 +910,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
   };
+  const originIn = (where: Where, field: string, x: Side) => originOf(where, x.v, field, rawAt(x.v), x.text).split(':');
   /** Whether both texts are one session's, one of them written on from the other (the versions may be another device's). */
   const ownForm = (where: Where, field: string, a: Side, b: Side): boolean => {
-    const client = (x: Side) => ((o) => o.slice(0, o.indexOf(':')))(originOf(where, x.v, field, rawAt(x.v), x.text));
-    return client(a) === client(b) && (writtenOn(a.text, b.text) !== null || writtenOn(b.text, a.text) !== null);
+    return originIn(where, field, a)[0] === originIn(where, field, b)[0] && (writtenOn(a.text, b.text) !== null || writtenOn(b.text, a.text) !== null);
   };
+  /** … and `kept` is the later one: nothing of `other` is missing in it. */
+  const laterForm = (where: Where, field: string, kept: Side, other: Side): boolean =>
+    ownForm(where, field, kept, other) && Number(originIn(where, field, kept)[1]) >= Number(originIn(where, field, other)[1]);
   interface Told {
     c: Candidate;
     of: readonly string[];
@@ -928,18 +935,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const where = whereOf(p);
     const now = sidesOf(where, p.field, n.of, n.c.kept, n.c.other);
     if (!now) return out;
-    const check = (x: string, was: Sides | null) => {
+    const check = (x: string, was: Sides | null, old = false) => {
       if (!was || out.skip) return;
       const texts = (y: Sides) => JSON.stringify([y[0].text, y[1].text].sort());
-      if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : sameWriting(where, p.field, now, was)) out.skip = true;
-      else if (sameWriting(where, p.field, was, now)) out.gone.push(x);
+      if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : !old && sameWriting(where, p.field, now, was)) out.skip = true;
+      else if (!old && sameWriting(where, p.field, was, now)) out.gone.push(x);
     };
     for (const [x, raw] of doc.getMap<string>('conflicts').entries()) {
       if (x === id || gone?.has(x) || typeof raw !== 'string' || !raw.includes(JSON.stringify(p.item)) || doc.getMap('cgone').has(x) || doc.getMap('cres').has(x)) continue;
       const rec = recordOf(raw);
       if (rec?.kind !== 'value' || !samePlace(rec.place, p)) continue;
+      const old = !(Math.abs(Date.now() - Date.parse(String(rec.at))) < WRITING_AGE_MS); // (another writing, days ago)
       const v = versionsOf(x);
-      check(x, v.length === 2 ? sidesOf(where, p.field, v, rec.kept, rec.other) : null);
+      check(x, v.length === 2 ? sidesOf(where, p.field, v, rec.kept, rec.other) : null, old);
     }
     for (const [x, o] of batch) if (x !== id && o.of.length === 2 && samePlace(o.c.place, p)) check(x, sidesOf(where, p.field, o.of, o.c.kept, o.c.other));
     if (out.skip) out.gone = [];
@@ -958,7 +966,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * version that has it. Two texts written at once are compared with the first one – against the last versions both
    * know, which are half-written already, the words of the two would be mixed together.
    */
-  let burst: { place: ConflictPlace; since: number; base: string; own: string; v: string; back: number; texts: Set<string> } | null = null;
+  let burst: { place: ConflictPlace; since: number; base: string; own: string; v: string; back: number } | null = null;
   const inWhere = (where: Where, p: ConflictPlace) => samePlace(p, { col: where.col, item: where.item, field: where.metaField ?? where.field ?? p.field });
   const burstAt = (where: Where) => {
     const w = opts.writing?.();
@@ -974,10 +982,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     else if (b) {
       if (b.own !== own) b.back = 0;
       [b.own, b.v] = [own, v];
-      b.texts.add(own);
     } else {
       const base = fieldOf(where, was, w.place.field);
-      burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, own, v, back: 0, texts: new Set([own]) };
+      burst = base === undefined || base === own ? null : { place: w.place, since: w.since, base, own, v, back: 0 };
     }
   };
   /**
@@ -1005,7 +1012,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (value !== undefined && fieldOf(where, value, f) !== m.text) value = withText(where, value, f, m.text);
     if (value === undefined || fieldOf(where, value, f) !== m.text) return null;
     // (An earlier form of the user's own text, in a version the other device wrote: nothing of theirs.)
-    if (m.other === undefined || b.texts.has(other) || (by && isOwn(originOf(where, by, f, there)))) return { value };
+    if (m.other === undefined || (by && isOwn(originOf(where, by, f, there)))) return { value };
     const c: Candidate = { kind: 'value', place: b.place, kept: m.text, other: m.other };
     // (Never without their version in the list.)
     return conflictRecord(c, '')[1].includes('"cut":true') ? null : { value, c };
@@ -1277,9 +1284,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const [x, opposite, ver] = hk ? [rec.kept, rec.other, ov] : [rec.other, rec.kept, kv];
           const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
+          if (now.length > CONFLICT_LIMITS.value) continue; // (its record has only a part of it)
           // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
           const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
-          if (now === opposite && (merge || (burst && samePlace(burst.place, p) && burst.texts.has(opposite)))) continue;
+          if (now === opposite && merge) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
@@ -1290,7 +1298,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       const b = burstAt(where);
       // The collaborator's version of the place being written in: the one shown, or the one merged with it.
-      const theirs = b && (isOwn(curId) ? others.filter((id) => !isOwn(id)) : [curId]).find((id) => fieldOf(where, id === curId ? shown : r.others.get(id), b.place.field) !== undefined);
+      const side = (id: string): Side | null => ((t) => (t === undefined ? null : { v: id, text: t }))(fieldOf(where, id === curId ? shown : r.others.get(id), b!.place.field));
+      const foreign = b ? [curId, ...others].filter((id) => !isOwn(id) && side(id)) : [];
+      // (Two collaborators changed it: merged as any other versions – one of them beside the user's text would lose the other.)
+      const more = foreign.slice(1).some((id) => side(id)!.text !== b!.base && side(id)!.text !== side(foreign[0])!.text && !ownForm(where, b!.place.field, side(foreign[0])!, side(id)!));
+      const theirs = more ? undefined : foreign[0];
       // (Shown again a few times at most without another letter: two devices would go on for ever.)
       const kept = theirs && b.back < BACK_MAX ? stays(where, value, theirs === curId ? shown : r.others.get(theirs), theirs) : null;
       let mine: typeof b = null;
@@ -1313,10 +1325,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // (The versions that brought the two values: another device may have the same conflict in other merged ones.)
         const at0 = (v: string) => originOf(where, v, fieldAt(c.place), v === curId ? shown : r.others.get(v));
         const versions = of[2] ? of : [at0(of[0]), at0(of[1])];
-        // (Two forms of what one device wrote are no conflict.)
-        const texts = burst && samePlace(burst.place, c.place) ? burst.texts : null;
-        if (texts?.has(c.kept) && texts.has(c.other)) continue;
-        if (versions.length === 2 && ownForm(where, fieldAt(c.place), { text: c.kept, v: versions[0] }, { text: c.other, v: versions[1] })) continue;
+        // (An earlier form of what one device wrote is no conflict.)
+        if (versions.length === 2 && laterForm(where, fieldAt(c.place), { text: c.kept, v: versions[0] }, { text: c.other, v: versions[1] })) continue;
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
         if (goneMap.has(id)) continue;
         const n = among({ c, of: versions }, id, told, out.gone);
@@ -1635,7 +1645,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return out;
     },
     paras,
-    peek: () => new Map([...settle().records].map(([id, { rec }]) => [id, rec])),
+    peek: () => {
+      const b = burst && { ...burst }; // (only looked at: the writing goes on as it was)
+      const out = new Map([...settle().records].map(([id, { rec }]) => [id, rec]));
+      burst = b;
+      return out;
+    },
     settle: () => {
       readKeys();
       const script = paras.settle();

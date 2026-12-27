@@ -154,10 +154,68 @@ for (const first of [0, 1]) {
   // The same two values once more, the record still open (#695): no other record, said again.
   eq('the same two values once more: no other record', [keepOverwritten(x.p, PLACE, BASE, 'Kavárna.'), x.open().length], [false, 1]);
   x.s.again(PLACE);
+  eq('… not twice for one save', x.t.said.length, 1);
+  x.t.now += 6_000;
+  x.s.again(PLACE);
   eq('… said again, at once', [x.t.said, x.open().length], [[CLASH_MSG, CLASH_MSG], 1]);
   x.s.reset();
   x.rest(100_000);
   eq('… another project: nothing more', [x.t.said.length, x.t.jobs.length], [2, 0]);
+}
+
+{
+  // The collaborator's value is the very one the user had on the way: both stay, whichever is there.
+  const rate: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
+  for (const there of ['15', '157']) {
+    const x = setup();
+    const v = { now: '1' };
+    const s = new SamePlace({ project: () => x.p, value: () => v.now, changed: () => {}, say: (m) => void x.t.said.push(m), now: () => x.t.now, later: (f, ms) => {
+      const j = { at: x.t.now + ms, f };
+      x.t.jobs.push(j);
+      return () => void (x.t.jobs = x.t.jobs.filter((y) => y !== j));
+    } });
+    for (const d of ['15', '157']) {
+      s.typed(rate, d, v.now);
+      v.now = d;
+    }
+    s.before();
+    v.now = there;
+    keepOverwritten(x.p, rate, there, there === '15' ? '157' : '15');
+    s.look();
+    x.rest();
+    eq(`15 by the collaborator, 157 by the user, ${there} there: both stay`, [x.open(), x.t.said], [[there === '15' ? ['15', '157'] : ['157', '15']], [CLASH_OTHER_MSG]]);
+  }
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  x.rest();
+  x.remote(text(' a za pultem'));
+  x.rest();
+  eq('an ordinary edit after it is over: nothing said', x.t.said, [CLASH_MSG]);
+  x.t.now += 100_000;
+  x.remote(text(' u pultu'));
+  x.rest();
+  eq('… nor later', x.t.said, [CLASH_MSG]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  x.p.research!.notes[0].text = BASE; // a step back
+  x.rest();
+  eq('taken back by the user: theirs is not said to be there', x.t.said, [CLASH_MSG]);
+}
+{
+  const x = setup();
+  x.type(text(' a za'));
+  x.remote(text(' a za'), [text(' a'), text(' i')], [text(' a za'), text(' i')]);
+  x.s.decided({ ...PLACE, item: 'n2' });
+  eq('a record of another place decided: this one goes on', x.t.jobs.length, 1);
+  x.s.decided(PLACE);
+  x.rest();
+  eq('… of this place: nothing more', [x.t.jobs.length, x.t.said], [0, []]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

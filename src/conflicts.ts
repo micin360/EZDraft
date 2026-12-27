@@ -642,7 +642,7 @@ function footnoteOf(p: Project, id: string) {
 /** Numbers left out of the project when there is none (a rate, a target, a length by the script). */
 const OPTIONAL_NUMBERS: ReadonlySet<string> = new Set(['bible.dayRate', 'strips.pageCountEighths', 'f.target']);
 /** … and the other values that may be missing: their place is there all the same (#688). */
-const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'bible.bd', 'wtask.due']);
+const OPTIONAL: ReadonlySet<string> = new Set([...OPTIONAL_NUMBERS, 'rcite.locator', 'rnote.quote', 'rnote.page', 'bible.bd', 'wtask.due']);
 
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
@@ -1028,6 +1028,8 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
   // A value: which version is here now; changed since (neither) -> never overwritten from here
   const swapped = c.other !== undefined && cur.repr === c.other && cur.repr !== c.kept;
   const [mine, other] = swapped ? [other0, mine0] : [mine0, other0];
+  if (c.kept && cur.repr.length > CONFLICT_LIMITS.value && c.kept.length < cur.repr.length && cur.repr.includes(c.kept))
+    return { mine: mine0, other: other0, status: 'value', canUseOther: false, why: 'Text je delší, než se vejde do seznamu. Záznam ukazuje jen část, kde se verze liší – druhou verzi vložte do textu ručně.' };
   if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
     return { mine: cur.repr, other, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
   }

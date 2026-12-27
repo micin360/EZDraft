@@ -105,6 +105,8 @@ export class WorkView {
   private shown = '';
   /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
   private newText = '';
+  /** The dialog is being drawn again. */
+  private drawing = false;
   /** The day written over a collaborator's while its field is being typed into (#688, #695), as its record has it. */
   private dueOver: { id: string; kept: string; other: string } | null = null;
 
@@ -337,7 +339,9 @@ export class WorkView {
         return;
       }
     }
+    this.drawing = true; // (a field taken out of the page is told it is left)
     this.body.replaceChildren(head, tabs, panel);
+    this.drawing = false;
     if (!focusKey) return;
     this.focus(focusKey);
     const again = document.activeElement;
@@ -467,6 +471,7 @@ export class WorkView {
         over.kept = due.value;
       });
       due.addEventListener('blur', () => {
+        if (this.drawing) return;
         const over = this.dueOver?.id === t.id ? this.dueOver : null;
         this.dueOver = null;
         // The same day after all: nothing to choose from.

@@ -13,6 +13,10 @@ import { samePlace, WRITING_MS } from './writingplace';
  */
 export interface SamePlaceHost {
   project(): Project;
+  /** The value of a place now, when the project itself has it later (the script's own fields). */
+  value?(place: ConflictPlace): string | undefined;
+  /** Nothing may be changed: nothing is put right nor said. */
+  readOnly?(): boolean;
   /** The project's records changed here. */
   changed(): void;
   say(text: string): void;
@@ -27,6 +31,8 @@ const QUIET_MS = WRITING_MS + 500;
 const RECENT_MS = 60_000;
 /** The records of one writing are put right this many times at most (two devices would go on for ever). */
 const TIDY_MAX = 8;
+/** A change this soon after the notice may belong to the same writing; later it is an ordinary edit. */
+const LATE_MS = 5_000;
 
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
@@ -54,6 +60,9 @@ interface Writing {
   /** There were some. */
   had: boolean;
   tidied: number;
+  /** Written in, or a new record, since the last notice. */
+  fresh: boolean;
+  waits: boolean;
   cancel: () => void;
 }
 
@@ -73,10 +82,22 @@ export class SamePlace {
     this.known = new Set(this.host.project().mergeConflicts?.map((c) => c.id));
   }
 
+  /** The user decided about the records of a place: what there is now is nothing new. */
+  decided(place: ConflictPlace): void {
+    const w = this.writing.get(keyOf(place));
+    if (!w) return;
+    w.cancel();
+    this.writing.delete(keyOf(place));
+    for (const c of this.host.project().mergeConflicts ?? []) if (samePlace(c.place, place)) this.known.add(c.id);
+  }
+
+  private valueAt(place: ConflictPlace): string | undefined {
+    return this.host.value ? this.host.value(place) : placeValue(this.host.project(), place);
+  }
   private at(place: ConflictPlace): Writing {
     const key = keyOf(place);
     let w = this.writing.get(key);
-    if (!w) this.writing.set(key, (w = { place, texts: [], typed: 0, at: 0, ids: new Set(), had: false, tidied: 0, cancel: () => {} }));
+    if (!w) this.writing.set(key, (w = { place, texts: [], typed: 0, at: 0, ids: new Set(), had: false, tidied: 0, fresh: true, waits: false, cancel: () => {} }));
     return w;
   }
   private mine(w: Writing, value: string): void {
@@ -100,13 +121,13 @@ export class SamePlace {
     // (Changed here otherwise than by typing – a button, a step back.)
     else if (was !== undefined && was !== w.shown && value !== w.shown) this.mine(w, was);
     this.mine(w, value);
-    [w.typed, w.tidied] = [now, 0];
+    [w.typed, w.tidied, w.fresh] = [now, 0, true];
   }
 
   /** The collaborators' changes are about to be shown. */
   before(): void {
     for (const w of this.writing.values()) {
-      const now = placeValue(this.host.project(), w.place);
+      const now = this.valueAt(w.place);
       if (now !== undefined && now !== w.shown && w.texts.length) this.mine(w, now);
     }
   }
@@ -118,7 +139,11 @@ export class SamePlace {
     const now = this.host.now();
     const state = new Map(list.map((c) => [c.id, c.state]));
     for (const [key, w] of this.writing) {
-      const v = placeValue(this.host.project(), w.place);
+      if (!w.waits && now - w.typed > RECENT_MS) {
+        this.writing.delete(key); // (over long ago: what changes there now is an ordinary edit)
+        continue;
+      }
+      const v = this.valueAt(w.place);
       const ids = [...w.ids];
       // (Decided by somebody: nothing is added or put right after them.)
       if (v === undefined || ids.some((id) => state.get(id) === 'resolved')) {
@@ -130,10 +155,7 @@ export class SamePlace {
       for (const id of gone) w.ids.delete(id);
       if (v === w.shown && !gone.length) continue;
       const last = w.texts[w.texts.length - 1];
-      if (last && v !== w.shown) {
-        last.open = this.inside(w, last.last, v);
-        if (last.open) last.forms.add(valueHash(v));
-      }
+      if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
       w.shown = v;
       if (ids.length) {
         w.at = now;
@@ -146,12 +168,11 @@ export class SamePlace {
       if (c.state !== 'open' || c.kind !== 'value' || !c.place) continue;
       const key = keyOf(c.place);
       const had = this.writing.get(key);
-      const own = !!had?.texts.length && now - Math.max(had.typed, had.at) < RECENT_MS;
+      const own = !!had?.texts.length && now - had.typed < RECENT_MS;
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);
-      w.had = true;
-      w.at = now;
+      [w.had, w.fresh, w.at] = [true, true, now];
       // (Saved at once – a form, a field left: nothing more is coming.)
       if (own) this.wait(key);
       else this.over(key);
@@ -160,21 +181,17 @@ export class SamePlace {
 
   /** The very same two values met once more, their record is still open: no other one, said again all the same. */
   again(place: ConflictPlace): void {
-    this.before();
-    const key = keyOf(place);
-    const w = this.at(place);
-    const own = w.texts.length > 0 && this.host.now() - Math.max(w.typed, w.at) < RECENT_MS;
-    for (const c of this.host.project().mergeConflicts ?? []) if (c.state === 'open' && c.kind === 'value' && samePlace(c.place, place)) w.ids.add(c.id);
-    [w.had, w.at] = [true, this.host.now()];
-    this.said.delete(key);
-    if (own) this.wait(key);
-    else this.over(key);
+    const had = this.said.get(keyOf(place));
+    if (had && this.host.now() - had.at < LATE_MS) return;
+    this.said.set(keyOf(place), { at: this.host.now(), text: CLASH_MSG });
+    this.host.say(CLASH_MSG);
   }
 
   private wait(key: string): void {
     const w = this.writing.get(key)!;
     const left = () => Math.max(w.at, w.typed) + QUIET_MS - this.host.now();
     w.cancel();
+    w.waits = true;
     w.cancel = this.host.later(() => (left() > 0 ? this.wait(key) : this.over(key)), Math.max(0, left()));
   }
 
@@ -197,6 +214,7 @@ export class SamePlace {
     const whole = (t: string) => (this.inside(w, t, now) ? now : ([...lasts].reverse().find((x) => x !== t && this.inside(w, t, x)) ?? t));
     const side = (t: string): string => {
       const hash = valueHash(t);
+      if (t === now) return now;
       const own = [...w.texts].reverse().find((x) => x.forms.has(hash));
       return own ? whole(own.last) : this.inside(w, t, now) ? now : t;
     };
@@ -210,7 +228,9 @@ export class SamePlace {
         }
     };
     const pairs: { c?: MergeConflict; same: boolean; kept: string; other: string }[] = this.open(w).map((c) => {
-      const [k, o] = [side(c.kept!), side(c.other!)];
+      let [k, o] = [side(c.kept!), side(c.other!)];
+      // (The collaborator's may be the very same as something the user had on the way – 15 and 157: both stay.)
+      if (k === o && c.kept !== c.other && !(this.inside(w, c.kept!, now) && this.inside(w, c.other!, now))) [k, o] = [c.kept!, c.other!];
       const same = k === c.kept && o === c.other;
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
@@ -238,8 +258,10 @@ export class SamePlace {
 
   private over(key: string): void {
     const w = this.writing.get(key)!;
-    const now = placeValue(this.host.project(), w.place);
-    if (now === undefined || !w.had) return;
+    w.waits = false;
+    const now = this.valueAt(w.place);
+    if (now === undefined || !w.had || this.host.readOnly?.()) return;
+    if (now !== w.shown && w.texts.length) this.mine(w, now); // (changed here since: a step back)
     this.tidy(w, now);
     const recs = this.open(w);
     if (!recs.length) return; // (all of it is in the place)
@@ -249,7 +271,9 @@ export class SamePlace {
     const own = (t: string) => w.texts.some((x) => x.forms.has(valueHash(t)) || this.inside(w, x.last, t));
     const text = !last ? CLASH_MSG : own(now) ? (own(rest) ? CLASH_OTHER_MSG : CLASH_MSG) : CLASH_THEIRS_MSG;
     const had = this.said.get(key);
-    if (had && had.text === text && this.host.now() - had.at < RECENT_MS) return;
+    const ago = had ? this.host.now() - had.at : 0;
+    if (had && (had.text === text ? !w.fresh || ago < RECENT_MS : !w.fresh && ago > LATE_MS)) return;
+    w.fresh = false;
     this.said.set(key, { at: this.host.now(), text });
     this.host.say(text);
   }
