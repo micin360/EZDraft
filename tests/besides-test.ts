@@ -405,6 +405,20 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     eq(`${ids.join('')}, ${how}: put away by one of the two who had read both`, missing(devs), []);
   }
 }
+// (Nobody else wrote there, or all had read it: nothing is told besides.)
+for (const how of ['alternate', 'stash'] as const) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, [2, 3, 1], false);
+  const [a, , c] = devs;
+  a.text(TWO[0]);
+  take(a, c);
+  if (how === 'stash') c.stash('p');
+  else c.alt('p', 'x1');
+  settle(devs);
+  c.p.alts = [];
+  c.push();
+  settle(devs);
+  eq(`one writes, another one puts it away and throws the alternates away: ${how}`, devs.map((d) => besides(d).length), [0, 0, 0]);
+}
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
 const lose = (seed: number, people: number): string | null => {
   const R = rng(seed);
