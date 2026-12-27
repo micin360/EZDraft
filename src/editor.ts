@@ -1511,11 +1511,6 @@ export class ScriptEditor {
     const caret = this.getCaret();
     const caretId = caret?.el.dataset.id ?? null;
     let caretOffset = caret?.offset ?? 0;
-    // The text the caret stands in: left as it is, the caret stays there by itself (#715). Asked now – once the page
-    // has changed, asking for the selection makes the browser lay it all out.
-    const sel = window.getSelection();
-    const at = caret && sel?.isCollapsed && sel.focusNode instanceof Text ? { node: sel.focusNode, text: sel.focusNode.data } : null;
-    let stays = true;
     const existing = new Map(this.els().map((el) => [el.dataset.id ?? '', el]));
     const frag: HTMLElement[] = [];
     for (const b of blocks) {
@@ -1550,9 +1545,7 @@ export class ScriptEditor {
     for (const el of existing.values()) el.remove();
     for (const n of Array.from(root.childNodes)) if (!(n instanceof HTMLElement) || !n.classList.contains('el')) n.remove();
     frag.forEach((el, i) => {
-      if (root.children[i] === el) return;
-      root.insertBefore(el, root.children[i] ?? null);
-      if (el === caret?.el) stays = false; // moved: the browser lets the caret go
+      if (root.children[i] !== el) root.insertBefore(el, root.children[i] ?? null);
     });
     if (!root.children.length) root.appendChild(this.makeEl('scene', ''));
     // The formatting (#353): exactly theirs when given, else each element's own moved with its text.
@@ -1560,7 +1553,7 @@ export class ScriptEditor {
     this.syncMarks(true);
     if (caretId && document.activeElement === root) {
       const el = this.blockEl(caretId);
-      if (el && !(stays && at && el.contains(at.node) && at.node.data === at.text)) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
+      if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
     }
     if (!keepHistory) {
       this.undoStack = [];
