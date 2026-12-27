@@ -355,8 +355,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Something a kept text may wait for has come (`tellCuts`), or its time has. */
   let asked = true;
   let askAt = Infinity;
-  /** Records of a paragraph's text withdrawn by this very read, its edit put where the paragraph is now (`tellLeft`). */
-  const unlisted = new Map<string, string>();
+  /** Records of a paragraph's text withdrawn just now (since when), its edit put where the paragraph is (`tellLeft`). */
+  const unlisted = new Map<string, { raw: string; at: number }>();
   const learn = (key: string) => {
     asked = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
@@ -1635,13 +1635,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /**
    * A record withdrawn because its edit went where the paragraph is now – but the text is not there: the one who wrote
-   * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list.
+   * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list. Looked at
+   * for a while: what another device merged at the same time may take it from there yet.
    */
   const tellLeft = (): boolean => {
-    const list = [...unlisted];
-    unlisted.clear();
     let wrote = false;
-    for (const [was, raw] of list) {
+    for (const [was, { raw, at: since }] of [...unlisted]) {
+      if (Math.abs(Date.now() - since) > LATE_MS) unlisted.delete(was); // (looked at once more)
       const r = obj(raw);
       const at = r?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
       const [item, text] = [str(at?.item), wellFormed(str(r?.other))];
@@ -1656,6 +1656,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         return !!x && (x.other === text || ((x.place as { item?: unknown } | undefined)?.item === item && str(x.other).includes(text)));
       });
       if (told || [now, stashed?.text, heading, ...alts].some((t) => wellFormed(str(t)).includes(text))) continue;
+      unlisted.delete(was);
       const id = besides(conflictId(['left', was]));
       if (doc.getMap('conflicts').has(id) || doc.getMap('cgone').has(id)) continue;
       // (A long one, or of a paragraph that is no more: as it was told.)
@@ -2171,7 +2172,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
   const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
-    for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, rec);
+    for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, { raw: rec, at: Date.now() });
   };
 
   /** New texts of footnotes deleted meanwhile by someone who did not know them (#631), since when known here. */
@@ -2345,7 +2346,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const id of ids) {
         // (Nor one another edit of the paragraph has told: a footnote that went on with it.)
         if (!conflicts.has(id) || needed.has(id) || shots().some(([k, o]) => k !== key && o.told?.includes(id))) continue;
-        if (!anew) unlisted.set(id, str(conflicts.get(id)));
+        if (!anew) unlisted.set(id, { raw: str(conflicts.get(id)), at: Date.now() });
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
         doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
