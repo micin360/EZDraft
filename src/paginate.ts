@@ -738,7 +738,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         }
         // Those of the cue itself leave the speech its room – or some of it, when it doesn't fit on a page.
         const heading = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
-        if (longCue(cueLines) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - 1 - MIN_SPLIT_LINES)));
+        if (longCue(cueLines) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - heading - 1 - MIN_SPLIT_LINES)));
         cueLines = h[c];
       }
       if (longCue(cueLines)) {

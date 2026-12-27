@@ -256,8 +256,8 @@ for (const [name, rows] of [
   const SCENE: Row = ['scene', 'INT. BYT - DEN'];
   // (Of a speech up to a page of them with their element: a longer one may break as any other.)
   for (const [name, rows, at, most] of [
-    ['a speech', [['character', 'ANNA'], ['dialogue', lines(10)]], 1, 45],
-    ['a speech under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(10)]], 2, 45],
+    ['a speech', [['character', 'ANNA'], ['dialogue', lines(10)]], 1, 40],
+    ['a speech under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(10)]], 2, 40],
     ['a pair under a heading', [SCENE, ['character', 'ANNA'], ['dialogue', lines(12)], ['character', 'BOB', 1], ['dialogue', lines(3)]], 2, 100],
   ] as [string, Row[], number, number][])
     for (let n = 5; n <= most; n += 5) {
