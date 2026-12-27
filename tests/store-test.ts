@@ -458,6 +458,14 @@ async function userEdits(text: string) {
 }
 const cached = async (id: string) => (await getDoc(`cache:drive:uT:${id}`))?.content as string | undefined;
 const outbox = async (id: string) => (await syncQueue.pendingFor('drive-save', id)).map((i) => i.payload as string);
+/** Delivers until what the delivery leaves behind is there (#715): one that could not go yet is only tried again later. */
+const flushUntil = async (done: () => unknown) => {
+  for (let i = 0; i < 10; i++) {
+    await syncQueue.flush();
+    if (await done()) return;
+    await wait(20);
+  }
+};
 
 /** Fresh start: project A open from its local file. */
 async function openA() {
@@ -1464,9 +1472,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 
   await putDoc({ key: 'base:drive:uT:dQ', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dQ', mine, true);
-  await syncQueue.flush();
+  await flushUntil(async () => (await outbox('dQ')).length > 1);
   const q = await outbox('dQ');
-  eq('K0 queue: failed upload – the original kept, the merged snapshot newest', [q.length, q[0] === mine, has(q[1], 'q0r'), has(q[1], 'q0m'), (await getDoc('base:drive:uT:dQ'))?.version], [2, true, true, true, '2']);
+  const q1 = q[1] ?? '{"blocks":[]}'; // (missing: told as a failure, the suite goes on)
+  eq('K0 queue: failed upload – the original kept, the merged snapshot newest', [q.length, q[0] === mine, has(q1, 'q0r'), has(q1, 'q0m'), (await getDoc('base:drive:uT:dQ'))?.version], [2, true, true, true, '2']);
   failUpload = false;
   for (let i = 0; i < 5 && (await outbox('dQ')).length; i++) await syncQueue.flush(); // a timer's run may be in progress
   eq('K0 queue: the retry uploads the merged snapshot once, outbox empty, base = upload', [uploads.length, uploads[0] === q[1], await outbox('dQ'), (await getDoc('base:drive:uT:dQ'))?.content === uploads[0]], [1, true, [], true]);
@@ -1523,7 +1532,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.flush();
   await syncQueue.flush();
   failUpload = false;
-  await syncQueue.flush();
+  await flushUntil(async () => !(await outbox('dR')).length);
   const up = uploads[uploads.length - 1] ?? '{"blocks":[]}';
   eq('K0 queue: autosave during the merge kept – uploaded with the remote and my changes, outbox empty', [has(up, 'q0e'), has(up, 'q0r'), has(up, 'q0m'), await outbox('dR')], [true, true, true, []]);
 
@@ -1568,7 +1577,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await qu.save();
     return upload1(id, c);
   };
-  await syncQueue.flush();
+  await flushUntil(async () => has((await cached('dU')) ?? '{"blocks":[]}', 'q0u'));
   eq('K0: a save while uploading – the device copy stays the newer save', has((await cached('dU')) ?? '{"blocks":[]}', 'q0u'), true);
   for (let i = 0; i < 5 && (await outbox('dU')).length; i++) await syncQueue.flush();
   eq('K0: … and it is uploaded afterwards', [has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0u'), await outbox('dU')], [true, []]);
@@ -1596,7 +1605,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await putDoc({ key: 'cache:drive:uT:dX', content: JSON.stringify(sX) });
     return upload2(id, c);
   };
-  await syncQueue.flush();
+  await flushUntil(async () => has((await cached('dX')) ?? '{"blocks":[]}', 'q0x'));
   eq('K0: a copy written during the upload is not repaired back to the older content', has((await cached('dX')) ?? '{"blocks":[]}', 'q0x'), true);
   await syncQueue.enqueue('drive-save', 'dX', JSON.stringify(sX), true);
   for (let i = 0; i < 5 && (await outbox('dX')).length; i++) await syncQueue.flush();
@@ -1631,7 +1640,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await putDoc({ key: 'cache:drive:uT:dV', content: JSON.stringify(s2) }); // save(): copy written …
     finishSave = async () => void (await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(s2), true)); // … queued later
   };
-  await syncQueue.flush();
+  await flushUntil(() => !duringRead); // … the changed file was read
   await finishSave();
   for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
   const finV = uploads[uploads.length - 1] ?? '{"blocks":[]}';
@@ -1850,7 +1859,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   version = '2';
   failUploads = 2;
   await syncQueue.enqueue('drive-save', 'dCn', mine, true);
-  await syncQueue.flush(); // copy made, upload failed
+  await flushUntil(() => copies.length); // copy made, upload failed
   failUploads = 0;
   const newerP = JSON.parse(mine) as Project;
   newerP.blocks.push({ id: 'z4n', type: 'action', text: 'Novější snímek.' });
@@ -1914,7 +1923,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   onDrive = '{"blocks":[';
   version = '2';
   await syncQueue.enqueue('drive-save', 'dB2', mine, true);
-  await syncQueue.flush();
+  await flushUntil(() => (qst as unknown as { refused: { key: string } | null }).refused?.key === 'dB2');
   const st78 = qst as unknown as { refused: { key: string } | null; lastError: string | null; online: boolean };
   eq('#78 refused: status names the file, online, a plain message', [st78.refused?.key, st78.online, /poškozený/.test(st78.lastError ?? '') && /Spravovat verze/.test(st78.lastError ?? '')], ['dB2', true, true]);
   reads = 0;
