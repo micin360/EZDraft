@@ -1226,20 +1226,29 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   // ---------------------------------------------------------------- on the next read
 
+  /**
+   * What a version of a breakdown mark goes on from (#782): `back` = a deletion taken back that nobody deleted again,
+   * else `gone` = the version somebody deleted, if any; `path` = the versions on the way there.
+   */
+  const goesOnFrom = (where: Where, id: string): { back: boolean; gone: string | null; path: string[] } => {
+    const path: string[] = [];
+    let v: string | null = id;
+    let by = false;
+    for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
+      // (Taken back by a merge: as the one it took over.)
+      const back = renewed.has(v) || (by && onlyMerge(v));
+      if (back && !onlyMerge(v)) return { back, gone: null, path };
+      v = back ? merged(v)[0] : writtenOver(v);
+      by = back;
+      if (v) path.push(v);
+    }
+    return { back: false, gone: v === id ? null : v, path };
+  };
   /** The version of a breakdown mark deleted by somebody that `id` (`value`) only moved to another place; null = none (#782). */
   const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
-    const mine = placeless(value);
-    let v: string | null = id;
-    // (Taken back: nothing before that counts. By a merge: as the one it took over – that one's own word may be gone
-    // since, each device keeps only its last one.)
-    let back = false;
-    for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
-      back ||= renewed.has(v);
-      v = !back ? writtenOver(v) : onlyMerge(v) ? merged(v)[0] : null;
-      const was = v ? rawAt(v) : undefined;
-      if (was !== undefined && placeless(was) !== mine) return null; // (edited on the way, even if it was put back since)
-    }
-    return v && v !== id && rawAt(v) !== undefined ? v : null;
+    const { gone, path } = goesOnFrom(where, id);
+    // (Edited on the way, even if it was put back since: no mere move.)
+    return gone && rawAt(gone) !== undefined && path.every((x) => rawAt(x) === undefined || placeless(rawAt(x)) === placeless(value)) ? gone : null;
   };
 
   const settle = (): Settled => {
@@ -1405,7 +1414,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           }
           if (where.col === 'bmark') {
             // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
-            const back = others.find((id) => renewed.has(id) && !isCleared(where, id) && !onlyMoved(where, id, r.others.get(id)));
+            const back = others.find((id) => goesOnFrom(where, id).back);
             if (back) {
               out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
               continue;
@@ -1813,7 +1822,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       w.map.set(w.key, w.value);
       const now = versionId(w.map, w.key)!;
       ownMerges.add(now);
-      if (w.renew) mv().set(`n:${w.renew}|${doc.clientID}`, now);
+      // (Beside the word of this session's own user, which it goes by.)
+      if (w.renew) mv().set(`n:${w.renew}|m|${doc.clientID}`, now);
       // (The user's text put back over a version that has it already: a merge all the same.)
       hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);
       if (w.typing !== undefined && burst) [burst.v, burst.own] = [now, w.typing];

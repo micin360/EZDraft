@@ -173,6 +173,23 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     eq(`${name}: taken back before the move of its text comes: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
   }
   {
+    // The same, moved here after it was taken back.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(b.e.doc)));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    a.mark({ start: 1, end: 6 });
+    sync(all);
+    eq(`${name}: taken back and moved before the other move comes: there, nothing told`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size, shown(all).map((x) => x[1])], [all.map(() => 2), 1, all.map(() => 0)]);
+    // … deleted on purpose after that.
+    b.mark(null);
+    sync(all);
+    eq(`${name}: … deleted again: gone`, shown(all), everywhere(all, [OTHER]));
+  }
+  {
     // The same, deleted once more on purpose before the other one's word of it comes.
     const all = start(ids);
     const [a, b] = [all[deletes], all[moves]];
