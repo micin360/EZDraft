@@ -179,13 +179,17 @@ for (const [name, said, open, end] of kinds) {
   write(f, 'Petr');
   eq('a text written back as it was: no question', unsent(), []);
   await shut(f.closest('dialog')!);
+  (document.activeElement as HTMLElement | null)?.blur();
   const note = openNote({ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: '', text: 'Stará', author: 'Anna', created: '', draft: '', resolved: false, replies: [] });
   eq('a note open for a change, not changed', unsent(), []);
   write(note, 'Stará a nová');
   eq('… changed', unsent(), ['okno „Upravit ScriptNote“']);
   await shut(note.closest('dialog')!);
+  note.blur();
   const again = openNote();
   eq('… the same dialog opened again starts anew', unsent(), []);
+  write(again, 'Stará');
+  eq('… also with the words of the note before', unsent(), ['okno „Nová ScriptNote“']);
   write(again, 'Poznámka');
   chat.chat.open();
   write($<HTMLTextAreaElement>('.chat-input'), 'Zpráva');
@@ -198,6 +202,16 @@ for (const [name, said, open, end] of kinds) {
   again.blur();
   again.focus();
   eq('the field left and entered again: still asked about', unsent().length, 2);
+
+  // The tags are saved as they are written
+  await shut(again.closest('dialog')!);
+  (notes as unknown as { openTagManager(): void }).openTagManager();
+  const tag = $<HTMLInputElement>('dialog.sn-dialog[open] .sn-tag-row input[type=text]');
+  write(tag, 'Jiný štítek');
+  eq('the name of a tag is in the project already: not asked about', unsent(), ['neodeslaná zpráva v chatu']);
+  await shut(tag.closest('dialog')!);
+  openNote();
+  write(again, 'Poznámka');
 
   // The Bible asks by itself; it or a later question refused: what is written is still there
   bible = false;
