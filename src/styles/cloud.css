@@ -69,9 +69,10 @@
 }
 .sync-refused .doc-id {
   flex: 1 1 auto;
+  gap: 4px;
 }
 .sync-refused .doc-id > * {
-  flex: 0 2 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -80,26 +81,25 @@
   max-width: 16ch;
   flex-shrink: 8;
 }
+/* Its parts stand in the bar one by one: only the words and the reason can get shorter. */
 .sync-refused #sync-status:not([hidden]) {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: baseline;
-  gap: 4px;
-  overflow: visible; /* the focus ring of the buttons */
+  display: contents;
 }
-.sync-refused #sync-status > * {
+.sync-refused .sync-fix {
   flex: none;
 }
-.sync-refused #sync-status > .sync-text,
-.sync-refused #sync-status > .sync-why {
-  flex: 0 1 auto;
+.sync-refused .sync-text {
+  flex: 0 2 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sync-refused #sync-status > .sync-why {
+.sync-refused .sync-why {
   flex: 1 1 0;
   width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .save-status .sync-fix:focus-visible {
   outline: 2px solid var(--focus-ring);

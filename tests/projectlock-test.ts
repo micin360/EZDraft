@@ -343,7 +343,8 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   slowWatch.stopWatch('kLA9');
 
   // Its own lock granted, only the answer is late: the browser says this window holds it
-  const l5 = raw('la14', { lateMs: 5 }, lateAnswers(hub.client('la14'), () => LATE, () => 0));
+  const l5 = raw('la14', { lateMs: 20 }, lateAnswers(hub.client('la14'), () => LATE, () => 0));
+  await l5.acquire('kLA14a', 5); // (it knows its own id from now on)
   eq('LA14: the answer about its own lock much later than the checks -> waited for', await l5.acquire('kLA14', 5), true);
   // A window that watches and doesn't run has it: nobody edits, yet it never comes – it can be forced (#53)
   const stuck = raw('la15', {}, lateAnswers(hub.client('la15'), () => new Promise<void>(() => undefined), () => 0));
