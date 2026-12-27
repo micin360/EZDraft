@@ -900,7 +900,7 @@ export class ProjectOpener {
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
-        : o.copied !== undefined ? copiedNote(title, o.copied)
+        : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
         : o.lost ? lostNote(title)
         : o.ahead ? (taken.own && !o.older ? null : aheadNote(title, o.older))
@@ -910,7 +910,7 @@ export class ProjectOpener {
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.copied ? { copied: true as const } : {}) } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.copied || (o.older && taken.data.guestPid) ? { copied: true as const } : {}) } : { r: o.r, note };
     } finally {
       off();
       release();

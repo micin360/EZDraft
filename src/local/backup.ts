@@ -67,6 +67,9 @@ const rowSlot = (row: string) => row.split('-')[1];
  */
 const newerRow = (rows: readonly string[], id: string, named: string): string | null =>
   rows.filter((r) => rowSlot(r) === id && rowAt(r) > rowAt(named)).sort((a, b) => rowAt(b) - rowAt(a))[0] ?? null;
+/** A row stored for this whole backup after it was written (each write drops the rows before it). */
+const laterRow = (rows: readonly string[], id: string, d: BackupData): string | null =>
+  rows.filter((r) => rowSlot(r) === id && rowAt(r) > (d.at ?? Infinity)).sort((a, b) => rowAt(b) - rowAt(a))[0] ?? null;
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
 
@@ -381,9 +384,11 @@ export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
 /**
  * An older backup of a colleague's shared project (D-204) next to a newer one of the same project and account:
  * both were written while it was joined – its edits are in the account's shared copy and outbox on this device,
- * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.)
+ * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.) Not one closed
+ * before its edits were in the outbox, or while its content was being stored (#720): that is only there.
  */
 export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
+  if (d.unsent || d.next) return false;
   // The old single key: a window without locks may still write it.
   return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
 }
@@ -525,6 +530,16 @@ export class WindowBackups {
   }
 
   private async own(id: string, d: BackupData): Promise<BackupData> {
+    // Whole, with no room left to name the row asked for (#720): one newer than the backup is that row.
+    if (d.project && describe(id, d).unsaved && this.o.big) {
+      try {
+        const later = laterRow(await this.o.big.keys(), id, d);
+        const r = later ? await this.o.big.get(later) : null;
+        return (r && this.stored(id, later!, r)) || d;
+      } catch {
+        return d;
+      }
+    }
     if (d.project) return d;
     if (typeof d.big !== 'string') return { ...d, missing: 'place' };
     const big = this.o.big;
@@ -558,7 +573,12 @@ export class WindowBackups {
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
         for (const r of nextOf(raw)) named.add(r);
         const row = rowOf(raw);
-        if (!row) continue;
+        if (!row) {
+          const whole = raw && rows.some((r) => rowSlot(r) === idOf(k!)) ? parseBackup(raw) : null;
+          const after = whole?.project ? laterRow(rows, idOf(k!), whole) : null;
+          if (after) named.add(after);
+          continue;
+        }
         named.add(row);
         const later = rows.includes(row) ? null : newerRow(rows, idOf(k!), row);
         if (later) named.add(later);
@@ -888,13 +908,13 @@ export class WindowBackups {
     }
     if (!data || !this.singleOwn) return null;
     const full = await this.full(LEGACY_ID, data);
-    this.unread = full.missing === 'unread' ? (data.big ?? null) : null;
+    this.unread = full.missing === 'unread' ? rowsOf(this.get(LEGACY_KEY)).join() : null;
     return { info: describe(LEGACY_ID, full), data: full, own: true, adopt: () => undefined, abandon: () => undefined };
   }
 
   /** The single key holds what this window restored or wrote – else a colleague's project in it was never offered here (D-204). */
   private singleOwn = false;
-  /** The row of the single key's backup that could not be read at the start: never replaced before it is kept elsewhere. */
+  /** The rows of the single key's backup that could not be read at the start: never replaced before it is kept elsewhere. */
   private unread: string | null = null;
 
   /** What is told (#66); unreadable = nothing. */
@@ -1388,7 +1408,7 @@ export class WindowBackups {
   /** The single key holds another account's work that must be moved aside first (D-204). */
   private othersWork(): BackupData | null {
     const old = this.o.account || this.unread ? parseBackup(this.get(LEGACY_KEY)) : null;
-    const unread = !!old && !!this.unread && old.big === this.unread;
+    const unread = !!old && !!this.unread && rowsOf(this.get(LEGACY_KEY)).join() === this.unread;
     return old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old))))) ? old : null;
   }
 

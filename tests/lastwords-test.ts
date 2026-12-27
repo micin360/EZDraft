@@ -23,7 +23,7 @@ const { ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
-const { LEGACY_KEY, slotKey, WindowBackups } = await import('../src/local/backup');
+const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
@@ -341,6 +341,29 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   await Z.store.flush();
   Z.store.set({ kind: 'memory' }, 'konec');
   ls.removeItem(LEGACY_KEY);
+  // What it held could not be read at the start: neither it nor its rows are replaced
+  const key = 'wbak:zzz-v1-abc';
+  const waiting = JSON.stringify({ project: proj('Čeká', 'starší'), loc: { kind: 'memory' }, name: 'Čeká', dirty: true, guestPid: null, backupId: 'ceka', at: 1, pending: false, next: [key] });
+  ls.setItem(LEGACY_KEY, waiting);
+  const own = new FakeStorage();
+  own.setItem(WINDOW_HINT, LEGACY_ID);
+  const removed: string[] = [];
+  const Q = open('A7', { noLocks: true, session: own, big: { put: async () => null, get: async () => Promise.reject(new Error('test')), remove: async (k) => void removed.push(k), keys: async () => [key], putNow: () => null } });
+  const rq = await Q.opener.restoreLast();
+  Q.writer.projectLoaded();
+  Q.w.shown = proj('Jiný', 'nový');
+  Q.type('píše dál');
+  const asked = Q.leave();
+  await Q.writer.write();
+  eq('without Web Locks: a backup that could not be read stays with its rows, asked', [rq.r, asked, ls.getItem(LEGACY_KEY) === waiting, removed], [false, true, true, []]);
+  Q.writer.cancel();
+  ls.removeItem(LEGACY_KEY);
+}
+{
+  // Clearing older backups of a colleague's project never takes one that may be the only place of its last words
+  const d = (x: object) => ({ project: newProject(), loc: { kind: 'memory' }, guestPid: 'pG', owner: 'uT', ...x }) as BackupData;
+  const list = [d({ at: 1 }), d({ at: 1, unsent: true }), d({ at: 1, next: ['wbak:a-b-c'] }), d({ at: 9 })].map((data, i) => ({ data, info: describe(`s${i}`, data) }));
+  eq('a colleague’s: the older backup goes, never one closed before its edits were stored', list.map((e) => supersededGuest(e.data, e.info.at, list)), [true, false, false, false]);
 }
 
 // ==================================================================== hiding it
@@ -465,7 +488,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const U = open('W5', { big: no });
   const unread = await U.backups.readFull(id);
   eq('big: can’t be read now – it waits, no older content instead', [unread?.missing, unread?.project], ['unread', undefined]);
-  const at = { ls: ls.snapshot(), docs: (await db.docs.toArray()) as unknown[] };
+  const at = { ls: ls.snapshot(), docs: ((await db.docs.toArray()) as { key: string }[]).filter((d) => !both.next!.includes(d.key)) as unknown[] };
   // The clearing of rows nobody names leaves it, however old
   const later = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('W3'), newId: () => 'w3', big: okBig, now: () => Date.now() + 3 * 3600_000 });
   await db.docs.put({ ...row, key: `wbak:${(1e12).toString(36)}-${id}-nikdo` });
@@ -545,6 +568,16 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   await db.docs.bulkDelete(there.next!);
   const less = await E.backups.readFull(id);
   eq('… cut off in between: the newer one if it is there, else the older one and it is known', [texts(there.project), texts(whole?.project), whole?.older, texts(less?.project), less?.older], [['velký', 'malé'], ['velký', 'malé', 'velký'], undefined, ['velký', 'malé'], true]);
+  // No room even for the row's name: found by its time, and never cleared
+  const { next: _n, ...bare } = there;
+  ls.setItem(slotKey(id), JSON.stringify(bare));
+  const nameless = there.next![0];
+  await db.docs.put({ key: nameless, content: JSON.stringify(proj('Roste 2', 'novější')), info: { loc: there.loc, name: there.name, pending: true, at: Date.now() }, updatedAt: Date.now() });
+  const found = await E.backups.readFull(id);
+  const late = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('Y3'), newId: () => 'y3', big: bigBackups(), now: () => Date.now() + 3 * 3600_000 });
+  await (late as unknown as { sweep(): Promise<void> }).sweep();
+  eq('… not even named: read and kept', [texts(found?.project), (await rows()).includes(nameless)], [['novější'], true]);
+  await db.docs.delete(nameless);
   await E.store.flush();
   E.store.set({ kind: 'memory' }, 'konec');
   hub.crash('Y2');

@@ -3620,7 +3620,7 @@ function scheduleAutosave() {
  * the file was opened, its backup (changes that aren't in it) waits for a decision (#66).
  */
 let restoredNote: { text: string; backup?: Notice['backup']; stay?: boolean } | null = null;
-/** A colleague's project restored whose last changes are kept as a copy: told until its shared version is shown (#720). */
+/** A colleague's project restored whose last changes are kept as a copy or missing: told until its shared version is shown (#720). */
 let copiedTell: string | null = null;
 function showRestoredNote() {
   if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup, !!restoredNote.stay);
@@ -3642,14 +3642,14 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
   if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig) + (opened.older ? OLDER_NOTE : ''), true);
-  else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied), true);
+  else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied) + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
   else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' || opened.copied === false ? null : opened.data.guestPid;
-  copiedTell = pid && opened.copied ? copiedNote(opened.data.name || '') : null;
+  copiedTell = !pid ? null : opened.copied ? copiedNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : '') : opened.older ? OLDER_NOTE.trim() : null;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
