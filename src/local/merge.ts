@@ -251,10 +251,6 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
       const s = fk === 'short' ? mergeShort(b, local, remote) : null;
       if (m && !m.found.length) return m.text;
       if (s && !s.conflict) return s.text;
-      // The same place changed: the local text there, what the other one changed elsewhere in it too (#695).
-      const t = mergeTyped(b, local, remote, marks);
-      if (t.other !== undefined) report('value', t.text, t.other);
-      return t.text;
     }
     report('value', fieldText(local), fieldText(remote));
     return local;
@@ -278,11 +274,6 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
       return m.text;
     }
     if (fk === 'short') {
-      if (ctx?.unmarked) {
-        const t = mergeTyped(b, local, remote);
-        if (t.other !== undefined) report('value', t.text, t.other);
-        return t.text;
-      }
       const m = mergeShort(b, local, remote);
       if (m.conflict) report('value', m.conflict.kept, m.conflict.other);
       return m.text;
