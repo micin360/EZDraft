@@ -4567,7 +4567,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     }
   } catch (e) {
     // (The same project loaded again, or an opening that came to nothing: not saved, never without a word.)
-    if (e instanceof StaleOpen) return void (here() && showNotice('Uložit jako se nedokončilo – projekt se mezitím načítal. Zkuste to znovu.', 0));
+    if (e instanceof StaleOpen) return void (here() && showNotice('Uložit jako se nedokončilo – mezitím se otevíral projekt nebo změnil účet. Zkuste to znovu.', 0));
     void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
   }
 }

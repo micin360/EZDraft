@@ -125,7 +125,6 @@ export class PageTargetView {
       e.preventDefault(); // not the form's submit (it would close the dialog)
       this.commit();
     });
-    this.input.addEventListener('input', () => (this.still = sameProjectStill()));
     this.input.addEventListener('change', () => this.commit());
     // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside the number field: Zpět / Znovu of the changes made in this
     // dialog only (#338, as the colours' #306); the field keeps its own. On the dialog itself, not only its
@@ -159,11 +158,10 @@ export class PageTargetView {
   /** The target the field was last brought up to (undefined = none). */
   private base: number | undefined;
 
-  /** Whether the project the number is written for is still the open one (#775). */
+  /** Whether the project the field shows the target of (what is written there is for it) is still the open one (#775). */
   private still: () => boolean = () => true;
 
   open() {
-    this.still = sameProjectStill();
     this.err.hidden = true;
     this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
@@ -185,6 +183,7 @@ export class PageTargetView {
     // The field follows the target unless the user has typed in it.
     if (document.activeElement !== this.input || (!this.input.validity?.badInput && this.input.value.trim() === String(this.base ?? ''))) {
       this.base = f.target;
+      this.still = sameProjectStill();
       if (this.input.value !== String(f.target ?? '')) this.input.value = String(f.target ?? '');
     }
     const std = keepsStandard(p);
@@ -215,10 +214,7 @@ export class PageTargetView {
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
   private commit() {
     if (!this.still()) {
-      this.still = sameProjectStill();
-      this.err.textContent = OTHER_PROJECT;
-      this.err.hidden = false;
-      announce(OTHER_PROJECT);
+      this.host.say(OTHER_PROJECT);
       return this.shown();
     }
     const raw = this.input.value.trim();

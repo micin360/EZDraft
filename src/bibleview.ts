@@ -795,7 +795,7 @@ export class BibleView {
     this.saveBar = null;
     // Written in a project no longer open, and this one has no such entry: gone, never without a word (#775).
     const lost = this.draft && this.draftOf !== this.host.project() && !this.entityOf(this.draft) && this.isDirty();
-    if (lost) void notify(OTHER_PROJECT);
+    if (lost) void notify('Mezitím se otevřel jiný projekt – rozepsaná položka Bible se neuložila.');
     if (!e) {
       this.keepGoneDraft();
       this.draft = this.orig = null;
