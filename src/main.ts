@@ -769,7 +769,7 @@ const OTHER_SHOWN = 500;
 // The same place written here and by a collaborator while the field was open (#679): theirs is never lost silently.
 /** The value of a place: the script's own (a synopsis, a footnote) are in the editor first, in the project a moment later. */
 const valueNow = (place: ConflictPlace) =>
-  placeValue(place.col === 'blocks' ? { ...state.project, blocks: editor.getBlocks() } : place.col === 'footnote' ? { ...state.project, textMarks: editor.getTextMarks() } : state.project, place);
+  placeValue(place.col === 'blocks' ? { ...state.project, blocks: [editor.getBlock(place.item)].filter((b) => b !== undefined) } : place.col === 'footnote' ? { ...state.project, textMarks: editor.getTextMarks() } : state.project, place);
 onClash({
   value: valueNow,
   keep: ({ place, kept, other, instead }) => {

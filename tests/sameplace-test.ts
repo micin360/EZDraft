@@ -92,7 +92,8 @@ for (const first of [0, 1]) {
   x.type(text(' a'));
   x.type(text(' a za'));
   const recs: [string, string][] = [[text(' a za'), text(' i okno')], [text(' i okno'), text(' a')]];
-  x.remote(text(' a za'), ...(first ? recs.reverse() : recs));
+  x.remote(text(' a za'), ...recs);
+  x.p.mergeConflicts!.sort((c, d) => (Number(d.other === text(' a')) - Number(c.other === text(' a'))) * (first ? 1 : -1));
   x.rest();
   eq(`two records of one writing (${first ? 'the half one first' : 'the whole one first'}): one stays`, x.open(), [[text(' a za'), text(' i okno')]]);
 }
@@ -185,6 +186,15 @@ for (const first of [0, 1]) {
     x.rest();
     eq(`15 by the collaborator, 157 by the user, ${there} there: both stay`, [x.open(), x.t.said], [[there === '15' ? ['15', '157'] : ['157', '15']], [CLASH_OTHER_MSG]]);
   }
+}
+{
+  // An earlier form of the user's text is what is there now (put there by another device): its record says so.
+  const x = setup();
+  x.type(text(' a'));
+  x.type(text(' a za barem'));
+  x.remote(text(' a'), [text(' a'), text(' i okno')]);
+  x.rest();
+  eq('an earlier form of the user\'s is there: the record shows what is there, the last one is told too', [x.open().some(([k, o]) => k === text(' a') && o === text(' i okno')), x.open().some((c) => c.includes(text(' a za barem')))], [true, true]);
 }
 {
   const x = setup();

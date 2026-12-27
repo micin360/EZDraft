@@ -78,6 +78,8 @@ class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
   others: Device[] = [];
+  /** Without a connection: what is to go out and to come once it is back. */
+  waiting: (() => void)[] | null = null;
   caret = AT;
   /** The letter it writes by mistake. */
   readonly wrong: string;
@@ -105,8 +107,18 @@ class Device {
       later: (f, ms) => clock.at(ms, f),
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE_ORIGIN) for (const d of this.others) this.clock.at(this.delay, () => d.receive(u));
+      if (origin !== REMOTE_ORIGIN) for (const d of this.others) {
+        const go = () => void this.clock.at(this.delay, () => d.receive(u));
+        const off = this.waiting ?? d.waiting;
+        if (off) off.push(go);
+        else go();
+      }
     });
+  }
+  online() {
+    const w = this.waiting ?? [];
+    this.waiting = null;
+    for (const go of w) go();
   }
   /** The text it writes in. */
   field = NOTES;
@@ -293,6 +305,79 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   clock.run();
   eq(`three people in one note, klienti ${ids.join('/')}: the words of all are there`, [a.text === b.text && b.text === c.text, [A.trim(), 'velké', 'zadním'].map((w) => texts(a).some((t) => t.includes(w)))], [true, [true, true, true]]);
 }
+/** The edits of a device sent now, given to `to` before its next read. */
+const sent = (d: Device, to: Device, edit: () => void) => {
+  const u: Uint8Array[] = [];
+  const add = (x: Uint8Array) => void u.push(x);
+  edit();
+  d.e.doc.on('update', add);
+  d.push();
+  d.e.doc.off('update', add);
+  for (const x of u) Y.applyUpdate(to.e.doc, x, REMOTE_ORIGIN);
+  return u;
+};
+for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
+  // … and one of them writes on before the merge of the three gets there.
+  const { clock, a, b, more } = pair([ids[0], ids[1]], 300);
+  const c = more(ids[2]);
+  write(clock, a, A, 40);
+  clock.at(2000, () => {
+    sent(b, a, () => b.field.set(b.p, b.text.replace('dva', 'dva velké')));
+    sent(c, a, () => c.field.set(c.p, c.text.replace('chodí', 'chodí zadním')));
+    a.push();
+    a.read();
+  });
+  clock.at(2100, () => {
+    b.field.set(b.p, b.text.replace('velké', 'velké staré'));
+    b.push();
+  });
+  clock.run();
+  eq(`three people, one writes on, klienti ${ids.join('/')}: the words of all are in the note, nothing to decide`, [a.text, b.text === a.text, c.text === a.text, a.open.length], [`Kavárna má dva velké staré vchody${A}. Do sálu se chodí zadním dvorem.`, true, true, 0]);
+}
+for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [2, 3, 1]] as const) {
+  // … or changes something else of the note, having an earlier text of the other one.
+  const { clock, a, b, more } = pair([ids[0], ids[1]], 300);
+  const c = more(ids[2]);
+  write(clock, a, A, 40);
+  clock.at(2000, () => {
+    for (const x of sent(b, a, () => b.field.set(b.p, b.text.replace('dva', 'dva velké')))) Y.applyUpdate(c.e.doc, x, REMOTE_ORIGIN);
+    c.read();
+    sent(b, a, () => b.field.set(b.p, b.text.replace('velké', 'velké staré')));
+    sent(c, a, () => (c.p.research!.notes[0].title = 'Kavárna U Jelena'));
+    a.push();
+    a.read();
+  });
+  clock.run();
+  eq(`three people, an earlier text beside another change, klienti ${ids.join('/')}: the last text and the change are there`, [a.text, b.text === a.text, c.text === a.text, a.open.length, a.p.research!.notes[0].title], [`Kavárna má dva velké staré vchody${A}. Do sálu se chodí dvorem.`, true, true, 0, 'Kavárna U Jelena']);
+}
+// ---- An edit made before the connection was lost comes while the user writes on elsewhere in the note, or right there
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const same of [false, true]) {
+    const { clock, a, b } = pair(ids, 300);
+    [a, b][ids[0] - 1].waiting = [];
+    b.field.set(b.p, NOTE.replace('chodí', 'chodí zadním'));
+    b.push();
+    write(clock, a, ' a za barem', 100);
+    const rest = ' Vrchní spí.';
+    clock.at(4500, () => void (same || (a.caret = a.text.length)));
+    write(clock, a, rest, 170, 4600);
+    clock.at(5400, () => [a, b].forEach((d) => d.waiting && d.online()));
+    clock.run();
+    const own = same ? `Kavárna má dva vchody a za barem${rest}. Do sálu se chodí zadním dvorem.` : `Kavárna má dva vchody a za barem. Do sálu se chodí zadním dvorem.${rest}`;
+    eq(`an edit from before the connection was lost, klienti ${ids.join('/')}, ${same ? 'the same place' : 'another place'}: all of both in the note, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length, a.told.length], [own, true, 0, 0, 0]);
+  }
+}
+// ---- Saved once each, sent over the other's edit not read yet: no marker, one record
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 60);
+  for (const [d, t, at] of [[a, A, 0], [b, B, 100]] as const)
+    clock.at(at, () => {
+      d.field.set(d.p, NOTE.slice(0, AT) + t + NOTE.slice(AT));
+      d.changed();
+    });
+  clock.run();
+  eq(`saved once each, klienti ${ids.join('/')}: one record with both texts whole, no marker`, [a.text === b.text, a.open.length, b.open.length, [A, B].map((t) => texts(a).some((x) => x.includes(t))), a.markers + b.markers], [true, 1, 1, [true, true], 0]);
+}
 // ---- Two windows of one person: what the other one wrote is not lost either
 for (const ids of [[1, 2], [2, 1]] as const) {
   const { clock, a, b } = pair(ids, 300);
@@ -344,7 +429,7 @@ for (const f of FIELDS) {
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
-    const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], 60 + rnd(900), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
+    const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], k % 4 ? 60 + rnd(900) : 3000 + rnd(7000), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {
       let at = rnd(1500);
       for (const ch of t) {
@@ -354,6 +439,8 @@ for (const f of FIELDS) {
           clock.at((at += 90 + rnd(200)), () => d.key('<'));
         }
         if (ch === ' ' && rnd(5) === 0) at += rnd(6000);
+        // (… or on at the end of the note.)
+        if (ch === ' ' && rnd(12) === 0) clock.at(at + 1, () => void (d.caret = d.text.length));
         clock.at((at += 90 + rnd(250)), () => d.key(ch));
       }
     }
