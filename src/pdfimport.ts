@@ -290,8 +290,9 @@ const CONTACT_LABEL = /^(?:kontakty?|contacts?)\s?:?$/iu;
 /**
  * Whether the first page (without a heading) is a title page, so two columns of it („SCÉNÁŘ“, „REŽIE“) are no names: a
  * short one. A longer one (#734) only when it surely is – all above its columns stands in the middle, the columns go
- * on to its end (none of it at the margin of the action, a watermark in the middle aside) and an e-mail or a phone is in them: a script starting without a
- * heading has its dual dialogue on a page as long, and its text must not end in the fields of the title page.
+ * on to its end (none of it at the margin of the action, a watermark in the middle aside) and an e-mail or a phone is
+ * in them: a script starting without a heading has its dual dialogue on a page as long, and its text must not end in
+ * the fields of the title page.
  */
 function isFront(ls: readonly RawLine[], margin: number, cw: number): boolean {
   if (ls.some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text))) return false;

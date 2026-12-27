@@ -824,10 +824,12 @@ const STYLES = enc(
       names(...head, ...phone, ...action(n - 4, 364)),
       names(...line(740, [15, 'Tma.']), ...phone, ...rest(n - 3, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
       names(...head, ...line(700, [20, 'Petr jde.'], [50, 'Venku prší.']), ...phone, ...rest(n - 5, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
+      // An ordinary dialogue under the two.
+      names(...head, ...phone, ...line(364, [37, 'OLGA']), ...Array.from({ length: n - 5 }, (_, i) => line(352 - 12 * i, [25, 'Kde jste?'])).flat()).map((x) => (Array.isArray(x) ? x.map((b) => b[0]).slice(0, 4) : x)),
       // The left column at the margin of the action (as EZDraft prints it).
       names(...head, ...line(400, [24, 'HANA'], [55, 'PETR']), ...line(388, [15, '600 000 000'], [46, 'Konečně!']), ...action(n - 4, 364)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
       names(...head, ...talk, ...rest(n - 4, 376, 18, 50)).map((x) => (Array.isArray(x) ? x.map((b) => b[0]) : x)),
-    ], [[undefined, said], [undefined, said], [undefined, [['character', 'AUTOR'], said[1], ['character', 'HANA'], said[3]]], [undefined, [said[0], ['dialogue', '600 000 000'], said[2], said[3]]], ...Array(4).fill([undefined, said.map((b) => b[0])])]);
+    ], [[undefined, said], [undefined, said], [undefined, [['character', 'AUTOR'], said[1], ['character', 'HANA'], said[3]]], [undefined, [said[0], ['dialogue', '600 000 000'], said[2], said[3]]], ...Array(5).fill([undefined, said.map((b) => b[0])])]);
   }
 }
 {
