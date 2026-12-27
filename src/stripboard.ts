@@ -167,7 +167,8 @@ export class Stripboard {
   private arrive() {
     if (!this.pending || !this.visible) return;
     if (this.dnd.isDragging()) setTimeout(() => this.arrive(), 200);
-    else this.render(true);
+    // (An item deleted under a menu: the focus is back in its field only now, #763.)
+    else if (!this.left.mark()) this.render(true);
   }
 
   // ------------------------------------------------------------------ data helpers
@@ -464,9 +465,19 @@ export class Stripboard {
           label: BANNER_LABELS[kind],
           action: () => {
             const day = this.dayNow(d.id);
-            if (!day) return;
+            if (!day || this.host.readOnly()) return; // (switched under the open menu)
             addBanner(day, kind);
-            this.changed();
+            this.changed(false);
+            // The focus stays: in the field written in, or on this button (#763).
+            this.render(true);
+            const gone = this.pending;
+            if (gone) {
+              // That field is in a day a collaborator deleted meanwhile: the new strip shows all the same.
+              this.left.mark();
+              if (!this.left.go()) this.render();
+            }
+            // (The button drawn again under its menu, too: the focus is nowhere.)
+            if (gone || !document.activeElement || document.activeElement === document.body) this.root.querySelector<HTMLElement>(`.sched-day[data-day="${CSS.escape(d.id)}"] [aria-haspopup="menu"]`)?.focus();
           },
         });
         showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')], { opener: more });
@@ -682,7 +693,11 @@ export class Stripboard {
         // The totals of the day at once, not only when the focus leaves the board.
         this.refresh();
       };
-      if (onceLeft(this.root, later)) return;
+      if (onceLeft(this.root, later)) {
+        // (Done, only not taken away yet: a menu opened by the click never gives the focus back to it, #763.)
+        input.disabled = true;
+        return;
+      }
       input.blur();
       this.render();
     };
