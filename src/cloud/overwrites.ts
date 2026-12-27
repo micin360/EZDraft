@@ -1030,7 +1030,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     since: number;
     own: string;
     v: string;
-    /** How many times in a row it went back over the collaborator's without another letter. */
+    /** How many times it went back over the collaborator's with nothing written on either side. */
     back: number;
     other: Map<string, string>;
   }
@@ -1089,6 +1089,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (n <= least) [least, near] = [n, x];
       }
       if (near !== was) from = withText(where, base.value, f, near) ?? base.value;
+      // (Neither of them wrote since: only the two devices, each putting its user's text back.)
+      if (near === there && was === own) b.back++;
     }
     const m = merge(from, mine, theirs);
     if (m?.found.length) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('found', from !== base.value, was, own, there);
@@ -1370,7 +1372,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       /** The versions merged that the shown one does not hold. */
       const more = got.filter((x) => !held.has(x));
       const mine = !!lead && got[0] === lead;
-      if (mine && value !== shown && lead !== curId && b!.other.has(fieldOf(where, value, b!.place.field) ?? '')) b!.back++;
       // A record about a version of a series, continued by its own device without knowing of the conflict: the later
       // value in place of the earlier one.
       const tips = [curId, ...others].map((id) => ({ id, set: closure([id]).set, v: id === curId ? shown : r.others.get(id) }));

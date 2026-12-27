@@ -279,7 +279,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     const { clock, a, b } = pair(ids, delay);
     write(clock, a, A, ea);
     write(clock, b, B, eb, 90);
-    Device.log = delay === 300 && ids[0] === 1 ? [] : null;
+    Device.log = null;
     clock.run();
     if (Device.log) for (const x of Device.log) console.log(x);
     Device.log = null;
