@@ -451,6 +451,131 @@ const near = async (edit: () => void, refresh: () => void) => {
   root.remove();
 }
 
+// ---- Překlad: rows are laid out only in view (content-visibility), a new one has an estimated height (#713)
+{
+  const { TranslationView } = await import('../src/translationview');
+  localStorage.setItem('aidraft.trLang', 'en');
+  const N = 400;
+  p = newProject(Array.from({ length: N }, (_, i) => ({ id: `r${i + 1}`, type: 'action' as const, text: `Odstavec ${i + 1}.` })));
+  const root = div();
+  const v = new TranslationView(root, { project: () => p, scenes, change: () => {}, status: () => {}, readOnly: () => false, skipped: () => {}, say: () => {}, sourceLang: () => 'cs', openBlock: () => {}, exportTranslation: () => {}, projectKey: () => 'local:t' }, div());
+  // The page as the browser lays it out: a row not painted yet has its estimate, unless it is said to be laid out.
+  const VIEW = 600;
+  const painted = new Set<Element>();
+  let [top, laidOut] = [0, 0];
+  let rows: { el: HTMLElement; at: number; h: number }[] = [];
+  const all = () => [...root.querySelectorAll<HTMLElement>('.tr-row')];
+  const real = (x: HTMLElement) => 37.5 + 20 * Math.ceil(((x.querySelector('.tr-src')!.textContent ?? '').length + x.querySelector('textarea')!.value.length * 2) / 40);
+  const css = (x: HTMLElement, n: string) => x.style.getPropertyValue(n);
+  const measure = () => {
+    let at = 0;
+    rows = all().map((el) => {
+      const now = painted.has(el) || css(el, 'content-visibility') === 'visible';
+      if (now && !painted.has(el)) laidOut++;
+      const h = now ? real(el) : Number(/[\d.]+(?=px)/.exec(css(el, 'contain-intrinsic-size'))?.[0] ?? 48);
+      at += h;
+      return { el, at: at - h, h };
+    });
+  };
+  const paint = () => {
+    measure();
+    for (const r of rows) if (r.at + r.h > top && r.at < top + VIEW) painted.add(r.el);
+    measure();
+  };
+  const rect = (y: number, height: number) => ({ top: y, bottom: y + height, height, left: 0, right: 10, width: 10 }) as DOMRect;
+  Object.defineProperty(root, 'scrollTop', { configurable: true, get: () => top, set: (n: number) => void (top = Math.max(0, n)) });
+  root.getBoundingClientRect = () => rect(0, VIEW);
+  const proto = HTMLElement.prototype;
+  const was = proto.getBoundingClientRect;
+  let order: HTMLElement | null = null;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const row = root.contains(this) ? this.closest<HTMLElement>('.tr-row') : null;
+    if (!row) return was.call(this);
+    // (Laid out once for a run of reads, as a browser does.)
+    if (order === null || !order.isConnected || rows.length !== root.querySelectorAll('.tr-row').length || css(row, 'content-visibility') === 'visible' || row === rows[0]?.el || this !== row) measure();
+    order = row;
+    const r = rows.find((x) => x.el === row)!;
+    return rect(r.at - top, r.h);
+  };
+  const { setTranslation } = await import('../src/translation');
+  const theirsOf = (n: number, text: string) => {
+    p = clone(p); // (another device's version read)
+    setTranslation(p, 'en', p.blocks[n - 1], text);
+  };
+  v.setVisible(true);
+  eq('Překlad: opened, no row is laid out but by the browser', laidOut, 0);
+  const long = 'A long translation of it. '.repeat(12);
+  for (const [n, others] of [[5, [7]], [5, [2]], [10, [3, 14]], [60, [58]], [60, [63, 4]]] as const) {
+    top = 0;
+    paint();
+    measure();
+    top = n < 20 ? 0 : rows[n - 1].at - 200;
+    paint();
+    const ta = all()[n - 1].querySelector('textarea')!;
+    ta.focus();
+    type(ta, 'mine', 2);
+    paint();
+    const y0 = ta.getBoundingClientRect().top;
+    const moved: number[] = [];
+    laidOut = 0;
+    for (let i = 0; i < 10; i++) {
+      await near(() => theirsOf(others[i % others.length], `${i % 3 ? 'x' : long} ${i}`), () => v.refresh());
+      const counted = laidOut;
+      paint();
+      laidOut = counted;
+      moved.push(Math.round(ta.getBoundingClientRect().top - y0));
+    }
+    eq(`Překlad: paragraph ${n}, ten changes in ${others.join(' and ')}: the field stays in its place`, [moved.filter((x) => x), ...caret(ta)], [[], 'mine', 2, true]);
+    eq('… only the rows around it are laid out', laidOut <= 10 * 125, true);
+    ta.blur();
+  }
+  proto.getBoundingClientRect = was;
+  root.remove();
+}
+
+// ---- Rozpis scény: the first change after it was opened (#713)
+{
+  const { SceneBreakdown } = await import('../src/breakdown');
+  p = newProject(blocks());
+  let cur = 0;
+  const panel = div();
+  const v = new SceneBreakdown(panel, {
+    project: () => p, scenes, currentScene: () => cur, step: () => false, openInBible: () => {}, showPanel: () => {}, readOnly: () => ro, say: () => {}, modeActive: () => false, toggleMode: () => {}, tag: () => {}, exportSheet: () => {}, prompt: async () => null,
+  });
+  const theirs1 = (name: string) => near(() => {
+    const e = newEntity('prop', name);
+    p.bible.entities.push(e);
+    p.bible.links.push({ sceneId: scenes()[cur].id, entityId: e.id });
+  }, () => v.refresh());
+  const writing = (text: string) => {
+    const x = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+    x.focus();
+    type(x, text);
+    return x;
+  };
+  v.open(true);
+  const a = writing('Rozeps');
+  await theirs1('Lucerna');
+  eq('Rozpis scény: opened, a name being written – the first item of the collaborator at once', [panel.textContent!.includes('Lucerna'), panel.contains(a), ...caret(a)], [true, true, 'Rozeps', 6, true]);
+  a.blur();
+  v.open(false);
+  cur = 1;
+  v.refresh();
+  v.open(true);
+  const b = writing('Jin');
+  await theirs1('Deštník');
+  eq('… closed and opened in another scene: the same', [panel.textContent!.includes('Deštník'), panel.contains(b), ...caret(b)], [true, true, 'Jin', 3, true]);
+  // Another scene while a name is written: still only once it is left.
+  cur = 0;
+  v.refresh();
+  await settle();
+  eq('… another scene now: the name stays with the one drawn', [panel.textContent!.includes('EXT. LES'), panel.contains(b)], [true, true]);
+  b.blur();
+  await settle();
+  eq('… drawn once it is left', panel.textContent!.includes('INT. KAVÁRNA'), true);
+  panel.remove();
+}
+
 // ---- Alternativy
 {
   const { AltsView } = await import('../src/altsview');

@@ -144,6 +144,54 @@ const placeKey = (x: Element): string => {
   return itemKey(x) || name(x) || name(x.querySelector('[data-key], [data-field]') ?? x) || (x.firstElementChild?.textContent ?? '').replace(/\d+/g, '').trim();
 };
 
+/** How many items on each side of the one being looked at are laid out right after a redraw (more than a screen). */
+const NEAR = 60;
+
+/**
+ * The heights of `items` drawn only in view (`content-visibility: auto`), before `root` is drawn again: a new element
+ * has only the estimated height until the next frame, so a place measured by it would be wrong (#713). The result gives
+ * each new one the height its item had, and those near the one with the focus (else the first seen) the height they
+ * really have now. All others stay not laid out: a long list is quick. Called before `holdScroll` puts the place back.
+ */
+export function holdHeights(root: HTMLElement, items: string): () => void {
+  const was = new Map<string, number>();
+  const old = [...root.querySelectorAll<HTMLElement>(items)];
+  const zoom = cssZoomOf(root);
+  const top = root.getBoundingClientRect().top;
+  const a = typingTarget();
+  let seen = '';
+  for (const x of old) {
+    const r = x.getBoundingClientRect();
+    if (!r.height) continue;
+    was.set(itemKey(x), r.height / zoom);
+    if (x.contains(a) || (!seen && r.bottom > top)) seen = itemKey(x);
+  }
+  return () => {
+    if (!was.size) return; // (drawn for the first time, or not shown: nothing to hold)
+    const drawn = new Set(old);
+    const now = [...root.querySelectorAll<HTMLElement>(items)];
+    if (!now.length) return;
+    // The estimate is of the content alone.
+    const s = getComputedStyle(now[0]);
+    const around = [s.paddingTop, s.paddingBottom, s.borderTopWidth, s.borderBottomWidth].reduce((n, v) => n + (parseFloat(v) || 0), 0);
+    const size = (x: HTMLElement, h: number) => x.style.setProperty('contain-intrinsic-size', `auto ${Math.max(0, h - around)}px`);
+    const at = Math.max(0, now.findIndex((x) => itemKey(x) === seen));
+    const near: HTMLElement[] = [];
+    now.forEach((x, i) => {
+      if (drawn.has(x)) return;
+      const h = was.get(itemKey(x));
+      if (Math.abs(i - at) <= NEAR) near.push(x);
+      else if (h) size(x, h);
+    });
+    for (const x of near) x.style.setProperty('content-visibility', 'visible');
+    const real = near.map((x) => x.getBoundingClientRect().height / zoom);
+    near.forEach((x, i) => {
+      x.style.removeProperty('content-visibility');
+      if (real[i]) size(x, real[i]);
+    });
+  };
+}
+
 /**
  * Where a scrolled box stands, before it is drawn again; the result puts it back: what has the focus – else the first
  * item seen – at the same height, also when something was added or removed above it. `box` = a selector in `root`

@@ -136,6 +136,7 @@ export class SceneBreakdown {
     afterClick(() => this.pending && this.isOpen && this.draw(false));
   }
 
+  /** The scene drawn in the panel – by `open()` too: its first change is already of the same scene (#713). */
   private drawnScene = '';
 
   private writing(): boolean {
@@ -183,7 +184,6 @@ export class SceneBreakdown {
       return;
     }
     const scroll = this.panel.querySelector('.bd-body')?.scrollTop ?? 0;
-    this.drawnScene = scene?.id ?? '';
     // The focus back on the same button, or on the panel when it is gone.
     const a = document.activeElement;
     const all = () => [...this.panel.querySelectorAll<HTMLElement>('button, input')];
@@ -249,6 +249,7 @@ export class SceneBreakdown {
   private render(p = this.panel) {
     const ro = this.host.readOnly();
     const scene = this.host.scenes()[this.host.currentScene()];
+    if (p === this.panel) this.drawnScene = scene?.id ?? '';
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Rozpis scény'), h('span', 'spacer'));
     if (!ro) {

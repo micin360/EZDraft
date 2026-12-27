@@ -41,7 +41,7 @@ import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { fieldPlace, followProject } from './livefield';
-import { holdScroll, redrawBar, redrawKeeping } from './redraw';
+import { holdHeights, holdScroll, redrawBar, redrawKeeping } from './redraw';
 import { afterClick, focusView } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
@@ -718,6 +718,7 @@ export class TranslationView {
     const src = this.host.sourceLang();
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
     const back = f ? { id: f.closest<HTMLElement>('.tr-row')?.dataset.id, label: f.getAttribute('aria-label'), sel: f instanceof HTMLTextAreaElement ? [f.selectionStart, f.selectionEnd] : null } : null;
+    const heights = holdHeights(this.root, '.tr-row');
     const scroll = holdScroll(this.root, '', '.tr-row');
     // The paragraph being translated: it stays in the list also when the filter would leave it out by now.
     const a = around ? typingTarget() : null;
@@ -763,6 +764,7 @@ export class TranslationView {
       this.root.replaceChildren(...fresh.childNodes);
     }
     this.root.classList.toggle('read-only', ro);
+    if (!this.pending) heights(); // (before the place: it is measured from them)
     scroll();
     if (!around && back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const el =
