@@ -367,6 +367,47 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     eq(`an edit from before the connection was lost, klienti ${ids.join('/')}, ${same ? 'the same place' : 'another place'}: all of both in the note, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length, a.told.length], [own, true, 0, 0, 0]);
   }
 }
+// ---- An old edit of a third device comes over the collaborator's one the user has read, a letter not sent yet
+for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
+  const { clock, a, b, more } = pair([ids[0], ids[1]], 100);
+  const c = more(ids[2]);
+  c.waiting = [];
+  c.field.set(c.p, NOTE.replace('chodí', 'chodí zadním'));
+  c.push();
+  write(clock, a, ' a za barem', 40);
+  clock.at(1500, () => {
+    b.field.set(b.p, b.text.replace('dva', 'dva velké'));
+    b.push();
+  });
+  const rest = ' Vrchní spí.';
+  clock.at(4500, () => void (a.caret = a.text.length));
+  write(clock, a, rest, 170, 4600);
+  clock.at(4650, () => a.receive(Y.encodeStateAsUpdate(c.e.doc)));
+  clock.at(5400, () => c.online());
+  clock.run();
+  eq(`an old edit of a third device, klienti ${ids.join('/')}: the words of all are in the note, nothing to decide`, [a.text, b.text === a.text, c.text === a.text, a.open.length], [`Kavárna má dva velké vchody a za barem. Do sálu se chodí zadním dvorem.${rest}`, true, true, 0]);
+}
+// ---- What the collaborator takes back meanwhile is taken back
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const typing of [false, true]) {
+    for (const [was, now, end] of [['dva', 'tři', true], [' Do sálu se chodí dvorem.', '', false], ['Kavárna', 'Kavárna U Jelena', true]] as const) {
+      const { clock, a, b } = pair(ids, 300);
+      if (end) a.caret = NOTE.length;
+      write(clock, a, ' Vrchní spí.', 250);
+      const edit = (text: string) => {
+        if (typing) b['at'](NOTE_PLACE);
+        const t = b.text;
+        b.field.set(b.p, text);
+        if (typing) b.together.typed(NOTE_PLACE, text, t);
+        b.push();
+      };
+      clock.at(200, () => edit(b.text.replace(was, now)));
+      clock.at(1900, () => edit(now ? b.text.replace(now, was) : `${b.text}${was}`));
+      clock.run();
+      eq(`„${was}“ changed and put back, klienti ${ids.join('/')}${typing ? ', written' : ''}: it is there as it was, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length], [end ? `${NOTE} Vrchní spí.` : `${NOTE.slice(0, AT)} Vrchní spí.${NOTE.slice(AT)}`, true, 0, 0]);
+    }
+  }
+}
 // ---- Saved once each, sent over the other's edit not read yet: no marker, one record
 for (const ids of [[1, 2], [2, 1]] as const) {
   const { clock, a, b } = pair(ids, 60);

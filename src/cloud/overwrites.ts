@@ -990,9 +990,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /**
    * The user's text stays in the place they are writing in: the item `into` with it, the collaborator's (`there`: an
    * item with it) as the other version of a record; what they changed elsewhere in the text is there too. null = the
-   * place is not being written in, or has the user's text already.
+   * place is not being written in, or has the user's text already. `clean`: `into` is merged without a conflict there.
    */
-  const stays = (r: Pick<Replaced, 'type' | 'key' | 'where'>, into: unknown, there: unknown, by: string | null): { value: unknown; c?: Candidate } | null => {
+  const stays = (r: Pick<Replaced, 'type' | 'key' | 'where'>, into: unknown, there: unknown, by: string | null, clean: boolean): { value: unknown; c?: Candidate } | null => {
     const where = r.where;
     const b = burstAt(where);
     if (!b) return null;
@@ -1005,6 +1005,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (base === undefined) return null;
     const number = /^-?[\d.]*$/;
     const m: { text: string; other?: string } = isTextPlace(b.place, !(number.test(b.own) && number.test(other))) ? mergeTyped(base, b.own, other, isMarkPlace(b.place)) : other === b.own ? { text: other } : { text: b.own, other };
+    // Nothing to decide either way: against the last version both know – only that one tells what each of them took
+    // back or out since the writing began.
+    if (clean && m.other === undefined && fieldOf(where, into, f) !== other) return { value: into };
     if (m.text === other) {
       // Theirs has all of the user's too: written on from there.
       const value = withField(where, into, f, there);
@@ -1305,12 +1308,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // The collaborator's version of the place being written in: the one shown, or the one merged with it.
       const side = (id: string): Side | null => ((t) => (t === undefined ? null : { v: id, text: t }))(fieldOf(where, id === curId ? shown : r.others.get(id), b!.place.field));
       const foreign = b ? [curId, ...others].filter((id) => !isOwn(id) && side(id)) : [];
-      // (Two collaborators changed it: merged as any other versions – one of them beside the user's text would lose the other.)
-      // (An earlier text of the same one, in another's version of the item, is none.)
+      // (Two collaborators changed it: merged as any other versions – one of them beside the user's text would lose the
+      // other. An earlier text of the same one, in another's version of the item, is none.)
       const covers = (x: Side, y: Side) => y.text === x.text || y.text === b!.base || laterForm(where, b!.place.field, x, y);
       const theirs = foreign.find((x) => foreign.every((y) => covers(side(x)!, side(y)!)));
       // (Shown again a few times at most without another letter: two devices would go on for ever.)
-      const kept = b && theirs && b.back < BACK_MAX ? stays(r, value, theirs === curId ? shown : r.others.get(theirs), theirs) : null;
+      const kept = b && theirs && b.back < BACK_MAX ? stays(r, value, theirs === curId ? shown : r.others.get(theirs), theirs, !found.some((x) => samePlace(x.c.place, b.place))) : null;
       let mine: typeof b = null;
       if (b && theirs && kept) {
         const text = fieldOf(where, kept.value, b.place.field)!;
@@ -1718,7 +1721,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       /** The place being written in: the user's text there (`stays`). */
       const writing = (m: { value: string; found: Candidate[] }): { value: string; found: Candidate[] } => {
         const b = burstAt(where);
-        const s = b && stays({ type: map as unknown as Y.AbstractType<unknown>, key, where }, m.value, there, over);
+        const s = b && stays({ type: map as unknown as Y.AbstractType<unknown>, key, where }, m.value, there, over, !m.found.some((c) => samePlace(c.place, b.place)));
         if (!b || !s || typeof s.value !== 'string') return m;
         b.own = fieldOf(where, s.value, b.place.field) ?? b.own;
         return { value: s.value, found: [...m.found.filter((c) => !samePlace(c.place, b.place)), ...(s.c ? [s.c] : [])] };
@@ -1731,6 +1734,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         return m && { value: m.value, done: () => written(k, null, m.found, map, key, over) };
       }
       const mine = mid === seen ? null : mergeConcurrent(col, key, seen, local, mid);
+      const w = mine && burstAt(where);
+      if (w) w.own = fieldOf(where, mine.value, w.place.field) ?? w.own; // (with what the own version has and the project has not read)
       const both = mergeConcurrent(col, key, base.value as string | undefined, mine?.value ?? local, there);
       const m = both && writing({ value: both.value, found: [...(mine?.found ?? []), ...both.found] });
       return m && { value: m.value, done: () => written(k, own, m.found, map, key, over) };
