@@ -718,10 +718,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const bases = new Map<string, NonNullable<Base>>();
   /** What the version `v` holds has changed. */
   const forget = (v: string) => {
-    if (![...closed.values()].some((x) => x.set.has(v))) return;
-    closed.clear();
-    bases.clear();
-    closedSize = 0;
+    const old = [...closed].filter(([, x]) => x.set.has(v)).map(([id, x]) => (closed.delete(id), (closedSize -= x.set.size), id));
+    if (old.length) for (const pair of bases.keys()) if (pair.split(/[ |]/).some((id) => old.includes(id))) bases.delete(pair);
   };
   const closureOf = (id: string): { set: Set<string>; whole: boolean } => {
     const had = closed.get(id);
@@ -1082,7 +1080,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * user's text or the collaborator's: theirs is compared with the one it is nearer to – the one shown to them.
    */
   const meet = (where: Where, b: Burst | null, base: NonNullable<Base>, mine: unknown, theirs: unknown, merge: (base: unknown, mine: unknown, theirs: unknown) => { value: unknown; found: Candidate[] } | null) => {
-    if (!b) return merge(base.value, mine, theirs);
+    if (!b) {
+      const m0 = merge(base.value, mine, theirs);
+      if (m0?.found.length) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('nob', base.value, mine, theirs);
+      return m0;
+    }
     const f = b.place.field;
     const text = (v: unknown) => fieldOf(where, v, f);
     const [was, own, there] = [text(base.value), text(mine), text(theirs)];
@@ -1098,6 +1100,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (near !== was) from = withText(where, base.value, f, near) ?? base.value;
     }
     const m = merge(from, mine, theirs);
+    if (m?.found.length) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('found', from !== base.value, was, own, there);
     const now = m ? text(m.value) : undefined;
     if (!m || now === undefined) return m;
     if (from !== base.value || m.found.some((c) => samePlace(c.place, b.place))) {
@@ -1357,6 +1360,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
+          if (!m) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('nobase', all, id);
+          if (m?.found.length && !b) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('settle', m.found[0].kept, m.found[0].other, base && fieldOf(where, base.value, m.found[0].place.field));
           if (!m) continue;
           value = m.value;
           got.push(id);

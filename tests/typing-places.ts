@@ -228,9 +228,17 @@ const run = (seed0: number, people: number, kind: Kind) => {
     }
     for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
   });
-  clock.run();
+  const log: string[] = [];
+  (globalThis as unknown as { T: unknown }).T = (...x: unknown[]) => void (log.length < 2 && log.push(JSON.stringify([Math.round(clock.now), ...x])));
+  try {
+    clock.run();
+  } catch (e) {
+    console.log(`FAIL T ${seed0} ${kind} ${log.join(' ')}`);
+    throw e;
+  }
   const want = end.filter(Boolean).join(' ');
   const shared = all.map((d) => placeValue(d.p, field.place));
+  if (shared.some((t) => t !== want) || log.length) console.log(`FAIL T ${seed0} ${kind} ${JSON.stringify(end.map((w, i) => (w === base[i] ? '' : `${i} ${base[i]}>${w}`)).filter(Boolean))} ${places.join(',')} ${log.join(' ')}`);
   return {
     text: shared.some((t) => t !== want),
     differ: shared.some((t) => t !== shared[0]),
