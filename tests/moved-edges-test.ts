@@ -2,6 +2,7 @@
 // orders of `moved-fields-test.ts` do not have – a field empty at first, a conflict resolved before, a text still to come,
 // the stash and back, a text taken away letter by letter, a choice made after the move.
 import * as Y from 'yjs';
+import { LOCAL_ORIGIN } from '../src/cloud/engine';
 import { valueHash } from '../src/conflicts';
 import type { Block, Project } from '../src/types';
 import { App, base, clone, converge, scene, START } from './movedapp';
@@ -326,6 +327,29 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
       ends(n(`merged by both, written on by ${who}, moved by both`), a, x);
       eq(n(`… the last text, no record, ${who}, moved by both`), [field(x, 'synopsis'), open(x).length], ['Nová', 0]);
     }
+  }
+  // Written at one place by both; one has its own put back over the other's (as while typing), the scene moved before that came.
+  {
+    const [a, x] = devices(ids);
+    const one = a.edit(syn('Ráno je zima'));
+    a.get(x.edit(syn('Ráno je světlo')));
+    x.get(one);
+    a.read();
+    x.read();
+    converge(a, x);
+    const was = field(x, 'synopsis');
+    const back = was === 'Ráno je zima' ? 'Ráno je světlo' : 'Ráno je zima';
+    const m = a.e.doc.getArray<Y.Map<unknown>>('blocks').toArray().find((y) => y.get('id') === 's1')!;
+    const ver = () => ((it) => `${it.id.client}:${it.id.clock + it.length - 1}`)(m._map.get('synopsis')!);
+    const seen = ver();
+    a.e.doc.transact(() => {
+      m.set('synopsis', back);
+      a.e.doc.getMap('mv').set(`${ver()}>${seen}`, 'm');
+    }, LOCAL_ORIGIN);
+    a.p = clone(a.e.read(base()));
+    x.edit(move(3));
+    ends(n('a text put back, moved without it'), a, x);
+    eq(n('… the one put back is there'), field(x, 'synopsis'), back);
   }
   // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
   {
