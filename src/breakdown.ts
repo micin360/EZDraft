@@ -244,6 +244,8 @@ export class SceneBreakdown {
       this.host.say(scope ? 'V této scéně nic dalšího k označení nenacházím.' : 'Ve scénáři nic dalšího k označení nenacházím.');
     } else this.sugg = { project, scope, list, on: list.map(suggestionChecked) };
     this.refresh(true);
+    // (Asked for: they are seen, whatever the panel was scrolled to.)
+    this.panel.querySelector('.bd-sugg')?.scrollIntoView({ block: 'nearest' });
   }
 
   private step(f: (p: Project) => boolean): boolean {

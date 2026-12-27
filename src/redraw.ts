@@ -147,26 +147,35 @@ const placeKey = (x: Element): string => {
 /** How many items on each side of the one being looked at are laid out right after a redraw (more than a screen). */
 const NEAR = 60;
 
+/** The `items` of `root` on the screen now, from the top one. */
+export function seenItems(root: HTMLElement, items: string): HTMLElement[] {
+  const edge = root.getBoundingClientRect();
+  const out: HTMLElement[] = [];
+  for (const x of root.querySelectorAll<HTMLElement>(items)) {
+    const r = x.getBoundingClientRect();
+    if (r.top >= edge.bottom) break;
+    if (r.height && r.bottom > edge.top) out.push(x);
+  }
+  return out;
+}
+
 /**
  * The heights of `items` drawn only in view (`content-visibility: auto`), before `root` is drawn again: a new element
  * has only the estimated height until the next frame, so a place measured by it would be wrong (#713). The result gives
- * each new one the height its item had, and those near the one `holdScroll` holds (with the focus when it is seen, else
- * the first seen that is still there) the height they really have now. All others stay not laid out: a long list is quick. Called before `holdScroll` puts the place back.
+ * each new one above the height its item had, and those near the one `holdScroll` holds (with the focus when it is
+ * seen, else the first seen that is still there) the height they really have now. What is further down moves nothing:
+ * it is left as it is, a long list is quick. Called before `holdScroll` puts the place back.
  */
 export function holdHeights(root: HTMLElement, items: string): () => void {
   const was = new Map<string, number>();
   const old = [...root.querySelectorAll<HTMLElement>(items)];
   const zoom = cssZoomOf(root);
-  const edge = root.getBoundingClientRect();
   const a = typingTarget();
-  const seen: string[] = [];
-  for (const x of old) {
-    const r = x.getBoundingClientRect();
-    if (!r.height) continue;
-    was.set(itemKey(x), r.height / zoom);
-    if (r.bottom <= edge.top || r.top >= edge.bottom) continue;
-    if (x.contains(a)) seen.unshift(itemKey(x));
-    else seen.push(itemKey(x));
+  const on = seenItems(root, items);
+  const seen = [...on.filter((x) => x.contains(a)), ...on].map(itemKey);
+  for (const x of old.slice(0, on.length ? old.indexOf(on[on.length - 1]) + 1 : 0)) {
+    const { height } = x.getBoundingClientRect();
+    if (height) was.set(itemKey(x), height / zoom);
   }
   return () => {
     if (!was.size) return; // (drawn for the first time, or not shown: nothing to hold)
@@ -180,10 +189,10 @@ export function holdHeights(root: HTMLElement, items: string): () => void {
     const places = new Map(now.map((x, i) => [itemKey(x), i]));
     const at = places.get(seen.find((k) => places.has(k)) ?? '') ?? 0;
     const near: HTMLElement[] = [];
-    now.forEach((x, i) => {
+    now.slice(0, at + NEAR + 1).forEach((x, i) => {
       if (drawn.has(x)) return;
       const h = was.get(itemKey(x));
-      if (Math.abs(i - at) <= NEAR) near.push(x);
+      if (i >= at - NEAR) near.push(x);
       else if (h) size(x, h);
     });
     for (const x of near) x.style.setProperty('content-visibility', 'visible');

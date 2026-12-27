@@ -577,6 +577,20 @@ const near = async (edit: () => void, refresh: () => void) => {
   eq('Překlad: two changes before it is painted: the field stays', y('r60') - y2, 0);
   await near(() => (p.blocks = p.blocks.filter((b) => b.id !== 'r57')), () => v.refresh());
   eq('… a paragraph above it deleted', [y('r60') - y2, document.activeElement === ta], [0, true]);
+  ta.blur();
+  // Past the rows drawn first (300): another language, paragraphs added at the very beginning.
+  root.dispatchEvent(new Event('scroll'));
+  const placeOf = (id: string) => (root.querySelector(`.tr-row[data-id="${id}"]`) ? y(id) : null);
+  goTo(350, -5);
+  const id = all()[349].dataset.id!;
+  const y3 = placeOf(id);
+  v.setLang('de');
+  eq('Překlad: another language past the first rows drawn: the place stays', [y3 !== null, placeOf(id)], [true, y3]);
+  goTo(385, -5);
+  const last = all()[384].dataset.id!;
+  const y4 = placeOf(last);
+  await near(() => (p.blocks = [...Array.from({ length: 30 }, (_, i) => ({ id: `z${i}`, type: 'action' as const, text: 'Nový.' })), ...p.blocks]), () => v.refresh());
+  eq('… thirty paragraphs added at the beginning', [y4 !== null, placeOf(last), all().length >= 410], [true, y4, true]);
   proto.getBoundingClientRect = was;
   style.remove();
   root.remove();
@@ -626,7 +640,14 @@ const near = async (edit: () => void, refresh: () => void) => {
   p.blocks[1].text = 'Jana nastartuje auto a pije kávu.';
   p.blocks[3].text = 'Prší na auto.';
   v.refresh(true);
+  const shownTo: string[] = [];
+  const into = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    shownTo.push(this.className);
+  };
   button(panel, 'Navrhnout značky ve scéně').click();
+  Element.prototype.scrollIntoView = into;
+  eq('… the suggestions asked for are brought into view', shownTo, ['bd-section bd-sugg']);
   const offered = !!panel.querySelector('.bd-sugg');
   v.open(false);
   cur = 1;
@@ -813,6 +834,28 @@ const near = async (edit: () => void, refresh: () => void) => {
   board.refreshExternal();
   await settle();
   eq('Nástěnka: a row added in the inspector: the field written in stays in its place', [labels().length === linked, title.isConnected, title.getBoundingClientRect().top], [true, true, 100]);
+  // The focus elsewhere: the first row seen stays.
+  title.blur();
+  const proto = HTMLElement.prototype;
+  const was = proto.getBoundingClientRect;
+  const height = (x: Element) => 50 + 40 * x.querySelectorAll('button').length;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    const rows = [...ins.querySelectorAll<HTMLElement>('.bb-row')];
+    if (!rows.includes(this)) return was.call(this);
+    return box(rows.slice(0, rows.indexOf(this)).reduce((n, x) => n + height(x), 0) - ins.scrollTop, height(this));
+  };
+  const image = () => [...ins.querySelectorAll<HTMLElement>('.bb-row')].find((x) => x.firstElementChild?.textContent === 'Obrázek')!;
+  ins.scrollTop = 0;
+  ins.scrollTop = image().getBoundingClientRect().top;
+  const top0 = ins.scrollTop;
+  delete beat.sceneId;
+  board.refreshExternal();
+  await settle();
+  eq('… no focus in it: the first row seen stays', [image().getBoundingClientRect().top, ins.scrollTop < top0], [0, true]);
+  proto.getBoundingClientRect = was;
+  beat.sceneId = 's1';
+  board.refreshExternal();
+  await settle();
   ins.scrollTop = 0;
   ins.querySelectorAll<HTMLButtonElement>('button')[at].focus();
   const b = document.activeElement as HTMLButtonElement;

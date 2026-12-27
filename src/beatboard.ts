@@ -3091,8 +3091,13 @@ export class BeatBoard {
    */
   private refreshInspector() {
     const a = typingTarget();
+    const live = this.insBody;
+    // What has the focus (else the first row seen) stays at its height, also when something is added above it (#713):
+    // the panel scrolls, or its body does (the sheet of a narrow window).
+    const back = [holdScroll(this.inspector, '', '.bb-row'), holdScroll(live, '', '.bb-row')];
     if (!a || !this.inspector.contains(a)) {
       this.renderInspector();
+      for (const put of back) put();
       return;
     }
     // Its item is gone: what is written there stays on the screen (#571) until the field is left (#620).
@@ -3103,10 +3108,6 @@ export class BeatBoard {
     if (!this.insBody.contains(a)) return;
     const field = keptPart(a);
     if (field) syncActive(this.inspector);
-    const live = this.insBody;
-    // What has the focus stays at its height, also when something is added above it (#713): the panel scrolls, or its
-    // body does (the sheet of a narrow window).
-    const back = [holdScroll(this.inspector, '', '.bb-row'), holdScroll(live, '', '.bb-row')];
     this.insBody = h('div', live.className);
     try {
       this.renderInspector();
