@@ -1725,6 +1725,8 @@ export class ScriptEditor {
   /** Marks page starts so CSS can draw page gaps and page numbers. */
   applyPagination(p: Pagination, rules?: PageRules) {
     this.pageRules = rules;
+    const hold = this.redrawn ? this.holdCaret() : null;
+    this.redrawn = false;
     const els = this.els();
     this.paged = { p, els };
     // The columns first: the marks of page breaks inside them use their widths.
@@ -1739,7 +1741,11 @@ export class ScriptEditor {
       } else this.dropBreak(el);
       this.applySplits(el, p.splits?.get(i));
     });
+    hold?.();
   }
+
+  /** Redrawn by a step of Zpět / Znovu or by a panel since the pages were last drawn: new breaks above the caret must not push it away (#729). */
+  private redrawn = false;
 
   /** The pages last drawn and the elements they were drawn for. */
   private paged: { p: Pagination; els: readonly HTMLElement[] } | null = null;
@@ -2053,6 +2059,7 @@ export class ScriptEditor {
     });
     if (!list.length) list.push(this.makeEl('scene', ''));
     this.arrange(list);
+    this.redrawn = true;
   }
 
   /** The page of the script becomes exactly `list`; the longest run of elements in their order stays, the others move. */
@@ -2167,17 +2174,32 @@ export class ScriptEditor {
     if (el && (now?.el !== el || now.offset !== was.offset)) this.setCaret(el, Math.min(was.offset, textOf(el).length));
   }
 
+  /** The caret in view now: a function that scrolls so that it is where it was on the screen; null = not in view. */
+  private holdCaret(): (() => void) | null {
+    const view = this.root.closest('.scroll');
+    const el = view?.clientHeight ? this.getCaret()?.el : undefined;
+    if (!view || !el || this.outOfView(el, view)) return null;
+    const { top } = this.caretRect(el);
+    return () => {
+      const by = this.caretRect(el).top - top;
+      if (by) view.scrollTop += by;
+    };
+  }
+
+  /** How far the caret in `el` is above (negative) or below the view; 0 = in it. */
+  private outOfView(el: HTMLElement, view: Element): number {
+    const [c, v] = [this.caretRect(el), view.getBoundingClientRect()];
+    return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
+  }
+
   /** Scrolls to the caret in `el` only when it is not in view – and then no further than needed (#729). */
   private showCaret(el: HTMLElement) {
     const view = this.root.closest('.scroll');
-    const out = () => {
-      const [c, v] = [this.caretRect(el), view!.getBoundingClientRect()];
-      return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
-    };
-    if (view?.clientHeight && !out()) return;
+    const known = !!view?.clientHeight;
+    if (known && !this.outOfView(el, view)) return;
     el.scrollIntoView({ block: 'nearest' });
     // (A paragraph taller than the view, or with a page break in it: its edge in view is not enough.)
-    if (view?.clientHeight) view.scrollTop += out();
+    if (known) view.scrollTop += this.outOfView(el, view);
   }
 
   private selectionSpansBlocks(sel: Selection): boolean {

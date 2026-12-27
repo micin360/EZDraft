@@ -9,6 +9,7 @@ const { paginateLines } = await import('../src/paginate');
 const { getScenes } = await import('../src/scenes');
 const { flatMarks } = await import('../src/textmarks');
 const { lis } = await import('../src/lis');
+const { inPair } = await import('../src/textdiff');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -111,7 +112,7 @@ const script = (): Block[] => [
 ];
 {
   const { ed, root, el } = make();
-  ed.load(script(), [{ blockId: 'a3', start: 0, end: 5, kind: 'bold' }, { blockId: 'a4', start: 5, end: 5, kind: 'footnote', n: { id: 'f1', text: 'x' } }] as never);
+  ed.load(script(), [{ blockId: 'a3', start: 0, end: 5, kind: 'bold' }, { blockId: 'a4', start: 5, end: 5, kind: 'footnote', note: { id: 'f1', text: 'x' } }] as never);
   await settle();
   refresh(ed);
   await settle();
@@ -209,6 +210,15 @@ const script = (): Block[] => [
   };
   eq('the caret in view: nothing scrolls', [step(100), step(500), step(880)], [[[], 1000], [[], 1000], [[], 1000]]);
   eq('the caret below or above the view: to its paragraph, and to the caret itself', [step(950), step(40)], [[['a3 nearest'], 1070], [['a3 nearest'], 940]]);
+  // The refresh that follows puts page breaks above the caret: what is on the screen stays there.
+  step(500);
+  for (const m of root.querySelectorAll<HTMLElement>('[data-break]')) delete m.dataset.break;
+  Range.prototype.getClientRects = () => [root.querySelector('[data-break]') ? { top: 800, bottom: 820 } : { top: 500, bottom: 520 }] as never;
+  refresh(ed);
+  eq('new page breaks above the caret after Zpět: it stays where it was on the screen', view.scrollTop, 1300);
+  for (const m of root.querySelectorAll<HTMLElement>('[data-break]')) delete m.dataset.break;
+  refresh(ed);
+  eq('… a refresh without such a step scrolls nothing', view.scrollTop, 1300);
   delete (Range.prototype as unknown as Record<string, unknown>).getClientRects;
 }
 
@@ -276,11 +286,13 @@ const script = (): Block[] => [
     const id = blocks[i].id;
     const el = ed.blockEl(id)!;
     const len = blocks[i].text.length;
-    caretAt(el, s(len + 1));
+    // (Never inside an emoji: no key or mouse gets there.)
+    const whole = (n: number) => (inPair(blocks[i].text, n) ? n - 1 : n);
+    caretAt(el, whole(s(len + 1)));
     const k = s(26);
     const span = (): [number, number] => {
       const a = s(len);
-      return [a, a + 1 + s(len - a)];
+      return [whole(a), whole(a + 1 + s(len - a))];
     };
     const move = () => {
       const [from, n] = [s(blocks.length), 1 + s(5)];
