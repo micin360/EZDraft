@@ -350,6 +350,33 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [2, 3, 1]] as const) {
   clock.run();
   eq(`three people, an earlier text beside another change, klienti ${ids.join('/')}: the last text and the change are there`, [a.text, b.text === a.text, c.text === a.text, a.open.length, a.p.research!.notes[0].title], [`Kavárna má dva velké staré vchody${A}. Do sálu se chodí dvorem.`, true, true, 0, 'Kavárna U Jelena']);
 }
+for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [3, 2, 1], [2, 1, 3], [2, 3, 1]] as const) {
+  for (const title of [false, true]) {
+    // … one of them right where the user writes, the other one elsewhere – or with an earlier text of the first one.
+    const { clock, a, b, more } = pair([ids[0], ids[1]], 3000);
+    const c = more(ids[2]);
+    write(clock, a, A, 40);
+    const put = (t: string) => () => b.field.set(b.p, NOTE.slice(0, AT) + t + NOTE.slice(AT));
+    clock.at(2000, () => {
+      for (const x of sent(b, a, put(' i malé'))) if (title) Y.applyUpdate(c.e.doc, x, REMOTE_ORIGIN);
+      if (title) {
+        c.read();
+        sent(b, a, put(' i malé okno'));
+      }
+      sent(c, a, () => (title ? (c.p.research!.notes[0].title = 'Kavárna U Jelena') : c.field.set(c.p, NOTE.replace('chodí', 'chodí zadním'))));
+      a.push();
+      a.read();
+    });
+    if (!title)
+      clock.at(2100, () => {
+        sent(b, a, put(' i malé okno'));
+        a.push();
+        a.read();
+      });
+    clock.run();
+    eq(`three people, one at the same place, klienti ${ids.join('/')}${title ? ', an earlier text beside another change' : ''}: all of all is there`, [b.text === a.text, c.text === a.text, [A.trim(), 'i malé okno', ...(title ? [] : ['zadním'])].filter((w) => !texts(a).some((t) => t.includes(w))), a.open.length > 0, b.open.length === a.open.length, title ? a.p.research!.notes[0].title : ''], [true, true, [], true, true, title ? 'Kavárna U Jelena' : '']);
+  }
+}
 // ---- An edit made before the connection was lost comes while the user writes on elsewhere in the note, or right there
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const same of [false, true]) {
