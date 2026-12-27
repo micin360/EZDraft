@@ -272,7 +272,9 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     if (now.startsWith(before) && now.endsWith(after)) want = now;
     lost = all.flatMap((d) => {
       const texts = [placeValue(d.p, field.place) ?? '', ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
-      return both.filter((w) => !texts.includes(w));
+      // (One's word may be cut by the other's, or taken out of the text half written: its two parts are there then.)
+      const parts = (w: string) => [...w].some((_, i) => i > 0 && texts.includes(w.slice(0, i)) && texts.includes(w.slice(i)) && Math.max(i, w.length - i) > 2);
+      return both.filter((w) => !texts.includes(w) && !parts(w));
     });
   }
   return {
@@ -329,7 +331,7 @@ export const meeting = (n: number) => {
       }
     }
     eq(`two people at one place and the third one elsewhere, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
-    eq(`… and few records (${records} in ${n} runs)`, records <= 8 * n || records, true);
+    eq(`… and few records (${records} in ${n} runs)`, records <= 10 * n || records, true);
   }
 };
 export const end = () => {

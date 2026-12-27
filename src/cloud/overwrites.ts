@@ -1424,11 +1424,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (now === undefined || now === x) continue;
           if (now.length > CONFLICT_LIMITS.value) continue; // (its record has only a part of it)
           // (A merge since then may have put another side's text there: then nothing continues this one, which may be in
-          // the record only – unless all of it is there, #695.)
+          // the record only – unless all of it is there, or its own writer rewrote the word being typed, #695.)
           const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
           const before = closureOf(hk ? kv : ov).set;
           const merge = [...t.set].some((v) => !before.has(v) && (ownMerges.has(v) || made.has(v) || merged(v).length > 0));
-          if (merge && writtenOn(x, now) !== 'whole') continue;
+          const on = merge ? writtenOn(x, now) : 'whole';
+          if (on !== 'whole' && !(on === 'word' && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: x, v: hk ? kv : ov }))) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
