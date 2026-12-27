@@ -498,6 +498,7 @@ export class CollabSession {
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       this.updates++;
       if (origin === LOCAL_ORIGIN) {
+        this.ownAt = this.updates;
         if (this.queued) {
           if (this.canWrite) {
             this.queuedCount++;
@@ -723,6 +724,8 @@ export class CollabSession {
   private savedSv: Uint8Array | undefined;
   /** Updates of the document so far; at the last tail written, at the last write of the copy. */
   private updates = 0;
+  /** … at the last edit made here. */
+  private ownAt = 0;
   private savedAt = 0;
   private tailAt = -1;
   /** … at the last one that is there for sure. */
@@ -798,7 +801,7 @@ export class CollabSession {
 
   /** Edits are on their way into the queue, or it had no room for one that is nowhere else on the device yet. */
   get storingEdits(): boolean {
-    return this.unstored.length > 0 || (this.unqueued > 0 && this.savedAt !== this.updates && this.tailThere !== this.updates);
+    return this.unstored.length > 0 || (this.unqueued > 0 && this.savedAt < this.ownAt && this.tailThere < this.ownAt);
   }
 
   /**
@@ -808,11 +811,11 @@ export class CollabSession {
   async onDevice(): Promise<boolean> {
     for (;;) {
       await this.allStored();
-      if (!this.unqueued || this.savedAt === this.updates) return true;
+      if (!this.unqueued || this.savedAt >= this.ownAt) return true; // (a collaborator's change since isn't lost with the window)
       if (!(await this.persistNow())) break;
     }
     this.storeNow();
-    return this.tailThere === this.updates;
+    return this.tailThere >= this.ownAt;
   }
 
   /** Never two writes at once: the second would take the first one for another window's. */

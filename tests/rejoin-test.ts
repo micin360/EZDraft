@@ -538,7 +538,7 @@ for (const big of [false, true]) {
     word(W, 'snad');
     const got = await cross(W);
     localStorage.setItem = set;
-    eq('#787 the last words only asked of the database: not certain, asked', [got[0], got[1].length], [false, 1]);
+    eq('#787 the last words only asked of the database: not certain, asked', [got[0], got[1].length, got[1][0]?.includes(KEPT)], [false, 1, true]);
     queueBack();
     await W.end();
   }
@@ -566,6 +566,45 @@ for (const big of [false, true]) {
     eq('#787 written while the backup was being written: on the device too', [got, texts(E.read(shared(false)))], [[true, []], ['jejich', 'dřív', 'pozdě']]);
     queueBack();
     await W.end();
+  }
+  // A colleague keeps writing while the window closes, no room in the queue: the own words are on the device all the same
+  for (const copy of [true, false]) {
+    const { W } = await join(copy ? 'pCloseBusyCopy' : 'pCloseBusyTail');
+    fullQueue();
+    word(W, 'moje');
+    if (copy) {
+      await W.cloud.guestAtClose(true);
+      tailFails(W);
+    }
+    copyFails(W);
+    const doc = (W.priv.session as unknown as { engine: { doc: Y.Doc } }).engine.doc;
+    const colleague = new Y.Doc();
+    const writes = () => {
+      colleague.getMap('zkouška').set('n', colleague.getMap('zkouška').size + Math.random());
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(colleague), 'colleague');
+    };
+    if (copy) writes();
+    const settle = W.writer.settle.bind(W.writer);
+    W.writer.settle = async () => (writes(), settle());
+    eq(`#787 a colleague keeps writing, the own words are ${copy ? 'in the copy' : 'beside it'}: not asked`, await cross(W), [true, []]);
+    queueBack();
+    await W.end();
+  }
+  {
+    // Left on purpose, closed before the backup is written again: it says so, the next window doesn't join it by itself
+    const { W, tab } = await join('pCloseLeft');
+    word(W, 'před odpojením');
+    await W.cloud.guestAtClose(true);
+    await W.writer.write();
+    const before = W.writer.settled;
+    await W.cloud.leave();
+    const got = await cross(W);
+    await W.end();
+    const N = open('LeftN', tab);
+    N.signIn();
+    await N.restore();
+    eq('#787 disconnected and closed at once: not asked, stays disconnected, shown as it was', [before, got, N.priv.pendingShared ?? null, N.cloud.shownGuestPid ?? null, texts(N.w.shown)], [true, [true, []], null, null, ['jejich', 'před odpojením']]);
+    await N.end();
   }
   {
     // … nowhere of these: only the window's backup, or nothing

@@ -325,7 +325,7 @@ export class BackupWriter {
 
   private mark(): string {
     const { store, backups } = this.h;
-    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.()]);
+    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.(), this.h.guestPid() ?? null]);
   }
 
   /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). True = it holds what is shown now. */
