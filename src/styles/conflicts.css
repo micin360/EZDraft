@@ -320,9 +320,9 @@ dialog[open].under-notice:not(.palette) {
 .notice.in-dialog.keep #notice-close {
   display: none;
 }
-/* Text made larger by the user (#749): up to 36 of its own `em` the text has a row of its own (less the lock icon or
-   the closing cross) and the buttons go below; with more room it keeps 12em beside them. At 100 % (13px) none of it
-   comes to more than 200px. */
+/* Text enlarged by the user (#749; over 15px, 100 % is 13px): in a bar up to 36em wide the text takes the row, less
+   54px (the closing cross or the lock icon and the gap), and the buttons go below; in a wider one it keeps at least
+   12em beside them. At 100 % it is always 200px. */
 .notice-text {
   flex: 1;
   min-width: max(200px, min(100% - 54px, max(12em, min(1em - 15px, 36em - 100%) * 999)));

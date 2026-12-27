@@ -74,7 +74,7 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
 }
 
 /** Why it is still there. */
-export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'gone' | `alone-${FolderStays}`>, string> = {
+export const RESTORE_WHY: Record<Exclude<RestoreResult, 'ok' | 'moved' | 'gone' | `alone-${FolderStays}`>, string> = {
   other: 'Obnovit se nepodařilo: soubor patří jinému účtu, může to jen jeho vlastník.',
   above: 'Obnovit se nepodařilo: v koši je složka, kterou EZDraft nemění. Obnovte ji na drive.google.com, nebo o to požádejte jejího vlastníka.',
   still: 'Google Disk obnovení přijal, soubor je ale pořád v koši. Zkuste to za chvíli znovu, nebo ho obnovte na drive.google.com.',
@@ -84,14 +84,14 @@ export const RESTORED_MSG = 'Projekt už není v koši na Google Disku.';
 /** Out of the trash without its folder: where it is now and why (#749). */
 const FOLDER_STAYS: Record<FolderStays, string> = {
   theirs: 'patří jinému účtu',
-  above: 'je tam s nadřazenou složkou',
+  above: 'v koši je i složka nad ní',
   plain: 'nezaložil ji EZDraft pro tento projekt',
-  more: 'je v ní i něco jiného než tento projekt',
+  more: 'může v ní být i něco jiného než tento projekt',
   refused: 'Google Disk ji obnovit nedovolil',
   hidden: 'EZDraft k ní nemá přístup',
 };
-export const restoredAloneMsg = (why: FolderStays): string =>
-  `${RESTORED_MSG} Jeho soubor je teď přímo v „Můj disk“. Složka, ve které byl, se neobnovila: ${FOLDER_STAYS[why]}.`;
+export const MOVED_MSG = `${RESTORED_MSG} Jeho soubor je teď přímo v „Můj disk“.`;
+export const restoredAloneMsg = (why: FolderStays): string => `${MOVED_MSG} Složka, ve které byl, zůstala v koši: ${FOLDER_STAYS[why]}.`;
 /** A save of a project that is not open went there. */
 export const sentToTrashMsg = (name: string, own: boolean): string =>
   `Změny ${name ? `projektu „${name}“` : 'jednoho projektu'} se odeslaly na Google Disk, jeho soubor je tam ale v koši a Google ho po 30 dnech smaže. ${own ? 'Obnovíte ho na drive.google.com.' : 'Obnovit ho může jen jeho vlastník.'}`;
@@ -192,6 +192,7 @@ export class TrashBar {
     try {
       const r = await this.host.restore(id);
       if (r === 'ok') done = RESTORED_MSG;
+      else if (r === 'moved') done = MOVED_MSG;
       else if (isAlone(r)) done = restoredAloneMsg(r.slice('alone-'.length) as FolderStays);
       else if (r !== 'gone') why = RESTORE_WHY[r];
     } catch (e) {

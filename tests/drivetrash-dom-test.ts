@@ -13,7 +13,7 @@ const { ProjectStore } = await import('../src/store');
 const { newProject, normalizeProject } = await import('../src/types');
 const D = await import('../src/cloud/drive');
 const T = await import('../src/cloud/drivetrash');
-const { RESTORE_WHY, RESTORED_MSG, restoredAloneMsg, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
+const { MOVED_MSG, RESTORE_WHY, RESTORED_MSG, restoredAloneMsg, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -215,6 +215,7 @@ for (const [why, set, asked] of [
   ['theirs', (x: Fresh) => void (x.dir.ownedByMe = false), false],
   ['plain', (x: Fresh) => void (x.dir.appProperties = {}), false],
   ['above', (x: Fresh) => void ((x.dir.trashed = false), (x.root.trashed = true)), false],
+  ['above', (x: Fresh) => void (x.root.trashed = true), false],
   ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 403)), true],
   ['refused', (x: Fresh) => void (drive.intercept = refuse(x.dir.id, 404)), true],
 ] as const) {
@@ -251,7 +252,71 @@ for (const [why, set, asked] of [
   eq('no answer about the folder: the file is left with it', [await D.restoreDriveProject(z.id), patches(), z.file.trashed, z.file.parents], ['unsure', [z.dir.id], true, [z.dir.id]]);
   drive.intercept = null;
 }
-for (const lag of [2, 99]) {
+{
+  // My Drive as an app may see it: not at all
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  x.dir.ownedByMe = false;
+  drive.log.length = 0;
+  eq('My Drive itself not shown to the app: the same', [await D.restoreDriveProject(x.id), drive.log.some((l) => l.includes('/files/root'))], ['alone-theirs', true]);
+  // … or without a word about parents
+  const y = fresh();
+  drive.add({ id: 'root', name: 'Můj disk', mimeType: FOLDER, parents: [] });
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  const look = drive.view.bind(drive);
+  drive.view = (f) => (f.id === 'root' ? { ...look(f), parents: undefined as unknown as string[] } : look(f));
+  eq('… shown without parents: the same', await D.restoreDriveProject(y.id), 'alone-theirs');
+  drive.view = look;
+  drive.files.delete('root');
+}
+const answer = (status: number, reason: string) => new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status });
+{
+  // Too many requests is no refusal of the folder: the file stays in it
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.dir.id}`) ? answer(429, 'rateLimitExceeded') : undefined);
+  eq('the folder: too many requests – the file is left with it', [await D.restoreDriveProject(x.id).catch(() => 'failed'), patches().includes(x.id), x.file.parents], ['failed', false, [x.dir.id]]);
+  // The folder refused, then no answer about the file
+  const y = fresh();
+  y.file.trashed = y.dir.trashed = true;
+  drive.intercept = (m, u) => (m !== 'PATCH' ? undefined : u.pathname.endsWith(`/${y.dir.id}`) ? answer(403, 'insufficientFilePermissions') : answer(503, 'backendError'));
+  eq('the folder refused, the file without an answer: not said to have failed', await D.restoreDriveProject(y.id), 'unsure');
+  // Only the folder is there, and Drive refuses it
+  const z = fresh();
+  z.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = refuse(z.dir.id, 403);
+  eq('only the folder there, refused: why, nothing sent about the file', [await D.restoreDriveProject(z.id).catch(() => 'failed'), patches()], ['failed', [z.dir.id]]);
+  // Another account meanwhile
+  const w = fresh();
+  w.file.trashed = w.dir.trashed = true;
+  drive.log.length = 0;
+  drive.intercept = (m) => (m === 'PATCH' && signIn('u2'), undefined);
+  eq('another account while the folder is taken out: nothing more is sent', [await D.restoreDriveProject(w.id).catch(() => 'failed'), patches()], ['failed', [w.dir.id]]);
+  drive.intercept = null;
+  signIn('u1');
+}
+{
+  // The folder is shown out, Drive still moves the file: said where it is
+  const x = fresh();
+  x.file.trashed = x.dir.trashed = true;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.id}`) && void (x.file.parents = ['root']), undefined);
+  await open(x.id);
+  await save(x.id);
+  said.length = 0;
+  await press();
+  eq('moved to My Drive all the same: said', [x.dir.trashed, view(), said.splice(0)], [false, null, [MOVED_MSG]]);
+  // The file taken out alone, but Drive goes on showing it under its folder
+  const y = fresh();
+  y.file.trashed = y.dir.trashed = true;
+  y.dir.ownedByMe = false;
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${y.id}`) ? ((y.file.trashed = false), new Response('{}')) : undefined);
+  eq('taken out but still under its folder: only the folder is left there', await D.restoreDriveProject(y.id), 'above');
+  drive.intercept = null;
+}
+for (const lag of [4, 99]) {
   // Drive takes a moment to show the folder out: the file waits for it
   const x = fresh();
   x.file.trashed = x.dir.trashed = true;
@@ -261,7 +326,7 @@ for (const lag of [2, 99]) {
   drive.log.length = 0;
   const r = await D.restoreDriveProject(x.id);
   drive.view = look;
-  eq(`the folder is out ${lag === 2 ? 'a moment later' : 'nowhere to be seen'}: the file only after it`, [r, patches(), x.file.parents], lag === 2 ? ['ok', [x.dir.id, x.id], [x.dir.id]] : ['still', [x.dir.id], [x.dir.id]]);
+  eq(`the folder is out ${lag === 4 ? 'a moment later' : 'nowhere to be seen'}: the file only after it`, [r, patches(), x.file.parents], lag === 4 ? ['ok', [x.dir.id, x.id], [x.dir.id]] : ['still', [x.dir.id], [x.dir.id]]);
 }
 {
   // The file says it is out, its folder is still there: not taken for done
@@ -645,7 +710,7 @@ for (const [name, set] of FILE_ONLY) {
   project(`next${n}`, x.dir.id);
   x.dir.trashed = true;
   drive.log.length = 0;
-  eq('a folder with another project in the trash: not touched', [await D.restoreDriveProject(x.id), patches(), x.dir.trashed], ['above', [], true]);
+  eq('a folder with another project in the trash: not touched, said at once', [await D.restoreDriveProject(x.id), patches(), x.dir.trashed, drive.log.length], ['above', [], true, 3]);
   // Another project came there while the question was up; and the other way round
   const y = fresh();
   const asked = await D.driveTrashFolder(y.id);
