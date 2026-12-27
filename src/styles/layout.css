@@ -44,7 +44,8 @@
 }
 .bar-global {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* The tools at the end are never narrower than what is in them: nothing lies over the switcher (#712). */
+  grid-template-columns: minmax(0, 1fr) auto minmax(var(--bar-end, max-content), 1fr);
   min-height: var(--bar-h);
   padding-top: env(safe-area-inset-top);
 }

@@ -22,6 +22,7 @@ import { FindBar } from './findbar';
 import { FormatBar, notifyFormat } from './formatbar';
 import { FootnoteBubble } from './footnoteview';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, altDigit, zoomKeyStep, type Layout, type View } from './workspaces';
+import { fitBar } from './barroom';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
@@ -5485,6 +5486,8 @@ function keepFocus(el: HTMLElement) {
   el.addEventListener('pointerdown', (e) => e.preventDefault());
   el.addEventListener('mousedown', (e) => e.preventDefault());
 }
+
+fitBar($('#global-bar'));
 
 elButtons = elementBar(
   $('#el-buttons'),

@@ -1,25 +1,22 @@
 /* ------------------------------------------------------------------ narrow screens (iPad portrait / split view) */
-/* Ten workspaces with their names need about 1440 px next to the project name and the tools (#284, #360). */
-@media (max-width: 1440px) {
-  /* Workspace switcher (issue #83): icons only; the label stays for screen readers and the active
-     workspace keeps its visible name. */
-  .ws-switch .btn:not([aria-pressed='true']) {
-    padding: 0;
-    min-width: var(--ctl-h);
-  }
-  .ws-switch .btn:not([aria-pressed='true']) .ws-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-  .doc-id .doc-name {
-    max-width: 16ch;
-  }
+/* The workspace switcher (issue #83) by the room in the bar (#712, src/barroom.ts), at any width: icons only, the label stays
+   for screen readers and the active workspace keeps its visible name. */
+.ws-compact .ws-switch .btn:not([aria-pressed='true']) {
+  padding: 0;
+  min-width: var(--ctl-h);
 }
-/* The same on any width while a delivery is refused: its buttons need the room (#706). */
+.ws-compact .ws-switch .btn:not([aria-pressed='true']) .ws-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.ws-compact .doc-id .doc-name {
+  max-width: 16ch;
+}
+/* The same while a delivery is refused: its buttons need the room (#706). */
 .sync-refused .ws-switch .btn:not([aria-pressed='true']) {
   padding: 0;
   min-width: var(--ctl-h);
@@ -32,20 +29,39 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-/* The narrowest one with the workspaces beside the tools: the active one is an icon too, above all on touch. */
-@media (min-width: 961px) and (max-width: 1100px) {
-  .sync-refused .ws-switch .btn[aria-pressed='true'] {
-    padding: 0;
-    min-width: var(--ctl-h);
-  }
-  .sync-refused .ws-switch .btn[aria-pressed='true'] .ws-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
+/* Less room: the active workspace and „Projekty“ are icons too (their names stay for screen readers and in the tooltip). */
+.ws-icons .ws-switch .btn[aria-pressed='true'] {
+  padding: 0;
+  min-width: var(--ctl-h);
+}
+.ws-icons .ws-switch .btn[aria-pressed='true'] .ws-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.ws-icons:not(.ws-row) .bar-start > .btn {
+  gap: 0;
+  padding: 0;
+  font-size: 0;
+}
+/* Not even the icons fit: the switcher gets its own row, as on a phone (below). */
+.bar-global.ws-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'start end' 'switch switch';
+  padding-bottom: 4px;
+}
+.ws-row .bar-start {
+  grid-area: start;
+}
+.ws-row .bar-end {
+  grid-area: end;
+}
+.ws-row .ws-switch {
+  grid-area: switch;
+  justify-self: center;
 }
 @media (max-width: 1100px) {
   .views.split {
