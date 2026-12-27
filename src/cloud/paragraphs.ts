@@ -1488,17 +1488,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    */
   const newValues = (s: Shot, e: Entry, key: Key): News[] => {
     const first = newValue(s, e, key);
-    const out = first ? [first] : [];
     const v = s.v[key];
-    if (!v?.by || v.del) return out;
+    if (!v?.by || v.del || e.u) return [...(first ? [first] : []), ...(v?.h ?? []).flatMap((id) => ((now) => (now && !v!.del ? [{ now, id, base: null, free: false, hidden: true as const }] : []))(valueAt(v!, id)))];
+    const out: News[] = [];
     const shown = `${v.ch[0][0]}:${v.ch[0][2]}`;
     const its = inIts(v, e, key);
     for (const id of [shown, ...(v.h ?? [])]) {
       const [c, k] = id.split(':').map(Number);
-      const isNew = unread(e, c, k);
-      if (isNew ? id === shown : !its || its.has(id) || !isOurs(v, its, id)) continue;
+      if (!unread(e, c, k) && (!its || its.has(id) || !isOurs(v, its, id))) continue;
       const now = id === shown ? v.now : valueAt(v, id);
-      if (now) out.push({ now, id, base: null, free: false, ...(id === shown ? {} : { hidden: true as const }) });
+      // (Written, and nothing changed by it since the version both know.)
+      const base = commonValue(s, e, key, id, '', () => false);
+      if (now && base?.value !== now) out.push({ now, id, base: null, free: false, ...(id === shown ? {} : { hidden: true as const }) });
     }
     return out;
   };
