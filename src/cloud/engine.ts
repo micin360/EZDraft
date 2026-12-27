@@ -74,11 +74,6 @@ export interface ConcurrentHooks {
    * when the value there is the very one this session saw – another version may have the same (a word put back, #695).
    */
   waits(place: string): boolean;
-  /**
-   * Merges the versions of the paragraph `m` (`id`) not merged yet, before it is moved (#769): the copy is made of
-   * what the document has, and what waits here would go with the old one. (Inside the engine's transaction.)
-   */
-  settleAt(m: Y.Map<unknown>, id: string): void;
   /** The same for a text of an element (`field`, plain): changes at different places of it are both kept (#695). */
   mergeText(m: Y.Map<unknown>, id: string, field: string, seen: string, local: string, there: string): { value: string; done(): void } | null;
   /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
@@ -1235,22 +1230,16 @@ export class SyncEngine {
     const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
     // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
-    // (Moved by two people at once, only one of them having changed it: that value, no record, #769.)
     const copyValues = (id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>) => {
-      // (What waits to be merged in either of them first: the copy goes, and one of its versions with it.)
-      values.push(() => [kept, m].forEach((x) => this.settleAt(x, id)));
-      for (const key of ['synopsis', 'type', 'color', 'dual'] as const) values.push(() => {
+      for (const key of ['synopsis', 'type', 'color', 'dual'] as const) {
         const [k, c] = [kept.get(key), m.get(key)];
-        if (c === k) return;
-        const older = this.concurrent?.paras.olderCopy(id, [kept, m], key) ?? null;
-        if (older === 1) return;
-        if (older === 0) c === undefined ? kept.delete(key) : kept.set(key, c);
-        else if (k === undefined) kept.set(key, c);
+        if (c === undefined || c === k) continue;
+        if (k === undefined) values.push(() => kept.get(key) === undefined && void kept.set(key, c));
         else if (typeof k === 'string' && typeof c === 'string') {
           const place = { col: 'blocks', item: id, field: key };
           records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));
         }
-      });
+      }
     };
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
@@ -1315,15 +1304,6 @@ export class SyncEngine {
         console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
       }
     }, LOCAL_ORIGIN);
-  }
-
-  /** (Never in the way of writing or reading: a value nobody expected ends only the merging.) */
-  private settleAt(m: Y.Map<unknown>, id: string) {
-    try {
-      this.concurrent?.settleAt(m, id);
-    } catch (e) {
-      console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
-    }
   }
 
   /** Texts of this device that went among the alternates since it was asked last (#619), by the paragraph's id. */
@@ -1834,7 +1814,6 @@ export class SyncEngine {
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
-        this.settleAt(old, b.id);
         const cur = mapToBlock(old, this.stillShown(false).get(old)); // (with what it has shown while a text is awaited, #757)
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
