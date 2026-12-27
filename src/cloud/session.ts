@@ -649,11 +649,13 @@ export class CollabSession {
   /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
   private persistBy = 0;
   private persisting = false;
+  /** How long putting the copy together took the last time (ms): a big one is written less often while typing. */
+  private persistCost = 0;
 
   private schedulePersist() {
     clearTimeout(this.persistTimer);
     const now = Date.now();
-    this.persistBy ||= now + PERSIST_MAX_MS;
+    this.persistBy ||= now + Math.max(PERSIST_MAX_MS, 100 * this.persistCost);
     this.persistTimer = window.setTimeout(() => {
       // (Never two writes at once: the second would take the first one for another window's.)
       if (this.persisting) return this.schedulePersist();
@@ -681,8 +683,10 @@ export class CollabSession {
     if (!this.pid || !this.hasState) return false;
     this.persistBy = 0;
     const doc = this.engine.doc;
+    const from = performance.now();
     const mine = Y.encodeStateAsUpdate(doc);
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
+    this.persistCost = performance.now() - from;
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
     const write = (beside: boolean) => updateDoc(copyKey(this.uid, this.pid!), (old) => {
