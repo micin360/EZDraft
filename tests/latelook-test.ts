@@ -62,15 +62,24 @@ class Server {
   doc = new Y.Doc();
   /** Updates sent by the devices. */
   writes = 0;
+  /** Connecting ends before the server has answered (its copy on the device read first). */
+  slow = false;
   on = new Set<{ from: Net; h: TransportHandlers }>();
 }
 class Net implements Transport {
   private me: { from: Net; h: TransportHandlers } | null = null;
   constructor(private server: Server) {}
   async start(h: TransportHandlers, now: () => Uint8Array) {
-    h.update(Y.encodeStateAsUpdate(this.server.doc));
     this.me = { from: this, h };
     this.server.on.add(this.me);
+    if (this.server.slow) {
+      realSet(() => {
+        h.update(Y.encodeStateAsUpdate(this.server.doc));
+        h.status('online');
+      }, 80);
+      return;
+    }
+    h.update(Y.encodeStateAsUpdate(this.server.doc));
     const missing = Y.diffUpdate(now(), Y.encodeStateVector(this.server.doc));
     if (missing.length > 2) this.send(missing);
     h.status('online');
@@ -252,6 +261,37 @@ for (const [what, before] of [['before the time is over', 20_000], ['after it', 
   for (const d of all) (d.s as unknown as { transport: Net }).transport.status('online');
   await calm();
   eq('… back online: told, nobody writing', all.map((d) => d.told()), [true, true, true]);
+  for (const d of all) await d.close();
+}
+// Opened offline, its time comes, then connected: decided only once the server has answered.
+{
+  const [server, a, b, c] = await eight();
+  const all = [a, b, c];
+  await pass(20_000);
+  for (const d of all) await offline(d);
+  await pass(90_000);
+  eq('opened offline, its time comes: nothing decided', all.map((d) => d.told()), [false, false, false]);
+  server.slow = true;
+  const early: boolean[] = [];
+  for (const d of all) {
+    await d.s.start();
+    await wait(40);
+    early.push(d.told());
+    await calm();
+  }
+  await calm();
+  eq('… connected: only after the answer, then at all three', [early[0], all.map((d) => d.told())], [false, [true, true, true]]);
+  for (const d of all) await d.close();
+}
+// The computer slept over its time: the connection has a moment to come round first.
+{
+  const [, a, b, c] = await eight();
+  const all = [a, b, c];
+  ahead += 3_600_000;
+  await pass(1_000);
+  const first = all.map((d) => d.told());
+  await pass(20_000);
+  eq('woken long after its time: not at once, but soon', [first, all.map((d) => d.told())], [[false, false, false], [true, true, true]]);
   for (const d of all) await d.close();
 }
 // Whatever goes wrong at the look: it is not tried round and round.

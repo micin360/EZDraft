@@ -1671,6 +1671,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return false;
     };
     const conflicts = doc.getMap<string>('conflicts');
+    /** Of a long text, by its paragraph: whether the part before was found. */
+    const found = new Map<string, boolean>();
     for (const [was, had] of [...unlisted]) {
       unlisted.delete(was);
       const r = obj(had.raw);
@@ -1687,14 +1689,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const of = alts.filter((y) => y.x?.b === item);
       const now = blocks.has(item) ? String(blocks.get(item)!.get('text') ?? '') : null;
       const places = new Set([item, out?.id, ...of.map((y) => y.id)]);
-      const told = [...conflicts.entries()].find(([id, raw]) => {
+      // (The last few letters of a long one would be found anywhere: they are where the part before them is.)
+      const tail = part && text.length < SHORT ? found.get(item) : undefined;
+      const told = tail === false ? undefined : [...conflicts.entries()].find(([id, raw]) => {
         const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
         return !!x && places.has(str((x.place as { item?: unknown } | undefined)?.item)) && holds(x.other, text, part);
       })?.[0];
-      const there = [now, stashed?.text, out?.x!.heading, ...of.map((y) => y.x!.text)].some((t) => holds(t, text, part));
+      const there = tail ?? [now, stashed?.text, out?.x!.heading, ...of.map((y) => y.x!.text)].some((t) => holds(t, text, part));
+      if (part) found.set(item, !!told || there || (!!had.there && !byMerge && !had.merged));
       if (told || there) {
         // (Its time over: this was the last look.)
-        if (Math.abs(Date.now() - had.at) <= LATE_MS) unlisted.set(was, { ...had, told: told ?? had.told, there });
+        if (Math.abs(Date.now() - had.at) <= LATE_MS) unlisted.set(was, { raw: had.raw, at: had.at, told: told ?? had.told, there });
         continue;
       }
       const by = byMerge || !!had.merged;

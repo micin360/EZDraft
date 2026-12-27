@@ -541,6 +541,11 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     const has = (d: Dev) => ['slovo7 ', ' slovo2999'].every((w) => shown(d).some((t) => t.includes(w)));
     eq(`${name}: a long text in parts, only to be copied`, [devs.map(has), devs.flatMap((d) => besides(d).filter((r) => String(r.other).length > 10_000 && viewConflict(d.p, r).canUseOther).length)], [[true, true, true], [0, 0, 0]]);
     parts += besides(devs[0]).length;
+    // (The last part a few letters only, which are in the first one as well.)
+    const tail = `${long.slice(0, 16_384)}ovo`;
+    const more = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', [tail, TWO[1]], (c) => c.alt('p', 'x1'));
+    const whole = (d: Dev) => shown(d).some((t) => t.includes(tail)) || besides(d).map((r) => String(r.other)).sort((x, y) => y.length - x.length).join('') === tail;
+    eq(`${name}: … none of the parts is missing`, more.map(whole), [true, true, true]);
   }
   // The heading of a scene left out: told where it waits, in the stash – never over „OMITTED“.
   // (Two that have words in common are merged by words: neither of them is to be found whole.)
@@ -608,6 +613,12 @@ for (const [ia, ib, ic] of [[1, 2, 3], [3, 2, 1]]) {
   Y.applyUpdate(b.e.doc, all, REMOTE_ORIGIN);
   b.read();
   eq('… come: nothing told at all', [p?.paras[0].text, b.p.stash?.paras[0]?.text, besides(b).length, b.e.concurrent!.paras.nextLook()], ['Petr jde pomalu ven.', 'Petr jde pomalu ven.', 0, Infinity]);
+  clock += 1_000;
+  b.p.stash!.paras[0].text = 'Petr spí.';
+  b.push();
+  a.text('Konec dne.', 'z');
+  take(a, b);
+  eq('… written over there by one who saw it: nothing told', [b.p.stash?.paras[0]?.text, besides(b).length], ['Petr spí.', 0]);
 }
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
 const lose = (seed: number, people: number, calm = false): string | null => {

@@ -38,6 +38,9 @@ const NO_ACCESS_RETRY_MS = 10 * 60_000;
 /** The first retry after the access was lost while connected (#559). */
 const NO_ACCESS_SOON_MS = 30_000;
 const CHUNK_BYTES = 700_000;
+/** A look so much later than planned (`lookLater`) = the computer slept: how long the connection has to come round. */
+const LATE_LOOK_MS = 5_000;
+const WAKE_MS = 15_000;
 
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
 
@@ -356,6 +359,8 @@ export class CollabSession {
   private lookTimer = 0;
   /** Its time came while not connected (`look`). */
   private lookDue = false;
+  /** The server has answered since the connection began (its last word: not offline). */
+  private heard = false;
   private me: Omit<PresenceInfo, 'cursor' | 'view'>;
   private cursor: Cursor | null = null;
   private view = 'editor';
@@ -646,6 +651,7 @@ export class CollabSession {
     // A replica of what the server has, to find what it is missing afterwards.
     const server = this.queued ? new Y.Doc() : null;
     let serverRole: Role | null = null;
+    this.heard = false;
     this.pendingAccess = null; // only what this connection reports
     await this.transport.start(
       {
@@ -677,6 +683,7 @@ export class CollabSession {
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
           if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon('firebase');
           this.lastStatus = s;
+          this.heard = s !== 'offline';
           if (this.lookDue) this.look();
           this.ev.status(s, m);
         },
@@ -848,9 +855,11 @@ export class CollabSession {
 
   read(base: Project): Project {
     const from = Date.now();
-    const p = this.engine.read(base);
-    this.lookLater(from);
-    return p;
+    try {
+      return this.engine.read(base);
+    } finally {
+      this.lookLater(from);
+    }
   }
 
   /**
@@ -863,12 +872,19 @@ export class CollabSession {
     const at = this.engine.concurrent?.paras.nextLook() ?? Infinity;
     if (this.stopped || this.engine.noWrites || at <= from || at === Infinity) return;
     // (A day at most: a longer one would go off at once – the clock was set back.)
-    this.lookTimer = window.setTimeout(() => this.look(), Math.min(86_400_000, Math.max(0, at - Date.now())));
+    this.lookTimer = window.setTimeout(() => this.look(Date.now() - at > LATE_LOOK_MS), Math.min(86_400_000, Math.max(0, at - Date.now())));
   }
 
-  /** … not while nobody could be heard (offline, the access lost): what was told meanwhile comes first. */
-  private look() {
-    this.lookDue = !this.connected || this.lastStatus === 'offline';
+  /**
+   * … not while nobody could be heard (offline, the access lost, the server not answered yet): what was told meanwhile
+   * comes first. `slept`: the computer woke up long after its time – the connection may only be finding that out.
+   */
+  private look(slept = false) {
+    if (slept) {
+      this.lookTimer = window.setTimeout(() => this.look(), WAKE_MS);
+      return;
+    }
+    this.lookDue = !this.connected || !this.heard;
     if (!this.lookDue) this.scheduleRemote();
   }
 
