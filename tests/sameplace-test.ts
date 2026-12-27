@@ -235,6 +235,76 @@ for (const first of [0, 1]) {
   eq('… of this place: nothing more', [x.t.jobs.length, x.t.said], [0, []]);
 }
 
+// ------------------------------------------------------------------ what is written after a writing that is over (#782)
+const after = () => {
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  eq('a record of the writing going on: not over', x.p.mergeConflicts!.map((c) => x.s.isOver(c.id)), [false]);
+  x.rest(3_000);
+  eq('… put right and told: over', [x.p.mergeConflicts!.map((c) => x.s.isOver(c.id)), x.s.isOver('mc-none')], [[true], false]);
+  return x;
+};
+const FIRST = [text(' a za barem'), text(' i okno')];
+{
+  const x = after();
+  // (The whole text taken out and written again, the collaborator's words elsewhere come meanwhile.)
+  x.type('');
+  x.type('Kav');
+  x.type(BASE);
+  x.remote(`Velká ${BASE}`);
+  x.type(`Velká ${BASE} P`);
+  x.type(`Velká ${BASE} `);
+  x.remote(`Velká stará ${BASE} `);
+  x.type(`Velká stará ${BASE} Tma.`);
+  x.rest();
+  eq('written on after it is over: the record stays as it was, no other one, nothing said', [x.open(), x.t.said], [[FIRST], [CLASH_MSG]]);
+}
+{
+  const x = after();
+  x.remote(`${text(' a za barem')} Tma.`);
+  x.rest();
+  eq('the collaborator writes elsewhere right after it: nothing said, the record as it was', [x.open(), x.t.said], [[FIRST], [CLASH_MSG]]);
+}
+{
+  const x = after();
+  x.remote(text(' i okno'));
+  x.rest();
+  eq('the collaborator\'s version gets there right after it all the same: said so', [x.open().length, x.t.said], [1, [CLASH_MSG, CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.type(`${text(' a za barem')} T`);
+  x.type(`${text(' a za barem')} Tma.`);
+  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} T`, `${text(' a za barem')} Ticho.`]);
+  x.rest();
+  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]]);
+}
+{
+  const x = after();
+  x.type(text(' a za barem spí'));
+  x.remote(text(' a za barem spí'), [text(' a za barem spí'), text(' i okno na dvůr')]);
+  x.rest();
+  eq('both go on at the same place: one record with all of it', x.open(), [[text(' a za barem spí'), text(' i okno na dvůr')]]);
+}
+{
+  const x = after();
+  x.type('Tma.');
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest();
+  eq('the text was in the record only: taken out elsewhere it is told again', x.open().flat().filter((t) => t === text(' a za barem') || t === 'Tma.').sort(), [text(' a za barem'), 'Tma.'].sort());
+}
+{
+  const x = after();
+  x.type(text(' a'));
+  x.remote(text(' a'), [text(' a'), text(' u okna')]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => (c.other === text(' i okno') ? { ...c, state: 'resolved' as const } : c));
+  x.s.look();
+  x.rest();
+  eq('the first record decided: nothing at the place is put right after that, nothing said', [x.open(), x.t.said], [[[text(' a'), text(' u okna')]], [CLASH_MSG]]);
+}
+
 // ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();

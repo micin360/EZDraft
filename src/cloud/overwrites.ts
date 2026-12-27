@@ -375,6 +375,10 @@ function editedFields(col: string, item: string, was: unknown, now: unknown): Ca
 
 /** Values cleared (a setting, a scene's number, a card's type, a mark) while the other side changed them: told, not brought back. */
 const CLEARED = new Set(['f', 'scenenums', 'btype', 'bmark']);
+/** Where a breakdown mark is in the script: it goes there with its text, nobody's edit of the mark (#790). */
+const MARK_PLACE = ['blockId', 'start', 'end', 'quote'];
+/** All a breakdown mark has but its place. */
+const placeless = (mark: unknown) => stableStringify(Object.fromEntries(Object.entries((parse(mark) as object | null | undefined) ?? {}).filter(([k]) => !MARK_PLACE.includes(k))));
 /** The fields of a cleared value the other side changed (`was` = what both had). */
 function clearedFields(where: Where, was: unknown, other: unknown): Candidate[] {
   const o = where.json && where.metaField === undefined ? parse(other) : undefined;
@@ -548,6 +552,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const revived = new Map<string, { col: string; item: string; was: unknown; by: string; over: string; here: boolean; near?: boolean }>();
   /** Parts whose whole may be gone: by `<collection>/<item>`; `*<collection>/<item>` = every part of that whole. */
   const parts = new Set<string>();
+  /** Breakdown marks that came, or were deleted by somebody: one deleted there and only moved here stays deleted (#782). */
+  const tags = new Set<string>();
 
   // ---------------------------------------------------------------- what a version holds
 
@@ -1491,7 +1497,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const on = merge ? writtenOn(x, now) : 'whole';
           if (on !== 'whole' && !(on === 'word' && ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: x, v: hk ? kv : ov }))) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
-          (globalThis as any).__T?.(() => `LOOP d${doc.clientID} rec ${id} kv ${kv}=${JSON.stringify(rec.kept)} ov ${ov}=${JSON.stringify(rec.other)} hk=${hk} cur=${curId} others=${[...r.others.keys()]} t=${t.id} on=${on} merge=${merge} chain: ${(() => { const s: string[] = []; for (let v: string | null = t.id, n = 0; v && n < 60; v = writtenOver(v), n++) s.push(v + (merged(v).length ? '>' + merged(v).join('>') : '') + (without.has(v) ? '!' + without.get(v) : '') + (renewed.has(v) ? 'N' : '') + '=' + JSON.stringify(String(rawAt(v)).slice(-26))); return s.join(' '); })()} || missing written over by: ${[...mv().keys()].filter((k) => k.includes(hk ? ov : kv)).join(' ')}`);
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
@@ -1696,6 +1701,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (const x of older) out.gone.add(x);
         out.records.set(id, { rec: stableStringify(rec), ...(gone ? { about: `${originOf({ col, item, json: true }, tip, c.place.field, map.get(item))} ${gone} ${w.col}/${whole}` } : {}) });
       }
+    }
+
+    // A breakdown mark deleted by somebody while its text was moved to another paragraph: the move does not bring it back.
+    for (const key of tags) {
+      const where: Where = { col: 'bmark', item: key, json: true };
+      const map = doc.getMap<unknown>('bmark');
+      const tip = map.has(key) ? versionId(map, key) : null;
+      let v = tip;
+      for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
+      // (Taken back by the one who deleted it: it stays.)
+      if (!tip || !v || v === tip || [...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && writtenAfter(x, v!))) continue;
+      const was = rawAt(v);
+      if (was !== undefined && placeless(was) === placeless(map.get(key))) out.deletes.push({ map, key, over: v, item: `bmark/${key}` });
     }
 
     // One edit told twice (by its own device and by the one that merged it, each naming the version it knew): once.
@@ -1943,7 +1961,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
         if (key === null || !cur?.deleted) continue;
         const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
-        if (where && isField(where) && !isCleared(where, idKey(verId(cur)))) setCleared(where, idKey(verId(cur)));
+        // (A breakdown mark gone with its entity: back with it as well, nobody deleted the mark.)
+        const tag = where?.col === 'bmark' && doc.getMap('bible').has(String((parse(valueOf(cur) ?? anc.get(idKey(verId(cur)))) as { entityId?: unknown } | undefined)?.entityId));
+        if (where && (isField(where) || tag) && !isCleared(where, idKey(verId(cur)))) setCleared(where, idKey(verId(cur)));
       }
     }
   };
@@ -1970,7 +1990,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       came.clear();
       readKeys();
       const script = paras.settle();
-      if (!pending.size && !revived.size && !parts.size && !arrived.size && !marked) return paras.tellCuts() || script;
+      if (!pending.size && !revived.size && !parts.size && !arrived.size && !tags.size && !marked) return paras.tellCuts() || script;
       const s = settle();
       // The versions merged stay known: they are a later concurrent edit's common versions.
       const keep: { id: string; k: string; v: unknown }[] = [];
@@ -1987,6 +2007,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       revived.clear();
       parts.clear();
+      tags.clear();
       for (const k of s.later) parts.add(k);
       arrived.clear();
       for (const id of s.again) arrived.add(id);
@@ -2048,6 +2069,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     silentEdit: (col, was, now) => {
       const [w, n] = [parse(was), parse(now)];
+      if (col === 'bmark') return placeless(was) === placeless(now); // (its text was moved, #782)
       return TOLD.has(col) && w !== undefined && n !== undefined && !movedPart(col, w, n) && !editedFields(col, '', w, n).length;
     },
     moved: (col, was, there) => {
@@ -2239,6 +2261,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // happened (and a big first load stays cheap). Two windows' work met in the stored copy: loaded in two steps.
     if (![...tr.beforeState.values()].some((n) => n > 0)) return;
     const watched = origins.includes(tr.origin);
+    if (watched) for (const k of tr.changed.get(mv() as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) if (k?.startsWith('c:bmark/')) tags.add(k.slice(8, k.lastIndexOf('/')));
     // (A paragraph deleted or moved by the other device: its versions go on where it went, `paras` – never merged here too, #769.)
     if (watched) for (const [k, r] of [...pending]) if (r.where.col === 'blocks' && r.type._item?.deleted && Y.isDeleted(tr.deleteSet, r.type._item.id)) pending.delete(k);
     const isNew = (it: Y.Item) => it.id.clock >= (tr.beforeState.get(it.id.client) ?? 0);
@@ -2325,6 +2348,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (tr.local && cur && !cur.deleted && had.has(k)) had.set(k, { id: idKey(verId(cur)), where, type, key });
         if (!watched) continue;
         if (!cur) continue;
+        if (where.col === 'bmark') tags.add(where.item);
         const curId = idKey(verId(cur));
         if (!tr.local && isTold(where)) {
           for (const it of added) unseen.add(idKey(verId(it)));

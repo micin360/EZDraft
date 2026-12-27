@@ -298,7 +298,6 @@ export class SamePlace {
         if (!x.same) put(x.kept, x.other, x.c);
       }
     }
-    if (changed) (globalThis as any).__T?.(() => `TIDY now=${JSON.stringify(now)} base=${JSON.stringify(w.base)} texts=${JSON.stringify(w.texts.map((x) => x.last))} pairs=${JSON.stringify(pairs)}`);
     // One of a writing before, both of its texts written on since at the same place: the record of this one has all of it.
     for (const r of w.rounds)
       for (const c of this.open(r)) {
@@ -332,7 +331,6 @@ export class SamePlace {
     const had = this.said.get(key);
     const ago = had ? this.host.now() - had.at : 0;
     if (had && (had.text === text ? !w.fresh || ago < RECENT_MS : !w.fresh && ago > LATE_MS)) return;
-    (globalThis as any).__T?.(() => `SAY @${this.host.now()} v=${JSON.stringify(now)} ${text} ids=${[...w.ids]}`);
     w.fresh = false;
     this.said.set(key, { at: this.host.now(), text });
     this.host.say(text);

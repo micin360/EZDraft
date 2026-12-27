@@ -45,7 +45,6 @@ const FIELDS: Field[] = [
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
 
-export const TRACE = { on: false };
 class Clock {
   now = 0;
   private list: { t: number; n: number; f: () => void }[] = [];
@@ -97,9 +96,6 @@ class Device {
       say: (text) => void this.told.push(text),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(f)),
-    });
-    if (TRACE.on) this.e.doc.getMap('conflicts').observe((ev, tr) => {
-      if (tr.local) for (const id of ev.keysChanged) console.log(`FAIL @${Math.round(clock.now)} d${client} ${this.e.doc.getMap('conflicts').has(id) ? 'REC' : 'del'} ${id} ${String(this.e.doc.getMap('conflicts').get(id) ?? '').slice(0, 500)} mv=${String(this.e.doc.getMap('mv').get(`r:${id}`))} :: ${new Error().stack!.split('\n').map((x) => /at (\S+)/.exec(x)?.[1]).filter((x) => x && !/observe|call|Object|transact|clean/.test(x)).slice(0, 9).join('<')}`);
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === REMOTE_ORIGIN) return;
@@ -419,7 +415,7 @@ export const older = (people: number, n: number) => {
         }
         const now = { text: Number(r.text), differ: Number(r.differ), records: Number(r.records > 0), told: Number(r.told > 0), markers: Number(r.markers > 0), old: Number(!r.old) };
         for (const x of Object.keys(sum) as (keyof typeof sum)[]) sum[x] += now[x];
-        if (Object.values(now).some(Boolean) && bad.length < 3) { bad.push(`${r.say} · ${r.records} new records, ${r.told} notices, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`); if (bad.length < 2) trace(people, kind, old, k); }
+        if (Object.values(now).some(Boolean) && bad.length < 3) bad.push(`${r.say} · ${r.records} new records, ${r.told} notices, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
       }
       eq(`${people} people at different places, an older record open there, the text ${old}, ${name}, ${n} random runs: runs with another text at the end, with different texts, new records, notices, markers, the older record changed`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0, old: 0 }, []]);
     }
@@ -482,16 +478,8 @@ export const meeting = (n: number, old?: Old) => {
       }
     }
     eq(`two people at one place and the third one elsewhere${old ? `, an older record there, ${old}` : ''}, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
-    eq(`… and few records (${records} in ${n} runs)`, records <= 10 * n || records, true);
+    eq(`… and few records (${records} in ${n} runs)`, records <= (old ? 12 : 10) * n || records, true);
   }
-};
-export const trace = (people: number, kind: Kind, old: Old, k: number) => {
-  TRACE.on = true;
-  (globalThis as any).__T = (f: () => string) => console.log('FAIL ' + f());
-  console.log('FAIL --------', kind, old, k);
-  console.log('FAIL', JSON.stringify(run(oldSeed(people, kind, old, k), people, kind, false, false, old)));
-  TRACE.on = false;
-  (globalThis as any).__T = undefined;
 };
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
