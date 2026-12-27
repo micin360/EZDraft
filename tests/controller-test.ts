@@ -4142,7 +4142,10 @@ async function colleagueChange(edit: (cp: Project) => void) {
   for (const what of ['remoteApplyFailed', 'newerCopyFailed'] as const) {
     await show('pG767r');
     flags[what] = true;
-    if (what === 'newerCopyFailed') local.meta.title = 'Neodeslané';
+    if (what === 'newerCopyFailed') {
+      (ctrl as unknown as { docTooNew: boolean }).docTooNew = true; // (nothing is sent any more)
+      local.meta.title = 'Neodeslané';
+    }
     alerts.length = 0;
     await ctrl.leaveForSwitch();
     await ctrl.reconnect(true);
@@ -4191,19 +4194,18 @@ async function colleagueChange(edit: (cp: Project) => void) {
   }
   await show('pG767r');
   // Written and taken back: the same as the shared version, no copy
-  await show('pG767r');
+  await show('pG767s');
   await ctrl.leaveForSwitch();
   local.meta.title = 'Jiné';
-  ctrl.restoredShared('pG767r');
+  ctrl.restoredShared('pG767s');
   local.meta.title = 'Sdílený film';
   kept.length = 0;
   await ctrl.reconnect(true);
-  eq('#767 the same as the shared version: joined without a copy', [joined(), kept.length], ['pG767r', 0]);
+  eq('#767 the same as the shared version: joined without a copy', [joined(), kept.length], ['pG767s', 0]);
   eq('#767 nothing of the shared version is shown while the copy is being saved', [keptShown.length > 0, keptShown.some((n) => n > 0)], [true, false]);
   // The sharing of the one shown ended before it was joined, nothing of it on this device: it stays, said, never tried again
-  await show('pG767g2');
+  await cacheShare('pG767g2', 'editor');
   await switchTo(projectB());
-  await deleteDocs('y:u1:pG767g2');
   ctrl.restoredShared('pG767g2');
   failStart('pG767g2', new SharedGoneError());
   alerts.length = 0;

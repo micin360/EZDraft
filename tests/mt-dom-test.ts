@@ -235,6 +235,7 @@ g.__TAURI_INTERNALS__ = {
 {
   const fresh = (blocks: Block[]) => {
     project = newProject(blocks);
+    anotherProject();
     view.load();
   };
   const sentTexts = (from: number) => calls.slice(from).filter((c) => c.cmd === 'mt_translate').map((c) => c.args.texts);
@@ -270,7 +271,6 @@ g.__TAURI_INTERNALS__ = {
   at = calls.length;
   const run3 = view.machineTranslate('a1');
   await settle(50);
-  anotherProject();
   fresh([B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.'), B('s2', 'scene', 'EXT. LES - NOC'), B('a2', 'action', 'Tma.')]);
   await submit();
   await run3;
