@@ -20,7 +20,7 @@ function within<T>(run: Promise<T>, ms: number): Promise<T> {
 
 export function bigBackups(waitMs = WAIT_MS): BigStore {
   return {
-    async put(prefix, content, info, now) {
+    async put(prefix, content, info, now, spare) {
       const key = `${prefix}${Math.random().toString(36).slice(2, 10)}`;
       const add = () =>
         within(db.docs.add({ key, content, info, updatedAt: now }), waitMs).then(
@@ -29,10 +29,10 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
         );
       let r = await add();
       // Full: earlier versions kept only for merging (D-230) make room for the work itself.
-      if (r === 'failed' && (await within(freeHistory(), waitMs).catch(() => false))) r = await add();
+      if (r === 'failed' && !spare && (await within(freeHistory(), waitMs).catch(() => false))) r = await add();
       // (A row stored after the limit is cleared later: nothing names it.)
       if (r !== 'ok') return null;
-      requestPersistence();
+      if (!spare) requestPersistence();
       return key;
     },
     putNow(prefix, content, info, now) {

@@ -529,11 +529,15 @@ export class BeatBoard {
 
   // ------------------------------------------------------------------ public API
 
-  load(data: BeatBoardData) {
+  /** `same` = the project shown again (a newer version of it): its card stays chosen, a comment being written goes on (#761). */
+  load(data: BeatBoardData, same = false) {
+    const sel = same ? this.sel : null;
+    const at = same ? typingTarget() : null;
+    const comment = at instanceof HTMLTextAreaElement && at.matches('.thread-input') && this.insBody.contains(at) ? [at.selectionStart, at.selectionEnd] : null;
     // Another project: the canvas of the previous one is left (D-067: „Vybrat“ off without a question).
     this.canvas.hide('project');
     this.data = data;
-    this.sel = null;
+    this.sel = this.selected(sel) ? sel : null;
     this.multi.clear();
     // The lane ids repeat across projects (lane1 …): the filter of the previous one never carries over.
     this.laneFilter = '';
@@ -550,6 +554,10 @@ export class BeatBoard {
     this.render();
     if (this.visible && this.mode === 'canvas') this.canvas.show(null);
     else this.canvas.hide();
+    const field = comment && this.insBody.querySelector<HTMLTextAreaElement>('.thread-input');
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(comment[0], comment[1]);
   }
 
   setContext(ctx: BeatBoardContext) {

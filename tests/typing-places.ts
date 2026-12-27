@@ -40,6 +40,7 @@ const FIELDS: Field[] = [
   { name: 'Záběry', place: { col: 'shots', item: 'z1', field: 'description' }, of: (p) => rec(p.shots?.[0] ?? {}) },
   { name: 'synopse scény', place: { col: 'blocks', item: 's1', field: 'synopsis' }, of: (p) => rec(p.blocks[0] ?? {}) },
   { name: 'název projektu', place: { col: 'f', item: 'meta', field: 'title' }, of: (p) => rec(p.meta) },
+  { name: 'Nástěnka', place: { col: 'beats', item: 'k1', field: 'text' }, of: (p) => rec(p.beatBoard.beats[0] ?? {}) },
 ];
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
@@ -119,8 +120,14 @@ class Device {
     });
   }
   /** Connected again: its whole state goes out, all that is gone in it too – also what others wrote over (#748). */
-  back(delay: () => number) {
-    this.out.push(Y.encodeStateAsUpdate(this.e.doc, Y.encodeStateVector(this.e.doc)));
+  back(delay: () => number, ahead = false) {
+    const u = Y.encodeStateAsUpdate(this.e.doc, Y.encodeStateVector(this.e.doc));
+    if (ahead) {
+      // (Straight there, before the messages on their way: what it says is gone is known before what is new, #757.)
+      for (const d of this.others) this.clock.at(delay() / 8, () => d.does(() => d.receive(u)));
+      return;
+    }
+    this.out.push(u);
     if (!this.sending) this.send(delay);
   }
   /** Closed: nothing comes here any more. */
@@ -217,12 +224,13 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
   // (Two people also with every edit a message of its own.)
   const joins = people > 2 || rnd(2) > 0;
   let field = FIELDS[Math.max(0, rnd(6) - 2)];
-  if (leaves) field = FIELDS[rnd2(4)];
+  if (leaves) field = FIELDS[rnd2(FIELDS.length)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
   const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
   p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
   p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
+  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
   p.blocks[0].synopsis = BASE;
   p.meta.title = BASE;
   all[0].e.seed(p);
@@ -278,7 +286,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
     if (!meets) for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
   });
   // Connected again now and then; with `leaves` the last one goes away for good once all of its own is sent.
-  for (const d of all) for (let n = rnd2(4); n > 0; n--) clock.at(rnd2(25_000), () => d.does(() => d.back(delay)));
+  for (const d of all) for (let n = rnd2(4); n > 0; n--) clock.at(rnd2(25_000), () => d.does(() => d.back(delay, leaves && rnd2(2) > 0)));
   const last = all[people - 1];
   if (leaves) clock.at(ends[people - 1] + PUSH_MS + 6_000, () => void (last.closed = true));
   clock.run();
