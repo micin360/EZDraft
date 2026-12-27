@@ -37,6 +37,7 @@ import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from '
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
+import { showText } from './domwrite';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
@@ -361,6 +362,7 @@ new FormatBar({
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
+  onScreen: () => !$('#sidebar').hidden && !document.body.classList.contains('sidebar-hidden'),
   workMenus: (id) => workApp?.sceneMenus(id) ?? [],
   workChips: (id) => workApp?.sceneChips(id) ?? null,
   workWords: (id) => workApp?.sceneWords(id) ?? '',
@@ -1613,7 +1615,7 @@ function openShots(sceneId: string) {
  * Scenes the script had at the last local edit (#271): a scene deleted by an edit takes its shots along in
  * the same step of Zpět when the project says so (D-144); otherwise they stay „bez scény“.
  */
-let knownScenes: Set<string> | null = null;
+let knownScenes: ReadonlySet<string> | null = null;
 function scenesEdited() {
   const now = editor.blockIds();
   const before = knownScenes;
@@ -3186,10 +3188,10 @@ function updateTitle() {
   const name = projectName();
   const unsaved = state.dirty && store.loc.kind === 'memory' && !cloud.isGuest;
   void setWindowTitle(`${unsaved ? '• ' : ''}${name} – AIDraft`);
-  $('#doc-name').textContent = name + (unsaved ? ' •' : '');
+  showText($('#doc-name'), name + (unsaved ? ' •' : ''));
   $('#doc-name').title = store.where;
   const st = $('#save-status');
-  st.textContent = cloud.isGuest ? '' : store.statusText();
+  showText(st, cloud.isGuest ? '' : store.statusText());
   st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
   st.hidden = !st.textContent;
   // „⚠ Neuloženo“ in the status bar: said once, until the project is saved (each retry fails the same, #598).
@@ -3391,10 +3393,10 @@ function refresh() {
   chatApp?.refresh();
 
   const words = scriptWords(blocks);
-  $('#st-pages').textContent = String(pag.pageCount);
+  showText($('#st-pages'), String(pag.pageCount));
   const target = state.project.pageLayout?.target;
   const tEl = $('#st-target');
-  tEl.textContent = statusTargetText(pag.pageCount, target);
+  showText(tEl, statusTargetText(pag.pageCount, target));
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
@@ -3402,12 +3404,12 @@ function refresh() {
   pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
-  $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  showText($('#st-words'), words.toLocaleString('cs-CZ'));
   sprintView.report(sprintNumbers(blocks, pag, words));
   chatApp?.measure(sprintNumbers(blocks, pag, words));
   tableRead.repaint();
-  $('#st-scenes').textContent = String(state.scenes.length);
-  $('#st-time').textContent = formatRuntime(state.minutes);
+  showText($('#st-scenes'), String(state.scenes.length));
+  showText($('#st-time'), formatRuntime(state.minutes));
   scriptNotes.refresh();
   findBar.refresh();
   scriptCheck.refresh();
@@ -3448,7 +3450,7 @@ let elButtons: ElementBar | null = null;
 let dualUi: DualView | null = null;
 
 function updateTypeIndicator(type: ElementType) {
-  $('#st-type').textContent = ELEMENT_LABELS[type];
+  showText($('#st-type'), ELEMENT_LABELS[type]);
   elButtons?.setCurrent(type);
   dualUi?.update();
 }
@@ -3475,7 +3477,7 @@ function updateWorkspaceStatus() {
   requestAnimationFrame(() => {
     wsStatusQueued = false;
     const el = $('#st-workspace');
-    if (!el.hidden) el.textContent = state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes);
+    if (!el.hidden) showText(el, state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes));
   });
 }
 
@@ -5251,6 +5253,7 @@ function applyScenePanel(layout: Layout) {
   const key = scenePanelSetting(layout);
   if (!key) return;
   document.body.classList.toggle('sidebar-hidden', scenePanelNarrow || getSetting(key) === 'closed');
+  sidebar.shown();
 }
 
 /** The panel button and Ctrl+\: only where the workspace has the scene panel; remembered per workspace. */
@@ -5260,6 +5263,7 @@ function toggleScenePanel() {
   const open = document.body.classList.toggle('sidebar-hidden') === false;
   scenePanelNarrow = false;
   setSetting(key, open ? 'open' : 'closed');
+  sidebar.shown();
 }
 
 function setSplit(on: boolean) {

@@ -3,6 +3,7 @@
  * smallest change of the vertical margins and line spacing (within LAYOUT_LIMITS) that meets it, the
  * steps of Zpět / Znovu and the words shown for them. Pure logic – the dialog is in pagetargetview.ts.
  */
+import { writeStyle } from './domwrite';
 import { blockHeights, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
 import {
   cleanPageLayout,
@@ -193,13 +194,7 @@ export function fitMessage(r: FitResult, target: number): string {
 
 /** The geometry as CSS variables of the paper (editor) / a printed page; none = the standard (from tokens.css). */
 export function setGeometryVars(el: HTMLElement, g: PageGeometry | undefined) {
-  if (!g) {
-    el.style.removeProperty('--line');
-    el.style.removeProperty('--mt');
-    el.style.removeProperty('--mb');
-    return;
-  }
-  el.style.setProperty('--line', `calc(1in / ${g.lpi})`);
-  el.style.setProperty('--mt', `${g.top}in`);
-  el.style.setProperty('--mb', `${g.bottom}in`);
+  writeStyle(el, '--line', g ? `calc(1in / ${g.lpi})` : null);
+  writeStyle(el, '--mt', g ? `${g.top}in` : null);
+  writeStyle(el, '--mb', g ? `${g.bottom}in` : null);
 }
