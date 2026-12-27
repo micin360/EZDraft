@@ -570,6 +570,15 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   }
 }
 eq('each of those was told besides somewhere', [decided, short, parts, headings].map((n) => n > 0), [true, true, true, true]);
+// A heading written over while its scene is left out (#750): „OMITTED“ stands there alone, the new heading is to be found.
+for (const ids of [[1, 2], [2, 1]]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  devs[0].text('EXT. LES - NOC', 's');
+  devs[1].omit('o1');
+  round(devs);
+  const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes('EXT. LES - NOC'));
+  eq(`${ids.join('')}: a heading written over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(2).fill(['OMITTED', true]));
+}
 // A record withdrawn as the text is back in the paragraph, then somebody writes on there: nothing is missing.
 for (const [ia, ib] of [[1, 2], [2, 1]]) for (const who of ['the one who wrote it', 'the other one']) {
   const [a, b] = start({ p: 'Petr jde ven.', z: 'Konec.' }, [ia, ib], false);

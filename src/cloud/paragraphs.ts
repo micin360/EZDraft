@@ -1311,16 +1311,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /**
    * Whether the text `e` threw away was gone from `s` as well: nothing there is known to `e`, so it is another new text, no
-   * edit of the old one (#750). (The old one typed again or taken back, in new characters, is not new.)
+   * edit of the old one (#750). (Not the old one typed again or taken back; a split threw nothing away; a scene left out
+   * has its heading elsewhere.)
    */
   const isNew = (s: Shot, e: Entry): boolean => {
-    if (e.a !== 2 || e.u || !s.run.some((p) => p.s.trim()) || valueHash(s.run.map((p) => p.s).join('')) === e.h) return false;
-    const back = entriesOf(s.m).filter((x) => x.a && x.n);
-    const old = (c: number, k: number) => !unread(e, c, k) || back.some((x) => {
-      const p = placeIn(x.n!, c, k);
-      return p >= 0 && !unread(e, ...idAt(x.r, p)!);
-    });
-    return !s.run.some((p) => p.s && [...p.s.split('').keys()].some((j) => old(p.c, p.k + j)));
+    const text = s.run.map((p) => p.s).join('');
+    if (e.a !== 2 || e.u || (e.n && !isBack(e)) || !text.trim() || valueHash(text) === e.h || s.run.some((p) => p.s && !unread(e, p.c, p.k))) return false;
+    const [c, k] = s.m.split(':').map(Number);
+    return !textOf(c, k).toUpperCase().includes(OMITTED);
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (s: Shot, e: Entry): boolean => {
