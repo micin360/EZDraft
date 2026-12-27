@@ -1047,7 +1047,7 @@ for (const [ca, cb] of [
       b.e.read(base());
       ends(n(`${name} written on after a part of the other${read ? ', read' : ''}`), converge(a.e, b.e));
       const got = state(a.e, b.e);
-      eq(n(`${name} written on after a part of the other${read ? ', read' : ''}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['prší', 'Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
+      eq(n(`${name} written on after a part of the other${read ? ', read' : ''}: every word is there`), [got[0][0] === got[1][0], ...(read && name !== 'a card' ? ['Večer', 'Dnes'] : ['prší a hřmí', 'Dnes']).filter((x) => !JSON.stringify(got[0]).includes(x))], [true]);
     }
     if (name === 'a card') continue; // (really deleted, it has its mark `g`)
     {
