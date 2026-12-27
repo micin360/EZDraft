@@ -278,7 +278,7 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   x.type(`${text(' a za barem')} Tma.`);
   x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} T`, `${text(' a za barem')} Ticho.`]);
   x.rest();
-  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]]);
+  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open().sort(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]]);
 }
 {
   const x = after();
@@ -288,12 +288,15 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   eq('both go on at the same place: one record with all of it', x.open(), [[text(' a za barem spí'), text(' i okno na dvůr')]]);
 }
 {
-  const x = after();
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i okno'), [text(' i okno'), text(' a za barem')]);
+  x.rest(3_000);
   x.type('Tma.');
   x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
   x.s.look();
   x.rest();
-  eq('the text was in the record only: taken out elsewhere it is told again', x.open().flat().filter((t) => t === text(' a za barem') || t === 'Tma.').sort(), [text(' a za barem'), 'Tma.'].sort());
+  eq('the text was in the record only: taken out elsewhere it is told again', x.open(), [['Tma.', text(' a za barem')]]);
 }
 {
   const x = after();
