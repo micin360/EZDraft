@@ -4276,7 +4276,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 
   // #765: renamed and the window closed: its backup says the new place; the app ended in the middle: found by the next start
   {
-    const note = async (name: string) => !!(await db.docs.get(`move:local:${ROOT}/${name}/${name}.aidraft.json`));
+    const note = async (name: string) => !!(await db.docs.get(`move:${localLockKey(`${ROOT}/${name}`, `${name}.aidraft.json`)}`));
     const K = win('KM');
     writeFile(pathOf('Predtim'), JSON.stringify(projectNamed('Predtim', 'Text.')));
     await openIn(K, pathOf('Predtim'));
@@ -4325,8 +4325,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[1]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
     }
     // The end before anything was renamed: opened where it is, the note goes
-    await db.docs.put({ key: `move:local:${ROOT}/Potom/Potom.aidraft.json`, content: JSON.stringify({ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }), updatedAt: 1 });
     const at = { kind: 'local' as const, dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' };
+    await db.docs.put({ key: `move:${localLockKey(at.dir, at.file)}`, content: JSON.stringify({ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }), updatedAt: 1 });
     eq('#765: … before the rename: nothing moved, no note left; no note at all', [await store.movedOff(at), await note('Potom'), await store.movedOff({ ...at, file: 'x.json' })], [null, false, null]);
     h.backups = b0;
     delete h.moved;
@@ -4343,6 +4343,39 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const later = (await store.movedOff(at))?.name;
     writeFile(pathOf('Poctvrte'), JSON.stringify({ ...projectNamed('Poctvrte', 'Cizí.'), rev: { version: 9, updatedAt: 9, id: 'cizicizici.9', anc: {} } }));
     eq('#765: renamed more than once, saved since; another project of that name: not it', [twice?.name, saved?.name, same, later, await store.movedOff(at)], ['Potretí', 'Potretí', 'Poctvrte', 'Poctvrte', null]);
+    // The path as Windows writes it is the same place
+    await db.docs.put({ key: `move:${localLockKey('C:/Filmy/A', 'A.aidraft.json')}`, content: JSON.stringify({ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'Pad0 novy' }), updatedAt: 1 });
+    eq('#765: … a path written the long way of Windows', (await store.movedOff({ kind: 'local', dir: '\\\\?\\C:\\Filmy\\A', file: 'A.aidraft.json' }))?.name, 'Pad0 novy');
+    // Another project made (or opened) at the old place, then moved away by the user: the renamed one isn't it
+    const J = win('KJ');
+    writeFile(pathOf('Film'), JSON.stringify(projectNamed('Film', 'Starý.')));
+    await openIn(J, pathOf('Film'));
+    await J.store.rename('Film stary');
+    const L = win('KL');
+    L.shown = projectNamed('Film', 'Nový.');
+    await L.store.createLocal('Film', ROOT);
+    files.delete(pathOf('Film'));
+    dirs.delete(`${ROOT}/Film`);
+    eq('#765: another project made at the old place: the note is not its', await store.movedOff({ kind: 'local', dir: `${ROOT}/Film`, file: 'Film.aidraft.json' }), null);
+    // Its last save failed: the file is older than the window, still the same project
+    type(J, 'Uložené.');
+    await J.store.save();
+    failWrites.add(pathOf('Film stary'));
+    type(J, 'Nejde uložit.');
+    await J.store.save();
+    failWrites.delete(pathOf('Film stary'));
+    J.store.saveCurrent = async () => false;
+    endsInRename = 'whole';
+    void J.store.rename('Film jinak');
+    for (let k = 0; k < 200 && files.has(pathOf('Film stary')); k++) await wait(5);
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film stary/Film stary.aidraft.json`, content: 'otisk', version: `local:${ROOT}/Film stary/Film stary.aidraft.json`, updatedAt: 1 });
+    eq('#765: renamed after a save that failed: found, the sync print goes with it', [(await store.movedOff({ kind: 'local', dir: `${ROOT}/Film stary`, file: 'Film stary.aidraft.json' }))?.name, (await db.docs.get(`wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`))?.content], ['Film jinak', 'otisk']);
+    // A failure inside what tells it by itself (a rename from the menu) is known
+    const told = K.store.place(async () => {
+      await wait(5);
+      await K.store.rename('Obsazeno').catch(() => undefined);
+    });
+    eq('#765: a rename that failed and was told: closing asks', [await K.store.placed(), await told.then(() => K.store.placed())], [false, true]);
     store.set({ kind: 'memory' }, 'Bez názvu');
   }
 
