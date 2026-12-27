@@ -152,6 +152,8 @@ export interface BackupWriterHost {
 
 /** Writing on without a pause (#720): what was typed is in the backup after this long at the latest … */
 export const BACKUP_LIMIT_MS = 5000;
+/** Closing the window waits for its backup at most this long (#765). */
+const SETTLE_MS = 10_000;
 /** … or, where storing it takes long (a big project), after this many times as long, up to BACKUP_LIMIT_MAX_MS. */
 const COST_TIMES = 50;
 export const BACKUP_LIMIT_MAX_MS = 20_000;
@@ -188,6 +190,8 @@ export class BackupWriter {
   private unkept = false;
   /** `pending` as written into the backup last. */
   private writtenPending = false;
+  /** What the last backup was made of (`mark`). */
+  private written = '';
   private timer = 0;
   /** Held while a backup is being restored (nothing written until it is adopted or let go – #68). */
   private holds = 0;
@@ -280,6 +284,7 @@ export class BackupWriter {
     const h = this.h;
     if (!h.backups.writeNow || this.blocked() || h.attempts.midSwitch()) return false;
     const at = this.changes;
+    const mark = this.mark();
     const { data, key, pending } = this.content();
     const w = h.backups.writeNow(data);
     if (w.r === 'off') return false;
@@ -288,6 +293,7 @@ export class BackupWriter {
     const id = this.id;
     const kept = () => {
       this.stored = at;
+      this.written = mark;
       this.unkept = false;
       this.quotaWarned = false;
       this.writtenPending = pending;
@@ -314,6 +320,19 @@ export class BackupWriter {
   private blocked(): boolean {
     const { store } = this.h;
     return store.lockReadOnly || store.newer === 'opened' || (this.showingSample && !this.h.dirty()) || this.holds > 0;
+  }
+
+  private mark(): string {
+    const { store } = this.h;
+    return JSON.stringify([this.id, this.changes, store.pending, this.h.dirty(), store.loc]);
+  }
+
+  /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). */
+  async settle(limit = SETTLE_MS): Promise<void> {
+    if (this.written === this.mark()) return;
+    let timer = 0;
+    await Promise.race([this.write(), new Promise((r) => (timer = this.timers.set(() => r(null), limit)))]);
+    this.timers.clear(timer);
   }
 
   /** What the backup is to hold now. */
@@ -529,6 +548,7 @@ export class BackupWriter {
     const began = this.now();
     const at = this.changes;
     this.untimed();
+    const mark = this.mark();
     const { data, key, pending } = this.content();
     const r = await h.backups.write(data);
     this.cost = this.now() - began;
@@ -542,6 +562,7 @@ export class BackupWriter {
       else this.quotaWarned = false;
     }
     if (r !== 'ok') return false;
+    this.written = mark;
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).

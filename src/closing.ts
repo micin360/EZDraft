@@ -3,6 +3,8 @@
  * the closing of a desktop window, which asks about it (the browser asks by itself: lastwords.ts), and the opening of
  * another project (#761).
  */
+import { waitingModal } from './cloud/waiting';
+import { chooseAction } from './promptdialog';
 
 /** Dialogs whose text counts only once confirmed (a note, a question for a text, a citation); the others save what is written when a field is left. */
 const FORMS = ['dialog.prompt-dialog[open]', 'dialog.sn-dialog[open]:not([aria-labelledby="sn-tags-title"])'];
@@ -167,6 +169,72 @@ export function projectReplaced(same: boolean, w: { clearDrafts(): void; forms: 
   for (const v of w.views) v?.projectChanged(same);
 }
 
+/** Waiting for a save (#765): the window is covered after a moment, after long the user is asked. */
+export interface WaitTimes {
+  cover: number;
+  ask: number;
+}
+const WAIT: WaitTimes = { cover: 300, ask: 10_000 };
+const SAVING = 'Ukládám projekt…';
+/** Said to the user when a new place of the project could not be made. */
+const NOT_PLACED = 'Uložení projektu na nové místo se nezdařilo.';
+
+/** Nothing is done in the window meanwhile. `on`: it is covered already. */
+function coverSoon(ms: number): { readonly on: boolean; end(): void } {
+  let uncover: (() => void) | null = null;
+  const timer = setTimeout(() => (uncover = waitingModal(SAVING)), ms);
+  return {
+    get on() {
+      return !!uncover;
+    },
+    end() {
+      clearTimeout(timer);
+      uncover?.();
+      uncover = null;
+    },
+  };
+}
+
+/**
+ * Waits for `work`, never without a way out: after `after` ms (or once `hurry` is called) the user is asked, and again
+ * after they chose to wait on. The question goes away by itself when the work ends.
+ */
+async function waitFor<T>(work: Promise<T>, q: { title: string; text: string; go: string; stay: string }, after: number, hurry?: (now: () => void) => void): Promise<{ done: T } | 'go' | 'stay'> {
+  const over = work.then((done) => ({ done }));
+  over.catch(() => undefined); // (failed after the user stopped waiting)
+  for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), after);
+      hurry?.(() => r(null));
+    });
+    const r = await Promise.race([over, late]).finally(() => clearTimeout(timer));
+    if (r) return r;
+    const ended = new AbortController();
+    const choices = [
+      { value: 'wait', label: 'Čekat dál' },
+      { value: 'go', label: q.go },
+    ];
+    try {
+      const a = await Promise.race([over, chooseAction(q.title, q.text, choices, q.stay, ended.signal)]);
+      if (a && typeof a === 'object') return a;
+      if (a !== 'wait') return a === 'go' ? 'go' : 'stay';
+    } finally {
+      ended.abort();
+    }
+  }
+}
+
+/** Before signing out (#765): a project being saved to a new place gets there first. False = the user stays signed in. */
+export async function placedBefore(store: { readonly placing: boolean; placed(): Promise<boolean> }, times = WAIT): Promise<boolean> {
+  if (!store.placing) return true;
+  const cover = coverSoon(times.cover);
+  const text = 'Projekt se ještě ukládá na nové místo. Když se odhlásíte hned, uložení se nemusí dokončit.';
+  const r = await waitFor(store.placed(), { title: 'Projekt se ještě ukládá', text, go: 'Odhlásit bez čekání', stay: 'Neodhlašovat' }, times.ask).finally(() => cover.end());
+  if (r === 'go' || r === 'stay') return r === 'go';
+  return r.done || (await chooseAction('Odhlásit se?', NOT_PLACED, [{ value: 'out', label: 'Odhlásit se' }])) === 'out';
+}
+
 export interface ClosingHost {
   /** „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225). */
   signingOut(): boolean;
@@ -177,10 +245,16 @@ export interface ClosingHost {
   leaveBible(): Promise<boolean>;
   /** What is written in fields, the title page's dialog and a footnote's bubble goes into the project. */
   finish(): void;
+  /** What is being saved to a new place got there (#765: „Uložit jako“, a first save, a rename, a new project); false = it failed. */
+  placed(): Promise<boolean>;
   /** The current content is saved, not only a save already running (#114); false = it could not be. */
   save(): Promise<boolean>;
   /** The project is saved nowhere. */
   unsaved(): boolean;
+  /** Something is on its way to a new place, or changed since it was saved. */
+  busy(): boolean;
+  /** The window's backup knows how it ended: nothing to offer after a start when everything is saved (#765). Ends by itself. */
+  backup(): Promise<unknown>;
   /** The window closes now. */
   closing(): Promise<void>;
   /** The window stays open. */
@@ -192,12 +266,20 @@ export class WindowClosing {
   private asking = false;
   /** The user has agreed: the page going away asks nothing more. */
   going = false;
+  /** The cross again while it is waited for a save: the user is asked at once. */
+  private hurry: (() => void) | null = null;
 
-  constructor(private h: ClosingHost) {}
+  constructor(
+    private h: ClosingHost,
+    private times = WAIT,
+  ) {}
 
   async request(e: { preventDefault(): void }): Promise<void> {
     // Asked already (the cross again): the first question decides.
-    if (this.asking) return e.preventDefault();
+    if (this.asking) {
+      this.hurry?.();
+      return e.preventDefault();
+    }
     this.asking = true;
     const at = document.activeElement;
     try {
@@ -219,10 +301,38 @@ export class WindowClosing {
     if (names.length && !(await h.ask(lossQuestion(names), { ok: 'Zavřít a zahodit', cancel: 'Zrušit' }))) return false;
     if (!(await h.leaveBible())) return false;
     h.finish();
-    if (!(await h.save()) && !(await h.ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) return false;
-    // One of more windows (D-161): only this window closes (the app with its last one).
-    if (h.unsaved() && !(await h.ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) return false;
-    await h.closing();
+    const cover = coverSoon(this.times.cover);
+    try {
+      if (!(await this.saved(() => cover.on))) return false;
+      await h.closing();
+      return true;
+    } finally {
+      cover.end();
+    }
+  }
+
+  /** Everything is saved and the backup knows it, or the user closes the window without that (asked at most once). */
+  private async saved(covered: () => boolean): Promise<boolean> {
+    const h = this.h;
+    let agreed = false;
+    const mayGo = async (question: string) => agreed || (agreed = await h.ask(question));
+    // Again when something was changed or begun meanwhile.
+    for (let i = 0; i < 3; i++) {
+      const work = (async () => ({ placed: await h.placed(), saved: await h.save() }))();
+      const text = 'Projekt se ještě ukládá. Když okno zavřete hned, uložení se nemusí dokončit.';
+      const r = await waitFor(work, { title: 'Projekt se ještě ukládá', text, go: 'Zavřít bez čekání', stay: 'Nechat okno otevřené' }, this.times.ask, (now) => (this.hurry = () => covered() && now())).finally(() => (this.hurry = null));
+      if (r === 'stay') return false;
+      if (r === 'go') agreed = true;
+      else {
+        if (!r.done.placed && !(await mayGo(`${NOT_PLACED} Přesto okno zavřít?`))) return false;
+        if (!r.done.saved && !(await mayGo('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) return false;
+      }
+      // One of more windows (D-161): only this window closes (the app with its last one).
+      if (h.unsaved() && !(await mayGo('Projekt není uložený. Opravdu chcete okno zavřít?'))) return false;
+      await h.backup();
+      await new Promise((r) => setTimeout(r)); // (what follows a save goes on)
+      if (agreed || !h.busy()) break;
+    }
     return true;
   }
 }

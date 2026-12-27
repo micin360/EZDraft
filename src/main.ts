@@ -129,7 +129,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
+import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
 import { SentToTrash, TrashBar, trashProject } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -155,7 +155,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
-import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2867,6 +2867,7 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
+  beforeSignOut: () => placedBefore(store),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
@@ -3920,11 +3921,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
     if (isTauri() && !guest) {
-      const { join } = await import('@tauri-apps/api/path');
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
-      const u = await store.claimDir(await store.localBase(), sanitizeName(name));
-      await writeTextFile(await join(u.dir, u.name + '.aidraft.json'), JSON.stringify(copy), { createNew: true });
+      const u = await store.createLocalDetached(name, await store.localBase(), copy);
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
       return { name: u.name, content: JSON.stringify(copy) };
     } else {
@@ -4337,14 +4335,13 @@ async function createProjectNear(p: Project, title: string, near: string): Promi
   try {
     if (near.startsWith('drive:')) {
       if (!cloud.hasDrive) return { error: 'Google Disk teď není dostupný (přihlaste se).' };
-      const made = await createDriveProject(sanitizeName(title), content);
-      return { key: `drive:${made.file.id}` };
+      return { key: `drive:${await store.createDriveDetached(title, content)}` };
     }
     if (!isTauri()) return { error: 'projekt na lokálním disku jde založit jen v desktopové aplikaci' };
     const { dirname } = await import('@tauri-apps/api/path');
     const parent = await dirname(await dirname(pathOfKey(near)));
     // Its own new folder and a new file: an existing project is never overwritten (#71).
-    const write = () => store.createLocalDetached(title, parent, copy);
+    const write = async () => (await store.createLocalDetached(title, parent, copy)).path;
     let path: string;
     try {
       path = await write();
@@ -6255,7 +6252,7 @@ if (!isTauri() || mobileApp) {
     backup: () => writer.writeNow() || cloud.guestStored,
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
-    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0,
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts().length > 0 || store.placing,
     // An entry of the Bible finished on leaving: its fields write into a new draft.
     back: () => bibleView.discard(),
   });
@@ -6283,8 +6280,11 @@ if (isTauri()) {
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
+    placed: () => store.placed(),
     save: async () => !store.pending || store.saveCurrent(),
     unsaved: () => state.dirty,
+    busy: () => store.placing || store.pending,
+    backup: () => writer.settle(),
     closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
@@ -6293,7 +6293,7 @@ if (isTauri()) {
     },
     refused: closeRefused,
   });
-  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0);
+  if (!mobileApp) guardReload(window, closing, () => bibleView.isDirty() || titleView.isDirty() || unsentTexts().length > 0 || store.placing);
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested((e) => closing.request(e)));
 }
 
