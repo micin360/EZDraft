@@ -74,7 +74,7 @@ class Clock {
   }
 }
 
-const TR = { on: true, log: [] as string[] };
+const TR = { on: false, log: [] as string[] };
 class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
@@ -432,6 +432,7 @@ for (const f of FIELDS) {
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
+    TR.on = true;
     TR.log = [];
     const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], k % 4 ? 60 + rnd(900) : 3000 + rnd(7000), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {

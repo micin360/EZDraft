@@ -267,14 +267,14 @@ export class ScriptEditor {
   }
 
   getBlocks(): Block[] {
-    return this.els().map((el) => this.blockOf(el));
+    return this.els().map((el) => this.blockFrom(el));
   }
   /** One paragraph as `getBlocks` gives it. */
   getBlock(id: string): Block | undefined {
     const el = this.els().find((x) => x.dataset.id === id);
-    return el && this.blockOf(el);
+    return el && this.blockFrom(el);
   }
-  private blockOf(el: HTMLElement): Block {
+  private blockFrom(el: HTMLElement): Block {
     if (!el.dataset.id) el.dataset.id = uid();
     const id = el.dataset.id;
     const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
