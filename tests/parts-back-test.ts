@@ -355,6 +355,48 @@ for (const ids of IDS) {
     eq(`clients ${ids.join('/')}, deleted by two, taken back by one over a version never shown, the link deleted: it stays deleted`, [!!card.of(b.p), link(b.p)], [true, null]);
   }
 }
+for (const ids of IDS) {
+  {
+    // Back with its parts, one of them deleted then; the app ends before its copy has any of that: it comes once more.
+    const [b, c] = share(ids[1], ids[2]);
+    b.edit(card.del);
+    b.read();
+    const one = c.edit(write('Dnes Ráno je tma'));
+    const two = c.edit(write('Dnes Ráno je tma venku'));
+    b.get(goneOf(c));
+    b.get(one);
+    b.read();
+    const [copy, sv] = [all(b), Y.encodeStateVector(b.e.doc)];
+    b.get(two);
+    b.read();
+    b.edit((p) => void delete p.beatBoard.canvas.links!.l1);
+    const queued = Y.encodeStateAsUpdate(b.e.doc, sv);
+    const n = b.restart(20, copy);
+    n.get(two);
+    n.read();
+    n.get(queued);
+    n.read();
+    eq(`clients ${ids.slice(1).join('/')}, back whole, the link deleted, then a crash: it stays deleted`, [!!card.of(n.p), link(n.p)], [true, null]);
+  }
+  {
+    // The own text waits for a restart (another one's came, written over it and deleted, not read yet): told or there.
+    const [a, b, c] = share(...ids);
+    b.edit(write('Ráno prší je tma'));
+    a.edit(write('Ráno je tma dole'));
+    a.edit(card.del);
+    b.get(all(a));
+    const n = b.restart(20);
+    const one = c.edit(write('Dnes Ráno je tma'));
+    const two = c.edit(write('Dnes Ráno je tma venku'));
+    n.get(goneOf(c));
+    n.get(one);
+    n.read();
+    n.get(two);
+    n.read();
+    const text = `${String(card.of(n.p)?.text)} ${JSON.stringify(n.p.mergeConflicts ?? [])}`;
+    eq(`clients ${ids.join('/')}, the own text waiting before a restart: both texts there`, ['prší', 'venku'].filter((w) => !text.includes(w)), []);
+  }
+}
 // A fourth one's version, gone when it came, that the one written over it does not hold: its words are told or there.
 for (const ids of [[2, 3, 4], [2, 4, 3], [3, 2, 4], [3, 4, 2], [4, 2, 3], [4, 3, 2]]) {
   const [a, b, c, d] = share(1, ...ids);
