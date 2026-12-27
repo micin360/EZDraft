@@ -621,6 +621,12 @@ export function restoreMessage(t: Taken): string {
     : 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
 }
 
+/** What is told once a colleague's project could not be joined (#739), beside a message still waiting; saved somewhere meanwhile = only that one. */
+export function unjoinedNote<T extends { text: string; stay?: boolean }>(waits: T | null, advice: string, saved: boolean): T | { text: string } | null {
+  if (saved) return waits;
+  return waits ? { ...waits, text: `${advice} ${waits.text}` } : { text: advice };
+}
+
 /**
  * A backup opened: `used` – its content (not the file's); `kept` – the file was opened, but the backup
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
@@ -1079,7 +1085,7 @@ export class ProjectOpener {
       const title = taken.data.name || taken.info.title;
       // A colleague's project is joined to its sharing right away: saving it elsewhere is advised only when it isn't (#739).
       const joins = !!taken.data.guestPid && !!currentAccount();
-      const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && !taken.own && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
+      const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && (!taken.own || o.older) && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')

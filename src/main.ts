@@ -154,7 +154,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -3696,7 +3696,7 @@ let restoredNote: { text: string; backup?: Notice['backup']; stay?: boolean } | 
 let copiedTell: string | null = null;
 function sayUnjoined() {
   if (!unjoined || cloud.active || cloud.connectingPid === unjoined.pid) return;
-  restoredNote ??= { text: unjoined.text };
+  restoredNote = unjoinedNote(restoredNote, unjoined.text, !!store.locKey);
   unjoined = null;
   if (!hub.visible) showRestoredNote();
 }
