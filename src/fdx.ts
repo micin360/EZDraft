@@ -656,19 +656,25 @@ export interface TitleRow {
   space?: number;
 }
 
+/** A line above the title: a company („Studio Alfa“, „Eva Malá uvádí“), the kind of work („Literární scénář“). What is under it is no subtitle. */
+const ABOVE_TITLE = /(?<!\p{L})(?:(?:uvádí|uvádějí|představuj[eí]|presents?)(?:\s+(?:film|snímek))?\s*[:.…]*$|(?:studio|studia|televize|pictures|productions?|produkce|entertainment|films|ve\s+spolupráci|v\s+koprodukci|in\s+association\s+with|film\s+by|(?:literární|technický|filmový|televizní)\s+scénář|scénář\s+k|celovečerní\s+film)(?!\p{L}))/iu;
+/** A title that goes on: a comma or a small word at the end of the line („Cesta do“, "The Lord of the"). */
+const GOES_ON = /(?:,|(?:^|\s)(?:a|i|o|u|v|ve|k|ke|s|se|z|ze|do|na|od|po|pro|při|pod|nad|bez|an|the|of|and|to|in|on|for|with|from|by))$/u;
 /** From here on a line of the title page has a space above it. */
 const SPACED = 1.6;
 /**
  * Whether the title ends before line `i` of a title page (PDF, Final Draft) and its subtitle begins (#690): smaller letters, or a
- * space between them that says so. A title of two lines printed apart has the same letters and capitals: one title, as before.
+ * space between them that says so. Capitals printed apart are one title of two lines. `credit` = the first credit
+ * under the title (-1 = none).
  */
-function subtitleAt(head: readonly TitleRow[], i: number): boolean {
+function subtitleAt(head: readonly TitleRow[], i: number, credit: number): boolean {
   const centred = (l: TitleRow) => l.align === 'Center';
   const [a, b] = [head[i - 1], head[i]];
   if (!a?.size || !b.size || !centred(a) || !centred(b)) return false;
-  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them.
+  // Larger letters: the title itself („Studio uvádí / MŮJ FILM“), also when only the line after it has them
+  // (never a credit: it is no title, #707).
   const after = head[i + 1];
-  if (b.size > a.size * 1.1 || (after?.size && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
+  if (b.size > a.size * 1.1 || (after?.size && i + 1 !== credit && centred(after) && after.size > b.size * 1.1 && after.size > a.size * 0.9)) return false;
   if (b.size <= a.size * 0.8) return true;
   const spaced = (l: TitleRow) => (l.space ?? 0) >= SPACED;
   const caps = (l: TitleRow) => /\p{L}/u.test(l.text) && l.text === l.text.toUpperCase();
@@ -677,11 +683,26 @@ function subtitleAt(head: readonly TitleRow[], i: number): boolean {
   const line = (l: TitleRow | undefined) => !!l?.text && centred(l);
   const tight = (from: number, to: number) => head.slice(from, to).some((l, k) => !spaced(l) && line(l) && line(head[from + k - 1]));
   // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
-  return tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length));
+  if (tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length))) return true;
+  // Every line apart (Fade In, #707): under the title and above the credit, no nearer to the title than to the next line.
+  if (caps(a) || i >= credit || !line(after) || (after.space ?? 0) > (b.space ?? 0) * 1.25) return false;
+  const end = a.text.slice(-120);
+  const over = head[i - 2]?.text.slice(-120) ?? '';
+  if (ABOVE_TITLE.test(end) || GOES_ON.test(end)) return false;
+  // What stands above the title goes on in its second line („A Film by / Jane Doe“, „Studio Alfa uvádí / film Jany Novákové“).
+  if (ABOVE_TITLE.test(over) && (GOES_ON.test(over) || /^\p{Ll}/u.test(a.text))) return false;
+  // Smaller letters only further below: the title ends there (its second line has the same ones).
+  return !head.slice(i + 1, credit + 1).some((l) => l.size && l.size <= (b.size ?? 0) * 0.8);
 }
 
 /** The rows with an empty one where the subtitle surely begins (an empty line tells it from the title, #627). */
-export const withSubtitle = (rows: readonly TitleRow[]): TitleRow[] => rows.flatMap((r, i) => (subtitleAt(rows, i) ? [{ align: 'Center', text: '' }, r] : [r]));
+export function withSubtitle(rows: readonly TitleRow[]): TitleRow[] {
+  const credits = rows.map((r) => r.text.length <= 120 && (CREDIT_ONLY.test(r.text) || !!creditName(r.text)));
+  // Never the first line: a title, or a heading „SCÉNÁŘ“ above it.
+  const top = rows.findIndex((r) => !!r.text);
+  const credit = credits.findIndex((c, i) => c && i > top);
+  return rows.flatMap((r, i) => (subtitleAt(rows, i, credit) ? [{ align: 'Center', text: '' }, r] : [r]));
+}
 
 /** Lines of a title page read from a file (a page has some fifty). */
 const TITLE_ROWS = 2_000;
