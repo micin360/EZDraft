@@ -479,8 +479,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   c.stash('z');
   take(c, b);
   take(b, a);
-  // (What b wrote goes to the alternate c put away, should it have come there with the paragraph, #750.)
-  eq('… thrown away long after: nothing told', [alts().includes(TWO[0]), besides(a).length], [false, 0]);
+  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {

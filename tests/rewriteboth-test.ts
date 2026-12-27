@@ -1,10 +1,8 @@
-// Two (three) people write the same whole paragraph over at once (#750, D-200): one of the new texts stays in the
-// script, the same one everywhere; each of the others is in one record that says which text stayed, and „Použít druhou“
-// puts it there. Every order of the messages, all at once and one by one, a restart, either order of the client numbers.
+// Two (three) people write the same whole paragraph over at once (#750): nothing is taken out, the new texts stay there one
+// after another – every order of the messages, all at once and one by one, a restart, either order of the client numbers.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
-import { resolveConflict, viewConflict } from '../src/conflicts';
 import { type Block, newProject, type Project } from '../src/types';
 
 let fails = 0;
@@ -53,6 +51,10 @@ class Dev {
     this.e.pushBlocks(this.p.blocks, new Map(), () => this.p.alts);
     this.e.pushData(this.p);
   }
+  alt(text: string) {
+    this.p.alts = [...(this.p.alts ?? []), { id: 'x1', b: 'p', type: 'action', text, at: 1, o: 0 }];
+    this.push();
+  }
   get now() {
     return this.p.blocks.find((b) => b.id === 'p')?.text ?? '-';
   }
@@ -98,20 +100,14 @@ const settle = (devs: readonly Dev[]) => {
     for (const x of devs) x.read();
   }
 };
-/** What is wrong once everybody has everything; '' = one of `texts` in the script, each of the others in one record. */
+const show = (devs: readonly Dev[]) => JSON.stringify(devs.map((d) => [d.now, d.open.map((c) => [c.kept, c.other])]));
+const same = (devs: readonly Dev[]) => devs.every((d) => JSON.stringify([d.p.blocks, d.p.stash, d.p.alts, d.p.mergeConflicts]) === JSON.stringify([devs[0].p.blocks, devs[0].p.stash, devs[0].p.alts, devs[0].p.mergeConflicts]));
+const times = (all: string, t: string) => all.split(t).length - 1;
+/** What is wrong once everybody has everything; '' = the paragraph is made of `texts`, each once, and nothing is told. */
 const wrong = (devs: readonly Dev[], texts: readonly string[]): string => {
-  const [a] = devs;
-  if (devs.some((d) => JSON.stringify([d.p.blocks, d.p.mergeConflicts]) !== JSON.stringify([a.p.blocks, a.p.mergeConflicts]))) return `not the same: ${JSON.stringify(devs.map((d) => [d.now, d.open.map((c) => [c.kept, c.other])]))}`;
-  const all = JSON.stringify([a.now, a.open.map((c) => [c.kept, c.other])]);
-  if (!texts.includes(a.now)) return `in the script ${all}`;
-  const others = texts.filter((t) => t !== a.now);
-  if (JSON.stringify(a.open.map((c) => String(c.other)).sort()) !== JSON.stringify([...others].sort())) return `records ${all}`;
-  for (const c of a.open) {
-    if (c.kept !== a.now || !viewConflict(a.p, c).canUseOther) return `cannot be used: ${all}`;
-    const p = clone(a.p);
-    if (!resolveConflict(p, c.id, 'other').ok || p.blocks.find((b) => b.id === 'p')!.text !== c.other) return `was not used: ${all}`;
-  }
-  return '';
+  const now = devs[0].now;
+  const fits = texts.every((t) => times(now, t) === 1) && now.length === texts.join('').length;
+  return same(devs) && fits && !devs[0].open.length ? '' : show(devs);
 };
 const orders = <T>(l: readonly T[]): T[][] => (l.length < 2 ? [[...l]] : l.flatMap((x, i) => orders([...l.slice(0, i), ...l.slice(i + 1)]).map((r) => [x, ...r])));
 const TEXTS = ['Eva spí.', 'Jan volá.', 'Kdo tam je?'];
@@ -120,16 +116,18 @@ const WAYS: Record<string, (d: Dev, t: string) => void> = {
   'at once': (d, t) => d.text(t),
   typed: (d, t) => [1, 3, t.length].forEach((n) => d.text(t.slice(0, n))),
   'cleared first': (d, t) => ['', t.slice(0, 2), t].forEach((x) => d.text(x)),
+  // (The new words are of another client than the clearing.)
+  'cleared, closed and opened, then written': (d, t) => (d.text(''), d.restart(), d.text(t)),
 };
+const pairsOf = (n: number) => [0, 1, 2].slice(0, n).flatMap((i) => [0, 1, 2].slice(0, n).flatMap((j) => (i === j ? [] : [[i, j]])));
 
 for (const n of [2, 3]) for (const [way, write] of Object.entries(WAYS)) for (const readBetween of [true, false]) for (const again of [false, true]) {
   const bad: string[] = [];
   let runs = 0;
   // (One who only reads is there too.)
   for (const ids of orders([1, 2, 3].slice(0, n))) for (const reader of [0, 9]) {
-    const pairs = ids.flatMap((_, i) => ids.flatMap((_, j) => (i === j ? [] : [[i, j]])));
-    const list = n === 2 ? orders(pairs) : orders(pairs).filter((_, i) => i % 24 === ids[0]);
-    for (const order of list) {
+    const all = orders(pairsOf(n));
+    for (const order of n === 2 ? all : all.filter((_, i) => i % 24 === ids[0])) {
       runs++;
       const devs = start(reader ? [...ids, reader] : ids);
       const own = devs.slice(0, n);
@@ -149,211 +147,121 @@ for (const n of [2, 3]) for (const [way, write] of Object.entries(WAYS)) for (co
       if (w) bad.push(`${ids.join('')}${reader ? ' with a reader' : ''}, ${order.map((x) => x.join('→')).join(' ')}: ${w}`);
     }
   }
-  eq(`${n} write over, ${way}, ${readBetween ? 'one by one' : 'read all at once'}${again ? ', one of them starts again' : ''} (${runs > 0})`, [bad.length, bad.slice(0, 2)], [0, []]);
+  eq(`${n} write over, ${way}, ${readBetween ? 'one by one' : 'read all at once'}${again ? ', one of them starts again' : ''}`, [runs > 0, bad.length, bad.slice(0, 2)], [true, 0, []]);
 }
 
-// One is not here yet: until it has read, both are in the script, nothing is taken out by guess.
-for (const ids of [[1, 2], [2, 1]]) {
-  const [a, b] = start(ids);
-  a.text(TEXTS[0]);
-  b.text(TEXTS[1]);
-  take(a, b);
-  const there = TEXTS.slice(0, 2).map((t) => b.now.includes(t) || b.open.some((c) => c.other === t));
-  eq(`${ids.join('')}: heard by one of the two only, both texts are there`, there, [true, true]);
-  settle([a, b]);
-  eq('… then one', wrong([a, b], TEXTS.slice(0, 2)), '');
-}
-// Heard of one who cleared the text of a third one, which is still on the way: which one holds is not known yet, this one
-// stays. (By what is here it would give way; with the third one's it holds.)
-{
-  const [a, b, c] = start([3, 1, 4]);
-  a.text(TEXTS[0]);
-  c.text(TEXTS[2]);
-  take(c, b);
-  const own: Uint8Array[] = [];
-  b.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o === REMOTE_ORIGIN || own.push(u)));
-  b.text('');
-  for (const u of own) put(u, a);
-  a.read();
-  eq('a third one still on the way: the text stays', [a.now, a.open.length], [TEXTS[0], 0]);
-  settle([a, b, c]);
-  eq('… and holds', [a, b, c].map((d) => [d.now, d.open.some((x) => x.other === TEXTS[0])]), Array(3).fill([TEXTS[0], false]));
-}
-// The same words by both: once in the script, nothing to choose from.
-for (const ids of [[1, 2], [2, 1]]) {
-  const devs = start(ids);
-  for (const d of devs) d.text(TEXTS[0]);
-  settle(devs);
-  eq(`${ids.join('')}: the same text by both`, devs.map((d) => [d.now, d.open.length]), [[TEXTS[0], 0], [TEXTS[0], 0]]);
-}
-// As before (D-200): one edits and the other one writes over, or clears.
-for (const ids of [[1, 2], [2, 1]]) for (const now of [TEXTS[0], '']) {
-  const [a, b] = start(ids);
-  a.text(now);
-  b.text('Petr jde pomalu ven.');
-  settle([a, b]);
-  eq(`${ids.join('')}: edited × ${now ? 'written over' : 'cleared'}`, [a, b].map((d) => [d.now, d.open.map((c) => [c.kept, c.other])]), Array(2).fill([now, [[now, 'Petr jde pomalu ven.']]]));
-}
-// … and written over × cleared.
-for (const ids of [[1, 2], [2, 1]]) {
-  const [a, b] = start(ids);
-  a.text('');
-  b.text(TEXTS[1]);
-  settle([a, b]);
-  eq(`${ids.join('')}: written over × cleared`, [a, b].map((d) => [d.now, d.open.map((c) => c.other)]), Array(2).fill(['', [TEXTS[1]]]));
-}
-
-const show = (devs: readonly Dev[]) => devs.map((d) => [d.now, d.open.map((c) => [c.kept, c.other])]);
-const same = (devs: readonly Dev[]) => devs.every((d) => JSON.stringify(show([d])) === JSON.stringify(show([devs[0]])));
 /** For every order of the client numbers: what is wrong. */
-const each3 = (name: string, f: (devs: Dev[]) => string, ids: readonly number[] = [1, 2, 3]) =>
-  eq(name, orders(ids).map((o) => {
+const each3 = (name: string, f: (devs: Dev[]) => string) =>
+  eq(name, orders([1, 2, 3]).map((o) => {
     const w = f(start(o));
     return w && `${o.join('')}: ${w}`;
   }).filter(Boolean).slice(0, 3), []);
 
-// The paragraph moved by a third one who has both of the texts, or only one; everybody hears of it all at once.
-for (const both of [true, false]) for (const edited of [false, true]) each3(`moved by one who has ${both ? 'both texts' : 'one of them'}${edited ? ', edited' : ''}`, (devs) => {
+each3('one edits, the other one writes over or clears: as before (D-200)', () => {
+  for (const ids of [[1, 2], [2, 1]]) for (const now of [TEXTS[0], '']) {
+    const devs = start(ids);
+    devs[0].text(now);
+    devs[1].text('Petr jde pomalu ven.');
+    settle(devs);
+    if (!same(devs) || show([devs[0]]) !== JSON.stringify([[now, [[now, 'Petr jde pomalu ven.']]]])) return show(devs);
+  }
+  return '';
+});
+each3('one writes over, the other one clears: the new text stays', (devs) => {
+  devs[0].text('');
+  devs[1].text(TEXTS[1]);
+  settle(devs);
+  return wrong(devs, [TEXTS[1]]);
+});
+each3('cleared, another one writes there × written over', (devs) => {
   const [a, b, c] = devs;
-  a.text(TEXTS[0]);
-  b.text(TEXTS[1]);
+  a.text('');
   take(a, c);
-  if (both) take(b, c);
-  const eva = edited && c.now.includes('Eva spí.') ? 'Eva spí dobře.' : TEXTS[0];
-  if (eva !== TEXTS[0]) c.text(c.now.replace('Eva spí.', eva));
-  c.move();
-  const [toA, toB] = [diff(c, a), diff(c, b)];
-  const [ab, ba] = [diff(a, b), diff(b, a)];
-  put(ba, a), put(toA, a), put(ab, b), put(toB, b);
-  settle(devs);
-  if (!edited) return wrong(devs, TEXTS.slice(0, 2));
-  const all = [devs[0].now, ...devs[0].open.map((x) => String(x.other))].join(' ');
-  return same(devs) && a.now.trim() && (both || a.now === eva) && /Eva/.test(all) && /dobře/.test(all) && /Jan volá\./.test(all) ? '' : JSON.stringify(show(devs));
-});
-// Put into the stash by one who has both of the texts, or only one: each is there or in the list, no record of a text with itself.
-for (const both of [true, false]) each3(`put into the stash by one who has ${both ? 'both texts' : 'one of them'}`, (devs) => {
-  const [a, b, c] = devs;
-  a.text(TEXTS[0]);
-  b.text(TEXTS[1]);
-  take(a, c);
-  if (both) take(b, c);
-  c.stash();
-  const [toA, toB] = [diff(c, a), diff(c, b)];
-  const [ab, ba] = [diff(a, b), diff(b, a)];
-  put(ba, a), put(toA, a), put(ab, b), put(toB, b);
-  settle(devs);
-  const at = devs.map((d) => d.p.stash?.paras.find((x) => x.id === 'p')?.text ?? '');
-  const all = [at[0], ...a.open.map((x) => String(x.other))];
-  return same(devs) && at.every((x) => x === at[0]) && TEXTS.slice(0, 2).every((t) => all.some((x) => x.includes(t))) && a.open.every((x) => x.kept !== x.other) ? '' : JSON.stringify([at, show(devs)]);
-});
-// One of them put the old text back before hearing of the other one: that one's text holds, nothing is told.
-each3('written over and taken back × written over', (devs) => {
-  const [a, b] = devs;
-  a.text(TEXTS[0]);
-  a.text(WAS);
-  b.text(TEXTS[1]);
-  settle(devs);
-  return same(devs) && a.now === TEXTS[1] ? '' : JSON.stringify(show(devs));
-});
-// Typed into another one's new text, which gives way (or holds): told as a whole, no loose words.
-each3('typed into the text of another one who writes over', (devs) => {
-  const [a, c, d] = devs;
-  a.text(TEXTS[0]);
   c.text(TEXTS[2]);
-  take(a, d);
-  d.text('Eva tiše spí.');
-  take(c, d);
+  b.text(TEXTS[1]);
   settle(devs);
-  const others = d.open.map((x) => String(x.other));
-  return same(devs) && (d.now === TEXTS[2] ? others.includes('Eva tiše spí.') && others.every((x) => x === 'Eva tiše spí.' || x === TEXTS[0]) : d.now === 'Eva tiše spí.' && others.join() === TEXTS[2]) ? '' : JSON.stringify(show(devs));
+  return wrong(devs, [TEXTS[1], TEXTS[2]]);
 });
-// Two of three write the same words.
-for (const one of [false, true]) each3(`the same by two, another text by the third one, ${one ? 'one by one' : 'all at once'}`, (devs) => {
-  [0, 1, 0].forEach((t, i) => devs[i].text(TEXTS[t]));
-  if (one) for (const x of devs) for (const y of devs) if (x !== y) take(x, y);
+each3('written over and taken back × written over: the old text does not come back', (devs) => {
+  devs[0].text(TEXTS[0]);
+  devs[0].text(WAS);
+  devs[1].text(TEXTS[1]);
+  settle(devs);
+  return wrong(devs, [TEXTS[1]]);
+});
+for (const then of [TEXTS[0], TEXTS[2]]) each3(`written over, taken back and „${then}“ written × written over`, (devs) => {
+  for (const t of [TEXTS[0], WAS, then]) devs[0].text(t);
+  devs[1].text(TEXTS[1]);
+  settle(devs);
+  return wrong(devs, [then, TEXTS[1]]);
+});
+// Whoever had both of them on the screen deletes one: the other one's writer comes back and nothing goes.
+each3('one of the two deleted by hand, then the writer of the other one comes back', (devs) => {
+  const [a, b, c] = devs;
+  a.text(TEXTS[0]);
+  b.text(TEXTS[1]);
+  take(a, b), take(b, c);
+  c.text(TEXTS[0]);
+  settle([b, c]);
+  settle(devs);
+  return wrong(devs, [TEXTS[0]]);
+});
+// Written over by two at once some time ago; now one adds a word at the end and another one writes over: the record has
+// the whole text, not only the word.
+each3('an edit × written over, where two wrote over before', (devs) => {
+  const [a, b, c] = devs;
+  a.text(TEXTS[0]);
+  b.text(TEXTS[1]);
+  settle(devs);
+  const kept = a.now;
+  c.text(`${kept} Rychle.`);
+  a.text('Ticho');
+  settle(devs);
+  return same(devs) && a.now === 'Ticho' && JSON.stringify(a.open.map((x) => [x.kept, x.other])) === JSON.stringify([['Ticho', `${kept} Rychle.`]]) ? '' : show(devs);
+});
+// Both online: letter by letter, each read at once by the other one, who goes on writing.
+each3('letter by letter at once', (devs) => {
+  const [a, b] = devs;
+  const upTo = Math.max(TEXTS[0].length, TEXTS[1].length);
+  for (let n = 1; n <= upTo; n++) {
+    for (const [d, t] of [[a, TEXTS[0]], [b, TEXTS[1]]] as const) if (n <= t.length) d.text(n === 1 ? t[0] : d.now.replace(t.slice(0, n - 1), t.slice(0, n)));
+    const u = [diff(a, b), diff(b, a)];
+    put(u[0], b), put(u[1], a), a.read(), b.read();
+  }
   settle(devs);
   return wrong(devs, TEXTS.slice(0, 2));
 });
-// … while the third one clears it: nothing stands there, the text is in the list.
-each3('the same by two, cleared by the third one', (devs) => {
-  const [a, b, c] = devs;
-  a.text('');
-  for (const d of [b, c]) d.text(TEXTS[0]);
-  const u = [diff(a, b), diff(c, b), diff(a, c), diff(b, c)];
-  put(u[0], b), put(u[1], b), put(u[2], c), put(u[3], c);
-  b.read(), c.read();
-  settle(devs);
-  return same(devs) && a.now === '' && a.open.length === 1 && a.open[0].other === TEXTS[0] && viewConflict(a.p, a.open[0]).canUseOther ? '' : JSON.stringify(show(devs));
-});
-// The one that gave way goes on in the text that holds; then a third one comes, offline all the time.
-each3('typed into the text that holds, then a third one', (devs) => {
-  const [a, c, d] = devs;
-  c.text(TEXTS[2]);
-  d.text(TEXTS[1]);
-  a.text(TEXTS[0]);
-  settle([c, d]);
-  const loser = c.now === TEXTS[2] ? d : c;
-  const now = c.now.replace(' ', ' dnes ');
-  loser.text(now);
-  settle([c, d]);
-  settle(devs);
-  const last = a.open.find((x) => x.other === (a.now === now ? TEXTS[0] : now));
-  return same(devs) && [now, TEXTS[0]].includes(a.now) && last && last.kept === a.now && viewConflict(a.p, last).canUseOther && a.open.length === 2 ? '' : JSON.stringify(show(devs));
-});
-// Letter by letter, each read at once by the other one.
-for (const ids of [[1, 2], [2, 1]]) {
-  const [a, b] = start(ids);
-  a.text(TEXTS[0]);
-  const sent: Uint8Array[] = [];
-  b.e.doc.on('update', (u: Uint8Array) => void sent.push(u));
-  for (let n = 1; n <= TEXTS[1].length; n++) b.text(TEXTS[1].slice(0, n));
-  for (const u of sent) put(u, a), a.read();
-  settle([a, b]);
-  eq(`${ids.join('')}: heard letter by letter`, wrong([a, b], TEXTS.slice(0, 2)), '');
-}
-// Written over before, everybody knows that: an edit within a word × the paragraph moved is no conflict.
-for (const crossed of [false, true]) each3(`written over ${crossed ? 'by two at once' : 'twice'} long ago, then edited × moved`, (devs) => {
-  const [a, b, c] = devs;
-  a.text(TEXTS[0]);
-  if (!crossed) settle(devs);
-  b.text('Petr spa u okna x.');
-  settle(devs);
-  const had = a.open.length;
-  if (a.now !== 'Petr spa u okna x.') a.text('Petr spa u okna x.');
-  settle(devs);
-  clock += 600_000;
-  b.text('Petr spala u okna xyy.');
-  c.move();
-  settle(devs);
-  return same(devs) && a.now === 'Petr spala u okna xyy.' && a.open.length === had ? '' : JSON.stringify(show(devs));
-});
-// Written over, cleared by one who read that, written again – and another one who wrote over at the very start.
-each3('written again after it was cleared × written over', (devs) => {
-  const [a, c, d] = devs;
-  a.text(TEXTS[0]);
-  c.text(TEXTS[2]);
-  take(c, d);
-  d.text('');
-  take(d, c);
-  c.text(TEXTS[2]);
-  settle(devs);
-  return wrong(devs, [TEXTS[0], TEXTS[2]]);
-});
-// The one whose text gives way never comes back: nothing is missing.
-each3('one of them never comes back', (devs) => {
+// The paragraph moved, or put into the stash, by a third one who has both texts, one of them or neither; what the two hear
+// comes in either order, read at once or all together.
+for (const how of ['moved', 'stashed'] as const) for (const has of [0, 1, 2]) for (const first of [0, 1]) for (const reads of [false, true]) each3(`${how} by one who has ${has} of the texts, ${first ? 'that heard of first' : 'that heard of last'}${reads ? ', read one by one' : ''}`, (devs) => {
   const [a, b, c] = devs;
   a.text(TEXTS[0]);
   b.text(TEXTS[1]);
-  take(a, c), take(a, b), take(b, c);
-  settle([b, c]);
-  const all = [b.now, ...b.open.map((x) => String(x.other))];
-  return same([b, c]) && b.now.trim() && TEXTS.slice(0, 2).every((t) => all.filter((x) => x.includes(t)).length === 1) ? '' : JSON.stringify(show([b, c]));
+  if (has > 0) take(a, c);
+  if (has > 1) take(b, c);
+  if (how === 'moved') c.move();
+  else c.stash();
+  const [ab, ba, ca, cb] = [diff(a, b), diff(b, a), diff(c, a), diff(c, b)];
+  for (const [d, other, moved] of [[a, ba, ca], [b, ab, cb]] as const) for (const u of first ? [moved, other] : [other, moved]) (put(u, d), reads && d.read());
+  a.read(), b.read();
+  settle(devs);
+  const there = `${a.p.blocks.find((x) => x.id === 'p')?.text ?? ''}${a.p.stash?.paras.map((x) => x.text).join('') ?? ''}`;
+  const all = [there, ...a.open.map((x) => String(x.other))];
+  return same(devs) && TEXTS.slice(0, 2).every((t) => (how === 'moved' ? times(there, t) === 1 : all.some((x) => x.includes(t)))) && there.trim() && !there.includes(WAS) && (how === 'stashed' || !a.open.length) ? '' : JSON.stringify([there, show(devs)]);
+});
+// The old text saved as an alternate: it stays as it is.
+each3('the old text saved as an alternate', (devs) => {
+  devs[0].alt(WAS);
+  settle(devs);
+  devs[0].text(TEXTS[0]);
+  devs[1].text(TEXTS[1]);
+  settle(devs);
+  return devs[0].p.alts?.map((x) => x.text).join() === WAS ? wrong(devs, TEXTS.slice(0, 2)) : JSON.stringify(devs[0].p.alts);
 });
 
 /**
- * Up to four people write over what they see, at any time, messages in any order, apps closed: nobody ever writes into
- * another one's text, so at the end exactly one text is there – and every other one was written over by somebody who had
- * it on the screen, or is in the list.
+ * Up to four people write over what they see, clear it or add a word, at any time, messages in any order, apps closed: every
+ * new text and word is in the paragraph or in a record, unless somebody who had it on the screen threw it away.
  */
 const random = (seed: number): string => {
   const R = rng(seed);
@@ -364,21 +272,34 @@ const random = (seed: number): string => {
   const known = new Set<string>();
   const log: string[] = [devs.map((d) => d.client).join()];
   const queue: { u: Uint8Array; to: Dev }[] = [];
-  for (let i = 4 + int(12); i > 0; i--) {
+  const seen = (d: Dev) => wrote.filter((x) => d.now.includes(x)).forEach((x) => known.add(x));
+  let words = 0;
+  for (let i = 4 + int(14); i > 0; i--) {
     clock += 1000;
     const op = R();
     const d = devs[int(n)];
-    if (op < 0.4 && wrote.length < 6) {
-      const t = [...TEXTS, 'Zvoní telefon', 'Bouřka!', 'Ticho'][wrote.length];
-      for (const x of wrote) if (d.now.includes(x)) known.add(x);
+    if (op < 0.36 && words < 6) {
+      const t = [...TEXTS, 'Zvoní telefon', 'Bouřka!', 'Hluk'][words++];
+      seen(d);
       wrote.push(t);
       log.push(`${d.client} „${d.now}“ = ${t}`);
       if (R() < 0.2) d.text('');
+      if (R() < 0.1) d.restart();
       d.text(t);
-    } else if (op < 0.5) {
+    } else if (op < 0.41) {
+      seen(d);
+      log.push(`${d.client} clears „${d.now}“`);
+      d.text('');
+    } else if (op < 0.47 && d.now) {
+      const w = [' <a>', ' <b>', ' <c>', ' <d>'].find((x) => !wrote.includes(x));
+      if (!w) continue;
+      wrote.push(w);
+      log.push(`${d.client} adds ${w}`);
+      d.text(R() < 0.5 ? d.now + w : `${w}${d.now}`);
+    } else if (op < 0.53) {
       log.push(`${d.client} starts again`);
       d.restart();
-    } else if (op < 0.6 && queue.length) {
+    } else if (op < 0.62 && queue.length) {
       const [q] = queue.splice(int(queue.length), 1);
       log.push(`late to ${q.to.client}`);
       put(q.u, q.to);
@@ -397,17 +318,17 @@ const random = (seed: number): string => {
   for (const d of devs) d.read();
   settle(devs);
   const [a] = devs;
-  const why = devs.some((d) => d.now !== a.now || JSON.stringify(d.p.mergeConflicts) !== JSON.stringify(a.p.mergeConflicts)) ? 'not the same'
-    : wrote.length && !wrote.includes(a.now) ? 'not one text'
-      : wrote.find((t) => t !== a.now && !known.has(t) && !a.open.some((c) => String(c.other).includes(t))) ? 'lost' : '';
-  return why && `${why}: seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify([devs.map((d) => d.now), a.open.map((c) => [c.kept, c.other])])}`;
+  const why = !same(devs) ? 'not the same'
+    : wrote.find((t) => !known.has(t) && !a.now.includes(t) && !a.open.some((c) => String(c.other).includes(t))) ? 'lost'
+      : wrote.find((t) => times(a.now, t) > 1) ? 'twice' : '';
+  return why && `${why}: seed ${seed}: ${log.join(' ; ')} ⇒ ${show(devs)}`;
 };
 {
   const [from, count] = [1, 1500];
   const bad = Array.from({ length: count }, (_, i) => random((from + i) * 15_485_863)).filter(Boolean);
   const kinds: Record<string, number> = {};
   for (const x of bad) kinds[x.split(':')[0]] = (kinds[x.split(':')[0]] ?? 0) + 1;
-  eq('random orders: one text in the script, none missing', [kinds, bad.sort((x, y) => x.length - y.length).slice(0, 6)], [{}, []]);
+  eq('random orders: no new text is missing, none is there twice, the same everywhere', [kinds, bad.sort((x, y) => x.length - y.length).slice(0, 6)], [{}, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

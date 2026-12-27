@@ -1482,7 +1482,7 @@ export class SyncEngine {
             const thrown = !paras || cut || wrapped ? 0 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
               const there = yt.toString();
-              paras!.gone(m, b.id, thrown, null, undefined, !!b.text.trim());
+              paras!.gone(m, b.id, thrown);
               if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
             }
             let p = 0;
