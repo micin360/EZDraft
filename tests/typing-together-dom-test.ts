@@ -54,6 +54,7 @@ const RATE_PLACE: ConflictPlace = { col: 'budget', item: 'r1', field: 'rate' };
 const PUSH_MS = 150;
 
 const LOG: string[] = []; // TEMP
+(globalThis as any).LOGM = (x: string) => LOG.push(x); // TEMP
 /** The test's clock: what is to happen, in the order of time. */
 class Clock {
   now = 0;
@@ -67,7 +68,7 @@ class Clock {
   run() {
     const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000 || performance.now() - from > 12_000) for (const x of LOG.slice(-36)) console.log(x); // TEMP
+      if (k > 20_000 || performance.now() - from > 12_000) for (const x of LOG.slice(0, 150)) console.log(x); // TEMP
       if (k > 20_000 || performance.now() - from > 12_000) throw new Error('the devices never settle');
       this.list.sort((a, b) => a.t - b.t || a.n - b.n);
       const x = this.list.shift()!;
@@ -195,7 +196,6 @@ class Device {
   note(what: string) {
     const it = this.e.doc.getMap('rnote')._map.get('n1')!;
     LOG.push(`FAIL T ${this.clock.now} ${what} ${this.e.doc.clientID} shown ${it.lastId.client}:${it.lastId.clock} ${JSON.stringify(this.text.slice(8, 90))} ${this.p.research!.notes[0].title} ${this.open.map((c) => `[${c.id} ${(c.kept ?? '').slice(8, 70)}|${(c.other ?? '').slice(8, 70)}]`).join('')} gone ${this.e.doc.getMap('cgone').size}`);
-    if (LOG.length > 80) LOG.splice(0, 40);
   }
   push() {
     this.e.pushBlocks(this.p.blocks);
@@ -451,6 +451,7 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   clock.at(4500, () => void (a.caret = a.text.length));
   write(clock, a, rest, 170, 4600);
   clock.at(4650, () => a.receive(Y.encodeStateAsUpdate(c.e.doc)));
+  clock.at(6300, () => void (LOG.length = 0));
   clock.at(5400, () => c.online());
   clock.run();
   eq(`an old edit of a third device, klienti ${ids.join('/')}: the words of all are in the note, nothing to decide`, [a.text, b.text === a.text, c.text === a.text, a.open.length], [`Kavárna má dva velké vchody a za barem. Do sálu se chodí zadním dvorem.${rest}`, true, true, 0]);

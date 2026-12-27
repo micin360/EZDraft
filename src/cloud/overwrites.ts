@@ -1357,6 +1357,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const other = at1(id);
           const base = baseOf(r, got, id);
           const m = inWhole(where, !base ? null : b || base.other === undefined ? meet(where, b, base, value, other, (x, y, z) => mergeVersions(where, x, y, z)) : crossed(where, base, value, other), value, other);
+          if (where.col === 'rnote') { const T = (v: unknown) => String(fieldOf(where, v, 'text') ?? v).slice(66).slice(-28); (globalThis as any).LOGM?.(`FAIL T   ${doc.clientID} [${got.join(' ')}] + ${id}${b ? ' burst' : ''} base ${base ? T(base.value) + (base.other === undefined ? '' : ' OTHER ' + T(base.other)) : 'none'} | ${T(value)} | ${T(other)} -> ${m ? T(m.value) : '-'} (${m?.found.length}) from ${from(id)?.join(' ')}`); } // TEMP
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
