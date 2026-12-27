@@ -139,7 +139,6 @@ class Device {
   key(ch: string) {
     const w = this.writing;
     this.writing = { place: this.field.place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now };
-    this.steps++;
     const was = this.text;
     const del = ch === '<' ? 1 : 0;
     this.field.of(this.p)[this.field.place.field] = was.slice(0, this.caret - del) + (del ? '' : ch) + was.slice(this.caret);
@@ -152,19 +151,7 @@ class Device {
     this.cancel();
     this.cancel = this.clock.at(PUSH_MS, () => this.does(() => this.push()));
   }
-  // TEMP
-  num = 0;
-  steps = 0;
-  states: string[] = [];
-  check: (d: Device, what: string) => void = () => {};
-  dbg() {
-    return (this.e as unknown as { dbg: { closure(x: string[]): { set: Set<string> }; from(x: string): string[] | null; tip(p: ConflictPlace): string; base(p: ConflictPlace, a: string[], b: string): unknown; text(p: ConflictPlace, id: string): string } }).dbg;
-  }
   push() {
-    this.push0();
-    this.check(this, 'push');
-  }
-  push0() {
     this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
     dropReplaced?.(this.p, this.watch.replaced());
@@ -173,7 +160,6 @@ class Device {
     Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
     this.push();
     this.read();
-    this.check(this, 'read');
   }
   read() {
     const next = this.e.read(this.p);
@@ -251,9 +237,6 @@ const run = (seed0: number, people: number, kind: Kind) => {
       [keys, end[i]] = ['<'.repeat(own.length) + other + '<'.repeat(other.length) + own, own];
     } else if (how === 'out') [keys, end[i]] = ['<'.repeat(own.length + 1), ''];
     else [keys, end[i]] = [x + y + '<'.repeat(y.length) + '<'.repeat(x.length), own];
-    let st = ` ${own}`;
-    d.states.push(st);
-    for (const c of keys) d.states.push((st = c === '<' ? st.slice(0, -1) : st + c));
     let at = rnd(1_500);
     for (const c of keys) {
       at += 120 + rnd(131);
@@ -263,40 +246,9 @@ const run = (seed0: number, people: number, kind: Kind) => {
     }
     for (let t = rnd(8_000); t < at; t += 3_000 + rnd(12_000)) if (rnd(2)) clock.at(t, () => d.stop(1_000 + rnd(4_000)));
   });
-  const log: string[] = [];
-  const idx = new Map<string, [number, number]>();
-  const checked = new Set<string>();
-  const bad: string[] = [];
-  all.forEach((d, n) => {
-    d.num = n;
-    d.check = (x, what) => {
-      const g = x.dbg();
-      const id = g.tip(field.place);
-      if (checked.has(id) || bad.length) return;
-      checked.add(id);
-      if (what === 'push') idx.set(id, [n, x.steps]);
-      const look = (v: string) => {
-        const max = all.map(() => 0);
-        for (const y of g.closure([v]).set) { const z = idx.get(y); if (z) max[z[0]] = Math.max(max[z[0]], z[1]); }
-        const words = base.map((w, i) => { const k = places.indexOf(i); return k < 0 ? ` ${w}` : all[k].states[max[k]]; });
-        return [max.join('/'), words.join('').slice(1), g.text(field.place, v)];
-      };
-      const [m, exp, got] = look(id);
-      if (exp !== got) bad.push(JSON.stringify([Math.round(clock.now), n, what, id, m, exp, got, (g.from(id) ?? []).map((y) => [y, ...look(y)])]) + ' BASE ' + JSON.stringify(g.base(field.place, [(g.from(id) ?? [])[0]], (g.from(id) ?? [])[1])));
-    };
-  });
-  (globalThis as unknown as { T: unknown }).T = (...x: unknown[]) => void (log.length < 2 && log.push(JSON.stringify([Math.round(clock.now), ...x])));
-  try {
-    clock.run();
-  } catch (e) {
-    console.log(`FAIL T ${seed0} ${kind} BAD ${bad[0]}`);
-    console.log(`FAIL T ${seed0} ${kind} ${log.join(' ')}`);
-    throw e;
-  }
+  clock.run();
   const want = end.filter(Boolean).join(' ');
   const shared = all.map((d) => placeValue(d.p, field.place));
-  if (bad.length) console.log(`FAIL T ${seed0} ${kind} BAD ${bad[0]}`);
-  if (shared.some((t) => t !== want) || log.length) console.log(`FAIL T ${seed0} ${kind} ${JSON.stringify(end.map((w, i) => (w === base[i] ? '' : `${i} ${base[i]}>${w}`)).filter(Boolean))} ${places.join(',')} ${log.join(' ')}`);
   return {
     text: shared.some((t) => t !== want),
     differ: shared.some((t) => t !== shared[0]),
@@ -320,7 +272,7 @@ export const places = (people: number, n: number) => {
       }
       let r: ReturnType<typeof run>;
       try {
-      r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
+        r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
       } catch (e) {
         eq(`${people} people, ${name}, run ${k}`, (e as Error).stack?.split('\n').slice(0, 6), 'ends');
         continue;

@@ -1071,11 +1071,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * user's text or the collaborator's: theirs is compared with the one it is nearer to – the one shown to them.
    */
   const meet = (where: Where, b: Burst | null, base: NonNullable<Base>, mine: unknown, theirs: unknown, merge: (base: unknown, mine: unknown, theirs: unknown) => { value: unknown; found: Candidate[] } | null) => {
-    if (!b) {
-      const m0 = merge(base.value, mine, theirs);
-      if (m0?.found.length) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('nob', base.value, mine, theirs);
-      return m0;
-    }
+    if (!b) return merge(base.value, mine, theirs);
     const f = b.place.field;
     const text = (v: unknown) => fieldOf(where, v, f);
     const [was, own, there] = [text(base.value), text(mine), text(theirs)];
@@ -1093,7 +1089,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (near === there && was === own) b.back++;
     }
     const m = merge(from, mine, theirs);
-    if (m?.found.length) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('found', from !== base.value, was, own, there);
     const now = m ? text(m.value) : undefined;
     if (!m || now === undefined) return m;
     if (from !== base.value || m.found.some((c) => samePlace(c.place, b.place))) {
@@ -1353,8 +1348,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
-          if (!m) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('nobase', all, id);
-          if (m?.found.length && !b) (globalThis as unknown as { T?: (...x: unknown[]) => void }).T?.('settle', m.found[0].kept, m.found[0].other, base && fieldOf(where, base.value, m.found[0].place.field));
           if (!m) continue;
           value = m.value;
           got.push(id);
@@ -2163,18 +2156,5 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   });
   engine.concurrent = hooks;
-  (engine as unknown as { dbg: unknown }).dbg = { base: (p: ConflictPlace, a: string[], b: string) => {
-    const w = whereOf(p);
-    const r = { type: mapOf(w) as unknown as Y.AbstractType<unknown>, key: keyOf(w), where: w };
-    const show = (x: string[], y: string, deep: number): unknown => {
-      const A = closure(x).set;
-      const hits = [...closure([y]).set].filter((z) => A.has(z));
-      const top = hits.filter((h) => !hits.some((z) => z !== h && closure([z]).set.has(h)));
-      const v = baseOf(r, x, y);
-      const at = (z: string) => [z, fieldOf(w, anc.get(z), p.field)?.slice(-90, 60), byPlace(r.type, r.key, top).indexOf(z)];
-      return [x, y, v && fieldOf(w, v.value, p.field)?.slice(0, 60), v && v.other !== undefined, top.map(at), deep > 3 ? '' : byPlace(r.type, r.key, top).slice(1).map((z, i) => show(byPlace(r.type, r.key, top).slice(0, i + 1), z, deep + 1))];
-    };
-    return show(a, b, 0);
-  }, closure, from, rawAt, tip: (p: ConflictPlace) => ((w) => versionId(mapOf(w)!, keyOf(w)))(whereOf(p)), text: (p: ConflictPlace, id: string) => fieldOf(whereOf(p), rawAt(id), p.field) }; // TEMP
   return hooks;
 }
