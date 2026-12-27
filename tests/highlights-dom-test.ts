@@ -39,7 +39,7 @@ eq('a mark in a paragraph', marked(), ['a']);
 setHighlight('cite', [over(at('a').firstChild!), over(at('b').querySelector('i')!.firstChild!)], 5);
 eq('… another one over it and in formatted text: the paragraph, not the inner element', marked(), ['a', 'b']);
 eq('… drawn with its priority', [drawn.get('cite')!.ranges.length, drawn.get('cite')!.priority, drawn.get('spell')!.priority], [2, 5, 0]);
-eq('… the rule reaches the text in it', [at('b').matches(HL_IN), at('b').querySelector('i')!.matches(HL_IN), at('c').matches(HL_IN)], [true, true, false]);
+eq('… the rule is for it and for all in it', HL_IN, ':is(.has-hl, .has-hl *)');
 setHighlight('spell', [over(at('b').firstChild!)]);
 eq('moved elsewhere: the other mark is still there', marked(), ['a', 'b']);
 dropHighlight('cite');
