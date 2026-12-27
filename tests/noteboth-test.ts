@@ -252,7 +252,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
 {
   const long = 'Slovo '.repeat(Math.floor((FOOTNOTE_MAX - 20) / 6)).trim();
   const list = devs([1, 2], false, long);
-  const [x, y] = [`Úplný začátek ${long}`.slice(0, FOOTNOTE_MAX), `${long} a konec`.slice(0, FOOTNOTE_MAX)];
+  const [x, y] = [`Úplně nový začátek ${long}`.slice(0, FOOTNOTE_MAX), `${long} a ten konec`.slice(0, FOOTNOTE_MAX)];
   change(list[0], put(x));
   change(list[1], put(y));
   settle(list);
