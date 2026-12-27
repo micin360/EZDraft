@@ -262,5 +262,82 @@ for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type')
             }
   for (const [k, list] of Object.entries(bad)) eq(`moved by a third one, ${ch.name}, ${runs} runs: ${k}`, [list.length, list.slice(0, 3)], [0, []]);
 }
+
+// Three at random: each puts words of its own into the synopsis, moves the scene, gets what the others sent, reads. Nothing
+// is ever taken away: every word is there at the end, in the scene or in a record (or the run without moving lost it too).
+const RUNS = 400;
+const random = (seed: number, real: boolean) => {
+  let x = seed * 2654435761 + 1;
+  const rnd = (n: number) => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) | 0), ((x >>> 8) % n));
+  const ids = IDS[rnd(6)];
+  const first = new App(ids[0]);
+  first.e.seed(first.p);
+  first.read();
+  const apps = [first, ...ids.slice(1).map((id) => {
+    const d = new App(id);
+    d.get(Y.encodeStateAsUpdate(first.e.doc));
+    d.p = clone(d.e.read(base()));
+    return d;
+  })];
+  /** What each has sent and how much of it each of the others has. */
+  const sent: Uint8Array[][] = [[], [], []];
+  const had = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const words: string[] = [];
+  const story: string[] = [];
+  let moves = 0;
+  for (let i = 0; i < 5 + rnd(8); i++) {
+    const n = rnd(3);
+    const d = apps[n];
+    const what = rnd(7);
+    const before = Y.encodeStateVector(d.e.doc);
+    if (what < 2) {
+      const w = `w${words.length}q`;
+      words.push(w);
+      d.edit((p) => ((b) => void (b.synopsis = what ? `${b.synopsis ?? ''} ${w}` : `${w} ${b.synopsis ?? ''}`))(scene(p)));
+      story.push(`${n}:${w}${what ? '>' : '<'}`);
+    } else if (what === 2) {
+      const at = rnd(4);
+      moves++;
+      d.edit((p) => {
+        if (!real) return void (p.meta.author = `m${moves}`);
+        const [b] = p.blocks.splice(p.blocks.findIndex((y) => y.id === 's1'), 1);
+        p.blocks.splice(at, 0, b);
+      });
+      story.push(`${n}:move${at}`);
+    } else if (what < 6) {
+      const from = (n + 1 + rnd(2)) % 3;
+      const list = sent[from].slice(had[n][from]);
+      if (!list.length) continue;
+      had[n][from] = sent[from].length;
+      d.get(Y.mergeUpdates(list));
+      story.push(`${n}<-${from}`);
+      continue;
+    } else {
+      d.read();
+      story.push(`${n}:read`);
+    }
+    const u = Y.encodeStateAsUpdate(d.e.doc, before);
+    if (u.length > 2) sent[n].push(u);
+  }
+  const ends = converge(...apps);
+  const got = apps.map((d) => state(d, (b) => b.synopsis));
+  const text = JSON.stringify(got[0]);
+  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => d.p.blocks.map((b) => b.id).sort().join() === all), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
+};
+{
+  const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
+  for (let seed = 1; seed <= RUNS; seed++) {
+    const r = random(seed, true);
+    const fine = r.ends && r.same && r.blocks && !r.lost.length && !r.twice.length;
+    if (fine) continue;
+    const o = random(seed, false);
+    if (!r.ends && o.ends) bad['an exchange that never ends'].push(r.say);
+    if (!r.same && o.same) bad['the devices differ'].push(r.say);
+    if (!r.blocks) bad['a paragraph missing or twice'].push(r.say);
+    if (r.lost.some((w) => !o.lost.includes(w))) bad['a word lost'].push(`${r.lost.join()} ${r.say}`);
+    if (r.twice.some((w) => !o.twice.includes(w))) bad['a word twice'].push(`${r.twice.join()} ${r.say}`);
+  }
+  for (const [k, list] of Object.entries(bad)) eq(`three at random, ${RUNS} runs: ${k}`, [list.length, list.sort((x, y) => x.length - y.length).slice(0, 4)], [0, []]);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
