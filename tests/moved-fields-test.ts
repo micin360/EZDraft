@@ -197,14 +197,30 @@ for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type')
   for (const [k, list] of Object.entries(bad)) eq(`moved by a third one, ${ch.name}, ${runs} runs: ${k}`, [list.length, list.slice(0, 3)], [0, []]);
 }
 
-// Three at random: each puts words of its own into the synopsis, moves the scene, gets what the others sent, reads. Nothing
+// Three at random: each puts words of its own into the synopsis (empty at first in every third run), moves the scene, puts it
+// into the stash and back (every other run), gets what the others sent, reads. Nothing
 // is ever taken away: every word is there at the end, in the scene or in a record (or the run without moving lost it too).
 const RUNS = 400;
+const put = (p: Project) => (p.stash?.paras ?? []) as unknown as Block[];
+const inStash = (p: Project) => put(p).find((b) => b.id === 's1');
+/** The scene into the stash, or back from there. */
+const away = (p: Project, at: number) => {
+  const i = p.blocks.findIndex((b) => b.id === 's1');
+  if (i >= 0) {
+    const [b] = p.blocks.splice(i, 1);
+    p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 }], paras: [{ ...b, s: 'st1', o: 0 }] } as never;
+  } else if (inStash(p)) {
+    const { s: _s, o: _o, ...b } = inStash(p) as unknown as Record<string, unknown>;
+    p.blocks.splice(at, 0, b as unknown as Block);
+    p.stash = { items: [], paras: [] } as never;
+  }
+};
 const random = (seed: number, real: boolean) => {
   let x = seed * 2654435761 + 1;
   const rnd = (n: number) => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) | 0), ((x >>> 8) % n));
   const ids = IDS[rnd(6)];
   const first = new App(ids[0]);
+  if (seed % 3 === 0) delete scene(first.p).synopsis;
   first.e.seed(first.p);
   first.read();
   const apps = [first, ...ids.slice(1).map((id) => {
@@ -222,22 +238,28 @@ const random = (seed: number, real: boolean) => {
   for (let i = 0; i < 5 + rnd(8); i++) {
     const n = rnd(3);
     const d = apps[n];
-    const what = rnd(7);
+    const what = rnd(seed % 2 ? 7 : 8);
     const before = Y.encodeStateVector(d.e.doc);
     if (what < 2) {
       const w = `w${words.length}q`;
+      if (!scene(d.p) && !inStash(d.p)) continue;
       words.push(w);
-      d.edit((p) => ((b) => void (b.synopsis = what ? `${b.synopsis ?? ''} ${w}` : `${w} ${b.synopsis ?? ''}`))(scene(p)));
+      d.edit((p) => ((b) => void (b.synopsis = what ? `${b.synopsis ?? ''} ${w}` : `${w} ${b.synopsis ?? ''}`))(scene(p) ?? inStash(p) ?? ({} as Block)));
       story.push(`${n}:${w}${what ? '>' : '<'}`);
     } else if (what === 2) {
       const at = rnd(4);
       moves++;
       d.edit((p) => {
         if (!real) return void (p.meta.author = `m${moves}`);
-        const [b] = p.blocks.splice(p.blocks.findIndex((y) => y.id === 's1'), 1);
-        p.blocks.splice(at, 0, b);
+        const from = p.blocks.findIndex((y) => y.id === 's1');
+        if (from >= 0) p.blocks.splice(at, 0, ...p.blocks.splice(from, 1));
       });
       story.push(`${n}:move${at}`);
+    } else if (what === 7) {
+      const at = rnd(4);
+      moves++;
+      d.edit((p) => (real ? away(p, at) : void (p.meta.author = `m${moves}`)));
+      story.push(`${n}:${scene(d.p) ? `back${at}` : 'stash'}`);
     } else if (what < 6) {
       const from = (n + 1 + rnd(2)) % 3;
       const list = sent[from].slice(had[n][from]);
@@ -254,9 +276,9 @@ const random = (seed: number, real: boolean) => {
     if (u.length > 2) sent[n].push(u);
   }
   const ends = converge(...apps);
-  const got = apps.map((d) => state(d, (b) => b.synopsis));
+  const got = apps.map((d) => ({ ...state({ p: { ...d.p, blocks: [scene(d.p) ?? ({ id: 's1' } as Block)] } } as App, (b) => b.synopsis), s: inStash(d.p)?.synopsis }));
   const text = JSON.stringify(got[0]);
-  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => d.p.blocks.map((b) => b.id).sort().join() === all), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
+  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => [...d.p.blocks, ...put(d.p)].map((b) => b.id).sort().join() === all), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
 };
 {
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
