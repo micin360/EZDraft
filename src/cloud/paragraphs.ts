@@ -1572,10 +1572,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const { root, list } = copies();
     return each(x.c).filter(([c, k]) => !n.src || within(n.src, c, k)).every(([c, k]) => [[c, k] as [number, number], ...placesOf(splitsOf(n.m), `${c}:${k}`)].some((to) => !!alive(...to) || (list.get(root(to.join(':'))) ?? []).some((y) => !!alive(...y))));
   };
-  /** The text of `items` is whole in an open record already, by another device or as one of two versions of the value. */
+  /** The text of `items` is a version in an open record already. (One of a deleted text may yet be withdrawn; a part of another text is no version.) */
   const isTold = (items: string[], text: string) => [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
     const r = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
-    return items.includes(str((r?.place as { item?: unknown } | undefined)?.item)) && [r?.kept, r?.other].some((t) => str(t).includes(text));
+    const at = r?.place as { item?: unknown; field?: unknown } | undefined;
+    return r?.kind === 'value' && items.includes(str(at?.item)) && (at?.field === 'text' || at?.field === 'heading') && (r.kept === text || r.other === text);
   });
   /**
    * After everything is merged (also the values): a text cut by who did not know that its letters were back is told
@@ -1612,7 +1613,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           let id = conflictId(['cut', n.m, x.h, by]);
           // (The user has taken it from the list back into the text, then it was cut once more by somebody else.)
           const res = obj(doc.getMap('cres').get(id));
-          if (res && res.how !== 'kept') id = conflictId([id, key]);
+          if (res?.how === 'other') id = conflictId([id, key]);
           if (!whole && !told && !conflicts.has(id) && !doc.getMap('cgone').has(id)) {
             // (A paragraph it only went into – a neighbour, a part split off – is no other version of it: to be copied.)
             const from = { blocks: '', sblk: ' (z odkladiště)', stash: ' (z odkladiště)', alt: ' (z alternativy)' }[n.col];

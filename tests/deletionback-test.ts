@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import { cycleAlt } from '../src/alts';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { resolveConflict } from '../src/conflicts';
+import { conflictRecord, resolveConflict } from '../src/conflicts';
 import { omitScene } from '../src/stash';
 import { type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
 import { type Block, newProject, type Project } from '../src/types';
@@ -206,6 +206,9 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'the same, split by the writer too', p: 'abcd', want: ['bcd', 'efgh'], steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); a.split(2, 'p', 'm'); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); } },
   { name: 'written over and taken back × joined to the one before', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); } },
   { name: 'the same, the writer is gone: told by the one who cut', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); give(a, b); } },
+  // (Told already – by a record that goes at once, or that is of another text.)
+  { name: 'written on, deleted whole and taken back, stashed, cut by a third one', p: 'abcd', want: ['XYZ'], most: 2, steps: (a, b, c) => { c.text('ab'); a.text('abcdXYZ'); b.drop(); take(b, a); b.undo(); b.stash(); take(b, c); give(b, a); take(c, a); } },
+  { name: 'a letter written on, a record of the synopsis has the same word', p: 'Nejde', want: ['Nejde'], exactly: 2, steps: (a, b, c) => { b.e.addRecords(new Map([conflictRecord({ kind: 'value', place: { col: 'blocks', item: 'p', field: 'synopsis' }, kept: 'Nejdeš domů', other: 'Nejdeš' }, '2026-12-27T10:00:00.000Z')])); take(b, a); take(b, c); c.text('Nej'); a.text('Nejdeš'); b.stash(); take(b, c); give(b, a); take(c, a); } },
   { name: 'written over and taken back × moved, the one who cut is gone', p: 'abcd', want: ['abcd'], away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.move('p', 3); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: 'a heading, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', steps: (a, b, c) => { a.text('INT. BYT', 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
   { name: 'a heading written over and taken back, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', away: 'c', steps: (a, b, c) => { a.text('EXT. LES', 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
@@ -405,7 +408,7 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
   };
   const p = (devs: readonly Dev[]) => devs[0].p;
   let again = 0;
-  for (const ids of ORDERS) for (const away of [false, true]) {
+  for (const ids of ORDERS) for (const away of [false, true]) for (const how of ['other', 'kept', 'done'] as const) {
     const devs = start({ p: 'abcd', z: 'Konec.' }, ids);
     const [a, b, c, d] = devs;
     // (Who put it back stays, or is gone when it is cut again.)
@@ -422,13 +425,18 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
     const three = [a, b, c];
     settle(three);
     const [first] = records(p(three));
-    const n = `${ids.join('')}: told, taken from the list, cut again by another one${away ? ', the writer is gone' : ''}`;
-    resolveConflict(b.p, first?.id, 'other');
+    const n = `${ids.join('')}: told, ${{ other: 'taken from the list', kept: 'left as it is', done: 'marked as done' }[how]}, cut again by another one${away ? ', the writer is gone' : ''}`;
+    resolveConflict(b.p, first?.id, how);
     b.push();
     settle(three);
     const mid = [texts(p(three)).includes('abcd'), records(p(three)).length];
     const without = away ? [b, c, d] : devs;
     settle(without);
+    // (What the user has decided is final.)
+    if (how !== 'other') {
+      eq(n, [mid, texts(p(without)).includes('abcd'), records(p(without)).length, new Set(without.map((x) => shown(x.p))).size], [[false, 0], false, 0, 1]);
+      continue;
+    }
     if (records(p(without)).some((r) => r.id !== first.id && r.other === 'abcd')) again++;
     eq(n, [mid, texts(p(without)).includes('abcd') || toldAs(p(without)).includes('abcd'), records(p(without)).length <= 1, new Set(without.map((x) => shown(x.p))).size], [[true, 0], true, true, 1]);
   }
