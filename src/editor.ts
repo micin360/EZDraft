@@ -17,6 +17,7 @@ import { lineWidth, MORE_TEXT, textLines, type PageRules, type PageSplit, type P
 import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
 import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
+import { writeStyle } from './domwrite';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
@@ -1674,14 +1675,14 @@ export class ScriptEditor {
         // A locked page's label (#345): „12A“.
         const no = br.label ?? String(br.page);
         if (el.dataset.break !== no) el.dataset.break = no;
-        el.style.setProperty('--pad', `calc(var(--line) * ${br.pad})`);
+        writeStyle(el, '--pad', `calc(var(--line) * ${br.pad})`);
       } else if (el.dataset.break) {
         delete el.dataset.break;
         el.style.removeProperty('--pad');
       }
       this.applySplits(el, p.splits?.get(i));
     });
-    this.root.style.setProperty('--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
+    writeStyle(this.root, '--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
   }
 
   /**

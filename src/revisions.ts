@@ -15,6 +15,7 @@ import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
 import { carryAnchors, shiftAnchors } from './pagelock';
 import { textDiff } from './textdiff';
+import { writeText } from './domwrite';
 
 // ------------------------------------------------------------------ pure logic
 
@@ -352,12 +353,15 @@ export class Revisions {
   paint() {
     const p = this.host.project();
     const rs = p.revisions;
-    this.styleEl.textContent = rs.list
-      .map((r) => {
-        const c = revisionColorOf(rs, r.id);
-        return `::highlight(rev-${safe(r.id)}) { background-color: ${c.paper}; text-decoration: underline 1px ${c.mark}; }`;
-      })
-      .join('\n');
+    writeText(
+      this.styleEl,
+      rs.list
+        .map((r) => {
+          const c = revisionColorOf(rs, r.id);
+          return `::highlight(rev-${safe(r.id)}) { background-color: ${c.paper}; text-decoration: underline 1px ${c.mark}; }`;
+        })
+        .join('\n'),
+    );
 
     const reg = registry();
     if (reg && HL) {
