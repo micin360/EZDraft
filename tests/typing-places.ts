@@ -88,7 +88,7 @@ class Device {
 
   constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean, private any: (n: number) => number) {
     this.e.doc.clientID = client;
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN]);
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),

@@ -67,7 +67,7 @@ function work(seed: number, short: boolean) {
     e.doc.clientID = client;
     const rows = new Map<string, AncestorRow>();
     const me: { writing?: { place: ConflictPlace; since: number } } = {};
-    const watch = watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) }, { writing: () => me.writing });
+    const watch = watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
     const inner = e as unknown as { asShadow(b: Block, m?: unknown): boolean };
     const same = inner.asShadow.bind(e);
     inner.asShadow = (b, m) => {

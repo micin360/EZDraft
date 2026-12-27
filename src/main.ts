@@ -109,7 +109,7 @@ import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { paperMarks } from './papermarks';
 import { SamePlace } from './sameplace';
-import { forgetWritten, onWrote } from './writingplace';
+import { onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -3805,7 +3805,6 @@ function loadProject(p: Project) {
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
   state.project = p;
-  forgetWritten();
   sameplace.reset();
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;

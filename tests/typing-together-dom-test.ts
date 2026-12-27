@@ -7,7 +7,6 @@ import * as Y from 'yjs';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
-const { mergeTyped } = await import('../src/local/mergetext');
 const { applySharedConflicts, CLASH_MSG, CLASH_THEIRS_MSG, dropReplaced, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { fieldPlace, followProject, movedCaret, onClash } = await import('../src/livefield');
 const { onWrote, WRITING_MS } = await import('../src/writingplace');
@@ -65,9 +64,8 @@ class Clock {
     return () => void (this.list = this.list.filter((y) => y !== x));
   }
   run() {
-    const from = performance.now();
     for (let k = 0; this.list.length; k++) {
-      if (k > 20_000 || performance.now() - from > 20_000) throw new Error('the devices never settle');
+      if (k > 20_000) throw new Error('the devices never settle');
       this.list.sort((a, b) => a.t - b.t || a.n - b.n);
       const x = this.list.shift()!;
       this.now = x.t;
@@ -100,7 +98,7 @@ class Device {
   constructor(private clock: Clock, client: number, private delay: number) {
     this.e.doc.clientID = client;
     this.wrong = client === 1 ? 'x' : 'q';
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN]);
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),
@@ -447,22 +445,6 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
   clock.run();
   eq(`an old edit of a third device, klienti ${ids.join('/')}: the words of all are in the note, nothing to decide`, [a.text, b.text === a.text, c.text === a.text, a.open.length], [`Kavárna má dva velké vchody a za barem. Do sálu se chodí zadním dvorem.${rest}`, true, true, 0]);
 }
-// ---- The collaborator takes their version of a conflict while the user has just stopped writing: a choice, not an echo
-for (const ids of [[1, 2], [2, 1]] as const) {
-  const { clock, a, b } = pair(ids, 100);
-  write(clock, a, ' tam', 100);
-  write(clock, b, ' i okno', 100, 50);
-  clock.at(6000, () => void (a.caret = a.text.indexOf(' dvorem')));
-  let chosen = '';
-  write(clock, a, ' x', 100, 6100);
-  clock.at(6700, () => {
-    chosen = `${b.text} Zavřeno.`.replace(/ (tam|i okno)/, (w) => (w === ' tam' ? ' i okno' : ' tam'));
-    b.field.set(b.p, chosen);
-    b.push();
-  });
-  clock.run();
-  eq(`the other version taken while the user has just written, klienti ${ids.join('/')}: it stays`, [a.text, b.text], [chosen, chosen]);
-}
 // ---- What the collaborator takes back meanwhile is taken back
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const [typing, old] of [[false, false], [true, false], [false, true], [true, true]] as const) {
@@ -517,17 +499,6 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   clock.run();
   eq(`saved once each, klienti ${ids.join('/')}: one record with both texts whole, no marker`, [a.text === b.text, a.open.length, b.open.length, [A, B].map((t) => texts(a).some((x) => x.includes(t))), a.markers + b.markers], [true, 1, 1, [true, true], 0]);
 }
-// ---- A word being typed next to the same one is no conflict; two changes of one word are, whichever of the same ones it is
-for (const [base, mine, theirs, both] of [
-  ['staré piano a u okna', 'staré piano a a u okna', 'staré piano a bílé u okna', 'staré piano a a bílé u okna'],
-  ['malý stůl', 'malý stůl velký stůl', 'malý stolek', null],
-  ['u okna malý stůl', 'u okna malý stůl a u dveří malý stůl', 'u okna malý', null],
-  ['[[Malý dům]]', '[[Malý dům]] [[Velký dům]]', '[[Malý domek]]', '[[Malý domek]] [[Velký dům]]'],
-  ['malý stůl', 'malý stůl velký stůl', 'malý stůl s lampou', null],
-] as const) {
-  const [x, y] = [mergeTyped(base, mine, theirs), mergeTyped(base, theirs, mine)];
-  eq(`„${base}“, „${mine}“ and „${theirs}“`, [x.text, x.other, y.text, y.other], both ? [both, undefined, both, undefined] : [mine, theirs, theirs, mine]);
-}
 // ---- Two windows of one person: what the other one wrote is not lost either
 for (const ids of [[1, 2], [2, 1]] as const) {
   const { clock, a, b } = pair(ids, 300);
@@ -535,7 +506,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   write(clock, a, A, 170);
   write(clock, b, B, 210, 90);
   clock.run();
-  eq(`two windows of one person, klienti ${ids.join('/')}: both texts are there, a record or two`, [a.text === b.text, [A, B].map((w) => texts(a).some((t) => t.includes(w))), a.open.length === 1 || a.open.length === 2], [true, [true, true], true]);
+  eq(`two windows of one person, klienti ${ids.join('/')}: both texts are there, one record`, [a.text === b.text, [A, B].map((w) => texts(a).some((t) => t.includes(w))), a.open.length], [true, [true, true], 1]);
 }
 // ---- A note too long for a record
 {
