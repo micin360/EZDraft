@@ -655,7 +655,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   const v = new PageTargetView({
     project: () => p, pages: () => 1, locked: () => null, say, openSettings: () => {}, flush: () => {}, undo: () => {}, redo: () => {},
     step: async () => {
-      await settle();
+      await wait(1); // (one timer only: the five of `settle` take up to 80 ms on Windows, more than is waited below)
       p = clone(p);
       p.pageLayout = { target: 9 } as never;
       anotherProject();
@@ -722,7 +722,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   }, { ro: null });
   for (const other of [true, false]) {
     const d = document.body.appendChild(make('dialog')) as HTMLDialogElement;
-    const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: async () => (await settle(), other && anotherProject(), false) });
+    const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: async () => (await wait(1), other && anotherProject(), false) }); // (one timer only, as above)
     t.open('title');
     await settle();
     const f = d.querySelector<HTMLInputElement>('[name="title"]')!;
