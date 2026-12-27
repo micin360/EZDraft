@@ -21,7 +21,7 @@ setCurrentAccount('uT');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
-const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener } = await import('../src/opening');
+const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
 const { CollabSession } = await import('../src/cloud/session');
@@ -577,6 +577,10 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const late = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('Y3'), newId: () => 'y3', big: bigBackups(), now: () => Date.now() + 3 * 3600_000 });
   await (late as unknown as { sweep(): Promise<void> }).sweep();
   eq('… not even named: read and kept', [texts(found?.project), (await rows()).includes(nameless)], [['novější'], true]);
+  const refusing = open('Y4', { big: { ...bigBackups(), get: async () => Promise.reject(new Error('test')) } });
+  eq('… there and not readable now: it waits, no older content instead', (await refusing.backups.readFull(id))?.missing, 'unread');
+  const stuck = open('Y5', { big: { ...bigBackups(), keys: () => new Promise<string[]>(() => undefined) } });
+  eq('… a database that doesn’t answer: the whole backup is opened all the same', texts((await stuck.backups.readFull(id))?.project), ['velký', 'malé']);
   await db.docs.delete(nameless);
   await E.store.flush();
   E.store.set({ kind: 'memory' }, 'konec');
@@ -654,7 +658,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const rg = await G2.opener.restoreLast();
   const copies = await listDeviceCopies('uT');
   const content = copies[0] && JSON.parse((await db.docs.get(copies[0].key))!.content!);
-  eq('a colleague’s, cut off before the queue: shown, kept as a copy, said', [texts(G2.w.shown), copies.length, texts(content), /jako kopii/.test(rg.note ?? ''), rg.stay], [['jejich', 'moje slova'], 1, ['jejich', 'moje slova'], true, true]);
+  eq('a colleague’s, cut off before the queue: shown, kept as a copy, said', [texts(G2.w.shown), copies.length, texts(content), /jako kopii/.test(rg.note ?? ''), rg.stay, rg.tell === rg.note], [['jejich', 'moje slova'], 1, ['jejich', 'moje slova'], true, true, true]);
   eq('… and joined again', G2.w.joins, 'pG');
   const again2 = async (id: string) => {
     hub.crash(id === 'G3' ? 'G2' : 'G3');
@@ -669,7 +673,8 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   db.docs.hook('creating', refuse);
   const G4 = await again2('G4');
   db.docs.hook('creating').unsubscribe(refuse);
-  eq('… no room for the copy: opened unsaved, not joined, said', [texts(G4.x.w.shown), G4.x.w.joins, G4.x.w.dirty, /není místo/.test(G4.r.note ?? ''), G4.r.stay], [['jejich', 'moje slova'], null, true, true, true]);
+  eq('… no room for the copy: opened unsaved, not joined, said', [texts(G4.x.w.shown), G4.x.w.joins, G4.x.w.dirty, /není místo/.test(G4.r.note ?? ''), G4.r.stay, G4.r.tell], [['jejich', 'moje slova'], null, true, true, true, undefined]);
+  eq('what stays said over the shared version', [sharedTell({ older: true }, 'X'), sharedTell({ copied: true, older: true }, 'X')?.includes('jako kopii. Úplně'), sharedTell({ detached: 'foreign', older: true }, 'X'), sharedTell({}, 'X')], ['Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.', true, null, null]);
   hub.crash('G4');
   for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
   // An own shared project is a file (Drive) as well: its words are in both, nothing is asked once the backup has them
@@ -908,7 +913,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const has = (s: string) => at.slice(0, 1600).includes(s);
   eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
-  eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && copied) copiedTell = note;')], [true, true]);
+  eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

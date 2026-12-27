@@ -151,7 +151,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unkeptMessage } from './opening';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -3649,7 +3649,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' || opened.copied === false ? null : opened.data.guestPid;
-  copiedTell = !pid ? null : opened.copied ? copiedNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : '') : opened.older ? OLDER_NOTE.trim() : null;
+  copiedTell = pid ? sharedTell(opened, opened.data.name || '') : null;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
@@ -6221,11 +6221,11 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay, go, copied } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go, tell } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
-  if (restored === true && copied) copiedTell = note;
+  if (restored === true && tell) copiedTell = tell;
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a

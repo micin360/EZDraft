@@ -73,6 +73,8 @@ const laterRow = (rows: readonly string[], id: string, d: BackupData): string | 
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
 
+/** How long a whole backup waits for the list of rows (ms). */
+const LATER_WAIT_MS = 1000;
 /** How many rows asked for and not known to be stored a backup names. */
 const NEXT_MAX = 4;
 /** The rows asked for of a stored backup (`next`, always written last), read without parsing a big one. */
@@ -531,13 +533,16 @@ export class WindowBackups {
 
   private async own(id: string, d: BackupData): Promise<BackupData> {
     // Whole, with no room left to name the row asked for (#720): one newer than the backup is that row.
-    if (d.project && describe(id, d).unsaved && this.o.big) {
+    if (d.project && (describe(id, d).unsaved || !locKeyOf(d.loc)) && this.o.big) {
+      // (A database that doesn't answer never holds up a backup that is here whole.)
+      const rows = await Promise.race([this.o.big.keys().catch(() => []), new Promise<string[]>((r) => setTimeout(r, LATER_WAIT_MS, []))]);
+      const later = laterRow(rows, id, d);
+      if (!later) return d;
       try {
-        const later = laterRow(await this.o.big.keys(), id, d);
-        const r = later ? await this.o.big.get(later) : null;
-        return (r && this.stored(id, later!, r)) || d;
+        const r = await this.o.big.get(later);
+        return (r && this.stored(id, later, r)) || d;
       } catch {
-        return d;
+        return { ...d, project: undefined, missing: 'unread' }; // it waits, as one named (`full`)
       }
     }
     if (d.project) return d;

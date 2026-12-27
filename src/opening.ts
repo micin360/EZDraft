@@ -555,6 +555,12 @@ export function copiedNote(title: string, kept = true): string {
   return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
 
+/** What stays said once the shared version of a colleague's project takes the place of its backup (#720); null = nothing. */
+export function sharedTell(o: Pick<BackupOpen, 'detached' | 'copied' | 'older'>, title: string): string | null {
+  if (o.detached || o.copied === false) return null; // not joined
+  return o.copied ? copiedNote(title) + (o.older ? OLDER_NOTE : '') : o.older ? OLDER_NOTE.trim() : null;
+}
+
 /**
  * The backup goes on from exactly what the project holds (#720): made over this very save, or over one that comes from
  * it (its own save cut off by the closing). A shared project isn't: its shared copy has the changes, put in twice they could double.
@@ -812,7 +818,7 @@ export class ProjectOpener {
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
    * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242).
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; copied?: true; go?: true }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; go?: true }> {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
@@ -822,7 +828,7 @@ export class ProjectOpener {
     }
   }
 
-  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; copied?: true }> {
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -909,8 +915,9 @@ export class ProjectOpener {
         : null;
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
+      const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.copied || (o.older && taken.data.guestPid) ? { copied: true as const } : {}) } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}) } : { r: o.r, note };
     } finally {
       off();
       release();
