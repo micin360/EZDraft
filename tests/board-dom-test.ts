@@ -192,8 +192,15 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   send(cards()[0].querySelector('.drag-handle')!, 'pointerdown', 45);
   list = start.map((s, i) => (i === 0 ? { ...s, synopsis: 'Jiná' } : s));
   update();
+  // (Begun anyway, it would fail at the very start: the place of a card that is gone.)
+  let begun = false;
+  const insert = grid.insertBefore;
+  grid.insertBefore = function (this: Node, n: Node, at: Node | null) {
+    begun ||= (n as Element).className === 'sort-placeholder';
+    return insert.call(this, n, at);
+  } as never;
   send(window, 'pointermove', 260);
-  const begun = !!h.querySelector('.sort-placeholder') || document.body.classList.contains('is-sorting');
+  grid.insertBefore = insert;
   send(window, 'pointerup', 260);
   await new Promise((r) => setTimeout(r, 400));
   const none = moves.length === said1;
