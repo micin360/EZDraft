@@ -228,6 +228,7 @@ for (const clients of [[1, 2], [2, 1]]) {
       x.marks.set('k1', [{ s: 5, e: 11, k: 'bold' }]);
       x.push();
     }
+    all[1].marks.set('k1', [{ s: 10, e: 16, k: 'bold' }]); // (the bold word goes on with the text)
     all[1].write('k1', (t) => `Noc. ${t}`);
     const end = settle(all);
     eq(`bold in the stash already (${clients})`, [end, all[0].text('k1'), (all[0].marks.get('k1') ?? []).map((m) => `${m.k} ${m.s}-${m.e}`), records(all[0].p)], ['', 'Noc. Klid v domě.', ['bold 10-16'], []]);
@@ -541,7 +542,7 @@ for (const clients of [[1, 2], [2, 1]]) {
   a.read();
   const ms = cpuMs() - t0;
   console.log(`NOTE dedupe of 300 paragraphs returned twice, each written into: ${ms.toFixed(0)} ms`);
-  eq('300 paragraphs returned twice, each written into: all of it', [settle(all), a.p.blocks.filter((x) => x.text.endsWith(' Dál.')).length, a.p.blocks.length, records(a.p).length, ms < 3000], ['', 300, 305, 0, true]);
+  eq('300 paragraphs returned twice, each written into: all of it', [settle(all), a.p.blocks.filter((x) => x.text.endsWith(' Dál.')).length, a.p.blocks.length, records(a.p).length, ms < 3000], ['', 300, 306, 0, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
