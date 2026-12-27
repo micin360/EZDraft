@@ -568,6 +568,7 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   const was = topOf('p87');
   fv.toggleKeepWriting();
   eq('V10 „Jen piš dál“ on: the paragraph stays where it was (the bars gone, the text above hidden)', [ed.writeLocked, topOf('p87')], [true, was]);
+  eq('V10 … with no more room above than it needs', view.scrollTop < 100, true);
   fv.toggleKeepWriting();
   eq('V10 … off: too', [ed.writeLocked, fv.isOn, topOf('p87'), root.style.getPropertyValue('--kw-space')], [false, true, was, '']);
   fv.toggleKeepWriting();
@@ -597,10 +598,10 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('V10 the caret above the view: the text seen stays', topOf('p51'), seen);
   fv.exit();
   // The caret far below the view: it is shown, with no empty paper as high as the way to it.
-  await start('p87', 100);
-  view.scrollTop = 0;
+  await start('p60', 100);
+  view.scrollTop = 3000;
   fv.toggleKeepWriting();
-  eq('V10 the caret below the view: no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space')], [true, '']);
+  eq('V10 the caret below the view: shown, no room asked for', [ed.writeLocked, root.style.getPropertyValue('--kw-space'), topOf('p60') >= 0 && topOf('p60') <= 700], [true, '', true]);
   fv.exit();
   // A place in the hidden text is shown: that one counts.
   await start('p87', 400);

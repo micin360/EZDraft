@@ -56,7 +56,7 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   const p = promptText('Uložit verzi', 'Název verze', '', 'Uložit');
   dlg()!.querySelector('input')!.value = 'Zahodit';
   dlg()!.dispatchEvent(new Event('cancel'));
-  dlg()!.close(); // Esc: the browser fires cancel, then closes
+  dlg()?.close(); // Esc: the browser fires cancel, then closes (the app has by then, #794)
   await settle(10);
   eq('Esc gives null and removes the dialog', [await p, dlg()], [null, null]);
 }

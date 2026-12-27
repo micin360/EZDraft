@@ -224,7 +224,7 @@ for (const mode of [false, true])
       await load([...blocks], old as Marks, mode);
       const start = marks();
       go();
-      refresh();
+      if (slow) refresh();
       const done = marks();
       const text = ed.getBlocks()[0].text;
       drop('a', 5, 10);
@@ -263,6 +263,98 @@ eq('a colleague wrote before Zpět: theirs stays, the text that came back has it
 redo();
 eq('… Znovu', shown(), ['Ráno Petr vaří. Jana spí. |r3:Ráno |r1:Petr|r2:spí.|*r1', 'Petr odejde.|r1:odejde.']);
 
+for (const [slow, name] of [[true, ''], [false, ', at once']] as const) {
+  await load([B('a', T)], OLD, true);
+  select('a', 21);
+  enter();
+  refresh();
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Ráno ' + b.text } : b)), true);
+  p.revisions.marks.a = { m: [[0, 5, 'r2'], [5, 9, 'r1'], [21, 25, 'r2']], l: 'r3' };
+  refresh();
+  drop('a', 10, 15);
+  refresh();
+  ed.undo();
+  if (slow) refresh();
+  ed.undo();
+  refresh();
+  eq(`a colleague wrote, then a word deleted and Zpět twice${name}: the flag of the line back too`, shown(), ['Ráno ' + T + '|r2:Ráno |r1:Petr|r2:spí.|r1:odejde.|*r1']);
+}
+await load([B('a', T)], OLD, true);
+select('a', 21);
+enter();
+refresh();
+p.revisions.list = p.revisions.list.filter((r) => r.id !== 'r2');
+for (const br of Object.values(p.revisions.marks)) br.m = br.m.filter((x) => x[2] !== 'r2');
+undo();
+eq('a revision gone meanwhile does not come back with Zpět', shown(), [T + '|r1:Petr|r1:odejde.|*r1']);
+await load([B('a', T)], OLD, true);
+const first = marks();
+select('a', 21);
+enter();
+refresh();
+undo();
+drop('a', 5, 10);
+refresh();
+undo();
+eq('Enter and Zpět, then a word deleted and Zpět: as before', marks(), first);
+
+// A colleague only marks words: Zpět takes none of theirs away, wherever the text goes.
+const mark = (id: string, s: number, e: number, l = p.revisions.marks[id]?.l) => (p.revisions.marks[id] = { m: [...(p.revisions.marks[id]?.m ?? []), [s, e, 'r2']], ...(l ? { l } : {}) });
+for (const on of [false, true]) {
+  const m = on ? ' (the revision mode)' : '';
+  await load([B('a', T)], { a: { m: [[0, 4, 'r1']] } }, on);
+  select('a', 21);
+  enter();
+  refresh();
+  mark('a', 16, 20);
+  refresh();
+  select('a', 11);
+  enter();
+  refresh();
+  undo();
+  eq(`marked between two Enters, Zpět${m}`, shown()[0], `Petr vaří. Jana spí. |r1:Petr|r2:spí.${on ? '|*r3' : ''}`);
+  undo();
+  eq(`… and Zpět of the first one${m}`, shown(), [T + '|r1:Petr|r2:spí.']);
+  await load([B('a', T)], { a: { m: [[0, 4, 'r1']] } }, on);
+  select('a', 21);
+  enter();
+  refresh();
+  mark(ids()[1], 0, 4);
+  refresh();
+  undo();
+  eq(`marked in the new paragraph, Zpět${m}`, shown(), [T + '|r1:Petr|r2:Petr']);
+  await load(TWO, {}, on);
+  select('b', 0);
+  input('deleteContentBackward');
+  refresh();
+  mark('a', 16, 20);
+  refresh();
+  undo();
+  eq(`marked in the joined text, Zpět${m}`, shown(), ['Petr vaří. ', 'Jana spí.|r2:spí.']);
+}
+// Marked by hand between two Enters (its own step of Zpět in the app): still exactly.
+await load([B('a', T)], OLD, true);
+select('a', 21);
+enter();
+refresh();
+const one = marks();
+revisions.here(() => revisions.markSpans([{ blockId: 'a', start: 5, end: 10 }], true));
+const byHand = marks();
+select('a', 16);
+enter();
+refresh();
+drop('a', 0, 4);
+refresh();
+undo();
+undo();
+eq('marked by hand, Enter, a word deleted, Zpět twice', marks(), byHand);
+revisions.here(() => (p.revisions.marks.a = JSON.parse(one).a));
+drop('a', 5, 10);
+refresh();
+undo();
+undo();
+eq('… and that one taken back, a word deleted, Zpět twice', marks(), JSON.stringify({ a: OLD.a }));
+
 // ---- a shared project: the same marks on the other device, no conflict
 await load([B('a', T)], OLD, true);
 {
@@ -285,6 +377,7 @@ eq('the latest revision of a line is the asterisk', blockRevision({ m: [[0, 1, '
 {
   const main = readProjectFile('src/main.ts').replace(/\r/g, '');
   const wired = main.slice(main.indexOf('  textMoved: (move) => {'), main.indexOf('  // Formatting (#353): the bar follows'));
+  eq('main.ts: marked by hand is an edit here', [main.includes('revisions.here(() => revStep('), main.includes('revisions.here(() => applyRevStep(')], [true, true]);
   eq('main.ts: wired', ['revisions.moveText(move, !state.noRevision)', 'marksMoved ||= done.changed || rev.changed', 'rev.undo(on)', 'rev.redo(on)'].map((x) => wired.includes(x)), [true, true, true, true]);
 }
 

@@ -358,9 +358,10 @@ const findBar = new FindBar({
   revisions: {
     marks: () => state.project.revisions.marks,
     track: () => {
-      if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+      if (revisions.here(() => revisions.track(editor.getBlocks(), !state.noRevision))) setDirty(true);
     },
     changed: () => {
+      revisions.changedHere();
       setDirty(true);
       revisions.paint();
     },
@@ -728,10 +729,10 @@ function revChanged() {
 function revStepRun(ids: string[] | 'all', f: () => void): boolean {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
-  const step = revStep(state.project, ids, f);
+  const step = revisions.here(() => revStep(state.project, ids, f));
   if (!step) return false;
   const run = (dir: 'undo' | 'redo') => {
-    if (applyRevStep(state.project, step, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    if (revisions.here(() => applyRevStep(state.project, step, dir)) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
     else revChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });

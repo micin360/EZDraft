@@ -8,6 +8,7 @@ const { aroundField, captureFocus, giveBack, holdFocus, keepsCaret, noteFocus, o
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { ask, notify } = await import('../src/fileio');
 const { mayLose, maySwitch } = await import('../src/closing');
+const { waitingModal } = await import('../src/cloud/waiting');
 const { NoteEditor } = await import('../src/noteeditor');
 
 let fails = 0;
@@ -100,6 +101,16 @@ write();
 name = promptText('Název', 'Název', '', 'Uložit');
 escNow(false);
 eq('Esc that cannot be stopped (a second one in a row): the caret back at once too', [at(), await name], [[TEXT, 9, 9], null]);
+await settle(10);
+write();
+const waited = waitingModal('Ukládám…');
+escNow();
+eq('Esc does not close what is waited for', !!dlg(), true);
+escNow(false);
+await settle(10);
+eq('… not even one that cannot be stopped: it is back', !!dlg(), true);
+waited();
+eq('… done: the caret', [dlg(), at()], [null, [TEXT, 9, 9]]);
 await settle(10);
 write();
 name = promptText('Dole', 'Název', 'abc', 'Uložit');
