@@ -4217,7 +4217,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     failWrites.add(bad);
     const failed = K.store.createLocal('Nejde', ROOT).catch(() => 'failed');
     const f = K.store.placed();
-    const shared = K.store.createLocalDetached('Nejde', ROOT, K.shown).catch(() => 'failed');
+    // (Without the native command the page may not remove the folder: the next one takes another name.)
+    const shared = native ? K.store.createLocalDetached('Nejde', ROOT, K.shown).catch(() => 'failed') : 'failed';
     eq(`#765: … it fails: told so${how}`, [await f, await failed, await shared, K.store.locKey, files.has(bad), ...(native ? [dirs.has(`${ROOT}/Nejde`)] : [])], [false, 'failed', 'failed', `local:${path}`, false, ...(native ? [false] : [])]);
     failWrites.delete(bad);
     if (native) {

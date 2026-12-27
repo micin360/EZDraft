@@ -346,6 +346,7 @@ for (const [name, said, open, end] of kinds) {
   const failing = async (...a: boolean[]) => {
     end = hold();
     done = cross(...a);
+    await wait(5);
     end(false);
     return done;
   };

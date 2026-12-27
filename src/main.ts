@@ -6280,8 +6280,8 @@ if (isTauri()) {
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
-    placed: () => store.placed(),
     save: async () => !store.pending || store.saveCurrent(),
+    placed: () => store.placed(),
     unsaved: () => state.dirty,
     busy: () => store.placing || store.pending,
     backup: () => writer.settle(),

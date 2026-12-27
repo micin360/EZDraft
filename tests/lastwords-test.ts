@@ -2414,7 +2414,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await A.onDrive(`y-${size}`, proj(`Zavřít ${size}`, text));
     await other.onDrive(`o-${size}`, proj(`Druhé ${size}`, 'druhé'));
     other.type('jinde');
-    creating = () => wait(60);
+    creating = () => wait(60).then(() => undefined);
     void saveAs(A);
     const under = A.store.placing;
     const otherClosed = await close(other);
