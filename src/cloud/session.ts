@@ -857,7 +857,9 @@ export class CollabSession {
     if (this.tailsTried === now) return true;
     // (What goes on from something that is nowhere here is seen without trying it.)
     const has = Y.decodeStateVector(Y.encodeStateVector(doc));
-    for (const u of queued) for (const [c, n] of endsOf(u)) has.set(c, Math.max(n, has.get(c) ?? 0));
+    const inQueue = new Map<number, number>();
+    for (const u of queued) for (const [c, n] of endsOf(u)) inQueue.set(c, Math.max(n, inQueue.get(c) ?? 0));
+    for (const [c, n] of inQueue) has.set(c, Math.max(n, has.get(c) ?? 0));
     const whole = (tail: Tail) => {
       if (tail.part || this.badTails.has(`${tail.key} ${tail.at}`)) return false;
       if ([...startsOf([tail.state])].some(([c, n]) => n > (has.get(c) ?? 0))) return false;
@@ -886,7 +888,7 @@ export class CollabSession {
       for (const c of clientsOf([tail.state])) if (!own.has(c)) sv.set(c, Number.MAX_SAFE_INTEGER);
       if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(sv)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
-      else if (!this.connected) this.lacking([tail.state]);
+      else if (!this.connected && [...endsOf(tail.state)].some(([c, n]) => own.has(c) && n > (inQueue.get(c) ?? 0))) this.lacking([tail.state]);
       taken.push(tail);
     }
     if (!taken.length) {
@@ -1078,7 +1080,7 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       this.savedAt = at;
-      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue lacks something, #788.)
+      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue has no room for something, #788.)
       if (this.tails.length && this.tailAt <= at) {
         const own = this.queueRefuses ? tailKey(this.uid, this.pid, this.tagBase) : '';
         if (!own) this.tailAt = -1; // (hidden again with something the queue lacks, it is left again)
@@ -1240,8 +1242,11 @@ export class CollabSession {
       const failed = this.unqueued;
       if (this.canWrite && missing.length > 2) others.tell('wrote', this.pid, this.uid);
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
-      if (!queuedAll) this.lacking([missing]);
-      else if (this.unqueued === failed) this.queueLacksFrom = null;
+      if (!queuedAll) {
+        // (The server doesn't have it: made on this device – tried again as such, `queueAgain`.)
+        for (const c of clientsOf([missing])) this.ancestors?.wroteAs(c);
+        this.lacking([missing]);
+      } else if (this.unqueued === failed) this.queueLacksFrom = null;
       if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
       if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();

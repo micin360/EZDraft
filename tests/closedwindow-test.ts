@@ -702,6 +702,16 @@ for (const client of [3, 4294967290]) {
   b.storeNow();
   cut(b);
   eq('… and left again, never connected', left(pid).length, 1);
+  // The queue has it: nothing to leave.
+  localStorage.clear();
+  const c = await opened(pid, server);
+  await syncQueue.enqueueAll('yjs', pid, [Y.encodeStateAsUpdate(c.engine.doc)], 'u1');
+  localStorage.setItem(key, state);
+  news(pid);
+  await until(() => !left(pid).length);
+  c.storeNow();
+  cut(c);
+  eq('… not when the queue has it', left(pid).length, 0);
 }
 {
   // The queue refuses an edit of a connected window: said, tried again, and nothing waits any more.
