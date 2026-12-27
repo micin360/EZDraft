@@ -203,7 +203,7 @@ const press = async () => {
   dir.trashed = file.trashed = true;
   await save(id);
   await press();
-  eq('both: the file and its folder', [drive.inTrash(file), patches(), view()], [false, [id, dir.id], null]);
+  eq('both, each by itself: the folder first, then the file – it stays in its folder (#749)', [drive.inTrash(file), dir.trashed, file.parents, patches(), view(), said.splice(0)], [false, false, [dir.id], [dir.id, id], null, [RESTORED_MSG]]);
 }
 {
   // The file says it is out, its folder is still there: not taken for done
