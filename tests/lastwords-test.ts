@@ -1735,8 +1735,20 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   };
   const wipe = async () => {
     for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
-    await db.docs.where('key').startsWith('wbak:').delete();
+    await db.docs.clear();
     await db.sync_queue.clear();
+    drive.clear();
+    for (const x of done.splice(0)) free(x);
+    if (process.memoryUsage().heapUsed > 1.5e9) console.log(`     (memory: ${Math.round(process.memoryUsage().heapUsed / 1e6)} MB)`);
+  };
+  /** Windows that ended let go of their 5 MB contents. */
+  const done: Win[] = [];
+  const free = (x: Win) => {
+    x.w.shown = newProject();
+    x.timers.clear();
+    x.writer.held = null;
+    (x.backups as unknown as { sure: unknown }).sure = null;
+    saved.delete(x);
   };
   /** A tab with the file open and its spare row stored. */
   const saved = new WeakMap<Win, { key: string }[]>();
@@ -1765,6 +1777,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const docs = [...now.filter((d) => d.key.startsWith('wbak:')), ...(saved.get(W) ?? now.filter((d) => !d.key.startsWith('wbak:')))];
     P.end();
     await cut(W, id, { ls: at, docs });
+    done.push(W);
   };
   const BEFORE = ['původní', 'velký'];
 
@@ -1923,6 +1936,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await N.backups.settled();
     N.store.set({ kind: 'memory' }, 'konec');
     hub.crash(id);
+    done.push(N);
   };
   const used = () => Object.entries(ls.snapshot()).reduce((s, [k, v]) => s + k.length + v.length, 0);
   /** Without a sure row (just opened). */
