@@ -1572,11 +1572,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const { root, list } = copies();
     return each(x.c).filter(([c, k]) => !n.src || within(n.src, c, k)).every(([c, k]) => [[c, k] as [number, number], ...placesOf(splitsOf(n.m), `${c}:${k}`)].some((to) => !!alive(...to) || (list.get(root(to.join(':'))) ?? []).some((y) => !!alive(...y))));
   };
-  /** The text of `items` is a version in an open record already. (One of a deleted text may yet be withdrawn; a part of another text is no version.) */
+  /** The list shows exactly this text of `items` now: the other version of a value (never the kept one – the list shows what is there now), in a record nobody withdraws. */
   const isTold = (items: string[], text: string) => [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
-    const r = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
+    const r = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) || doc.getMap(MERGED_MAP).has(`r:${id}`) ? null : obj(raw);
     const at = r?.place as { item?: unknown; field?: unknown } | undefined;
-    return r?.kind === 'value' && items.includes(str(at?.item)) && (at?.field === 'text' || at?.field === 'heading') && (r.kept === text || r.other === text);
+    return r?.kind === 'value' && items.includes(str(at?.item)) && (at?.field === 'text' || at?.field === 'heading') && r.other === text;
   });
   /**
    * After everything is merged (also the values): a text cut by who did not know that its letters were back is told
@@ -2690,7 +2690,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
         const cutOut = was !== text && isCutOut([was]);
         const again = same && valueHash(text) === e!.h && (cutOut || written.some((p) => isOwn(p.c) && !was.includes(p.s.trim())));
-        if (was !== text && (own || again || cutOut) && (!isPut() || cutOut) && !(cutsOf(s.m).length && isTold([s.id, item], text))) {
+        if (was !== text && (own || again || cutOut) && (!isPut() || cutOut)) {
           const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
           set([[conflictId([id, s.m]), rec]]);
         }
@@ -2801,7 +2801,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Typed again as it was, but the alternate has it no more: a part of the paragraph split and joined again meanwhile.)
     if (same && e?.a === 1 && home) {
       const places = [...engine.blocks.toArray().map((x) => String((x as Y.Map<unknown>).get('text') ?? '')), ...['alt', 'sblk'].flatMap((col) => [...doc.getMap<string>(col).values()].map((x) => wellFormed(str(obj(x)?.text))))];
-      own = (written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim()))) || isCutOut(places)) && !(cutsOf(s.m).length && isTold([s.id, ...putIds(s.id).keys()], text));
+      own = written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim()))) || isCutOut(places);
     }
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.

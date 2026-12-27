@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import { cycleAlt } from '../src/alts';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { resolveConflict } from '../src/conflicts';
+import { resolveConflict, viewConflict } from '../src/conflicts';
 import { omitScene } from '../src/stash';
 import { conflictRecord, type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
 import { type Block, newProject, type Project } from '../src/types';
@@ -136,7 +136,11 @@ const settle = (devs: readonly Dev[]) => {
 const records = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open');
 const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.items ?? []).map((x) => [x.id, x.heading ?? '']).sort(), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.alts ?? []).map((a) => [a.id, a.b, a.text]).sort(), records(p).map((c) => [c.id, c.place, c.kept, c.other]).sort()]);
 const texts = (p: Project) => [...p.blocks.map((b) => b.text), ...(p.stash?.items ?? []).map((x) => x.heading ?? ''), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text)];
-const toldAs = (p: Project) => records(p).flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')]);
+/** What the conflict list shows (for a value that has changed since: the one of now, not the one kept then). */
+const toldAs = (p: Project) => records(p).flatMap((c) => {
+  const { mine, other } = viewConflict(p, c);
+  return [mine, other];
+});
 const ORDERS = [[1, 2, 3, 4], [4, 3, 2, 1], [2, 1, 4, 3], [3, 4, 1, 2], [2, 4, 1, 3], [3, 1, 4, 2]];
 
 interface Case {
@@ -153,6 +157,10 @@ interface Case {
   exactly?: number;
   /** One of the texts, exactly. */
   text?: string;
+  /** One of the versions the list shows is the whole text and nothing more. */
+  exact?: true;
+  /** The record of another one may be there before. */
+  late?: true;
   /** Told by who put it back at once. */
   atOnce?: true;
   /** Never told: it was deleted for good. */
@@ -177,6 +185,11 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: `${how}, the writer has gone before that was known there`, p: 'abcd', want: ['abcd'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); go(b); take(b, c); a.undo(); give(a, b); } },
   { name: `${how}, the same, put there by a fourth one`, p: 'abcd', want: ['abcd'], away: 'a', steps: (a, b, c, d) => { a.text('ab'); take(a, c); a.undo(); take(a, d); go(b); take(b, d); take(b, c); } },
   { name: `${how}, a part of it back is known to the one who cuts`, p: 'abcd', want: ['abcd'], text: 'abcd', exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); a.text('abc'); take(a, c); go(b); a.text('abcd'); take(b, a); take(a, c); } },
+  // (A record that is there already and does not show the text: the list shows the value of now, not the one kept then.)
+  ...([['the text as the version kept', 'text', 'abcd', 'jiný'], ['it in another text', 'text', 'něco', 'x abcd'], ['it as the synopsis', 'synopsis', 'něco', 'abcd']] as const).flatMap(([what, field, kept, other]): Case[] => [undefined, 'a'].map((away): Case => ({
+    name: `${how}, an older record has ${what}${away ? ', the writer is gone' : ''}`, p: 'abcd', want: ['abcd'], exactly: 2, away, late: true, exact: true,
+    steps: (a, b, c) => { const [col, item] = place.split(' '); b.e.addRecords(new Map([conflictRecord({ kind: 'value', place: field === 'text' ? { col, item, field } : { col: 'blocks', item: 'p', field }, kept, other }, '2026-12-27T10:00:00.000Z')])); take(b, a); a.text('ab'); take(a, c); go(b); a.undo(); take(b, c); give(b, a); take(c, a); give(a, b); },
+  }))),
   { name: `${how}, the one who cut is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: `${how}, the writer has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); a.restart(); give(c, b); } },
   { name: `${how}, the one who cut has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); c.restart(); give(a, b); } },
@@ -208,7 +221,8 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'the same, the writer is gone: told by the one who cut', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); give(a, b); } },
   // (Told already – by a record that goes at once, or that is of another text.)
   { name: 'written on, deleted whole and taken back, stashed, cut by a third one', p: 'abcd', want: ['XYZ'], most: 2, steps: (a, b, c) => { c.text('ab'); a.text('abcdXYZ'); b.drop(); take(b, a); b.undo(); b.stash(); take(b, c); give(b, a); take(c, a); } },
-  { name: 'a letter written on, a record of the synopsis has the same word', p: 'Nejde', want: ['Nejde'], exactly: 2, steps: (a, b, c) => { b.e.addRecords(new Map([conflictRecord({ kind: 'value', place: { col: 'blocks', item: 'p', field: 'synopsis' }, kept: 'Nejdeš domů', other: 'Nejdeš' }, '2026-12-27T10:00:00.000Z')])); take(b, a); take(b, c); c.text('Nej'); a.text('Nejdeš'); b.stash(); take(b, c); give(b, a); take(c, a); } },
+  { name: 'a heading split and joined again, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', steps: (a, b, c) => { a.split(5, 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
+  { name: 'a heading split and joined again, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', away: 'c', steps: (a, b, c) => { a.split(5, 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
   { name: 'written over and taken back × moved, the one who cut is gone', p: 'abcd', want: ['abcd'], away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.move('p', 3); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: 'a heading, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', steps: (a, b, c) => { a.text('INT. BYT', 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
   { name: 'a heading written over and taken back, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', away: 'c', steps: (a, b, c) => { a.text('EXT. LES', 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
@@ -224,7 +238,7 @@ for (const k of CASES) {
     const here = devs.filter((_, i) => !k.away?.includes('abcd'[i]));
     round(here);
     // (Who put it back is gone: told only after a while – theirs may be on its way.)
-    if (k.away === 'a' && k.exactly === 1 && records(here[0].p).length) bad.push(['told at once by another one', ids.join('')]);
+    if (k.away === 'a' && k.exactly === 1 && !k.late && records(here[0].p).length) bad.push(['told at once by another one', ids.join('')]);
     if (k.atOnce && records(here[0].p).length !== 1) bad.push(['not told at once by who put it back', ids.join('')]);
     settle(here);
     const { p } = here[0];
@@ -235,15 +249,17 @@ for (const k of CASES) {
     const n = records(p).length;
     if (k.exactly !== undefined ? n !== k.exactly : n > (k.most ?? 1)) bad.push([`${n} records`, ...got]);
     if (k.text && !texts(p).includes(k.text)) bad.push(['another text', ...got]);
+    if (k.exact && !toldAs(p).includes(k.p) && !texts(p).includes(k.p)) bad.push(['not shown in the list', toldAs(p), ...got]);
     if (k.never && toldAs(p).some((t) => t.includes(k.never!))) bad.push(['told though deleted', ...got]);
     if (k.place && records(p).some((r) => `${r.place?.col} ${r.place?.item}` !== k.place || (k.kind && r.kind !== k.kind))) bad.push(['another place', ...got]);
-    // (Those who were gone come back: still the same everywhere, nothing told once more.)
+    // (Those who were gone come back: still the same everywhere, nothing told once more – but by the writer who comes
+    // back after more than a minute: a second record of the same is no harm, a loss would be, D-249.)
     if (k.away) {
       settle(devs);
       if (devs.some((x) => shown(x.p) !== shown(devs[0].p))) bad.push(['not the same with the one who came back', devs.map((x) => shown(x.p))]);
       const back = devs[0].p;
       if (missing(back).length || (k.never && toldAs(back).some((t) => t.includes(k.never!)))) bad.push(['missing or wrong once all are back', ids.join(''), texts(back), toldAs(back)]);
-      if (records(back).length > Math.max(n, k.most ?? 1)) bad.push(['told again', ids.join(''), records(devs[0].p)]);
+      if (records(back).length > Math.max(n + (k.late ? 1 : 0), k.away === 'a' ? 2 : k.most ?? 1)) bad.push(['told again', ids.join(''), records(devs[0].p)]);
     }
     if (JSON.stringify([...b.e.doc.getMap('pd').entries()].filter(([key]) => key.startsWith('w:'))).match(/domů|rychle|abcd/)) bad.push(['the text of the project among the marks']);
   }
