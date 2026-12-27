@@ -111,8 +111,9 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
 // width of the paper. A real drag by the handle (the places are made up: 100 px a card).
 {
   const PointerEv = (window as unknown as { PointerEvent?: typeof MouseEvent }).PointerEvent ?? MouseEvent;
-  Element.prototype.animate ??= (() => ({})) as never;
-  Element.prototype.getAnimations ??= (() => []) as never;
+  // (The cards glide aside: nothing to see here.)
+  Element.prototype.animate = (() => ({})) as never;
+  Element.prototype.getAnimations = (() => []) as never;
   const h = document.body.appendChild(document.createElement('div'));
   let ro = false;
   let list = getScenes([1, 2, 3, 4].map((i) => ({ id: `k${i}`, type: 'scene', text: `INT. MÍSTO ${i} - DEN` }) as Block));
@@ -174,7 +175,9 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   const [s1, s2, ...rest] = start;
   list = [{ ...s2, index: 0, label: '1' }, { ...s1, index: 1, label: '2' }, ...rest];
   update();
-  eq('two scenes swapped: only their cards are new', [shown().split(' MÍSTO').length, cards().map((c) => old.includes(c)), cards()[2].getAttribute('aria-current')], [4, [false, false, true, true], 'true']);
+  eq('two scenes swapped: only their cards are new', [shown(), cards().map((c) => old.includes(c)), cards()[2].getAttribute('aria-current')], [order.replace('MÍSTO 1 MÍSTO 2', 'MÍSTO 2 MÍSTO 1'), [false, false, true, true], 'true']);
+  cards()[2].querySelector<HTMLElement>('.right')!.click();
+  eq('… a button of a card that stayed: its scene', moves[moves.length - 1], 'k3 za k4');
   list = start;
   update();
   eq('… and back', [shown(), all() === grown.replace('|card2', '|card card-current2'), cards().map((c) => old.includes(c))], [order, true, [false, false, true, true]]);
@@ -184,6 +187,20 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   eq('the first one deleted: the others say their new numbers', [...h.querySelectorAll('.card .num')].map((n) => n.textContent), ['1', '2', '3']);
   list = start;
   update();
+  // A card shown from elsewhere has the focus itself; the „+“ of a row's start isn't the one of the row's end.
+  const third = cards()[2];
+  third.tabIndex = -1;
+  third.focus();
+  list = start.map((s, i) => (i === 0 ? { ...s, synopsis: 'Jiná' } : s));
+  update();
+  eq('a card with the focus itself: the focus stays on it', (document.activeElement as HTMLElement).dataset.scene, 'k3');
+  (document.activeElement as HTMLElement).blur();
+  const row = h.querySelector<HTMLElement>('.card-ins-row:not(:first-child) .card-add') ?? h.querySelector<HTMLElement>('.card-ins-row .card-add')!;
+  row.focus();
+  list = start;
+  update();
+  eq('… a „+“ that stayed too', document.activeElement === row, true);
+  row.blur();
   // The name of a line typed: in all that says it, and nothing is drawn again.
   const name = () => h.querySelector<HTMLInputElement>('.board-legend input')!;
   const said = (sel: string) => h.querySelector(`${sel}[data-plot="${lines[0].id}"]`)!.getAttribute('aria-label');

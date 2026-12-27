@@ -399,6 +399,8 @@ export class Board {
   private focusKey(): BoardFocus | null {
     const a = document.activeElement as HTMLElement | null;
     if (!a || a === document.body || !this.host.contains(a)) return null;
+    // The card itself (shown from elsewhere: navigate.ts showFound).
+    if (a.classList.contains('card')) return { scene: this.scenes[Number(a.dataset.index)]?.id, sel: '' };
     const plot = a.dataset.plot ? `[data-plot="${CSS.escape(a.dataset.plot)}"]` : '';
     const cls = [...a.classList].find((c) => ['chip', 'left', 'right', 'card-title', 'synopsis', 'drag-handle', 'swatch', 'legend-del', 'legend-add', 'card-add'].includes(c));
     if (!cls && !(a instanceof HTMLInputElement)) return null;
@@ -411,14 +413,21 @@ export class Board {
   }
 
   private restoreFocus(k: BoardFocus | null) {
-    if (!k) return;
+    // Still on the board: what has it stayed in the page.
+    if (!k || (document.activeElement !== document.body && this.host.contains(document.activeElement))) return;
     let scope: ParentNode = this.host;
     if (k.scene) {
       const i = this.scenes.find((s) => s.id === k.scene)?.index;
       const card = i === undefined ? null : this.grid.querySelector<HTMLElement>(`.card[data-index="${i}"]`);
       if (!card) return;
+      if (!k.sel) {
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+        return;
+      }
       scope = card;
     }
+    if (!k.sel) return;
     const el = scope.querySelector<HTMLElement>(k.sel);
     if (!el || el === document.activeElement) return;
     el.focus({ preventScroll: true });

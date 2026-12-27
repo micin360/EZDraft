@@ -111,6 +111,7 @@ export function enableSortable(container: HTMLElement, opts: SortableOptions) {
         if (dist > 10) cleanup(); // the finger is scrolling, not dragging
         return;
       }
+      if (item.parentElement !== container) return cleanup(); // drawn anew since it was pressed
       if (dist > (onHandle ? 2 : DRAG_THRESHOLD)) begin().move(lastX, lastY);
     };
 
@@ -140,6 +141,7 @@ export function enableSortable(container: HTMLElement, opts: SortableOptions) {
 
     if (touch && !onHandle) {
       timer = window.setTimeout(() => {
+        if (item.parentElement !== container) return cleanup();
         begin().move(lastX, lastY);
         navigator.vibrate?.(8);
       }, LONG_PRESS_MS);
