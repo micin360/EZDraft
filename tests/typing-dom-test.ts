@@ -1,0 +1,317 @@
+// Typing in a long script (#708, D-252), without measuring time: what is the same is not written into the page
+// again (the style sheets of the notes and the revisions, the page's variables, the page breaks), a key goes
+// through its own paragraph only, spelling is worked out again only for the paragraphs changed, and the scene
+// panel keeps its rows – hidden it is not drawn at all and is right once shown.
+// The app's modules are imported after the DOM is installed (never reordered before it).
+import { settle } from './dom-setup';
+import { readProjectFile } from './css-util';
+import type { Block } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+// happy-dom has no `Option` constructor.
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  return o;
+};
+const { ScriptEditor } = await import('../src/editor');
+const { ScriptNotes } = await import('../src/scriptnotes');
+const { Revisions } = await import('../src/revisions');
+const { Sidebar } = await import('../src/sidebar');
+const { getScenes } = await import('../src/scenes');
+const { newProject } = await import('../src/types');
+const { paginate, pageRules } = await import('../src/paginate');
+const { setGeometryVars } = await import('../src/pagelayout');
+const { setRulesVars } = await import('../src/pagerules');
+const { ScriptMisses, findMisses, knownKey, knownWords, wordsToCheck } = await import('../src/spell/words');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const B = (id: string, type: Block['type'], text: string, more: Partial<Block> = {}): Block => ({ id, type, text, ...more });
+const div = () => document.body.appendChild(document.createElement('div'));
+/** How many writes into `node` (its children, texts and attributes) `f` makes. */
+const writes = (node: Node, f: () => void): number => {
+  const o = new MutationObserver(() => {});
+  o.observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
+  f();
+  const n = o.takeRecords().length;
+  o.disconnect();
+  return n;
+};
+const long = (n: number): Block[] =>
+  Array.from({ length: n }, (_, i) => (i % 5 === 0 ? B(`p${i}`, 'scene', `INT. MÍSTO ${i} - DEN`) : i % 5 === 2 ? B(`p${i}`, 'character', 'PETR') : i % 5 === 3 ? B(`p${i}`, 'dialogue', 'Ahoj, kdo je tam?') : B(`p${i}`, 'action', `Venku prší, okno ${i} je zavřené a nikdo nejde kolem domu.`)));
+const editor = (blocks: Block[], ev: { change?: () => void; caret?: () => void } = {}) => {
+  const root = div();
+  root.contentEditable = 'true';
+  const ed = new ScriptEditor(root, { change: ev.change ?? (() => {}), caret: ev.caret ?? (() => {}) });
+  ed.load(blocks);
+  return { root, ed, el: (id: string) => root.querySelector<HTMLElement>(`.el[data-id="${id}"]`)! };
+};
+/** A letter typed natively at the end of an element, as the browser does it: its text node, then `input`. */
+const type = (el: HTMLElement, s: string) => {
+  const t = el.firstChild as Text;
+  t.data += s;
+  getSelection()!.collapse(t, t.data.length);
+  el.parentElement!.dispatchEvent(new Event('input'));
+};
+
+// ---------------------------------------------------------------- the same style is not written again
+{
+  const p = newProject(long(20));
+  const { ed } = editor(p.blocks);
+  await settle();
+  const wrap = div();
+  const notes = new ScriptNotes({ editor: ed, paperWrap: wrap, panel: div(), project: () => p, change() {}, showPanel() {}, count() {} });
+  const noteCss = document.getElementById('sn-style')!;
+  notes.refresh();
+  eq('notes: the style sheet is there', noteCss.textContent!.includes('::highlight(sn-active)'), true);
+  eq('notes: refreshed with the same tags, the style sheet is not written', writes(noteCss, () => (notes.refresh(), notes.refresh())), 0);
+  p.noteTags[0].color = '#123456';
+  eq('notes: a tag of another colour is written', [writes(noteCss, () => notes.refresh()) > 0, noteCss.textContent!.includes('rgba(18, 52, 86, 0.3)')], [true, true]);
+
+  const before = new Set(document.head.querySelectorAll('style'));
+  const rev = new Revisions({ editor: ed, paperWrap: wrap, project: () => p, change() {} });
+  const revCss = [...document.head.querySelectorAll('style')].find((s) => !before.has(s))!;
+  rev.setActive(true);
+  rev.paint();
+  eq('revisions: the style sheet is there', revCss.textContent!.includes('::highlight(rev-'), true);
+  eq('revisions: painted again, the style sheet is not written', writes(revCss, () => (rev.paint(), rev.paint())), 0);
+  rev.lockAndNext();
+  eq('revisions: the next one is written', [writes(revCss, () => rev.paint()) > 0, revCss.textContent!.split('::highlight(').length], [true, 3]);
+}
+
+// ---------------------------------------------------------------- the page: variables, breaks, numbers, colours
+{
+  const { ed, root } = editor(long(200));
+  await settle();
+  const wrap = div();
+  const rules = pageRules(newProject());
+  const geo = { lpi: 6.5, top: 0.9, bottom: 0.8 } as never;
+  const draw = () => {
+    const blocks = ed.getBlocks();
+    setGeometryVars(wrap, geo);
+    setRulesVars(wrap, { ...rules, width: 61 });
+    ed.applyPagination(paginate(blocks, 'a4', undefined, rules), rules);
+    ed.applySceneLabels(new Map(getScenes(blocks).map((s) => [s.id, s.label])));
+    ed.applyColors(new Map([['p5', '#3e63dd']]));
+  };
+  draw();
+  eq('page: the variables are set', [wrap.style.getPropertyValue('--line'), wrap.style.getPropertyValue('--mt'), wrap.style.getPropertyValue('--full-w')], ['calc(1in / 6.5)', '0.9in', '6.1in']);
+  eq('page: (setup) it has breaks', root.querySelectorAll('[data-break]').length > 1, true);
+  eq('page: drawn again the same, nothing is written', [writes(wrap, draw), writes(root, draw)], [0, 0]);
+  setGeometryVars(wrap, undefined);
+  setRulesVars(wrap, rules);
+  eq('page: the standard layout takes the variables away', ['--line', '--mt', '--mb', '--full-w'].map((v) => wrap.style.getPropertyValue(v)), ['', '', '', '']);
+}
+
+// ---------------------------------------------------------------- a key goes through its own paragraph only
+{
+  const seen: string[] = [];
+  const { ed, root, el } = editor(long(300), { change: () => void ed.blockIds(), caret: () => void ed.dualAction() });
+  await settle();
+  type(el('p101'), 'a'); // the first key after loading looks through all of them once
+  // Every look at another paragraph is written down.
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) {
+    if (x.dataset.id === 'p101') continue;
+    const { dataset, childNodes } = x;
+    const id = dataset.id!;
+    Object.defineProperty(x, 'dataset', { configurable: true, get: () => (seen.push(id), dataset) });
+    Object.defineProperty(x, 'childNodes', { configurable: true, get: () => (seen.push(id), childNodes) });
+  }
+  for (const c of 'bcd') {
+    type(el('p101'), c);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  // (el() of this test asks the page itself, never the elements' properties.)
+  eq('key: three keys look at no paragraph but their neighbours (the dual dialogue)', [...new Set(seen)].filter((id) => !['p100', 'p102'].includes(id)), []);
+  for (const x of root.querySelectorAll<HTMLElement>('.el')) for (const k of ['dataset', 'childNodes']) delete (x as unknown as Record<string, unknown>)[k];
+  eq('key: the text is typed', ed.getBlocks()[101].text.endsWith('domu.abcd'), true);
+  eq('key: the ids are the same set as long as they are the same', ed.blockIds() === ed.blockIds(), true);
+}
+
+// ---------------------------------------------------------------- what the browser leaves behind is still put right
+{
+  const { ed, root, el } = editor(long(12));
+  await settle();
+  type(el('p1'), 'x');
+  const input = () => root.dispatchEvent(new Event('input'));
+  const now = () => ed.getBlocks().map((b) => b.id);
+
+  // Foreign markup in one paragraph.
+  el('p4').innerHTML = 'Jedna <b>dvě</b> tři';
+  input();
+  eq('repair: markup in the paragraph changed becomes text', [ed.getBlocks()[4].text, el('p4').querySelector('b')], ['Jedna dvě tři', null]);
+  // A text put straight into the script.
+  root.insertBefore(document.createTextNode('Volný text'), el('p6'));
+  const had = ed.blockIds();
+  input();
+  eq('repair: a text beside the paragraphs becomes one', [ed.getBlocks()[6].text, ed.getBlocks()[6].type, ed.getBlocks().length], ['Volný text', 'action', 13]);
+  eq('repair: …and has an id at once', [had.size, ed.blockIds().size, ed.blockIds().has(now()[6])], [12, 13, true]);
+  // The browser split a paragraph in two with the same id.
+  const twin = el('p8').cloneNode(true) as HTMLElement;
+  el('p8').after(twin);
+  eq('repair: with two of one id, the first is found', ed.blockEl('p8') === twin, false);
+  input();
+  eq('repair: the second one gets an id of its own', [new Set(now()).size === now().length, now().filter((x) => x === 'p8').length, ed.blockEl(twin.dataset.id!) === twin], [true, 1, true]);
+  // Only an id changed.
+  el('p9').dataset.id = 'p10';
+  input();
+  eq('repair: an id changed to one that is there', [new Set(now()).size === now().length, now().includes('p10')], [true, true]);
+  // An unknown type.
+  el('p1').dataset.type = 'nesmysl';
+  input();
+  eq('repair: an unknown type is action', el('p1').dataset.type, 'action');
+  // A paragraph emptied.
+  el('p2').replaceChildren();
+  input();
+  eq('repair: an emptied one can be clicked into', el('p2').innerHTML, '<br>');
+  // Taken out by the browser: known right away, before any event.
+  const gone = el('p3');
+  gone.remove();
+  eq('at once: a paragraph taken out is gone from every list', [ed.blockIds().has('p3'), ed.blockEl('p3'), ed.blockOrder().has('p3'), now().includes('p3')], [false, null, false, false]);
+  root.append(gone);
+  eq('at once: …and put elsewhere it is there', [ed.blockIds().has('p3'), ed.blockEl('p3') === gone, ed.blockIdAt(now().length - 1)], [true, true, 'p3']);
+  root.replaceChildren();
+  input();
+  eq('repair: an emptied script has a paragraph', [root.children.length, ed.getBlocks()[0].type], [1, 'action']);
+}
+
+// ---------------------------------------------------------------- dual dialogue: the row of speeches around the caret
+{
+  const c = (i: number, dual = false) => [B(`c${i}`, 'character', 'PETR', dual ? { dual: 1 } : {}), B(`n${i}`, 'note', 'pozn'), B(`d${i}`, 'dialogue', 'Ahoj.')];
+  const { ed, el } = editor([B('a', 'action', 'x'), ...c(1), ...c(2, true), ...c(3), B('b', 'action', 'y'), ...c(4), B('z', 'action', 'z'), ...c(5), ...c(6)]);
+  await settle();
+  const at = (id: string) => {
+    const t = el(id).firstChild!;
+    getSelection()!.collapse(t, 1);
+    return ed.dualAction();
+  };
+  eq('dual: in a pair, beside one, alone, two alone, in an action', ['c1', 'd2', 'd3', 'd4', 'd5', 'n6', 'a', 'z'].map(at), ['break', 'break', null, null, 'make', 'make', null, null]);
+  at('d6');
+  ed.toggleDual();
+  eq('dual: made on the right cue', ed.getBlocks().filter((b) => b.dual).map((b) => b.id), ['c2', 'c6']);
+}
+
+// ---------------------------------------------------------------- spelling
+{
+  const words = ['dům', 'okno', 'chiba', 'Petr', 'PETROVI', 'don’t', 'vlak', 'zpatky', 'noc', 'Kuba'];
+  const wrong = new Set(['chiba', 'zpatky', "don't"]);
+  let seed = 11;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const text = () => Array.from({ length: 1 + rnd(6) }, () => words[rnd(words.length)]).join(' ');
+  const answered = new Set<string>();
+  const asked: string[] = [];
+  const from = { verdict: (w: string) => (asked.push(w), answered.has(w) ? !wrong.has(w) : undefined) };
+  let blocks = Array.from({ length: 40 }, (_, i) => B(`b${i}`, i % 7 ? 'action' : 'character', text()));
+  const found = new ScriptMisses();
+  let known = knownWords(blocks, undefined, [], 'cs');
+  let key = knownKey(blocks, undefined, [], 'cs');
+  let same = true;
+  for (let step = 0; step < 300; step++) {
+    const k = rnd(10);
+    const i = rnd(blocks.length);
+    if (k < 6) blocks = blocks.map((b, j) => (j === i ? { ...b, text: text() } : b));
+    else if (k === 6) blocks = blocks.filter((_, j) => j !== i || blocks.length < 10);
+    else if (k === 7) blocks = [...blocks.slice(0, i), B(`n${step}`, 'action', text()), ...blocks.slice(i)];
+    const learned = step > 200 ? ['chiba'] : [];
+    const now = knownKey(blocks, undefined, learned, 'cs');
+    if (now !== key) [known, key] = [knownWords(blocks, undefined, learned, 'cs'), now];
+    const ignored = new Set(step % 3 ? [] : ['zpatky']);
+    const pure = () => findMisses(blocks, knownWords(blocks, undefined, learned, 'cs'), (w) => (answered.has(w) ? !wrong.has(w) : undefined), ignored);
+    const mine = () => found.misses(blocks, known, from, ignored);
+    const flat = (l: ReturnType<typeof pure>) => l.map((m) => `${m.blockId} ${m.index} ${m.start} ${m.end} ${m.word}`);
+    same &&= JSON.stringify(flat(mine())) === JSON.stringify(flat(pure()));
+    // Everything the dictionary has not answered yet is asked about; the answers come only sometimes.
+    const ask = new Set(found.words(blocks, known, from));
+    same &&= wordsToCheck(blocks, known).every((w) => answered.has(w) || ask.has(w));
+    if (rnd(3) === 0) for (const w of ask) answered.add(w);
+    same &&= JSON.stringify(flat(mine())) === JSON.stringify(flat(pure()));
+    found.tidy(blocks);
+  }
+  eq('spelling: by paragraph the same as the whole script, over 300 changes', same, true);
+
+  for (const w of wordsToCheck(blocks, known)) answered.add(w);
+  found.misses(blocks, known, from);
+  asked.length = 0;
+  found.misses(blocks, known, from);
+  eq('spelling: nothing changed, no word is looked up', [asked.length, found.words(blocks, known, from).length], [0, 0]);
+  blocks = blocks.map((b, j) => (j === 3 ? { ...b, type: 'action', text: 'okno vlak' } : b));
+  answered.add('okno').add('vlak');
+  found.misses(blocks, known, from);
+  eq('spelling: one paragraph changed, only its words are', [...new Set(asked)].sort(), ['okno', 'vlak']);
+  asked.length = 0;
+  found.misses(blocks, known, { verdict: from.verdict });
+  eq('spelling: another checker, all of them again', new Set(asked).size > 2, true);
+  eq('spelling: the known words change with a cue, a name and a learned word', new Set([
+    knownKey([B('a', 'character', 'PETR')], undefined, [], 'cs'),
+    knownKey([B('a', 'character', 'PETRA')], undefined, [], 'cs'),
+    knownKey([B('a', 'character', 'PETR')], undefined, ['x'], 'cs'),
+    knownKey([B('a', 'character', 'PETR')], undefined, [], 'en'),
+    knownKey([B('a', 'character', 'PETR')], { entities: [{ kind: 'prop', name: 'Meč', aliases: [] }] } as never, [], 'cs'),
+    knownKey([B('a', 'character', 'PETR')], { entities: [{ kind: 'character', name: 'Meč', aliases: [] }] } as never, [], 'cs'),
+  ]).size, 6);
+}
+
+// ---------------------------------------------------------------- the scene panel
+{
+  let on = true;
+  let beats: Record<string, { id: string; title: string }[]> = {};
+  let words = '';
+  const host = div();
+  const sb = new Sidebar(host, { select() {}, move() {}, remove() {}, insert() {}, onScreen: () => on, beatsOf: (id) => beats[id] ?? [], workWords: () => words });
+  const list = host.querySelector<HTMLElement>('.scene-list')!;
+  const heads = () => [...list.querySelectorAll('.heading')].map((x) => x.textContent);
+  const active = () => [...list.querySelectorAll<HTMLElement>('.scene-item.active')].map((x) => x.dataset.index);
+  const S = (...names: string[]) => getScenes(names.map((n) => B(n, 'scene', `INT. ${n.toUpperCase()} - DEN`)));
+  sb.update(S('a', 'b', 'c'), [], 1);
+  eq('panel: the scenes', [heads(), active(), list.querySelectorAll('.scene-add').length], [['INT. A - DEN', 'INT. B - DEN', 'INT. C - DEN'], ['1'], 4]);
+  eq('panel: the same scenes, nothing is written', writes(host, () => sb.update(S('a', 'b', 'c'), [], 1)), 0);
+
+  const rows = [...list.children];
+  const changed = getScenes([B('a', 'scene', 'INT. A - DEN'), B('b', 'scene', 'INT. JINDE - NOC'), B('c', 'scene', 'INT. C - DEN')]);
+  sb.update(changed, [], 1);
+  eq('panel: a heading changed, only its row is new', [heads()[1], [...list.children].map((x, i) => x === rows[i])], ['INT. JINDE - NOC', [true, true, true, false, true, true, true]]);
+  sb.update(S('a', 'b', 'c'), [], 2);
+  eq('panel: the active scene follows', active(), ['2']);
+  beats = { b: [{ id: 'x', title: 'Kartička' }] };
+  sb.refresh();
+  eq('panel: a card linked to a scene shows', [...list.querySelectorAll('.scene-beat')].map((x) => x.textContent), ['Kartička']);
+  words = 'stav: Hotovo';
+  sb.refresh();
+  eq('panel: a status in words too', list.querySelector('.scene-main')!.getAttribute('aria-description'), 'stav: Hotovo');
+  sb.update(S('c', 'a', 'b'), [], 0);
+  eq('panel: moved scenes', [heads(), active()], [['INT. C - DEN', 'INT. A - DEN', 'INT. B - DEN'], ['0']]);
+  // The rows' order after a drag that changed nothing in the script (refused): back as the script is.
+  list.append(list.children[1]);
+  sb.update(S('c', 'a', 'b'), [], 0);
+  eq('panel: rows left elsewhere by a drag go back', heads(), ['INT. C - DEN', 'INT. A - DEN', 'INT. B - DEN']);
+  sb.update([], [], -1);
+  eq('panel: no scenes', list.querySelectorAll('.sb-empty').length, 1);
+  sb.update(S('a'), [], 0);
+  eq('panel: the first scene', [heads(), list.querySelectorAll('.sb-empty').length], [['INT. A - DEN'], 0]);
+
+  // Hidden: nothing is drawn; shown again, it is right.
+  on = false;
+  eq('hidden panel: nothing is drawn', writes(host, () => (sb.update(S('a', 'b', 'd'), [], 0), sb.setActive(2), sb.refresh())), 0);
+  eq('hidden panel: still hidden, still nothing', [writes(host, () => sb.update(S('a', 'b', 'd', 'e'), [], 2)), heads()], [0, ['INT. A - DEN']]);
+  on = true;
+  sb.shown();
+  eq('shown panel: the scenes as they are now, the active one, the count', [heads().length, heads()[3], active(), host.querySelector('.sb-count')!.textContent], [4, 'INT. E - DEN', ['2'], '4']);
+  eq('shown panel: shown again, nothing to draw', writes(host, () => sb.shown()), 0);
+}
+
+// ---------------------------------------------------------------- the app (main.ts can't run here)
+{
+  const main = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
+  const body = (name: string) => new RegExp(`function ${name}\\([^]*?\\n}\\n`).exec(main)?.[0] ?? '';
+  eq('app: the panel says whether it is on screen', /onScreen: \(\) => !\$\('#sidebar'\)\.hidden && !document\.body\.classList\.contains\('sidebar-hidden'\)/.test(main), true);
+  eq('app: what came meanwhile is drawn when the panel is shown – another workspace, its button', [body('applyScenePanel').includes('sidebar.shown();'), body('toggleScenePanel').includes('sidebar.shown();')], [true, true]);
+  eq('app: the workspace sets the panel before it is drawn', main.indexOf("$('#sidebar').hidden = !sidebarOnScreen(layout);") < main.indexOf('  applyScenePanel(layout);\n'), true);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
