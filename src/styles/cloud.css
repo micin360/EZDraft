@@ -84,6 +84,7 @@
   flex: 1 1 auto;
   align-items: baseline;
   gap: 4px;
+  overflow: visible; /* the focus ring of the buttons */
 }
 .sync-refused #sync-status > * {
   flex: none;
