@@ -4,6 +4,7 @@
  * to the database asked for in it, too. What is too big for it goes to the database at least.
  */
 import { db, putDocNow } from '../local/db';
+import { lockBusFrom } from '../local/projectlock';
 
 export interface Tail {
   key: string;
@@ -15,15 +16,40 @@ export interface Tail {
   client?: number;
 }
 
-const prefixOf = (uid: string, pid: string) => `ytail:${uid}:${pid}:`;
+export const prefixOf = (uid: string, pid: string) => `ytail:${uid}:${pid}:`;
 export const tailKey = (uid: string, pid: string, win: string) => prefixOf(uid, pid) + win;
 /** The key in localStorage. */
 const LS = 'aidraft.';
 /** Longer (characters) only in the database: localStorage holds the windows' backups too. */
 export const TAIL_MAX = 300_000;
 
+/** Who wants to know that another window may have left one (#788): its key; null = the user came back to this window. */
+const listeners = new Set<(key: string | null) => void>();
+export function onTails(fn: (key: string | null) => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+const tell = (key: string | null) => [...listeners].forEach((fn) => fn(key));
+// (No event tells of one in the database, and one from localStorage may be missed: the window says so itself, too.)
+const bus = lockBusFrom('aidraft-tails');
+bus?.listen((m) => typeof m === 'string' && tell(m));
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => e.key?.startsWith(`${LS}ytail:`) && tell(e.key.slice(LS.length)));
+  window.addEventListener('focus', () => tell(null));
+}
+
 /** Written in this very step; false = nowhere. */
 export function putTail(t: Tail): boolean {
+  const there = store(t);
+  try {
+    if (there) bus?.post(t.key);
+  } catch {
+    /* found when the user comes to the other window */
+  }
+  return there;
+}
+
+function store(t: Tail): boolean {
   let there = false;
   try {
     // (An older one stays until this one is there: the newest is read.)

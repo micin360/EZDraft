@@ -1428,6 +1428,7 @@ export class CloudController {
       return s && s === mine() ? s : null;
     };
     return {
+      waits: () => void (current() && this.countUnsent()),
       remote: () => {
         const s = current();
         // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
@@ -2996,7 +2997,8 @@ export class CloudController {
     clearTimeout(this.unsentTimer);
     this.unsentTimer = window.setTimeout(async () => {
       const pid = this.info && !this.info.local ? this.info.pid : null;
-      const n = pid ? await this.unsentFor(pid).catch(() => 0) : 0;
+      // (What a closed window left and nobody has taken over yet waits too, #788.)
+      const n = pid ? (await this.unsentFor(pid).catch(() => 0)) + ((await this.session?.tailsWaiting()) ?? 0) : 0;
       if ((this.info && !this.info.local ? this.info.pid : null) !== pid) return;
       const limit = !!pid && n > 0 && syncQueue.refusedAs('yjs', pid) === LIMIT;
       if (n === this.unsentHere && limit === this.limitHere) return;

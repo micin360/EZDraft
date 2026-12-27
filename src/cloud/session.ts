@@ -26,7 +26,7 @@ import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
 import { writingNow } from '../writingplace';
 import { beyond, deletedIn, reachOf, readHeld, toHeld, type Held, type Reach } from './heldstate';
-import { dropTails, forgetTails, putTail, readTails, tailKey, type Tail } from './tails';
+import { dropTails, forgetTails, onTails, prefixOf, putTail, readTails, tailKey, type Tail } from './tails';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -395,6 +395,11 @@ export const PERSIST_MAX_MS = 3_000;
 /** … a big one at least this often. */
 const PERSIST_LONGEST_MS = 15_000;
 
+/** When what another window left is looked for after it was told of: a hidden one may write it into the copy itself, a write to the database may come later (#788). */
+const TAIL_LOOKS = [1_000, 3_000, 10_000];
+/** … then this often while it can't be taken over. */
+const TAIL_AGAIN_MS = 30_000;
+
 /** Edits of a closed window going on from the stored copy: a part of it, not another device's work. */
 const TAIL_ORIGIN = { tail: true };
 
@@ -434,6 +439,8 @@ export interface SessionEvents {
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
+  /** What closed windows of this device left, not taken over yet, may have changed (`tailsWaiting`, #788). */
+  waits?(): void;
   /** The shared title as the server had it at `asked` (when connected, when renamed – #660). */
   title?(t: string, asked: number): void;
 }
@@ -487,6 +494,7 @@ export class CollabSession {
   ) {
     this.me = me;
     this.uid = me.uid;
+    if (pid) this.offTails = onTails((key) => this.tailNews(key));
     // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
     // The versions its edits write over are kept on the device with the queue of edits (#571, D-199).
     // What is being written in stays there while it is written (#695, D-248).
@@ -737,6 +745,104 @@ export class CollabSession {
     if (!putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at, client: this.engine.doc.clientID })) return;
     this.tailAt = this.updates;
     this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
+  }
+
+  // ------------------------------------------------------------------ what closed windows left (#788)
+
+  private offTails: () => void = () => undefined;
+  private tailTimer = 0;
+  private tailLooks = 0;
+
+  /** Another window may have left something (`key`), or the user came back to this one (null). */
+  private tailNews(key: string | null) {
+    if (this.stopped) return this.offTails();
+    if (key !== null && (!key.startsWith(prefixOf(this.uid, this.pid!)) || key === tailKey(this.uid, this.pid!, this.tagBase))) return;
+    this.ev.waits?.();
+    if (!this.canWrite || (key === null && this.tailTimer)) return;
+    this.tailLooks = key === null ? TAIL_LOOKS.length : 0;
+    this.lookForTails(TAIL_LOOKS[0]);
+  }
+
+  private lookForTails(ms: number) {
+    clearTimeout(this.tailTimer);
+    const timer = (this.tailTimer = window.setTimeout(async () => {
+      const left = await this.takeTails().catch(() => true);
+      if (this.stopped) return;
+      this.ev.waits?.();
+      if (this.tailTimer !== timer) return; // (told again meanwhile)
+      this.tailTimer = 0;
+      const next = TAIL_LOOKS[++this.tailLooks] ?? (left ? TAIL_AGAIN_MS : 0);
+      if (next) this.lookForTails(next);
+    }, ms));
+  }
+
+  /** Those of other windows that aren't in this document yet. */
+  private async othersTails(): Promise<Tail[]> {
+    const own = tailKey(this.uid, this.pid!, this.tagBase);
+    return (await readTails(this.uid, this.pid!)).filter((t) => t.key !== own && !this.tails.some((x) => x.key === t.key && x.at >= t.at));
+  }
+
+  /** How many of them wait to be taken over (only to be read: just those with edits of their own – the others are what came from the server). */
+  async tailsWaiting(): Promise<number> {
+    if (!this.pid || this.stopped) return 0;
+    return (await this.othersTails()).filter((t) => this.canWrite || (t.client !== undefined && clientsOf([t.state]).has(t.client))).length;
+  }
+
+  /** One window after another: the next one finds nothing any more, and gets it as other edits of this device (`OtherWindows`). True = something is left. */
+  private async takeTails(): Promise<boolean> {
+    if (!(await this.othersTails()).length) return false;
+    let left = true;
+    const take = async () => {
+      left = await this.takeTailsNow();
+    };
+    if (locks) await locks.request(lockName.tails(this.uid, this.pid!), {}, take);
+    else await take();
+    return left;
+  }
+
+  /**
+   * What closed windows left goes into this document – compared with what was written here meanwhile, as other edits – and
+   * into the queue; removed once the copy has it, too. Their window may only be hidden and go on: the same edits twice are
+   * the same edits, and what it writes there later stays (`dropTails`). One that can't be shown whole (it goes on from what
+   * is not here yet) or read stays where it is: looked at again later, else when the project is opened.
+   */
+  private async takeTailsNow(): Promise<boolean> {
+    const may = () => !this.stopped && this.ready && this.hasState && !this.unread && !this.noAccess && this.queued && this.canWrite;
+    const tails = await this.othersTails();
+    if (!tails.length) return false;
+    // (What the window did get into the queue comes before it.)
+    const queued = await this.ownQueue();
+    if (!may()) return true;
+    const doc = this.engine.doc;
+    const whole = (tail: Tail) => {
+      const trial = new Y.Doc();
+      try {
+        Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
+        applyQueued(trial, queued);
+        Y.applyUpdate(trial, tail.state);
+        return !waitsForMore(trial);
+      } catch {
+        return false;
+      } finally {
+        trial.destroy();
+      }
+    };
+    const taken: Tail[] = [];
+    for (const tail of tails) {
+      if (!whole(tail)) continue;
+      // (This device's edits – known before they are applied, #571.)
+      for (const c of [...clientsOf(queued), ...(tail.client !== undefined ? [tail.client] : [])]) this.ancestors?.wroteAs(c);
+      applyQueued(doc, queued, REMOTE_ORIGIN);
+      const sv = Y.encodeStateVector(doc);
+      if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.unstored.push(Y.diffUpdate(tail.state, sv));
+      taken.push(tail);
+    }
+    if (!taken.length) return true;
+    this.store();
+    await this.allStored();
+    if (this.stopped || !(await this.persist())) return true;
+    await dropTails(taken);
+    return taken.length < tails.length;
   }
 
   /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
@@ -1242,6 +1348,8 @@ export class CollabSession {
     this.ready = false;
     clearTimeout(this.persistTimer);
     clearTimeout(this.lookTimer);
+    clearTimeout(this.tailTimer);
+    this.offTails();
     try {
       if (this.pid && !(await this.persist())) {
         await this.allStored();
