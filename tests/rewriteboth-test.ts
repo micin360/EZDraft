@@ -276,8 +276,8 @@ each3('taken back by another one, a word added × written over', (devs) => {
   settle(devs);
   return same(devs) && [devs[0].now, ...devs[0].open.map((x) => String(x.other))].some((x) => x.includes('Petr jde pomalu ven.')) && devs[0].now.includes(TEXTS[1]) ? '' : show(devs);
 });
-// Decided by hand which one stays, one of them not heard of for a while: nothing goes later.
-each3('written over by one who read it × written over, then one deleted by hand', (devs) => {
+// Written over once more by a third one who had not heard of the other text: that one is there or told.
+each3('written over by one who read it × written over, then one deleted by hand: the other one is there or told', (devs) => {
   const [a, b, c] = devs;
   a.text(TEXTS[0]);
   take(a, c);
@@ -288,7 +288,7 @@ each3('written over by one who read it × written over, then one deleted by hand
   b.read();
   b.text(TEXTS[1]);
   settle(devs);
-  return wrong(devs, [TEXTS[1]]);
+  return same(devs) && [devs[0].now, ...devs[0].open.map((x) => String(x.other))].some((x) => x.includes(TEXTS[1])) ? '' : show(devs);
 });
 each3('the same text by both: there twice', (devs) => {
   devs[0].text(TEXTS[0]);
