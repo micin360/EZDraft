@@ -10,7 +10,7 @@ Object.assign((import.meta as unknown as { env: Record<string, string> }).env, {
 });
 const { setCurrentAccount } = await import('../src/local/db');
 const { isNetworkError } = await import('../src/local/connectivity');
-const { driveToken, setRefreshForTests, DriveAuthError, RefreshFailed, RefreshTimeout } = await import('../src/cloud/auth');
+const { driveToken, hasDriveAccess, onDriveAccessElsewhere, setRefreshForTests, DriveAuthError, RefreshFailed, RefreshTimeout } = await import('../src/cloud/auth');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -188,6 +188,40 @@ const same = settle(driveToken(true, 'tok-new'));
 await tick();
 release({ access_token: 'tok-newer', expires_in: 3600 });
 eq('401: a token already replaced -> the newer one, no refresh; the current one rejected -> refreshed', [newer, await same, calls.length], [{ ok: 'tok-new' }, { ok: 'tok-newer' }, 1]);
+
+// 10. #706: another window gave the account access to Drive, or it lost it there – told; new tokens alone are not
+{
+  type Ev = { key: string | null; oldValue: string | null; newValue: string | null };
+  let told = 0;
+  let hear: (e: Ev) => void = () => undefined;
+  const add = window.addEventListener;
+  window.addEventListener = ((_t: string, fn: (e: Ev) => void) => (hear = fn)) as unknown as typeof add;
+  onDriveAccessElsewhere(() => told++);
+  window.addEventListener = add;
+  const SIGNED = 'aidraft.cloud.signedIn';
+  /** What another window wrote: stored first, then told (as browsers do). */
+  const wrote = (before: T | null, after: T | null, key = KEY) => {
+    told = 0;
+    store(after);
+    hear({ key, oldValue: before && JSON.stringify(before), newValue: after && JSON.stringify(after) });
+    return told;
+  };
+  const web = (uid: string, ms: number): T => ({ access: 'test-only', exp: Date.now() + ms, uid });
+  const desk = (uid: string, ms: number): T => ({ ...web(uid, ms), refresh: 'test-only-refresh' });
+  setCurrentAccount('uA');
+  localStorage.setItem(SIGNED, '1');
+  eq('#706 Drive connected in another window: told, the access is here', [wrote(null, web('uA', 3_500_000)), hasDriveAccess()], [1, true]);
+  eq('#706 … lost there: told', [wrote(desk('uA', 3_500_000), null), hasDriveAccess()], [1, false]);
+  eq('#706 … given again after it ran out: told', wrote(web('uA', -1000), web('uA', 3_500_000)), 1);
+  eq('#706 the hourly refresh: not told', [wrote(desk('uA', -1000), desk('uA', 3_600_000)), wrote(web('uA', 600_000), web('uA', 3_500_000))], [0, 0]);
+  eq('#706 another account’s tokens, another key: not told', [wrote(null, web('uB', 3_500_000)), wrote(null, web('uA', 3_500_000), 'aidraft.settings')], [0, 0]);
+  localStorage.removeItem(SIGNED);
+  eq('#706 signed out there: Firebase tells it, not this', wrote(desk('uA', 3_500_000), null), 0);
+  setCurrentAccount(null);
+  localStorage.setItem(SIGNED, '1');
+  eq('#706 nobody signed in here: not told', wrote(null, web('uA', 3_500_000)), 0);
+  localStorage.removeItem(SIGNED);
+}
 
 setRefreshForTests(null);
 localStorage.removeItem(KEY);

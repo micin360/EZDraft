@@ -19,7 +19,7 @@ import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
-import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, onDriveAccessElsewhere, onSignedInElsewhere, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
@@ -500,6 +500,13 @@ export class CloudController {
     syncQueue.subscribe(() => this.countUnsent());
     // A shared title chosen without a connection (#660).
     connectivity.onChange('firebase', (on) => on && void this.sendTitles());
+    // Drive connected (or lost) in another window (#706), also while this one is starting: the account button and Projekty follow.
+    onDriveAccessElsewhere(() => {
+      if (!this.user) return;
+      const focused = this.accountEl.contains(document.activeElement);
+      this.renderAccount();
+      if (focused) this.accountEl.querySelector<HTMLElement>('button')?.focus();
+    });
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */

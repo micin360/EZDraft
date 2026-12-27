@@ -55,8 +55,11 @@ export function dualView(after: HTMLElement, editor: DualEditor, opts: { keepFoc
     editor.toggleDual();
     update();
   };
+  let shown: 'make' | 'break' | null | undefined;
   const update = () => {
     const a = editor.dualAction();
+    if (a === shown) return; // told after every key: the button is written to only when it changes (#708)
+    shown = a;
     const l = dualLabel(a);
     if (b.textContent !== l.text) b.textContent = l.text;
     b.title = l.title;

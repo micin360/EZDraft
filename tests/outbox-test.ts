@@ -1151,5 +1151,89 @@ let accountNow = false;
   setCurrentAccount(was);
 }
 
+// #706: this window could not send, another one did (the project handed over) – what this one says is put right.
+{
+  const row = (kind: 'drive-save' | 'yjs', key: string) => db.sync_queue.add({ kind, key, payload: 'x', timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  const mk = async (fn: () => Promise<void>) => {
+    const q = new SyncQueue({ locks: null });
+    let s!: QueueStatus;
+    q.subscribe((x) => (s = { ...x }));
+    q.register('drive-save', fn);
+    await wait(600); // its own start-up timers
+    let reads = 0;
+    const read = (q as unknown as { refreshCount(): Promise<void> }).refreshCount.bind(q);
+    (q as unknown as { refreshCount(): Promise<void> }).refreshCount = () => (reads++, read());
+    return { q, now: () => s, reads: () => reads };
+  };
+  await db.sync_queue.clear();
+  let tries = 0;
+  const a = await mk(async () => {
+    tries++;
+    throw new Error('Google Disk odpověděl chybou 500.');
+  });
+  await row('drive-save', 'd706');
+  await a.q.flush();
+  eq('#706 not sent: said', [a.now().pending, !!a.now().lastError], [1, true]);
+  await db.sync_queue.clear(); // the other window sent it
+  const [t0, r0] = [tries, a.reads()];
+  a.q.recount('drive-save:jiny');
+  await wait(1_200);
+  eq('#706 news of another target: nothing read', a.reads() - r0, 0);
+  for (let i = 0; i < 5; i++) a.q.recount('drive-save:d706');
+  eq('#706 sent by another window: the status is right within a few seconds', [await until(() => a.now().pending === 0, 4_000), a.now().lastError], [true, null]);
+  eq('#706 … read once for more of its news, nothing sent again', [a.reads() - r0, tries - t0], [1, 0]);
+  const r1 = a.reads();
+  (a.q as unknown as { recountedAt: number }).recountedAt = -Infinity; // (otherwise the gap after the last one hides it)
+  a.q.recount();
+  await wait(1_300);
+  eq('#706 nothing said to be waiting: the queue is not read at all', a.reads() - r1, 0);
+
+  // Refused for good, or no connection: over too once nothing waits
+  const b = await mk(async () => {
+    throw new Refused('Soubor je poškozený.', 60_000, 'soubor je poškozený', 'drive-gone');
+  });
+  await row('drive-save', 'd706b');
+  await b.q.flush();
+  eq('#706 refused: said', b.now().refused?.key, 'd706b');
+  await db.sync_queue.clear();
+  b.q.recount();
+  eq('#706 … sent by another window: said no more', await until(() => b.now().refused === null && b.now().pending === 0, 4_000), true);
+  // Something else still waits: that one stays said
+  const d = await mk(async () => {
+    throw new Refused('Soubor je poškozený.', 60_000, 'soubor je poškozený', 'drive-gone');
+  });
+  await row('drive-save', 'd706d');
+  await row('drive-save', 'd706e');
+  await d.q.flush();
+  await db.sync_queue.where('key').equals('d706d').delete();
+  d.q.recount();
+  eq('#706 another project still waits: its refusal stays', [await until(() => d.now().pending === 1, 4_000), d.now().refused?.key, d.q.refusedAs('drive-save', 'd706e')], [true, 'd706e', 'drive-gone']);
+  await db.sync_queue.clear();
+
+  // Who sent it tells it – only once it is out of the queue
+  let left = -1;
+  const e = await mk(async () => undefined);
+  const told: string[] = [];
+  e.q.onSent = (kind, key) => {
+    told.push(`${kind} ${key}`);
+    void db.sync_queue.count().then((n) => (left = n));
+  };
+  await row('drive-save', 'd706f');
+  await e.q.flush();
+  await until(() => left >= 0);
+  eq('#706 the window that sent it tells the others, once it is sent', [told, left], [['drive-save d706f'], 0]);
+  // No connection (last: its queue would report it down again)
+  const c = await mk(async () => {
+    throw new Error('network offline');
+  });
+  await row('drive-save', 'd706c');
+  await c.q.flush();
+  eq('#706 no connection: said', c.now().down, ['drive']);
+  await db.sync_queue.clear();
+  await (c.q as unknown as { refreshCount(): Promise<void> }).refreshCount(); // what recount() does
+  eq('#706 … sent by another window: said no more', [c.now().down, c.now().pending], [[], 0]);
+  connectivity.report(true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
