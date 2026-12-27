@@ -2203,6 +2203,31 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await over(N, `${id}n`);
   }
 
+  // Its row isn't there (a version before this one named it too soon, a cleared database): said at every start
+  for (const old of [false, true])
+    for (const same of [true, false]) {
+      await wipe();
+      const id = `ZX${old ? 'o' : 'n'}${same ? 's' : 't'}`;
+      const { W, P, session } = await begin(id, id.toLowerCase());
+      W.type('SLOVO');
+      W.leave();
+      const raw = rawOf(W)!;
+      if (old) {
+        const { patch: _p, next: _n, big, ...rest } = raw;
+        ls.setItem(slotKey(W.backups.id!), JSON.stringify({ big, ...rest }));
+      }
+      for (const k of await rows()) await db.docs.delete(k);
+      await kill(W, P, id);
+      const said: (string | null)[] = [];
+      for (let i = 0; i < 3; i++) {
+        const { N, r } = await next(`${id}${i}`, same ? session : i ? session : undefined);
+        said.push(r.note);
+        if (i === 1) N.backups.untold(N.opener.placeKey, null); // seen
+        await over(N, `${id}${i}`);
+      }
+      eq(`#759 its row isn’t there (${old ? 'an earlier version, ' : ''}${same ? 'the same tab' : 'a new one'}): said until it is seen`, said.map((s) => /Záloha změn, které se před ukončením ještě neuložily, chybí/.test(s ?? '')), [true, true, false]);
+    }
+
   // Another account, another project: never told from a row of the one before
   {
     await wipe();
@@ -2282,6 +2307,14 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await Q.writer.write();
     await Q.backups.settled();
     eq('#759 much has changed since: a new row, the old one gone; a little: the same one', [typeof second, second !== first, rawOf(Q)?.from === second, await until(async () => (await rows()).length === 1)], ['string', true, true, true]);
+    // A shared project without a file (maybe still to be joined) is not written any sooner than it was
+    Q.w.shown = { ...Q.w.shown, share: { pid: 'p9' } } as unknown as Project;
+    Q.store.set({ kind: 'memory' }, 'sdílený');
+    const kept = ls.getItem(slotKey(Q.backups.id!));
+    Q.writer.projectLoaded();
+    await Q.go(300);
+    await Q.backups.settled();
+    eq('#759 … not a shared one without a file', ls.getItem(slotKey(Q.backups.id!)) === kept, true);
     Q.store.set({ kind: 'memory' }, 'konec');
     hub.crash('ZJ');
     await wipe();

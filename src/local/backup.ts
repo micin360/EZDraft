@@ -486,8 +486,8 @@ export class WindowBackups {
   private noSpare: string | null = null;
   /** One being stored, of this project. */
   private sparing: { whose: string; epoch: number; done: Promise<void> } | null = null;
-  /** With no room even for its name (`cut`): a row that got there after all, and the backup it belongs to. */
-  private unnamed: { key: string; row: string; raw: string; whose: string; snap: unknown } | null = null;
+  /** With no room even for its name (`cut`): a row of this backup that got there after all. */
+  private unnamed: { key: string; row: string } | null = null;
   /** The row a read content came from, as it was there. */
   private readonly source = new WeakMap<BackupData, { row: string; project: unknown }>();
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
@@ -1581,11 +1581,6 @@ export class WindowBackups {
     }
     const title = titleOf(project, place.name);
     const before = this.get(key);
-    const got = this.unnamed;
-    if (got && got.key === key && got.raw === before && got.whose === whose(data) && !changeOf(got.snap, project)) {
-      written();
-      return { r: 'ok' };
-    }
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock()) ?? null;
     const next = put ? { next: [put.key] } : {};
     const plain = put ? JSON.stringify({ big: put.key, title, ...place }) : '';
@@ -1593,9 +1588,9 @@ export class WindowBackups {
     const took = (now: string, snap: unknown): boolean => {
       const cur = this.get(key);
       if (cur !== now || !this.put(key, plain)) {
-        if (cur === now && snap !== undefined && parseBackup(now)?.cut !== undefined) {
+        if (cur === now && parseBackup(now)?.cut !== undefined) {
           this.dropUnnamed(key);
-          this.unnamed = { key, row: put!.key, raw: now, whose: whose(data), snap }; // (`cutOff` finds it)
+          this.unnamed = { key, row: put!.key }; // (`cutOff` finds it)
           return true;
         }
         if (!rowsOf(cur).includes(put!.key)) this.dropRow(put!.key);
