@@ -2853,7 +2853,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const by of [...(thrown ? [e] : []), ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of places(by)) {
         const a = obj(raw);
         const was = wellFormed(str(a?.text));
-        if (a?.b !== s.id || (valueHash(was) !== by.h && was !== text)) continue;
+        // (Written over, not put away: an alternate of that text was saved by the user and stays as it is, #778.)
+        if (a?.b !== s.id || (valueHash(was) === by.h ? by.a === 2 : was !== text)) continue;
         if (!into('alt', id, a, by)) return 'wait';
         // (Put away by two at once: the same version twice, the edit belongs to both.)
         const version = versionHash(str(a.type), str(a.text), a.fm);
