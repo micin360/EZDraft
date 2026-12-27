@@ -123,8 +123,8 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon'>>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon' | 'id'>>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error' | 'movePlaced'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -323,8 +323,8 @@ export class BackupWriter {
   }
 
   private mark(): string {
-    const { store } = this.h;
-    return JSON.stringify([this.id, this.changes, store.pending, this.h.dirty(), store.loc]);
+    const { store, backups } = this.h;
+    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.()]);
   }
 
   /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). */
@@ -563,6 +563,7 @@ export class BackupWriter {
     }
     if (r !== 'ok') return false;
     this.written = mark;
+    if (id === this.id) await h.store.movePlaced?.(data.loc as Location);
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -1117,6 +1118,7 @@ export class ProjectOpener {
       });
       const overtaken = () => this.h.attempts.generation !== gen;
       const access = await this.backupAccess(taken.data, true, () => !overtaken()).finally(off);
+      if (this.startKey) this.startKey = projectKeyOf(taken.data); // (renamed)
       if (access === 'none' || overtaken()) {
         taken.abandon();
         if (overtaken()) return { r: 'stale', note: null };
@@ -1222,6 +1224,10 @@ export class ProjectOpener {
    */
 
   private async backupAccess(data: BackupData, auto: boolean, still?: () => boolean): Promise<'ok' | 'denied' | 'none'> {
+    const old = data.loc as Location | undefined;
+    // The app ended while the project was being renamed (#765): its file is under the new name.
+    const now = old?.kind === 'local' && isTauri() ? await this.h.store.movedOff(old) : null;
+    if (now) Object.assign(data, now);
     const l = data.loc as Location | undefined;
     if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
     const { join } = await import('@tauri-apps/api/path');

@@ -228,7 +228,8 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
   // A project on its way to a new place (#765): asked before anything is left; refused, or the account changed meanwhile
   const h = host as unknown as { beforeSignOut?: () => Promise<boolean> };
   const got: unknown[] = [];
-  for (const step of [async () => false, async () => (sign(B), true), async () => true]) {
+  const during: boolean[] = [];
+  for (const step of [async () => (during.push(ctrl.signingOut), false), async () => (sign(B), true), async () => true]) {
     await begin(false);
     h.beforeSignOut = step;
     await signOut();
@@ -236,6 +237,7 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
   }
   delete h.beforeSignOut;
   eq('a save to a new place: refused = signed in; another account meanwhile stays; else signed out', got, [[[], 'uA', 'uA', []], [[], 'uB', 'uB', SAID], [['out uA'], null, null, []]]);
+  eq('… the window is not closed meanwhile (D-225), after it it may be', [during, ctrl.signingOut], [[true], false]);
 }
 {
   // The question about a colleague's project that can't be stored.

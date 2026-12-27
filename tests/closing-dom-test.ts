@@ -67,6 +67,7 @@ let signingOut = false;
 /** A save to a new place under way; what is still to be done after a round. */
 let placing: Promise<boolean> | null = null;
 let busy: boolean[] = [];
+let backupFails = false;
 /** What happens while a question is open. */
 let during: () => unknown = nothing;
 const closing = new WindowClosing({
@@ -87,7 +88,10 @@ const closing = new WindowClosing({
   save: async () => (log.push('save'), saved),
   unsaved: () => nowhere,
   busy: () => busy.shift() ?? false,
-  backup: async () => void log.push('backup'),
+  backup: async () => {
+    log.push('backup');
+    if (backupFails) throw new Error('test');
+  },
   closing: async () => void log.push('closing'),
   refused: () => void log.push('refused'),
 }, { cover: 15, ask: 60 });
@@ -287,7 +291,7 @@ for (const [name, said, open, end] of kinds) {
 // ---- a save under way (#765): waited for, never without a way out
 {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const FAILED = 'Uložení projektu na nové místo se nezdařilo. Přesto okno zavřít?';
+  const FAILED = 'Uložení na nové místo nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
   const UNSAVED = 'Projekt není uložený. Opravdu chcete okno zavřít?';
   const open = () => [...document.querySelectorAll('dialog')].filter((d) => d.open).map((d) => d.getAttribute('aria-label'));
   const press = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('dialog.choose-dialog button')].find((b) => b.textContent === label)!.click();
@@ -358,21 +362,48 @@ for (const [name, said, open, end] of kinds) {
   busy = [true];
   eq('changed while closing: saved once more', await cross(), [true, ['bible', 'finish', 'save', 'backup', 'save', 'backup', 'closing']]);
   busy = [true, true, true, true, true];
-  eq('… never without an end', (await cross())[1].filter((x) => x === 'save').length, 3);
+  const MORE = 'V projektu pořád přibývají změny a poslední z nich nemusí být uložené. Přesto okno zavřít?';
+  const [shut3, log3] = await cross(false);
+  eq('… never without an end: after three rounds asked', [shut3, log3.filter((x) => x === 'save').length, log3.slice(-2)], [false, 3, [MORE, 'refused']]);
   busy = [];
+  backupFails = true;
+  eq('a backup that fails never keeps the window open', await cross(), [true, CLOSED]);
+  backupFails = false;
+  // Asked: nothing says „saving“ under the question; refused: the user goes on where they were
+  const field = $<HTMLTextAreaElement>('#other');
+  field.focus();
+  nowhere = true;
+  let under: unknown[] = [];
+  end = hold();
+  during = async () => {
+    during = nothing;
+    await wait(40);
+    under = open();
+  };
+  done = cross(false);
+  const was = await until('Ukládám projekt…');
+  end();
+  eq('a question after the wait: no cover under it, then back where they were', [was, (await done)[0], under, open(), document.activeElement === field], [true, false, [], [], true]);
+  nowhere = false;
 
   // Signing out
   const store = (p: Promise<boolean> | null) => ({ placing: !!p, placed: () => p ?? Promise.resolve(true) });
   const T = { cover: 10, ask: 40 };
   const later = (ok: boolean) => wait(20).then(() => ok);
-  eq('signing out: nothing under way, then one that ends', [await placedBefore(store(null), T), await placedBefore(store(later(true)), T), open()], [true, true, []]);
+  eq('signing out: nothing under way, then one that ends', [await placedBefore(store(null), undefined, T), await placedBefore(store(later(true)), undefined, T), open()], [true, true, []]);
   const out: unknown[] = [];
-  for (const [w, dialog, label] of [[new Promise<boolean>(() => undefined), ASKED, 'Neodhlašovat'], [new Promise<boolean>(() => undefined), ASKED, 'Odhlásit bez čekání'], [later(false), 'Odhlásit se?', 'Zrušit'], [later(false), 'Odhlásit se?', 'Odhlásit se']] as const) {
-    const p = placedBefore(store(w), T);
+  for (const [w, dialog, label] of [[() => new Promise<boolean>(() => undefined), ASKED, 'Neodhlašovat'], [() => new Promise<boolean>(() => undefined), ASKED, 'Odhlásit bez čekání'], [() => later(false), 'Odhlásit se?', 'Zrušit'], [() => later(false), 'Odhlásit se?', 'Odhlásit se']] as const) {
+    const p = placedBefore(store(w()), undefined, T);
     const said = await until(dialog);
     press(label);
     out.push([said, await p]);
   }
+  // The account ended meanwhile (signed out elsewhere): the question goes, nobody is signed out here
+  const account = new AbortController();
+  const ended = placedBefore(store(new Promise<boolean>(() => undefined)), account.signal, T);
+  const there = await until(ASKED);
+  account.abort();
+  eq('… the account ended meanwhile', [there, await ended, open()], [true, false, []]);
   eq('… it takes long or fails: the user decides', [out, open()], [[[true, false], [true, true], [true, false], [true, true]], []]);
 }
 
@@ -579,7 +610,7 @@ for (const [name, said, open, end] of kinds) {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = main.slice(main.indexOf('new WindowClosing({'));
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0 \|\| store\.placing\)/.test(at)], [true, true, true, true, true]);
-  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending,\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: () => placedBefore(store),'), main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
+  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending,\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: (signal) => placedBefore(store, signal),') && main.includes('during: (run) => store.place(run),') && main.includes('const renameProject = (name: string) => store.place(() => renameNow(name));') && (main.match(/moveVersions\(/g) ?? []).length === 1, main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
   const fn = (from: string, to = '\n}') => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
   eq('main.ts: every opening asks by the one rule, what is written first', [
     /agreed\.start\(\);\n  return maySwitch\(agreed\.host, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),

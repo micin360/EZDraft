@@ -1699,6 +1699,9 @@ export class StaleOpen extends Error {
   }
 }
 
+/** The note about a rename under way, by the file's old place. */
+const moveKey = (loc: Location & { kind: 'local' }) => `move:local:${loc.dir}/${loc.file}`;
+
 /** The folder of a new project was there already: the next name. */
 class FolderTaken extends Error {}
 
@@ -4348,8 +4351,8 @@ export class ProjectStore {
   /**
    * A new project folder <parent>/<name> (or „<name> (2)“ …) with `p` in its file – never one that exists: another
    * window / app instance creating the same name at the same moment makes this one take the next name (#71). Both are
-   * made in one step (#765): never an empty folder left when the write fails or the window closes. `still` (F8) is
-   * checked before anything is created.
+   * made in one step (#765): never an empty folder left when the write fails or the window closes (iPadOS and Android
+   * have no such command and may not remove a folder: one stays there). `still` (F8) is checked before anything is created.
    */
   private async makeFolder(parent: string, name: string, p: Project, still?: () => boolean): Promise<{ dir: string; name: string; file: string }> {
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
@@ -4373,8 +4376,11 @@ export class ProjectStore {
 
   /** Where the project goes to a new place now: a new file or folder, a rename (#765). */
   private placings = new Set<Promise<unknown>>();
-  /** The one way there: whatever closes the project (the window, signing out) knows of it and waits (`placed`). */
-  private async place<T>(run: () => Promise<T>): Promise<T> {
+  /**
+   * The one way there: whatever closes the project (the window, signing out) knows of it and waits (`placed`). Also for
+   * what belongs to it (the versions going with the project, a batch of episodes).
+   */
+  async place<T>(run: () => Promise<T>): Promise<T> {
     const p = run();
     this.placings.add(p);
     try {
@@ -4387,12 +4393,12 @@ export class ProjectStore {
   get placing(): boolean {
     return this.placings.size > 0;
   }
-  /** It has got there and who asked for it has gone on; false = it failed (said by who asked). */
+  /** It has got there and who asked for it has gone on; false = it failed (a folder not permitted is asked about by who asked, #115). */
   async placed(): Promise<boolean> {
     let ok = true;
     while (this.placings.size) {
       const all = await Promise.allSettled([...this.placings]);
-      ok = ok && all.every((r) => r.status === 'fulfilled' || r.reason instanceof StaleOpen);
+      ok = ok && all.every((r) => r.status === 'fulfilled' || r.reason instanceof StaleOpen || r.reason instanceof FileForbidden);
       await new Promise((r) => setTimeout(r));
     }
     return ok;
@@ -5086,7 +5092,8 @@ export class ProjectStore {
       this.renaming = new Promise<void>((r) => (done = r));
       try {
         while (this.saving) await this.saving.catch(() => false);
-        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name)).catch((e) => {
+        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name)).catch(async (e) => {
+          if (!this.moves.has(locKeyOf(loc)!)) await deleteDocs(moveKey(loc)); // nothing moved
           throw e instanceof IoBusy ? new Error('Projekt právě ukládá jiné okno – zkuste to znovu.') : e;
         });
       } finally {
@@ -5132,6 +5139,8 @@ export class ProjectStore {
     const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
     const taken = isProjectFolder ? `Složka „${name}“ už existuje.` : `Soubor „${newFile}“ už existuje.`;
+    // The app may end in the middle: the next start finds the project where it went (#765).
+    await putDoc({ key: moveKey(loc), content: JSON.stringify({ dir: newDir, file: newFile, name }), version: '' });
     let done = false;
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
@@ -5184,6 +5193,7 @@ export class ProjectStore {
     // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
     await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
+    this.movedNote = moveKey(loc);
     await this.moveEditLock(nl);
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
@@ -5194,6 +5204,41 @@ export class ProjectStore {
       }
       throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
     }
+  }
+
+  /**
+   * The project's file is not where its backup says: a rename the app ended in the middle of (#765) – where it is now.
+   * The note about it holds until a backup says the new place (`movePlaced`), or the file is found at the old one.
+   */
+  async movedOff(loc: Location & { kind: 'local' }): Promise<{ loc: Location & { kind: 'local' }; name: string } | null> {
+    const row = await getDoc(moveKey(loc));
+    if (!row) return null;
+    try {
+      const { exists } = await import('@tauri-apps/plugin-fs');
+      const { join } = await import('@tauri-apps/api/path');
+      if (await exists(await join(loc.dir, loc.file))) {
+        await deleteDocs(moveKey(loc));
+        return null;
+      }
+      const to = JSON.parse(row.content ?? '') as { dir: string; file: string; name: string };
+      // Its folder may have been renamed and the file in it not yet.
+      for (const file of [to.file, loc.file]) {
+        if (!(await exists(await join(to.dir, file)))) continue;
+        this.movedNote = moveKey(loc);
+        return { loc: { kind: 'local', dir: to.dir, file }, name: file === to.file ? to.name : projectNameFromFile(file) };
+      }
+    } catch {
+      /* not known: opened as before */
+    }
+    return null;
+  }
+  private movedNote: string | null = null;
+  /** The window's backup names this place now. */
+  async movePlaced(loc: Location): Promise<void> {
+    const key = this.movedNote;
+    if (!key || (loc.kind === 'local' && key === moveKey(loc))) return;
+    this.movedNote = null;
+    await deleteDocs(key);
   }
 
   /**

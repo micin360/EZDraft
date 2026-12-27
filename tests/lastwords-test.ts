@@ -2414,12 +2414,16 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await A.onDrive(`y-${size}`, proj(`Zavřít ${size}`, text));
     await other.onDrive(`o-${size}`, proj(`Druhé ${size}`, 'druhé'));
     other.type('jinde');
-    creating = () => wait(60).then(() => undefined);
+    let make = () => {};
+    creating = () => new Promise<void>((r) => (make = r));
     void saveAs(A);
     const under = A.store.placing;
     const otherClosed = await close(other);
     const still = A.store.placing;
-    const closed = await close(A);
+    const closing1 = close(A);
+    await wait(20);
+    make();
+    const closed = await closing1;
     creating = null;
     const raw = rawOf(A);
     const key = A.store.locKey;
@@ -2443,6 +2447,36 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const end = await close(W);
     eq(`#765 ${size}: written without a pause, then the cross: all saved, the backup knows, no content stored again`, [during, end, rawOf(W)?.pending, (await rows()).filter((r) => !stored.includes(r))], [[true, true], [true, []], false, []]);
     eq(`#765 ${size}: … the next start offers nothing`, await next(W, `${id}w`), [`drive:w-${size}`, [shown, ...Array.from({ length: 8 }, (_, i) => `věta ${i}`)], false, 0]);
+
+    // … again and again: no card more on the Projects page
+    let cards = 0;
+    for (let k = 0; k < 3; k++) {
+      const R = open(`${id}r${k}`);
+      if (k === 0) await R.onDrive(`r-${size}`, proj(`Znovu ${size}`, text));
+      else await R.opener.restoreLast();
+      R.type(`kolo ${k}`);
+      await R.writer.write();
+      await close(R);
+      R.store.set({ kind: 'memory' }, 'konec');
+      hub.crash(`${id}r${k}`);
+      const L = open(`${id}l${k}`);
+      cards += (await L.backups.list()).filter((b) => b.unsaved).length;
+      hub.crash(`${id}l${k}`);
+    }
+    eq(`#765 ${size}: closed while writing three times: no backup offered`, cards, 0);
+    await wipe();
+
+    // A new project being made on Drive
+    const M = open(`${id}m`);
+    await M.onDrive(`m-${size}`, proj(`Předtím ${size}`, 'předtím'));
+    creating = () => wait(20).then(() => undefined);
+    const making = M.opener.newProject(proj(`Založený ${size}`, text), `Založený ${size}`, 'drive');
+    await until(() => M.store.placing);
+    const madeClosed = await close(M);
+    creating = null;
+    const madeKey = M.store.locKey;
+    eq(`#765 ${size}: a new project being made: waited for`, [madeClosed, await making, madeKey], [[true, []], true, `drive:new-Založený ${size}`]);
+    eq(`#765 ${size}: … the next start opens it`, await next(M, `${id}m`), [madeKey, [shown], false, 0]);
 
     // The save failed: closed in spite of it, the backup really has more
     const F = open(`${id}f`);
@@ -2470,7 +2504,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     P.type('první');
     creating = () => Promise.reject(new Error('test'));
     void saveAs(P);
-    const NOT = 'Uložení projektu na nové místo se nezdařilo. Přesto okno zavřít?';
+    const NOT = 'Uložení na nové místo nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
     eq(`#765 ${size}: a first save that fails: asked once, „ne“ keeps the window`, [await close(P, [false]), P.store.loc.kind, P.w.dirty], [[false, [NOT]], 'memory', true]);
     let end2 = () => {};
     creating = () => new Promise<void>((r) => (end2 = r));
@@ -2488,6 +2522,27 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     hub.crash(`${id}p`);
     await wipe();
   }
+  // The backup that can't be written in time never keeps the window
+  const S = open('YS');
+  await S.onDrive('y-s', proj('Záloha', 'text'));
+  S.type('něco');
+  await S.store.flush();
+  (S.writer as unknown as { h: { backups: unknown } }).h.backups = { write: () => new Promise(() => undefined) };
+  let over = false;
+  const s = S.writer.settle(1000).then(() => (over = true));
+  await S.go(900);
+  const early = over;
+  await S.go(200);
+  await s;
+  eq('#765: a backup that never ends: waited for only so long', [early, over], [false, true]);
+  // A file made on its own (an episode) is known too
+  creating = () => wait(20).then(() => undefined);
+  const alone = S.store.createDriveDetached('Epizoda', '{}');
+  eq('#765: a file made beside the project is waited for', [S.store.placing, await S.store.placed(), await alone, S.store.placing], [true, true, 'new-Epizoda', false]);
+  creating = null;
+  S.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('YS');
+  await wipe();
 }
 
 // main.ts (not loadable here): what it gives the listeners

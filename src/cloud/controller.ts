@@ -121,7 +121,7 @@ export interface CloudHost {
   /** … then nothing of it is shown any more: the Projects page, as after a start without a project. */
   closeShared?(): void;
   /** Before signing out: a project being saved to a new place gets there first (#765); false = stay signed in. */
-  beforeSignOut?(): Promise<boolean>;
+  beforeSignOut?(signal: AbortSignal): Promise<boolean>;
   /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). `seen` after a question that may have stopped the window: false = another account (D-225). */
   mayCloseShared?(uid: string, stored: () => Promise<boolean>, seen: () => Promise<boolean>): Promise<boolean>;
   /**
@@ -3017,7 +3017,10 @@ export class CloudController {
       const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
       if (!yes) return void other();
     }
-    if (!((await this.host.beforeSignOut?.()) ?? true)) return void other();
+    this.signingOut = true; // (the window isn't closed meanwhile: the account would stay signed in)
+    const may = (await this.host.beforeSignOut?.(this.accountEnd.signal).finally(() => (this.signingOut = false))) ?? true;
+    this.signingOut = false;
+    if (!may) return void other();
     if (other()) return;
     // Nothing is written meanwhile into what will be closed, and the window stays open until it is done.
     let uncover: (() => void) | null = null;

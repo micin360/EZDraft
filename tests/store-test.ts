@@ -37,6 +37,8 @@ const dialogs: string[] = [];
 /** The next matching write waits until released (test-only: another window runs meanwhile, #52). */
 /** Holds the next local rename (native command) until released. */
 let renameGate: { reached: () => void; release: Promise<void> } | null = null;
+/** The next rename happens (whole, or only the folder) and the app ends before it hears of it (#765). */
+let endsInRename: 'whole' | 'folder' | null = null;
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
 /** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
 let onStat: ((path: string) => void) | null = null;
@@ -177,6 +179,13 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         if (!nativeFs) return { kind: 'unsupported' };
         const a = args as unknown as { dir: string; file: string; toDir: string | null; toFile: string };
         const old = norm(`${a.dir}/${a.file}`);
+        if (endsInRename) {
+          const nd = norm(a.toDir!);
+          renamePath(norm(a.dir), nd);
+          if (endsInRename === 'whole') renamePath(`${nd}/${a.file}`, `${nd}/${a.toFile}`);
+          endsInRename = null;
+          return new Promise(() => undefined);
+        }
         return osLock(old, async () => {
           const rg = renameGate;
           if (rg) {
@@ -4240,6 +4249,52 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     }
   }
   nativeFs = true;
+
+  // #765: renamed and the window closed: its backup says the new place; the app ended in the middle: found by the next start
+  {
+    const note = async (name: string) => !!(await db.docs.get(`move:local:${ROOT}/${name}/${name}.aidraft.json`));
+    const K = win('KM');
+    writeFile(pathOf('Predtim'), JSON.stringify(projectNamed('Predtim', 'Text.')));
+    await openIn(K, pathOf('Predtim'));
+    let kept: { loc?: unknown; name?: unknown } = {};
+    const w = new BackupWriter({ backups: { write: async (d) => ((kept = d), 'ok') }, store: K.store, project: () => K.shown, shown: () => K.shown, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts: { midSwitch: () => false, generation: 0 } as never, timers: { set: () => 0, clear() {} } });
+    await w.write();
+    const before = kept.loc;
+    const renamed = K.store.rename('Potom');
+    await K.store.placed();
+    await renamed;
+    const noted = await note('Predtim');
+    await w.settle();
+    eq('#765: renamed and closed: the backup names the new file, the note about the rename is gone', [before, kept.loc, kept.name, noted, await note('Predtim')], [{ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' }, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }, 'Potom', true, false]);
+    // A rename that fails leaves no note
+    writeFile(pathOf('Obsazeno'), '{}');
+    eq('#765: a rename that fails: where it was, no note', [await K.store.rename('Obsazeno').then(() => 'ok', () => 'failed'), K.store.name, await note('Potom')], ['failed', 'Potom', false]);
+    // The app ended in the middle: a backup taken before it (small with content, saved; big as a place only; with changes)
+    const h = (opener as unknown as { h: { backups: unknown } }).h;
+    const b0 = h.backups;
+    for (const [i, how] of (['whole', 'folder', 'whole', 'whole'] as const).entries()) {
+      const [from, to] = [`Pad${i}`, `Pad${i} novy`];
+      const E = win(`KE${i}`);
+      const text = JSON.stringify(projectNamed(from, 'Obsah.'));
+      writeFile(pathOf(from), text);
+      await openIn(E, pathOf(from));
+      endsInRename = how;
+      void E.store.rename(to);
+      for (let n = 0; n < 200 && files.has(pathOf(from)); n++) await wait(5);
+      const data = { ...(i === 2 ? { missing: 'place' } : { project: JSON.parse(text) }), loc: { kind: 'local', dir: `${ROOT}/${from}`, file: `${from}.aidraft.json` }, name: from, dirty: false, pending: i === 3, guestPid: null, backupId: 'k', at: 1 };
+      let adopted = 0;
+      h.backups = { ...noBackups, list: async () => [{ id: 'k', at: 1, locKey: 'x' }], take: async () => ({ info: { at: 1, id: 'k', locKey: 'x' }, data, abandon() {}, adopt: () => void adopted++ }) };
+      const r = await opener.restoreBackup('k');
+      const file = how === 'whole' ? to : from;
+      eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[0]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
+    }
+    // The end before anything was renamed: opened where it is, the note goes
+    await db.docs.put({ key: `move:local:${ROOT}/Potom/Potom.aidraft.json`, content: JSON.stringify({ dir: `${ROOT}/Jinam`, file: 'Jinam.aidraft.json', name: 'Jinam' }), updatedAt: 1 });
+    const at = { kind: 'local' as const, dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' };
+    eq('#765: … before the rename: nothing moved, no note left; no note at all', [await store.movedOff(at), await note('Potom'), await store.movedOff({ ...at, file: 'x.json' })], [null, false, null]);
+    h.backups = b0;
+    store.set({ kind: 'memory' }, 'Bez názvu');
+  }
 
   // #72: the folder renamed, its file not – the folder goes back, nothing changed
   {

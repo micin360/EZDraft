@@ -1251,6 +1251,7 @@ const seasonView: SeasonView = new SeasonView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
+  during: (run) => store.place(run),
   createNear: (p, title, near) => createProjectNear(p, title, near),
   // Taken from the other file as a colleague's change would be: never a step of this window's Zpět.
   apply: (next) => {
@@ -2867,7 +2868,7 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
-  beforeSignOut: () => placedBefore(store),
+  beforeSignOut: (signal) => placedBefore(store, signal),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
@@ -4320,7 +4321,7 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
   if (!still() || !store.locKey) return { error: 'Okno mezitím otevřelo jiný projekt.' };
   setDirty(false);
   scheduleAutosave();
-  void moveVersions(fromKey, store.locKey);
+  carryVersions(fromKey, store.locKey);
   return { key: store.locKey };
 }
 
@@ -4532,7 +4533,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
       if (fromKey.startsWith('mem:') && store.locKey) {
-        void moveVersions(fromKey, store.locKey);
+        carryVersions(fromKey, store.locKey);
         moveCheckIgnored(fromKey, store.locKey); // the hidden findings too (D-123)
       }
     }
@@ -4554,7 +4555,12 @@ async function cmdRename() {
   await renameProject(name);
 }
 
-async function renameProject(name: string) {
+/** The versions go with their project; the window isn't closed before (#765). */
+const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
+
+/** … with the question about access and what follows it (#765). */
+const renameProject = (name: string) => store.place(() => renameNow(name));
+async function renameNow(name: string) {
   const old = store.name;
   try {
     await store.flush();
@@ -4574,7 +4580,7 @@ async function renameProject(name: string) {
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
     if (state.project === renamed && toKey) {
-      void moveVersions(fromKey, toKey);
+      carryVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
