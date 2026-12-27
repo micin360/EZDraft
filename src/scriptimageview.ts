@@ -15,7 +15,7 @@ import { collectImages, type PickedFile } from './imagefit';
 import { downscaleSized, pickFiles, type SizedImage } from './images';
 import { IMAGE_SIZES, limitRefusal, rememberedImage, rememberImage, SCRIPT_IMAGE_BYTES, SCRIPT_IMAGE_PX, type BlockImage, type ImageSize } from './scriptimages';
 import type { Block } from './types';
-import { sameProjectStill } from './projectturn';
+import { holdsHere } from './askdelete';
 
 export interface ScriptImageHost {
   editor: ScriptEditor;
@@ -74,16 +74,19 @@ export class ScriptImages {
     if (this.host.readOnly() || this.busy) return;
     // The paragraph with the caret, by its id (#575): its place may be another one's when the dialog closes.
     const at = this.host.editor.caretParagraph();
+    const here = this.holds();
     const files = await pickFiles(true);
     if (!files) return;
-    await this.insert(files, at);
+    await this.insert(files, here, at);
   }
 
   /** Pictures dropped into the script: under the paragraph they were dropped on. */
   async drop(files: readonly File[], afterId: string | null): Promise<void> {
     if (this.host.readOnly() || this.busy) return;
+    const here = this.holds();
     await this.insert(
       files.map((f) => ({ name: f.name, size: f.size, read: async () => f })),
+      here,
       afterId,
     );
   }
@@ -100,9 +103,10 @@ export class ScriptImages {
   async replace(): Promise<void> {
     const at = this.host.editor.imageAtCaret();
     if (!at || this.host.readOnly() || this.busy) return;
+    const here = this.holds();
     const files = await pickFiles(false);
     if (!files) return;
-    const pics = await this.fit(files.slice(0, 1), at.id);
+    const pics = await this.fit(files.slice(0, 1), here, at.id);
     if (!pics.length) return;
     const p = pics[0];
     // The paragraph as it is now (#575): its width may have been changed, or it may be gone, since the dialog opened.
@@ -167,14 +171,16 @@ export class ScriptImages {
     return hit ?? els[0] ?? null;
   }
 
-  /** Picked files fitted under the limits; refused ones said (each by its name). */
-  private async fit(files: readonly PickedFile<Blob>[], replacingId?: string): Promise<SizedImage[]> {
+  /** Taken when the user begins – before the file dialog, not only before the pictures are fitted (#775). */
+  private holds = () => holdsHere((t) => this.host.notify(t), () => this.host.readOnly());
+
+  /** Picked files fitted under the limits; refused ones said (each by its name). `here` = whether the choice still holds. */
+  private async fit(files: readonly PickedFile<Blob>[], here: () => boolean, replacingId?: string): Promise<SizedImage[]> {
     this.busy = true;
-    const still = sameProjectStill();
     try {
       const { out, refused } = await collectImages(files, (b, name) => downscaleSized(b, SCRIPT_IMAGE_PX, name, SCRIPT_IMAGE_BYTES));
-      // Another project opened while the pictures were being fitted: nothing goes into it.
-      if (!still()) return [];
+      // Another project opened, or read-only, since the user began: nothing goes into it.
+      if (!here()) return [];
       // The script's limits: count and size of all its pictures together (the paragraph whose picture is
       // replaced no longer counts – the same picture in another one still does).
       const blocks: Block[] = this.host.editor.getBlocks().filter((b) => b.id !== replacingId);
@@ -197,8 +203,8 @@ export class ScriptImages {
     }
   }
 
-  private async insert(files: readonly PickedFile<Blob>[], afterId?: string | null): Promise<void> {
-    const pics = await this.fit(files);
+  private async insert(files: readonly PickedFile<Blob>[], here: () => boolean, afterId?: string | null): Promise<void> {
+    const pics = await this.fit(files, here);
     if (!pics.length) return;
     this.host.showScript();
     const list: BlockImage[] = pics.map((p) => ({ src: imageAddress(p.url), w: p.w, h: p.h }));

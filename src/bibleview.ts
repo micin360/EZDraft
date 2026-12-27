@@ -27,7 +27,7 @@ const AVATAR_ICON =
 import type { LostEdit } from './goneedit';
 import { notify } from './fileio';
 import { chooseAction } from './promptdialog';
-import { askDelete, goesOn } from './askdelete';
+import { askDelete, goesOn, holdsHere } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
 import { citePieces, citeTip, plainCiteText } from './textrefs';
@@ -990,9 +990,10 @@ export class BibleView {
     if (!sro) {
       const add = btn('bible-thumb add', '+ Obrázek', 'Přidat obrázky');
       add.addEventListener('click', async () => {
+        const here = holdsHere(notify, () => this.host.readOnly());
         try {
           const imgs = await pickImages(800);
-          if (!imgs.length || this.draft !== dr) return;
+          if (!imgs.length || !here() || this.draft !== dr) return;
           dr.images.push(...imgs);
           this.renderDetail();
         } catch (err) {

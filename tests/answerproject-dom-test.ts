@@ -397,7 +397,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   await place('a category of the breakdown', () => {
     const root = div();
     const v = new SceneBreakdown(root, {
-      project: () => p, scenes, currentScene: () => 0, step: (f) => !ro && f(p), openInBible: () => {}, showPanel: () => {}, readOnly: () => ro, say, modeActive: () => true, toggleMode: () => {}, tag: () => {}, exportSheet: () => {},
+      project: () => p, scenes, currentScene: () => 0, step: (f: (q: Project) => boolean) => !ro && f(p), openInBible: () => {}, showPanel: () => {}, readOnly: () => ro, say, modeActive: () => true, toggleMode: () => {}, tag: () => {}, exportSheet: () => {},
       prompt: async () => (answered(), 'Drony'),
     } as never);
     v.open(true);
@@ -420,11 +420,11 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   const { VersionsDialog } = await import('../src/versionsview');
   const v = { key: 'k', proj: 'x', title: 'Film', name: '', kind: 'auto', at: 1, updatedAt: 1, stats: null } as never;
   const f = { fileId: 'F', vid: 'k', name: '', kind: 'auto', at: 1, size: 1, stats: null, inFolder: true } as never;
-  const versions = (does: (d: { saveNamed(): unknown; restore(v: unknown, b: unknown): unknown; restoreDrive(f: unknown, b: unknown): unknown; trashDrive(f: unknown): unknown }) => unknown) => () => {
+  const versions = (does: (d: { saveNamed(): unknown; restore(v: unknown, b: unknown): unknown; restoreDrive(f: unknown, b: unknown): unknown; trashDrive(f: unknown): unknown }) => unknown, drive = false) => () => {
     let done = 0;
     const d = new VersionsDialog({
       proj: () => 'x', list: async () => [], title: () => 'Film', driveApplies: () => false, copies: async () => new Map(), driveList: async () => ({ files: [], used: 0 }),
-      readDrive: async () => 'nic', trashDrive: async () => (done++, null), retry: async () => true, online: () => true, blocks: () => p.blocks,
+      readDrive: async () => (drive && answered(), { text: JSON.stringify(p), verified: true }), trashDrive: async () => (done++, null), retry: async () => true, online: () => true, blocks: () => p.blocks,
       saveNamed: async () => (done++, { kind: 'added', key: 'k' }), importFile: async () => '', read: async () => ({ content: '{}', missing: 1 }), restore: async () => (done++, ''),
       rename: async () => 'done', remove: async () => 'done', goTo: () => {}, prompt: async () => (answered(), 'Druhý draft'), confirm: async () => (answered(), true),
     } as never);
@@ -433,18 +433,19 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   // (A version is kept beside the project: also of one that is read-only.)
   await place('a version named', versions((d) => d.saveNamed()), { ro: null });
   await place('a version opened without its pictures', versions((d) => d.restore(v, document.createElement('button'))), { ro: null });
+  await place('a version on Drive opened', versions((d) => d.restoreDrive(f, document.createElement('button')), true), { ro: null });
   await place('a version on Drive into the trash', versions((d) => d.trashDrive(f)), { ro: null });
 
   const { WorkApp } = await import('../src/workapp');
   const { assignItems } = await import('../src/workmenus');
-  const { setWorkMark, workOf } = await import('../src/work');
+  const { sceneKey, setWorkMark, workOf } = await import('../src/work');
   const { setAuthor } = await import('../src/identity');
   const LOCKED = 'Projekt je jen pro čtení – úkoly nejde měnit.';
   for (const item of ['Jiné jméno…', 'Já… (nastavit své jméno)'])
     await place(`a scene given to a person (${item})`, () => {
       setAuthor('');
       const app = new WorkApp({ project: () => p, scenes: () => [], readOnly: () => (ro ? LOCKED : null), uid: () => null, peers: () => [], recordSide() {}, undo() {}, redo() {}, changed() {}, notice: say, prompt: async () => (answered(), 'Jana'), locKey: () => null, openScene() {}, openCard() {} });
-      const items = assignItems(app.ui, undefined, (x) => app.edit((w) => setWorkMark(w, 's:s1', { a: x })));
+      const items = assignItems(app.ui, undefined, (x) => app.edit((w) => setWorkMark(w, sceneKey('s1'), { a: x })));
       return { act: () => items.find((i) => i.label === item)!.action!(), state: () => workOf(p).marks ?? [] };
     }, { ro: LOCKED });
 
@@ -564,6 +565,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   const v = new PageTargetView({
     project: () => p, pages: () => 1, locked: () => null, say, openSettings: () => {}, flush: () => {}, undo: () => {}, redo: () => {},
     step: async () => {
+      await settle();
       p = clone(p);
       p.pageLayout = { target: 9 } as never;
       anotherProject();
@@ -574,20 +576,20 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   const input = v.dlg.querySelector<HTMLInputElement>('input[name="target"]')!;
   input.value = '7';
   v.dlg.querySelector<HTMLButtonElement>('[data-act="set"]')!.click();
-  await settle();
+  await wait(60);
   eq('the target: another project – its own shown, not said to be a colleague\'s change', [input.value, said.includes(TARGET_CHANGED)], ['9', false]);
   v.dlg.remove();
 
   const { TitlePageView } = await import('../src/titlepageview');
   for (const other of [true, false]) {
     const d = document.body.appendChild(make('dialog')) as HTMLDialogElement;
-    const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: async () => (other && anotherProject(), false) });
+    const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: async () => (await settle(), other && anotherProject(), false) });
     t.open('title');
     await settle();
     const f = d.querySelector<HTMLInputElement>('[name="title"]')!;
     f.value = 'Napsané v tom prvním';
     (t as unknown as { save(): void }).save();
-    await settle();
+    await wait(60);
     eq(`the title page: ${other ? 'another project – closed, what was written is not offered to it' : 'declined – stays open'}`, d.open, !other);
     d.remove();
   }

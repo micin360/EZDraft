@@ -7,7 +7,7 @@
  * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
  */
 import { announce, describeDialog } from './announce';
-import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { sameProjectStill } from './projectturn';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts, tooLong } from './alts';
@@ -383,6 +383,11 @@ export class BranchView {
     }
   }
 
+  /** Taken when the user begins: whether what is chosen, answered and previewed still holds for the open project (#775). */
+  private holds = () => holdsHere((t) => this.tell(t), () => this.host.refused());
+  /** … of the preview shown. */
+  private here: () => boolean = () => true;
+
   private tell(text: string) {
     if (this.el.open) this.say(text);
     else this.host.say(text);
@@ -439,14 +444,16 @@ export class BranchView {
     const key = this.host.locKey() ?? undefined;
     if (this.el.open) this.el.close();
     if (!(await this.host.openKey(main))) return;
+    const here = this.holds(); // the main version opened now
     const now = this.host.project();
     if (!findBranch(now, link.id) && !(await this.host.confirm(`Otevřený projekt „${this.host.name()}“ nezná větev „${link.name}“. Sloučit ji do něj i tak?`, 'Sloučit'))) return;
-    await this.startPreview(branch, key);
+    await this.startPreview(branch, here, key);
   }
 
   /** In the main version: a branch of the list (null = a file picked by hand) read and its merge previewed. */
   async mergeRecord(r: BranchRecord | null): Promise<void> {
     if (this.busy || this.host.refused()) return;
+    const here = this.holds();
     let content: string;
     let key: string | undefined;
     try {
@@ -473,18 +480,21 @@ export class BranchView {
     if (!branch.branch) return this.say('Vybraný projekt není větev – chybí mu odkaz na hlavní verzi a stav, ze kterého vznikl, takže ho sloučit nejde. Porovnat ho můžete jako verzi (Soubor › Verze projektu › Importovat verzi ze souboru).');
     if (r && branch.branch.id !== r.id && !(await this.host.confirm(`Vybraný soubor je větev „${branch.branch.name}“, ne „${r.name}“. Sloučit ji i tak?`, 'Sloučit'))) return;
     if (!r && !findBranch(this.host.project(), branch.branch.id) && !(await this.host.confirm(`Větev „${branch.branch.name}“ (z projektu „${branch.branch.of}“) tento projekt nezná. Sloučit ji do něj i tak?`, 'Sloučit'))) return;
-    await this.startPreview(branch, key);
+    await this.startPreview(branch, here, key);
   }
 
   // ------------------------------------------------------------------ the preview
 
-  private async startPreview(branch: Project, key?: string): Promise<void> {
+  /** `here` = whether what was chosen still holds for the open project (#775). */
+  private async startPreview(branch: Project, here: () => boolean, key?: string): Promise<void> {
+    if (!here()) return;
     const link = branch.branch!;
     const main = this.host.project();
     // The base: the branch as last merged while the main version still has that merge (#358).
     const base = await branchBase(await mergeBaseFor(link, findBranch(main, link.id)), [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
     const stale = await staleBase(link, findBranch(main, link.id));
+    if (!here()) return;
     let made: AgainPlan;
     try {
       made = planAgain(base, main, branch, link.name, stale, false, { by: this.host.author() });
@@ -495,6 +505,7 @@ export class BranchView {
     // Asked for twice (a double click while the file was being read): the preview shown stays.
     if (this.preview.open) return;
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
+    this.here = here;
     this.source = { project: branch, name: link.name, key, base, stale };
     this.plan = made.plan;
     this.ask = made.ask;
@@ -832,6 +843,7 @@ export class BranchView {
     const plan = this.plan;
     const src = this.source;
     if (!plan || !src || this.busy || this.host.refused()) return;
+    if (!this.here()) return;
     this.busy = true;
     try {
       if (!sameContent(this.host.project(), plan.main)) return await this.replan();
@@ -852,6 +864,7 @@ export class BranchView {
       // Closed meanwhile („Zrušit“, Esc): no merge.
       if (!this.preview.open) return;
       // Checked again after the waits above; from here on, nothing waits until the merge is applied.
+      if (!this.here()) return;
       if (!sameContent(this.host.project(), plan.main)) return await this.replan();
       const before = this.host.project();
       const merged = applyMerge(plan, this.choices);

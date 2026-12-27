@@ -421,6 +421,11 @@ export class SeasonView {
           failed.push(`„${c.act.name || `Epizoda ${c.index + 1}`}“: ${known.error}`);
           continue;
         }
+        // Another project while it was read or asked about (#775): no file for it.
+        if (this.host.locKey() !== near) {
+          failed.push(OTHER_PROJECT);
+          break;
+        }
         const ep = makeEpisode(snapshot, c.act.id);
         if (!ep) continue;
         this.sayHere(`Vytvářím „${ep.meta.title}“…`);

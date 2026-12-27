@@ -3,6 +3,7 @@
  * automaticky“ and „Obnovit standard“. Every change is one step of Zpět / Znovu (the host records it);
  * the logic is in pagelayout.ts. Not modal for the data: the numbers follow the script while it is open.
  */
+import { sameProjectStill } from './projectturn';
 import { announce } from './announce';
 import {
   describeGeometry,
@@ -24,7 +25,12 @@ import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
 
 /** `f` with a step's outcome: now, or once the question before it is answered (#345). */
-const settled = (r: boolean | Promise<boolean>, f: (ok: boolean) => void) => (typeof r === 'boolean' ? f(r) : void r.then(f));
+/** `other` = another project was opened while the step was asked about (#775; the host said it). */
+const settled = (r: boolean | Promise<boolean>, f: (ok: boolean) => void, other: () => void) => {
+  if (typeof r === 'boolean') return f(r);
+  const still = sameProjectStill();
+  void r.then((ok) => (still() ? f(ok) : other()));
+};
 
 export interface PageTargetHost {
   project(): Project;
@@ -241,7 +247,14 @@ export class PageTargetView {
         if (over) tellOver(this.host.project(), { col: 'f', item: 'pageLayout', field: 'target' }, String(n ?? ''), String(was ?? ''));
       }
       this.refresh();
-    });
+    }, () => this.shown());
+  }
+
+  /** The dialog over another project: its numbers. */
+  private shown() {
+    this.base = layoutFields(this.host.project()).target;
+    this.input.value = String(this.base ?? '');
+    this.refresh();
   }
 
   /** „Přizpůsobit automaticky“ (also from the menu). */
@@ -259,7 +272,7 @@ export class PageTargetView {
       // Fitted already (nothing changed): no step, so no „Zpět“ to promise. Declined: nothing said.
       if (ok) this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
       this.refresh();
-    });
+    }, () => this.shown());
   }
 
   /** „Obnovit standard“ (also from the menu): the standard margins and line spacing, the target stays. */
@@ -271,6 +284,6 @@ export class PageTargetView {
     settled(this.host.step(s), (ok) => {
       if (ok) this.host.say('Obnoveno standardní rozvržení stránek (okraje 1″, 6 řádků na palec). Vrátíte ho přes Zpět (Ctrl+Z).');
       this.refresh();
-    });
+    }, () => this.shown());
   }
 }

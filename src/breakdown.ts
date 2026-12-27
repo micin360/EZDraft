@@ -10,6 +10,7 @@ import type { Project } from './types';
 import { scenePlotLine, type SceneInfo } from './scenes';
 import { detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, titleCase } from './bible';
 import { avatar } from './bibleview';
+import { holdsHere } from './askdelete';
 import { stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 import { typingTarget } from './focusreturn';
@@ -366,8 +367,9 @@ export class SceneBreakdown {
     }
     const add = btn('bd-key-btn add', '+ Vlastní kategorie…');
     add.addEventListener('click', () => {
+      const here = holdsHere((t) => this.host.say(t), () => this.host.readOnly());
       void this.host.prompt('Vlastní kategorie rozpisu', 'Název kategorie', '', 'Přidat').then((name) => {
-        if (name === null) return;
+        if (name === null || !here()) return;
         let made = false;
         this.step((q) => {
           const before = q.bible.cats?.length ?? 0;

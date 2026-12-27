@@ -3,6 +3,7 @@
  * and footer – with a live preview of the page. Saving is one step of Zpět / Znovu (the host records it,
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
+import { sameProjectStill } from './projectturn';
 import { showNote } from './announce';
 import { savedNow, savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
@@ -277,7 +278,9 @@ export class TitlePageView {
       if (r) done();
       return;
     }
+    const still = sameProjectStill();
     void r.then((ok) => {
+      if (!still()) return this.dlg.close('cancel'); // another project (#775; the host said it)
       if (ok === true) return done();
       if (ok === 'changed') return void (this.dlg.open && this.save());
       this.sizeSel.value = this.host.project().pageSize;

@@ -71,7 +71,7 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
-import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
@@ -874,6 +874,9 @@ document.addEventListener('focusout', (e) => {
   if (remoteGone.size && e.target instanceof Element && e.target.closest('.thread-form')) setTimeout(keepGoneDrafts, 0);
 });
 
+/** Taken before a question, a name or a choice of a file: whether its answer still holds (#775). */
+const holds = () => holdsHere((t) => (t === NOW_READONLY ? refusedLate() : showNotice(t, 0)), () => isReadOnly());
+
 /** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
 function refusedLate() {
   if (store.readOnly) flashLockBanner();
@@ -1484,10 +1487,11 @@ function layoutChanged() {
  */
 function pageLayoutStep(s: LayoutStep): boolean | Promise<boolean> {
   if (layoutLocked()) return false;
+  const here = holds();
   refresh(); // typing not yet tracked goes into its own step first
   const q = lockedQuestion((t) => applyLayoutStep(t, s, 'redo'));
   if (!q) return layoutStepNow(s);
-  return askLocked(q).then((ok) => ok && !layoutLocked() && (refresh(), layoutStepNow(s)));
+  return askLocked(q).then((ok) => ok && here() && (refresh(), layoutStepNow(s)));
 }
 
 /** Locked pages (#345, D-169): the question before a change of the paper or layout that adds A-pages; null = ask nothing. */
@@ -1777,6 +1781,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     const ro = () => ({ error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' });
     const stale = { error: 'Nález už neplatí – seznam je obnovený.' };
     if (refused()) return ro();
+    const still = sameProjectStill();
     // Checked on the script as it is now (typing since the last re-check may have fixed it already).
     let before = editor.getBlocks();
     let r = applyFix({ ...state.project, blocks: before }, f);
@@ -1802,6 +1807,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
         if (pick !== 'move' && pick !== 'drop') return { cancelled: true };
         mode = pick;
         // Meanwhile (a colleague, another window): checked again on the script as it is now.
+        if (!still()) return { error: OTHER_PROJECT }; // (#775)
         if (refused()) return ro();
         before = editor.getBlocks();
         r = applyFix({ ...state.project, blocks: before }, f);
@@ -2601,12 +2607,14 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
  * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
  */
 async function workOnCopy() {
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   if (!(await mayLose(agreed.host))) return;
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
   if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
+  if (!here()) return;
   const lock = cloud.canvasLock();
   if (lock !== 'account' && !(lock === 'signin' && !cloudConfig)) return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
@@ -4122,6 +4130,7 @@ window.setInterval(() => {
 
 /** A project file or a Fountain screenplay picked by the user, kept as a named version of the open project. */
 async function importVersionFile(): Promise<string | null> {
+  const still = sameProjectStill();
   let f;
   try {
     f = await openScript();
@@ -4131,6 +4140,7 @@ async function importVersionFile(): Promise<string | null> {
     return `Soubor se nepodařilo otevřít: ${errMsg(e)}`;
   }
   if (!f) return '';
+  if (!still()) return OTHER_PROJECT; // (#775)
   if (versionOwner(versionProj()) === undefined) return 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.';
   if (f.content.length > VERSION_IMPORT_MAX) return 'Soubor je na verzi příliš velký.';
   let p: Project;
@@ -4486,15 +4496,16 @@ async function cmdSave() {
 
 /** The project file is damaged (#27): replace it with the editor's version (a copy kept first), or Save as. */
 async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
+  const here = holdsHere((t) => showNotice(t, 0)); // (#775)
   const saveAs = async (why: string) => {
-    if (await ask(`${why}\n\nUložit projekt jinam?`, { ok: 'Uložit jako…', cancel: 'Zrušit' })) await cmdSaveAs('local');
+    if (await ask(`${why}\n\nUložit projekt jinam?`, { ok: 'Uložit jako…', cancel: 'Zrušit' }) && here()) await cmdSaveAs('local');
   };
   if (!offer) return saveAs('Soubor projektu je poškozený (useknutý nebo prázdný) a nic se do něj neuložilo. Vaše práce je v tomto okně a v záloze.');
   const yes = await ask(
     'Soubor projektu je poškozený (useknutý nebo prázdný), proto se do něj nic neuložilo. Vaše práce je v tomto okně a v záloze.\n\nNahradit soubor verzí z editoru? Poškozený soubor se předtím uschová vedle něj jako kopie (.txt).',
     { ok: 'Nahradit', cancel: 'Zrušit' },
   );
-  if (!yes) return;
+  if (!yes || !here()) return;
   try {
     let r = await store.replaceDamaged(d);
     // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
@@ -5532,13 +5543,14 @@ function titleChanged() {
  */
 function titleStep(next: MetaValues, size: PageSize, closing = false): boolean | Promise<boolean | 'changed'> {
   if (refused()) return false;
+  const here = holds();
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
   const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
   if (!q) return titleStepNow(s);
   if (closing) return titleStep(next, state.project.pageSize); // (no question when the project closes: the paper stays)
-  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s) || 'changed'));
+  return askLocked(q).then((ok) => ok && here() && (refresh(), titleStepNow(s) || 'changed'));
 }
 
 function titleStepNow(s: MetaStep): boolean {
