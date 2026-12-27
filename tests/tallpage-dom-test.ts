@@ -194,7 +194,7 @@ for (const [name, rows] of [
   const usual = print(make(bl([['action', 'Petr sedí.'], ['action', 'Jana.']]), [[0, 'Krátká.'], [0, 'Druhá.']]));
   eq('footnotes that fit: on their page, nothing after the script', [notesOn(usual[0]), printRoot.querySelectorAll('.print-fnotes').length], [['1Krátká.', '2Druhá.'], 0]);
   // A footnote has at most 1 000 characters (17 lines): five of them on one element are more than a page.
-  const long = Array.from({ length: 5 }, () => words(120));
+  const long = Array.from({ length: 5 }, () => words(100));
   for (const [name, rows] of [
     ['an action', [['action', 'Petr sedí.'], ['action', words(3)]]],
     ['a dialogue', [['character', 'ANNA'], ['dialogue', 'Petr sedí.'], ['dialogue', words(3)]]],
