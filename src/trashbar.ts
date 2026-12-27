@@ -27,19 +27,23 @@ export const trashFileOnly = (name: string): string => `Do koše se přesunul je
 export interface TrashAskHost {
   /** The folder that would go with it, looked up on Drive (`driveTrashFolder`). */
   folder(): Promise<string | null>;
-  trash(folder: string | null): Promise<boolean>;
+  /** `may` is asked right before it is sent; null = it was not. */
+  trash(folder: string | null, may: () => boolean): Promise<boolean | null>;
   ask(text: string): Promise<boolean>;
   /** The open project is never put there from Projekty. */
   isOpen(): boolean;
   account(): string | null;
   say(text: string): void;
   errText(e: unknown): string;
+  /** Drive did not answer in time. */
+  timedOut(e: unknown): boolean;
 }
 const asking = new Set<string>();
 /** „Přesunout do koše“ in Projekty: looked up, asked, done. True = it is there. */
 export async function trashProject(id: string, name: string, h: TrashAskHost): Promise<boolean> {
   if (asking.has(id)) return false;
   asking.add(id);
+  let sent = false;
   try {
     const uid = h.account();
     /** Drive and the user take their time: meanwhile the project may have been opened, or another account signed in. */
@@ -51,9 +55,15 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
     };
     const folder = await h.folder();
     if (!still() || !(await h.ask(trashAsk(name, !!folder))) || !still()) return false;
-    if (!(await h.trash(folder)) && folder) h.say(trashFileOnly(name));
+    const went = await h.trash(folder, () => (sent = still()));
+    if (went === null) return false;
+    if (folder && !went) h.say(trashFileOnly(name));
     return true;
   } catch (e) {
+    if (h.timedOut(e)) {
+      h.say(sent ? `Google Disk neodpověděl včas. Projekt „${name}“ už v koši být může, zkontrolujte to na drive.google.com.` : `Google Disk neodpověděl včas, projekt „${name}“ zůstal, kde byl. Zkuste to znovu.`);
+      return false;
+    }
     h.say(`Projekt se nepodařilo přesunout do koše.\n${h.errText(e)}`);
     return false;
   } finally {

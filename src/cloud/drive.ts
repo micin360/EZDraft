@@ -919,23 +919,25 @@ export async function renameDriveProject(fileId: string, newName: string) {
   }
 }
 
-/** The folder that goes to the trash with the project (`ownFolder`); null = only its file does. */
+/** The folder that goes to the trash with the project (`ownFolder`); null = only its file does. Another owner's is refused, as Drive would. */
 export async function driveTrashFolder(fileId: string): Promise<string | null> {
   const f = await lookAt(fileId);
   if (!f) throw new DriveGone();
+  if (f.ownedByMe === false) throw new DriveError('Projekt patří jinému účtu, do koše ho může dát jen jeho vlastník.', 0);
   return ownFolder(fileId, f);
 }
 
 /**
  * Moves the project to the Drive trash: with `agreed`, the folder the user was asked about (`driveTrashFolder`), when it
  * still is the project's own – looked at again, another project may have come there meanwhile – else only its file.
- * True = with the folder.
+ * `may`: asked right before anything is sent. True = with the folder, null = not to be done any more.
  */
-export async function trashDriveProject(fileId: string, agreed: string | null): Promise<boolean> {
+export async function trashDriveProject(fileId: string, agreed: string | null, may: () => boolean = () => true): Promise<boolean | null> {
   const uid = currentAccount();
   const same = sameAccount();
   let folder = agreed && (await driveTrashFolder(fileId)) === agreed ? agreed : null;
   const at = trashTurn();
+  if (!may()) return null;
   same();
   if (folder)
     await patchItem(folder, { trashed: true }, 'id', nothing).catch((e: unknown) => {
