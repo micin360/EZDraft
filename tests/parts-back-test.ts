@@ -393,6 +393,8 @@ for (const ids of IDS) {
     n.read();
     n.get(two);
     n.read();
+    // (Still deleted here: the one who deleted it brings it back.)
+    if (!card.of(n.p)) converge(a, n);
     const text = `${String(card.of(n.p)?.text)} ${JSON.stringify(n.p.mergeConflicts ?? [])}`;
     eq(`clients ${ids.join('/')}, the own text waiting before a restart: both texts there`, ['prší', 'venku'].filter((w) => !text.includes(w)), []);
   }
