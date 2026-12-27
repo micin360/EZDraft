@@ -487,7 +487,8 @@ export const meeting = (n: number, old?: Old) => {
         if ((r.text || r.differ || r.markers || !r.old) && !bad.length) {
           trace = [];
           run(seed, 3, kind, true, false, old);
-          console.log(`the last steps of the run ${seed}:\n     ${trace.slice(-60).join('\n     ')}`);
+          // (Beside the result: what the runner shows of a suite are its failures.)
+          for (const x of [`the last steps of the run ${seed}`, ...trace.slice(-45)]) console.log(`FAIL @ ${x.replace(/\n\s*/g, ' ¶ ')}`);
           trace = null;
         }
         if (r.text || r.differ || r.markers || !r.old) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
