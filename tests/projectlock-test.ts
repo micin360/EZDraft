@@ -355,6 +355,19 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('LA15: a window that only watches doesn’t answer -> not taken, "doesn’t answer"', [await l6.acquire('kLA15', 5), await l6.takeOver('kLA15'), l6.holds('kLA15')], [false, { ok: false, why: NO_ANSWER }, false]);
   eq('LA16: … and forced once the user confirms it', [await l6.forceTakeOver('kLA15'), l6.holds('kLA15')], [{ ok: true }, true]);
 
+  // Forced here while an earlier request of this window still waits: that one ends too, and leaves nothing behind
+  void hub.client('la17h').request(lockName.edit('kLA17'), {}, () => new Promise(() => undefined));
+  await until('another window holds it', () => hub.holder(lockName.edit('kLA17')) === 'la17h');
+  const l7 = raw('la17', { ackMs: 10, lateMs: 5 }, hub.client('la17'));
+  l7.setGenStore({ read: async () => null, write: async () => undefined }, () => undefined);
+  const forced = l7.forceTakeOver('kLA17');
+  await wait(0);
+  const early = l7.acquire('kLA17', 200);
+  const done7 = await Promise.all([forced, Promise.race([early, wait(5_000).then(() => 'never')])]);
+  l7.release('kLA17');
+  await wait(20);
+  eq('LA17: forced while its own request waits -> both end, the lock is free once let go', [done7, hub.holder(lockName.edit('kLA17')) ?? null, hub.waiters(lockName.edit('kLA17'))], [[{ ok: true }, true], null, 0]);
+
   // Nothing known: as before, never both. The browser answers nothing at all -> it ends, and a late answer is let go
   const dumb = raw('la11', { lateMs: 1 }, { request: () => new Promise(() => undefined), query: () => new Promise(() => undefined) });
   const broken = raw('la12', {}, { request: () => new Promise(() => undefined), query: () => Promise.reject(new Error('x')) });

@@ -2011,6 +2011,18 @@ export class ProjectsHub {
   }
 
   private newsTimer = 0;
+  private laterSet = false;
+
+  /** They changed, but the focus or a question kept them from being drawn: once it is left. */
+  private backupsLater() {
+    if (this.laterSet) return;
+    this.laterSet = true;
+    const left = () => {
+      this.laterSet = false;
+      this.backupsChanged();
+    };
+    this.body.addEventListener('focusout', left, { once: true });
+  }
 
   /** The backups changed or their changes were sent, here or in another window (#706): read once for more of it. */
   backupsChanged() {
@@ -2034,7 +2046,8 @@ export class ProjectsHub {
     try {
       const next = await this.host.backups().catch(() => null); // an error: the cards stay
       if (!next || gen !== this.backupsGen || !this.visible || this.loading || this.backupBusy) return;
-      if (this.body.querySelector('.hub-backup-confirm') || sameBackups(this.backups, next)) return;
+      if (sameBackups(this.backups, next)) return;
+      if (this.body.querySelector('.hub-backup-confirm')) return this.backupsLater();
       const lists = this.body.querySelector<HTMLElement>('.hub-lists');
       const sec = this.body.querySelector<HTMLElement>('#hub-recovery-h')?.closest('section') ?? null;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2046,7 +2059,7 @@ export class ProjectsHub {
       if (!sec !== !listed.length && active && lists?.contains(active) && !sec?.contains(active)) {
         this.backups = before;
         this.settling = settling;
-        return;
+        return this.backupsLater();
       }
       const top = this.body.querySelector<HTMLElement>('.hub-again');
       const link = this.focusedDownload();

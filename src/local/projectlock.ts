@@ -322,6 +322,12 @@ export class ProjectLocks {
       const check = async () => {
         const by = await this.holder(key);
         if (over) return;
+        // Forced here meanwhile (#53): this request is not needed any more, and would wait behind that lock.
+        if (this.held.has(key)) {
+          over = true;
+          ctrl!.abort();
+          return resolve(true);
+        }
         // This window's own (the answer is on its way, or just let go), or nobody's: it comes.
         if (by === 'here' || (by === 'nobody' && ++checks < LATE_CHECKS)) {
           timer = window.setTimeout(check, this.times.lateMs ?? LATE_MS);

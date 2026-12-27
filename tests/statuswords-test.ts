@@ -43,6 +43,8 @@ eq('refused: tried again by a button once there is room or the file is fixed', [
   eq('#706 main.ts: the news of the windows goes both ways', [/projectLocks\.setNews\(\(what\) => \{\n {2}if \(what === 'backup'\) return hub\.backupsChanged\(\);\n {2}syncQueue\.recount\(what\);\n {2}if \(what\.startsWith\('drive-save:'\)\) hub\.backupsChanged\(\);/.test(main), /syncQueue\.onSent = \(kind, key\) => \{\n {2}projectLocks\.news\(`\$\{kind\}:\$\{key\}`\);\n {2}if \(kind !== 'drive-save'\) return;\n[^\n]*\n {2}void backups\.noteSent\(key\)\.finally\(\(\) => hub\.backupsChanged\(\)\);/.test(main), main.includes("changed: () => projectLocks.news('backup'),"), main.includes('inFile: driveHas,'), main.split('syncQueue.recount();').length - 1], [true, true, true, true, 2]);
 }
 
+eq('#706 „Obnovit“ takes the backup as the user saw it', readProjectFile('src/opening.ts').includes('(await this.h.backups.list(false)).find((b) => b.id === id)'), true);
+
 // ---- 1. edits waiting
 const at = (key: string, title: string | null = null, why: WaitWhy = 'project', n = 1) => ({ kind: 'yjs' as const, key, title, why, n });
 const say = (waiting: number, waitingFor: ReturnType<typeof at>[], open: (string | null | undefined)[] = ['here', undefined, null], editable = false) => waitingText({ waiting, waitingFor }, open, editable);

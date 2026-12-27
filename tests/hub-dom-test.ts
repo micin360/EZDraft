@@ -1106,6 +1106,20 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     eq(`#706 told while ${k}: read once it is over`, [during, reads], [0, 1]);
   }
   eq('#706 … and shown', names(), ['n2', 'n3']);
+  // A question open in a card: nothing is drawn under it, afterwards it is
+  const ask = document.createElement('div');
+  ask.className = 'hub-backup-confirm';
+  document.querySelector('.hub-backup')!.append(ask);
+  list = [b706('n3')];
+  hub.backupsChanged();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  const asked = names();
+  ask.dispatchEvent(new Event('focusout', { bubbles: true }));
+  ask.remove();
+  await new Promise((r) => setTimeout(r, 700));
+  await settle();
+  eq('#706 told while a question is open: drawn once it is answered', [asked, names()], [['n2', 'n3'], ['n3']]);
   reads = 1;
   hub.hide();
   hub.backupsChanged();

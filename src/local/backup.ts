@@ -1364,11 +1364,12 @@ export class WindowBackups {
    * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup (the
    * old single key changed lately excepted: startup leaves it, the Hub shows it – #103). Also a project this
    * window could not open (#656) – a Drive project's only to its account, and not once it is open here.
+   * `judge` false: as they are, the ones sent meanwhile not looked for (#706 – the user just chose one of them).
    */
-  async list(): Promise<BackupInfo[]> {
+  async list(judge = true): Promise<BackupInfo[]> {
     if (!this.supported) return [];
     await this.leaving;
-    await this.noteSent();
+    if (judge) await this.noteSent();
     await this.leaving;
     // One left while it was being opened (D-242) isn't open here, though its lock may still be held for a moment.
     const own = this.slot ? parseBackup(this.get(slotKey(this.slot)))?.loc : undefined;
