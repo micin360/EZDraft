@@ -519,7 +519,8 @@ for (const how of ['said', 'came back'] as const) {
   const pid = 'p788l';
   await copy(pid);
   const server = new Server();
-  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  const a = await opened(pid, server);
+  let b = await opened(pid, server);
   await b.start();
   busy(() => {
     write(a, more(' Konec.'));
@@ -546,12 +547,16 @@ for (const how of ['said', 'came back'] as const) {
   await c.persistNow();
   c.storeNow();
   eq('refused, then connected: nothing is left', left(pid).length, 0);
+  // (Two connected ones can't be in one process: the queue waits for the one connected last to have what is in it.)
+  await c.stop();
+  await b.stop();
+  b = await opened(pid, server);
+  await b.start();
   await d.stop();
   eq('refused, the project left: beside the copy for the other window', left(pid).length, 1);
   news(pid);
-  const sent = await until(() => server.shows.blocks[1].text.includes('Tři.') && !left(pid).length);
-  eq('… which sends it', [sent, ...(sent ? [] : [server.shows.blocks[1].text, left(pid).map((k) => localStorage.getItem(k)?.replace(/"state":"[^"]*"/, '')), text(b), text(c), await queued(pid), b.incomplete, c.incomplete])], [true]);
-  await Promise.all([b.stop(), c.stop()]);
+  eq('… which sends it', await until(() => server.shows.blocks[1].text.includes('Tři.') && !left(pid).length), true);
+  await b.stop();
 }
 {
   // The closing window waits till its edits are on the device (#787), the other one takes over what the queue had no room for.
