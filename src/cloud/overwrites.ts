@@ -2169,6 +2169,18 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   });
   engine.concurrent = hooks;
-  (engine as unknown as { dbg: unknown }).dbg = { closure, from, rawAt, tip: (p: ConflictPlace) => ((w) => versionId(mapOf(w)!, keyOf(w)))(whereOf(p)), text: (p: ConflictPlace, id: string) => fieldOf(whereOf(p), rawAt(id), p.field) }; // TEMP
+  (engine as unknown as { dbg: unknown }).dbg = { base: (p: ConflictPlace, a: string[], b: string) => {
+    const w = whereOf(p);
+    const r = { type: mapOf(w) as unknown as Y.AbstractType<unknown>, key: keyOf(w), where: w };
+    const show = (x: string[], y: string, deep: number): unknown => {
+      const A = closure(x).set;
+      const hits = [...closure([y]).set].filter((z) => A.has(z));
+      const top = hits.filter((h) => !hits.some((z) => z !== h && closure([z]).set.has(h)));
+      const v = baseOf(r, x, y);
+      const at = (z: string) => [z, fieldOf(w, anc.get(z), p.field)?.slice(-90, 60), byPlace(r.type, r.key, top).indexOf(z)];
+      return [x, y, v && fieldOf(w, v.value, p.field)?.slice(0, 60), v && v.other !== undefined, top.map(at), deep > 3 ? '' : byPlace(r.type, r.key, top).slice(1).map((z, i) => show(byPlace(r.type, r.key, top).slice(0, i + 1), z, deep + 1))];
+    };
+    return show(a, b, 0);
+  }, closure, from, rawAt, tip: (p: ConflictPlace) => ((w) => versionId(mapOf(w)!, keyOf(w)))(whereOf(p)), text: (p: ConflictPlace, id: string) => fieldOf(whereOf(p), rawAt(id), p.field) }; // TEMP
   return hooks;
 }

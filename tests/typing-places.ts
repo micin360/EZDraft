@@ -158,7 +158,7 @@ class Device {
   states: string[] = [];
   check: (d: Device, what: string) => void = () => {};
   dbg() {
-    return (this.e as unknown as { dbg: { closure(x: string[]): { set: Set<string> }; from(x: string): string[] | null; tip(p: ConflictPlace): string; text(p: ConflictPlace, id: string): string } }).dbg;
+    return (this.e as unknown as { dbg: { closure(x: string[]): { set: Set<string> }; from(x: string): string[] | null; tip(p: ConflictPlace): string; base(p: ConflictPlace, a: string[], b: string): unknown; text(p: ConflictPlace, id: string): string } }).dbg;
   }
   push() {
     this.push0();
@@ -282,7 +282,7 @@ const run = (seed0: number, people: number, kind: Kind) => {
         return [max.join('/'), words.join('').slice(1), g.text(field.place, v)];
       };
       const [m, exp, got] = look(id);
-      if (exp !== got) bad.push(JSON.stringify([Math.round(clock.now), n, what, id, m, exp, got, (g.from(id) ?? []).map((y) => [y, ...look(y)])]));
+      if (exp !== got) bad.push(JSON.stringify([Math.round(clock.now), n, what, id, m, exp, got, (g.from(id) ?? []).map((y) => [y, ...look(y)])]) + ' BASE ' + JSON.stringify(g.base(field.place, [(g.from(id) ?? [])[0]], (g.from(id) ?? [])[1])));
     };
   });
   (globalThis as unknown as { T: unknown }).T = (...x: unknown[]) => void (log.length < 2 && log.push(JSON.stringify([Math.round(clock.now), ...x])));
