@@ -1,4 +1,4 @@
-// What #703 (D-249) adds may only add: the same orders are run twice, once as the app is and once with everything it
+// What #703 and #728 (D-249, D-258) add may only add: the same orders are run twice, once as the app is and once with everything it
 // writes besides (its records and marks) thrown away. Whatever is in the script, the stash, the alternates, the formatting
 // and the records of the merging has to be the same after every step – so nothing decided about an edit went by it.
 // Four devices, words and letters that repeat ("ne" in "Eva ne"), spaces alone, formatting, one who is gone for a while.
@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import { cycleAlt } from '../src/alts';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
+import { viewConflict } from '../src/conflicts';
 import { omitScene } from '../src/stash';
 import { flatMarks, groupMarks, shiftMany, type Span } from '../src/textmarks';
 import { type Block, newProject, type Project } from '../src/types';
@@ -52,7 +53,7 @@ class Dev {
     const h = otherOverwrites.watchOverwrites(this.e as never, [REMOTE_ORIGIN], store);
     h.ancestors.load([...this.rows.values()]);
     h.ancestors.wroteAs(this.client);
-    // (Nothing of #703 gets into this document.)
+    // (Nothing of #703 and #728 gets into this document.)
     const add = this.e.addRecords.bind(this.e);
     this.e.addRecords = (recs) => add(new Map([...recs].filter(([id]) => !id.startsWith('mc-'))));
     const pd = this.e.doc.getMap<string>('pd');
@@ -206,16 +207,17 @@ const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?
 const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
 let told = 0;
 /** One order of steps, run by both at once: the first step after which they are not the same. */
-const run = (seed: number): string | null => {
+const run = (seed: number, people: 3 | 4 = 4): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
-  const ids = [1, 2, 3, 4].map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
+  const all = [0, 1, 2, 3].slice(0, people);
+  const ids = all.map((c) => [R(), c + 1]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const texts = { p: 'Petr jde ven. Eva ne.', q: 'Ne, Eva ne.' };
   const worlds = [start(texts, ids, false), start(texts, ids, true)];
   const log: string[] = [`(${ids.join()})`];
   let made = 0;
-  const same = (devs = [0, 1, 2, 3]): string | null => {
+  const same = (devs = all): string | null => {
     for (const i of devs) {
       const [x, y] = worlds.map((w) => view(w[i]));
       if (x !== y) return `seed ${seed}, device ${worlds[0][i].client}: ${log.join(' ; ')}\n       with ${x}\n       main ${y}`;
@@ -235,7 +237,16 @@ const run = (seed: number): string | null => {
   let bad = same();
   // Every other one begins as #703 does: one deletes and takes it back, another one reads the deletion only, a third
   // one puts the paragraph away.
-  if (seed % 2 && !bad) {
+  if (people === 3 || seed % 4 === 0) {
+    // … or as #728: two write the paragraph over at once, a third one puts it away.
+    const [a, b, c] = all.map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
+    bad ??= both(`${a} p = "Eva spí."`, (w) => w[a].text('Eva spí.'));
+    bad ??= both(`${b} p = "Jan volá."`, (w) => w[b].text('Jan volá.'));
+    const [one, two, how] = [R(), R(), R()];
+    if (one < 0.8) bad ??= both(`${a} ⇒ ${c}`, (w) => take(w[a], w[c]));
+    if (two < 0.8) bad ??= both(`${b} ⇒ ${a}`, (w) => take(w[b], w[a]));
+    bad ??= both(`${c} ${how < 0.6 ? 'alternate of' : 'stashes'} p`, (w) => (how < 0.6 ? w[c].alt('p', 'x1') : w[c].stash('p')));
+  } else if (seed % 2 && !bad) {
     const [a, b, c, d] = [0, 1, 2, 3].map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
     const [from, to] = R() < 0.4 ? [0, 20] : [int(10), 10 + int(11)];
     const [t, at, how] = [TYPED[int(TYPED.length)], int(20), R()];
@@ -250,9 +261,9 @@ const run = (seed: number): string | null => {
     bad ??= both(`${b} ${how < 0.4 ? 'stashes' : how < 0.8 ? 'alternate of' : 'splits'} p`, (w) => (how < 0.4 ? w[b].stash('p') : how < 0.8 ? w[b].alt('p', 'x1') : w[b].split(at || 1, 'p', 'n0')));
     if (R() < 0.7) bad ??= both(`${b} ⇒ ${c}`, (w) => take(w[b], w[c]));
   }
-  const steps = seed % 2 ? int(8) : 8 + int(10);
+  const steps = seed % 2 || people === 3 ? int(8) : 8 + int(10);
   for (let i = 0; i < steps && !bad; i++) {
-    const n = int(4);
+    const n = int(people);
     const w = worlds[0][n];
     const { blocks } = w.p;
     const b = blocks[blocks.length > 1 ? 1 + int(blocks.length - 1) : 0];
@@ -264,7 +275,7 @@ const run = (seed: number): string | null => {
     const last = blocks.length - 1;
     const [x, y] = [int(len + 1), int(len + 1)].sort((p, q) => p - q);
     if (op < 0.32) {
-      const v = (n + 1 + int(3)) % 4;
+      const v = (n + 1 + int(people - 1)) % people;
       const reads = R() < 0.85;
       bad = both(`${n} ⇒ ${v}${reads ? '' : ' (unread)'}`, (d) => (reads ? take : give)(d[n], d[v]));
     } else if (op < 0.46 && w.was.length) bad = both(`${n} takes back`, (d) => d[n].undo());
@@ -292,8 +303,8 @@ const run = (seed: number): string | null => {
     else bad = both('a minute and a half', () => void (clock += 90_000));
   }
   // One of them is gone for a while, then all are there.
-  const away = int(5);
-  const here = [0, 1, 2, 3].filter((i) => i !== away);
+  const away = int(people + 1);
+  const here = all.filter((i) => i !== away);
   bad ??= both(`all but ${away}`, (d) => settle(here.map((i) => d[i])));
   bad ??= both('all', settle);
   if (besides(worlds[0][0]).length) told++;
@@ -301,7 +312,7 @@ const run = (seed: number): string | null => {
 };
 {
   const [from, count] = [1, 700];
-  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 7919)).filter((x) => x !== null);
+  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 7919, i % 4 === 3 ? 3 : 4)).filter((x) => x !== null);
   eq('random orders: nothing but records more', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
   eq('some of them have a record besides', told > count / 50, true);
   console.log(`NOTE ${told} of ${count} orders with a record besides`);
@@ -351,6 +362,93 @@ for (const [how, go] of [['stash', (x: Dev) => x.stash('p')], ['alternates', (x:
   eq(`${how}: a word that is there already typed once more, brought by a later one`, lost, []);
   eq(`${how}: a space typed there stays`, space, []);
   eq(`${how}: formatting put there stays`, bold, []);
+}
+
+// ---------------------------------------------------------------- written over at once, then put away (#728, D-258)
+/** Everything a person can find: what the list shows of its open records is each of their two versions (`viewConflict`). */
+const shown = ({ p }: Dev) => [
+  ...p.blocks.map((b) => b.text),
+  ...(p.stash?.paras ?? []).map((x) => x.text),
+  ...(p.alts ?? []).map((a) => a.text),
+  ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => ((v) => [v.mine, v.other, v.was ?? ''])(viewConflict(p, c))),
+];
+const TWO = ['Eva spí.', 'Jan volá.'];
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1, 2]]) for (const how of ['alternate', 'stash'] as const) {
+  const go = (d: Dev) => (how === 'stash' ? d.stash('p') : d.alt('p', 'x1'));
+  const missing = (devs: readonly Dev[]) => devs.flatMap((d) => TWO.filter((t) => !shown(d).some((x) => x.includes(t))));
+  const begin = () => {
+    const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+    devs[0].text(TWO[0]);
+    devs[1].text(TWO[1]);
+    return devs;
+  };
+  {
+    const devs = begin();
+    const [a, b, c] = devs;
+    take(a, c);
+    take(b, a);
+    go(c);
+    settle(devs);
+    eq(`${ids.join('')}, ${how}: put away by one who had read one of the two`, missing(devs), []);
+    const n = devs.map((d) => besides(d).length);
+    settle(devs);
+    eq('… and told no more after that', devs.map((d) => besides(d).length), n);
+  }
+  {
+    const devs = begin();
+    const [a, b, c] = devs;
+    take(a, b);
+    take(b, a);
+    take(b, c);
+    go(b);
+    settle(devs);
+    eq(`${ids.join('')}, ${how}: put away by one of the two who had read both`, missing(devs), []);
+  }
+}
+/** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
+const lose = (seed: number, people: number): string | null => {
+  const R = rng(seed);
+  const int = (n: number) => Math.floor(R() * n);
+  clock = 1_800_000_000_000;
+  const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const wrote: string[] = [];
+  const log = [`(${ids.join()})`];
+  const write = (n: number) => {
+    const t = [...TWO, 'Kdo tam je?'][wrote.length];
+    wrote.push(t);
+    log.push(`${n} writes ${t}`);
+    devs[n].text(t);
+  };
+  const first = int(people);
+  write(first);
+  if (R() < 0.8) write((first + 1 + int(people - 1)) % people);
+  let moved = 0;
+  for (let i = 3 + int(6); i > 0; i--) {
+    clock += 1000;
+    const [n, op, how] = [int(people), R(), R()];
+    const b = devs[n].p.blocks.find((x) => x.id === 'p');
+    if (op < 0.6) {
+      const v = (n + 1 + int(people - 1)) % people;
+      log.push(`${n} ⇒ ${v}`);
+      take(devs[n], devs[v]);
+    } else if (op < 0.7 && b?.text === 'Petr jde ven.' && wrote.length < 3) write(n);
+    else if (b && moved < 2) {
+      moved++;
+      log.push(`${n} ${how < 0.65 ? 'alternate' : how < 0.85 ? 'stash' : 'moves'}`);
+      if (how < 0.65) devs[n].alt('p', `x${moved}`);
+      else if (how < 0.85) devs[n].stash('p');
+      else devs[n].move('p', devs[n].p.blocks.length - 1);
+    }
+  }
+  settle(devs);
+  const gone = devs.map((d) => wrote.filter((t) => !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
+};
+{
+  const [from, count] = [1, 1200];
+  const bad = Array.from({ length: count }, (_, i) => lose((from + i) * 104_729, i % 2 ? 3 : 4)).filter((x) => x !== null);
+  eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
