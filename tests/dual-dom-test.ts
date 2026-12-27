@@ -154,17 +154,26 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
   for (const [what, before, text] of [
     ['at a page\'s start', 8, 'Ticho.'],
     ['with a page break inside', 4, Array.from({ length: 12 }, (_, i) => `Řádek ${i + 1}.`).join('\n')],
-  ] as const) {
+  ] as const) for (const who of ['here', 'by a colleague'] as const) {
     ed3.load([{ id: 'x', type: 'action', text: Array(before).fill('X').join('\n') }, ...speech(1, 'Ahoj.'), { id: 'n', type: 'action', text }, ...speech(2, 'Čau.', true), { id: 'z', type: 'action', text: 'Odejdou.' }]);
     await settle();
     drawn(e3('n'));
     draw(12);
     eq(`#715 (setup) an action ${what}`, [!!e3('n').dataset.break, !!e3('n').querySelector('.pg-split')], what.startsWith('at') ? [true, false] : [false, true]);
-    at3('n');
-    ed3.setTypeAtCaret('note');
+    if (who === 'here') {
+      at3('n');
+      ed3.setTypeAtCaret('note');
+    } else ed3.applyExternal(ed3.getBlocks().map((b) => (b.id === 'n' ? { ...b, type: 'note' } : b)), true, []);
     draw(12);
-    eq(`#715 an action ${what} becomes a note of the left column: measured without the page's marks`, [e3('n').dataset.dual, shift('c2', '--dual-up')], ['l', `calc(-1 * (${R} + 30px))`]);
+    eq(`#715 an action ${what} becomes (${who}) a note of the left column: measured without the page's marks`, [e3('n').dataset.dual, shift('c2', '--dual-up')], ['l', `calc(-1 * (${R} + 30px))`]);
   }
+  // An element that starts a page no more has no mark of it.
+  const breaks = () => root3.querySelectorAll('[data-break]').length;
+  ed3.load([{ id: 'x', type: 'action', text: Array(8).fill('X').join('\n') }, ...speech(1, 'Ahoj.'), { id: 'n', type: 'action', text: 'Ticho.' }]);
+  draw(12);
+  const had = breaks();
+  draw();
+  eq('#715 a page longer: the page mark goes', [had, breaks()], [1, 0]);
   root3.remove();
 }
 
