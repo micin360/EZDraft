@@ -18,6 +18,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
+import { OMITTED } from '../scenes';
 import type { Gone, PutAway, watchParagraphs } from './paragraphs';
 import { putAlts, type PutFrom } from './putalts';
 import { boardWorkPartial, workPartial } from '../workdata';
@@ -32,6 +33,7 @@ import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
 import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, notesOfText, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { carried, type Edits, editsSince } from './twocopies';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -178,9 +180,10 @@ function withRefs(raw: string, refs: string): string {
 function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
   m.set('id', b.id);
-  m.set('type', b.type);
   // Formatting (#353) as attributes of the text (footnotes: `placeNotes` once it is in the document).
+  // (Before the type: that way what is typed right after never continues the ids of these characters, `editsSince`.)
   m.set('text', newText(b.text, spans));
+  m.set('type', b.type);
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);
@@ -635,6 +638,15 @@ export function docWriteLevel(doc: Y.Doc): number {
 
 /** A parsed `f/rw` as a write level (see docWriteLevel). */
 const levelValue = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000 ? n : RW_UNREADABLE);
+
+/** Of two copies of a paragraph the one written into (`copy` = the second one) since both were `start`. */
+interface Written {
+  copy: boolean;
+  start: string;
+  edits: Edits;
+  /** Nothing of `start` is missing but what the user deleted: it is known to be the same text. */
+  sure: boolean;
+}
 
 export class SyncEngine {
   readonly doc = new Y.Doc();
@@ -1213,7 +1225,11 @@ export class SyncEngine {
    * Two documents seeded independently with the same content (e.g. two windows hosting the same
    * room) merge into duplicated elements. Keep the first occurrence of every element id.
    *
-   * A copy whose text differs from the kept one (one stash item returned on two devices at once and then
+   * One of two copies has the very text it was returned with and the other one was written into (#772): the script has
+   * what was written, wherever the copies stand, and there is no record. The first one stays all the same (devices that
+   * have not heard of everything never delete both) and takes over what was written into the other one.
+   *
+   * Any other copy whose text differs from the kept one (one stash item returned on two devices at once and then
    * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
    * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
    * device, valueConflictId); a copy too long for a record, or with another picture (an image paragraph),
@@ -1226,7 +1242,10 @@ export class SyncEngine {
     const dup: number[] = [];
     const renew: Y.Map<unknown>[] = [];
     let index: NoteIndex | undefined;
-    const unite: { yt: Y.Text; copy: Span[] }[] = [];
+    /** One after another: what the kept text gets of each copy. */
+    const joins: (() => void)[] = [];
+    /** The element whose text the kept one will have (#772). */
+    const now = new Map<string, Y.Map<unknown>>();
     const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
     // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
@@ -1241,6 +1260,11 @@ export class SyncEngine {
         }
       }
     };
+    const tellText = (id: string, kept: string, other: string) => {
+      const place = { col: 'blocks', item: id, field: 'text' };
+      records.set(valueConflictId('value', place, kept, other), stableStringify({ kind: 'value', place, kept, other, at: new Date().toISOString() }));
+    };
+    let one: Written | null = null;
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
@@ -1249,33 +1273,56 @@ export class SyncEngine {
         first.set(id, m as Y.Map<unknown>);
         return;
       }
-      const a = mapText(kept);
+      const has = now.get(id) ?? kept;
+      const a = mapText(has);
       const b = mapText(m as Y.Map<unknown>);
+      const [kt, ct] = [kept.get('text'), m.get('text')];
+      /** The formatting and footnotes only the copy has (`to` = its characters in the kept text, else the same ones). */
+      const unite = (to?: Edits, always = !!to) => {
+        index ??= noteIndex(this.doc);
+        const spans = readSpans(ct, index);
+        const cs = to ? carried(spans, to) : spans;
+        const differs = always || !sameSpans(readSpans(has.get('text'), index), cs);
+        joins.push(() => {
+          rehomeNotes(ct, kt);
+          if (differs && kt instanceof Y.Text) unionFormat(kt, readSpans(kt), cs);
+        });
+      };
       // A different picture of an image paragraph (its address, size or width) is a difference too: a
       // conflict record holds only text, so that copy stays in the script under a new id (#441).
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
       else if (a === b) {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        const kt = kept.get('text');
-        index ??= noteIndex(this.doc);
-        const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
-        if (kt instanceof Y.Text && !sameSpans(readSpans(kt, index), cs)) unite.push({ yt: kt, copy: cs });
+        unite();
+      } else if ((one = this.writtenOne(id, has, m as Y.Map<unknown>))) {
+        dup.push(i);
+        copyValues(id, kept, m as Y.Map<unknown>);
+        const { copy, sure, start } = one;
+        if (copy) {
+          now.set(id, m as Y.Map<unknown>);
+          joins.push(() => {
+            // (Never without a word, should it not be possible after all.)
+            if (!this.concurrent!.paras.takeOver(m as Y.Map<unknown>, kept, start)) tellText(id, mapText(kept), b);
+          });
+          unite(undefined, true);
+        } else unite(one.edits);
+        // (Something of them deleted, and nothing says it was the same text: the untouched one is told.)
+        if (!sure) tellText(id, copy ? b : a, start);
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        const place = { col: 'blocks', item: id, field: 'text' };
-        records.set(valueConflictId('value', place, a, b), stableStringify({ kind: 'value', place, kept: a, other: b, at: new Date().toISOString() }));
+        joins.push(() => rehomeNotes(ct, kt));
+        tellText(id, a, b);
       }
     });
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
       for (const f of values) f();
-      for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
-      for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
+      for (const f of joins) f();
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) {
@@ -1286,6 +1333,20 @@ export class SyncEngine {
         if (g) this.concurrent!.paras.placed(g, first.get(id)?.get('text'));
       }
     }, LOCAL_ORIGIN);
+  }
+
+  /** Which of two copies of a paragraph was written into when the other one has the very text it was returned with (#772); null = both, or not known. */
+  private writtenOne(id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>): Written | null {
+    const paras = this.concurrent?.paras;
+    if (!paras) return null;
+    for (const [still, other, copy] of [[kept, m, true], [m, kept, false]] as const) {
+      const start = paras.asReturned(still, other);
+      const edits = start === null ? null : editsSince(other.get('text') as Y.Text, start);
+      if (start === null || !edits) continue;
+      const sure = !edits.at.includes(-1) || paras.hadText(id, start);
+      if (sure || Math.max(start.length, edits.now.length) <= CONFLICT_LIMITS.value) return { copy, sure, start, edits };
+    }
+    return null;
   }
 
   /** Versions replaced concurrently merged, their records written (#562, #571 – `overwrites`). */
@@ -1365,7 +1426,8 @@ export class SyncEngine {
           byId = new Map();
           for (const m of arr.toArray()) {
             const x = blockId(m);
-            if (x) byId.set(x, m as Y.Map<unknown>);
+            // (Returned by two at once and not read yet: the copy shown here, #772.)
+            if (x && (!byId.has(x) || itemKey((m as Y.Map<unknown>).get('text')) === this.shadowItem.get(x))) byId.set(x, m as Y.Map<unknown>);
           }
         }
         return byId.get(id);
@@ -2514,7 +2576,8 @@ function writtenOver(was: string, now: string): boolean {
   if (!was.trim()) return false;
   const L = textDiff(was, now);
   const stays = L.p + was.length - L.oldEnd;
-  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length);
+  // (A scene restored: a heading may have a letter of „OMITTED“ at its end, #772.)
+  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length) || (was === OMITTED && stays * 2 < was.length);
 }
 
 /**
