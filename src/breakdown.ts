@@ -132,6 +132,7 @@ export class SceneBreakdown {
     this.host.showPanel(v);
     this.lastKey = '';
     if (!v) return;
+    this.anew = false;
     this.dropSugg();
     this.render();
   }

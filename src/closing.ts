@@ -111,6 +111,51 @@ export async function maySwitch(h: SwitchHost, same: boolean, steps: (() => Prom
   return true;
 }
 
+const WRITTEN_IN = '.thread-form, .chat-form, .bd-add, .wk-add, dialog.prompt-dialog, dialog.sn-dialog';
+
+/** What the user agreed to lose by opening another project: only as long as nothing more is written (the opening may wait for a server). */
+export class Agreed {
+  private writes = 0;
+  private to: { writes: number } | null = null;
+
+  constructor(
+    doc: Document,
+    private h: SwitchHost,
+  ) {
+    doc.addEventListener('input', (e) => void ((e.target as Element | null)?.closest?.(WRITTEN_IN) && this.writes++), true);
+  }
+
+  /** The question with the answer remembered. */
+  readonly host: SwitchHost = {
+    unsent: () => this.h.unsent(),
+    ask: async (m, l) => {
+      const ok = await this.h.ask(m, l);
+      if (ok) this.to = { writes: this.writes };
+      return ok;
+    },
+  };
+
+  /** Another opening begins: nothing is agreed to yet. */
+  start() {
+    this.to = null;
+  }
+
+  /** Runs the opening agreed to; after it the answer is over (a newer opening's stays). */
+  async during(open: () => Promise<unknown>): Promise<void> {
+    const { to } = this;
+    try {
+      await open();
+    } finally {
+      if (this.to === to) this.to = null;
+    }
+  }
+
+  /** The other project is here: asked again only if more was written since. */
+  async mayReplace(): Promise<boolean> {
+    return this.to?.writes === this.writes || mayLose(this.host);
+  }
+}
+
 /** A project was loaded: what is written stays when it is the same one again, and goes with another one. */
 export function projectReplaced(same: boolean, w: { clearDrafts(): void; forms: WrittenForms; views: ({ projectChanged(same: boolean): void } | null | undefined)[] }): void {
   if (!same) {

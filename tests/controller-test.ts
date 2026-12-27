@@ -3885,15 +3885,43 @@ async function colleagueChange(edit: (cp: Project) => void) {
   const refused = await said(() => ctrl.openCloud('pG761b'));
   await wait(300);
   eq('#761 refused after the wait: nothing loaded, the own shared project joined again', [refused, asks, local.share?.pid, (priv.info as { pid: string } | null)?.pid], [[], 1, 'pG761own', 'pG761own']);
+  // … also when the server had to be waited for: a change of it meanwhile is not shown in the project still open
+  const far = 'pG761far';
+  await cacheShare(far, 'editor');
+  server.set(far, Y.encodeStateAsUpdate(seeded(sharedProject()).doc));
+  await switchTo(projectB());
+  connectivity.report(true);
+  const applied = applyRemoteCalls;
+  hs.mayReplace = async () => {
+    asks++;
+    (ctrl as unknown as { events(c: () => unknown): { remote(): void } }).events(() => priv.session).remote();
+    await wait(60);
+    return false;
+  };
+  const refusedFar = await said(() => ctrl.openCloud(far));
+  await wait(50);
+  eq('#761 connected, asked: nothing of it in the project still open', [refusedFar, applyRemoteCalls - applied, local.meta.title, priv.session === null], [[], 0, 'Projekt B', true]);
+  connectivity.report(false);
+  // … a project only being opened (never shown) is not opened by a refusal
+  await switchTo(projectB());
+  const g2 = pauseLoadPersisted();
+  const never = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g2.open();
+  await never;
+  eq('#761 refused: a project that was never shown is not opened instead', [await said(() => ctrl.openCloud('pG761b')), (await wait(100), sameLoads.length), local.meta.title], [[], 0, 'Projekt B']);
+  hs.mayReplace = async () => (asks++, answer);
+  asks = 1;
   await switchTo(projectB());
   answer = true;
   eq('#761 agreed: loaded', [await said(() => ctrl.openCloud('pG761b')), asks], [[false], 2]);
   eq('#761 the same one again: not asked', [await said(() => ctrl.openCloud('pG761b')), asks], [[true], 2]);
-  await switchTo(projectB());
+  await switchTo(mine);
   answer = false;
   const n = keptUnsaved.length;
   await gone.sharedGone('pG761b', 'u1', false, '', false, () => true);
-  eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, local.meta.title], [3, 0, 'Projekt B']);
+  eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, (await wait(300), local.share?.pid), (priv.info as { pid: string } | null)?.pid], [3, 0, 'pG761own', 'pG761own']);
   delete hs.mayReplace;
   await switchTo(projectB());
   fileLoc = locBefore;

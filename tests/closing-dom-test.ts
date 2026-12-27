@@ -13,7 +13,7 @@ if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTM
   if (value !== undefined) o.value = value;
   return o;
 };
-const { guardReload, lossQuestion, lossText, maySwitch, projectReplaced, switchQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
+const { Agreed, guardReload, lossQuestion, lossText, maySwitch, projectReplaced, switchQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
 const { installLastWords } = await import('../src/lastwords');
 const { ChatApp } = await import('../src/chatapp');
 const { WorkApp } = await import('../src/workapp');
@@ -374,6 +374,58 @@ for (const [name, said, open, end] of kinds) {
   eq('the field of a new task: kept, then emptied', [kept, task().value, work.view.dlg.open], ['Zavolat', '', true]);
   await shut(work.view.dlg);
 
+  // Written while a shared project is waited for (after the question, before it is shown)
+  {
+    chat.chat.open();
+    const f = $<HTMLTextAreaElement>('.chat-input');
+    const asked: boolean[] = [];
+    let yes = true;
+    const agreed = new Agreed(document, { unsent, ask: async () => (asked.push(yes), yes) });
+    const seen: unknown[] = [];
+    const waiting = async (written?: string) => {
+      asked.length = 0;
+      agreed.start();
+      if (!(await maySwitch(agreed.host, false, []))) return 'stays';
+      let may = false;
+      await agreed.during(async () => {
+        if (written !== undefined) write(f, written);
+        may = await agreed.mayReplace();
+      });
+      return [asked.length, may];
+    };
+    seen.push(await waiting()); // nothing written at all
+    seen.push(await waiting('Nová')); // written only while waiting
+    seen.push(await waiting()); // agreed, nothing more
+    seen.push(await waiting('Nová a delší')); // agreed, then more of the same
+    eq('written while the other project is waited for: asked about, what was agreed to is not asked twice', seen, [[0, true], [1, true], [1, true], [2, true]]);
+    yes = false;
+    asked.length = 0;
+    eq('… refused then: not replaced; the answer to an opening does not hold for the next', [await agreed.mayReplace(), asked.length, f.value], [false, 1, 'Nová a delší']);
+    yes = true;
+    agreed.start();
+    await maySwitch(agreed.host, false, []);
+    const older = agreed.during(() => new Promise((r) => setTimeout(r, 20)));
+    agreed.start();
+    await maySwitch(agreed.host, false, []);
+    asked.length = 0;
+    await older;
+    eq('… an older opening ending does not take the newer one’s answer', [await agreed.mayReplace(), asked.length], [true, 0]);
+    agreed.start();
+    await maySwitch(agreed.host, true, []);
+    eq('… the same project was not asked about: nothing was agreed to', [await agreed.mayReplace(), asked.length], [true, 1]);
+    write(f, '');
+  }
+  // The breakdown closed while its project went: opened again, a name is written undisturbed
+  bd.open(false);
+  await loaded(false);
+  bd.open(true);
+  const name = $<HTMLInputElement>('#bd .bd-add input');
+  write(name, 'Stůl');
+  bd.refresh();
+  await settle();
+  eq('the breakdown opened after another project was loaded is not drawn over the name', [name.isConnected, name.selectionStart], [true, 2]);
+  write(name, '');
+
   // The real threads of a note and of a card: written on after the same project was loaded, sent into the one shown now
   notes.open(true);
   [...$('#notes').querySelectorAll<HTMLButtonElement>('[data-id="n1"] button')].find((b) => /Diskuse/.test(b.textContent!))!.click();
@@ -420,13 +472,14 @@ for (const [name, said, open, end] of kinds) {
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0\)/.test(at)], [true, true, true, true, true]);
   const fn = (from: string, to = '\n}') => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
   eq('main.ts: every opening asks by the one rule, what is written first', [
-    /maySwitch\(switching, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),
+    /agreed\.start\(\);\n  return maySwitch\(agreed\.host, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),
     main.includes('beforeSwitch: (same) => beforeSwitch(same),'),
     main.includes('load: (p, same) => loadProject(p, same),'),
-    /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(switching\)\)\) return;\n/.test(fn('async function workOnCopy')),
+    /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
     (main.match(/\bcloud\.openCloud\(/g) ?? []).length,
-    main.includes('  openShared: (pid) => openShared(pid),\n  loadShared:'),
-  ], [true, true, true, true, 2, true]);
+    main.includes('  openShared: (pid) => openShared(pid),\n  mayReplace: () => agreed.mayReplace(),'),
+    main.includes('await agreed.during(() => cloud.openCloud(pid));'),
+  ], [true, true, true, true, 2, true, true]);
   const load = fn('function loadProject(');
   eq('main.ts: the project is replaced in one place, what is written stays with the same one', [
     (main.match(/state\.project = (?!=)/g) ?? []).length,

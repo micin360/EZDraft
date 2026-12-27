@@ -155,7 +155,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
-import { guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2599,7 +2599,7 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
  * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
  */
 async function workOnCopy() {
-  if (!(await mayLose(switching))) return;
+  if (!(await mayLose(agreed.host))) return;
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
@@ -2772,7 +2772,7 @@ const cloud = new CloudController({
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
   openShared: (pid) => openShared(pid),
-  mayReplace: () => mayLose({ unsent: () => unsentTexts().filter((t) => !leaving.includes(t)), ask }),
+  mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
   loadShared: (p, title, same) => {
     const tell = copiedTell;
@@ -3190,8 +3190,7 @@ async function openShared(pid: string): Promise<void> {
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
-  leaving = unsentTexts();
-  await cloud.openCloud(pid).finally(() => (leaving = []));
+  await agreed.during(() => cloud.openCloud(pid));
   if (cloud.isGuest) afterOpen();
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
@@ -3324,13 +3323,11 @@ const unsentTexts = (): string[] =>
     task: !!workApp?.view.unsent,
     forms: writtenForms(),
   });
-const switching = { unsent: unsentTexts, ask };
+const agreed = new Agreed(document, { unsent: unsentTexts, ask });
 /** What the user agreed to lose by signing out, and what the project closed by another sign-in or sign-out took with it. */
 let agreedLoss: string[] = [];
 let lostTexts: string[] = [];
 const lostSentence = () => (lostTexts.length ? ` Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}.` : '');
-/** What the user agreed to lose by the shared project being opened (it is waited for, more may be written meanwhile). */
-let leaving: string[] = [];
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -3978,8 +3975,9 @@ const errMsg = errText;
  * What is written and not sent is asked about first (#761), unless the `same` project is only loaded again.
  * Only a never-saved project (plain browser) can lose changes – ask then.
  */
-const beforeSwitch = (same = false): Promise<boolean> =>
-  maySwitch(switching, same, [
+const beforeSwitch = (same = false): Promise<boolean> => {
+  agreed.start();
+  return maySwitch(agreed.host, same, [
     () => bibleView.confirmLeave(),
     async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) || mergeFailed.discard(),
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
@@ -3987,6 +3985,7 @@ const beforeSwitch = (same = false): Promise<boolean> =>
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
     () => saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
   ]);
+};
 
 /** After a project was loaded from somewhere. */
 function afterOpen() {
