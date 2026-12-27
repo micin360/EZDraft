@@ -284,6 +284,7 @@ const editor = new ScriptEditor($('#script'), {
     breakdown.refresh();
     altsView.caret();
   },
+  caretPlace: (index) => void (state.caretIndex = index),
 });
 
 // Image paragraphs (#359, D-177): inserting, their width, replacing and removing; the pictures the editor draws.

@@ -47,6 +47,7 @@ eq('app: every layer is put into the box, none into the wrap around it', [main.s
 const drawn = /const paper = paperMarks\([^]*?\n\);/.exec(main)?.[0] ?? '';
 eq('app: all of them are drawn again together, after the notes of the dual dialogue', ['editor.measureNotes()', 'scriptNotes.layout()', 'revisions.paintAsterisks()', 'citeMarks.refresh()', 'altsView.refresh()', 'cloud.layout()', 'bdMode.refresh()'].map((x, i, l) => drawn.includes(x) && drawn.includes('if (!state.localEdit) editor.measureNotes()') && (!i || drawn.indexOf(x) > drawn.indexOf(l[0]))), Array(7).fill(true));
 eq('app: … another zoom, another workspace, another window size', ['setZoom', 'showView'].map((f) => (new RegExp(`function ${f}\\([^]*?\\n}\\n`).exec(main)?.[0] ?? '').includes('paper.soon()')).concat(main.includes('layoutTimer = window.setTimeout(() => paper.soon(), 120);')), [true, true, true]);
+eq('app: it follows the caret’s paragraph when others come or go above it (#729)', main.includes('caretPlace: (index) => void (state.caretIndex = index)'), true);
 const kw = readProjectFile('src/styles/focus.css');
 eq('„Jen piš dál“ hides the layers of all the marks', ['.sn-flags', '.cite-marks', '.alt-marks', '.rev-layer', '.peer-layer'].every((x) => (/\.script\.kw ~ :is\(([^)]*)\)/.exec(kw)?.[1] ?? '').includes(x)), true);
 

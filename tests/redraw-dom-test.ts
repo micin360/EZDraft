@@ -30,8 +30,8 @@ const make = (scroll = false) => {
   if (scroll) view.className = 'scroll';
   const root = view.appendChild(document.createElement('div'));
   root.contentEditable = 'true';
-  const told: string[] = [];
-  const ed = new ScriptEditor(root, { change() {}, caret: (t, i) => void told.push(`${t} ${i}`), imageUrl: (s) => `data:${s}` });
+  const told: number[] = [];
+  const ed = new ScriptEditor(root, { change() {}, caret() {}, caretPlace: (i) => void told.push(i), imageUrl: (s) => `data:${s}` });
   return { ed, root, view, told, el: (id: string) => root.querySelector<HTMLElement>(`.el[data-id="${id}"]`)! };
 };
 /** What the app's refresh puts on the page a moment after a change. */
@@ -188,6 +188,11 @@ const script = (): Block[] => [
   ed.replaceBlocks(b);
   eq('nodes the editor does not put there: drawn anew', [el('a5').innerHTML, el('a4').querySelector('b')], ['Konec.', null]);
   ed.replaceBlocks(b.map((x) => (x.id === 'a5' ? { ...x, text: '' } : x)));
+  ed.replaceBlocks(b.map((x) => (x.id === 'a5' ? { ...x, text: 'Dva\n' } : x)));
+  el('a5').querySelector('br')!.remove();
+  ed.replaceBlocks(ed.getBlocks());
+  eq('a line break at the end has its empty line', el('a5').innerHTML, 'Dva\n<br>');
+  ed.replaceBlocks(b.map((x) => (x.id === 'a5' ? { ...x, text: '' } : x)));
   eq('an empty paragraph has its line', el('a5').innerHTML, '<br>');
 
   const twice = [B('t1', 'action', 'Jedna.'), B('t1', 'action', 'Dvě.'), B('t2', 'action', 'A'.repeat(20))];
@@ -231,13 +236,15 @@ const script = (): Block[] => [
   document.dispatchEvent(new Event('selectionchange'));
   told.length = 0;
   ed.replaceBlocks(b.slice(7));
-  eq('a scene above the caret deleted: the caret’s paragraph has its new place', told, ['action 6']);
+  eq('a scene above the caret deleted: the caret’s paragraph has its new place', told, [6]);
   getSelection()!.removeAllRanges();
   ed.restoreCaret();
   eq('… and coming back to the script finds it', ed.selectionPoints()?.a, { id: 'a5', offset: 2 });
   told.length = 0;
+  quiet = true;
   ed.applyExternal(b, true);
-  eq('… the same when a colleague puts paragraphs above it', told, ['action 13']);
+  quiet = false;
+  eq('… the same when a colleague puts paragraphs above it', told, [13]);
 
   // A paragraph a page begins with taken out: the next one begins it until the pages are drawn again.
   ed.replaceBlocks(b);
@@ -307,6 +314,7 @@ const script = (): Block[] => [
 
   // The paper wider than the view.
   view.getBoundingClientRect = () => ({ top: 100, bottom: 900, left: 0, right: 600 }) as DOMRect;
+  Object.defineProperty(view, 'clientWidth', { configurable: true, get: () => 600 });
   const side = (left: number) => {
     caretAt(el('a4'), 2);
     type(ed, el('a4'), 'x');
@@ -316,7 +324,8 @@ const script = (): Block[] => [
     return view.scrollLeft;
   };
   eq('the caret beside the view: the paper moves sideways to it, else not', [side(-100), side(700), side(300)], [176, 424, 300]);
-  view.getBoundingClientRect = () => ({ top: 100, bottom: 900 }) as DOMRect;
+  view.getBoundingClientRect = () => ({ top: 100, bottom: 915 }) as DOMRect; // (with a scrollbar below)
+  eq('the caret behind the scrollbar is not in view', step(885)[1], 1005);
   caret = { top: 0, bottom: 0 };
 
   // „Jen piš dál“: a step in the hidden part shows it before the view goes there.
@@ -356,6 +365,11 @@ const script = (): Block[] => [
   clean();
   refresh(ed);
   eq('… not when the view is on its way to a paragraph', view.scrollTop, 1000);
+  ed.replaceBlocks([...ed.getBlocks(), B('z3', 'action', 'Dál.')]);
+  ed.selectRange('a3', 0, 2);
+  clean();
+  refresh(ed);
+  eq('… nor to a selection (a scene put back from the stash)', view.scrollTop, 1000);
   ed.replaceBlocks([...ed.getBlocks(), B('z2', 'action', 'Dál.')]);
   clean();
   Range.prototype.getClientRects = () => [root.querySelector('[data-break]') ? { top: 1800, bottom: 1820 } : { top: 1500, bottom: 1520 }] as never;

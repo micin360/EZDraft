@@ -141,6 +141,8 @@ export interface FormatState {
 export interface EditorEvents {
   change(): void;
   caret(type: ElementType, index: number): void;
+  /** The caret's paragraph is another one in order: some came or went above it (#729). The refresh after the change shows the rest. */
+  caretPlace?(index: number): void;
   /** Zpět / Znovu skipped a step: a collaborator changed the same place meanwhile (#248). */
   skipped?(): void;
   /**
@@ -209,6 +211,12 @@ const offsetAfter = (was: string, text: string, at: number): number => {
   const { p } = textDiff(was, text);
   const to = Math.min(text.length, at <= p ? at : Math.max(p, at + text.length - was.length));
   return inPair(text, to) ? to - 1 : to;
+};
+/** The place of a scrolled box on the screen without its scrollbars. */
+const insideOf = (view: Element) => {
+  const r = view.getBoundingClientRect();
+  const [top, left] = [r.top + view.clientTop, r.left + view.clientLeft];
+  return { top, left, bottom: top + view.clientHeight, right: left + view.clientWidth };
 };
 /** The text offset of a page break's mark in an element. */
 const offsetIn = (el: HTMLElement, m: Node): number => {
@@ -1723,7 +1731,7 @@ export class ScriptEditor {
     const sel = window.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(r);
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    this.toCentre(el);
   }
 
   /** The page rules of the last pagination (#356: the cue's width in the project's format template). */
@@ -2184,7 +2192,7 @@ export class ScriptEditor {
     const index = this.els().indexOf(el);
     if (index === was.index) return;
     this.lastCaret = { ...was, index };
-    this.ev.caret(this.typeOf(el), index);
+    this.ev.caretPlace?.(index);
   }
 
   /** The caret in view now: a function that scrolls so that it is where it was on the screen; null = not in view. */
@@ -2214,7 +2222,7 @@ export class ScriptEditor {
 
   /** How far the caret in `el` is above (negative) or below the view; 0 = in it. */
   private outOfView(el: HTMLElement, view: Element): number {
-    const [c, v] = [this.caretLine(el), view.getBoundingClientRect()];
+    const [c, v] = [this.caretLine(el), insideOf(view)];
     return c.top < v.top ? c.top - v.top : c.bottom > v.bottom ? c.bottom - v.bottom : 0;
   }
 
@@ -2228,7 +2236,7 @@ export class ScriptEditor {
     const down = this.outOfView(el, view);
     if (down) view.scrollTop += down;
     // The paper wider than the view (a large zoom, a narrow window), with a little room beside the caret.
-    const [c, v] = [this.caretLine(el), view.getBoundingClientRect()];
+    const [c, v] = [this.caretLine(el), insideOf(view)];
     if (c.left < v.left) view.scrollLeft += c.left - v.left - 24;
     else if (c.right > v.right) view.scrollLeft += c.right - v.right + 24;
   }
