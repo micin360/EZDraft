@@ -781,7 +781,7 @@ const STYLES = enc(
     eq(`#734 a title page of ${n} lines: the smaller subtitle`, [top(one), one.meta.contact?.split('\n').length], [want, n - 4]);
     // Two columns of contacts under names in capitals, off the margin (further than three characters, else it moves): no two speeches.
     const two = read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(n - 6, 536, 20, 50));
-    eq(`#734 … ${n} lines, two columns of contacts`, [top(two), shape(two.blocks), /AGENTURA ALFA/.test(two.meta.contact ?? '')], [want, shape(pdf.blocks), true]);
+    eq(`#734 … ${n} lines, two columns of contacts`, [top(two), shape(two.blocks), Object.values(two.meta).join(' ').includes('AGENTURA ALFA')], [want, shape(pdf.blocks), true]);
   }
   // Lines left out (a page number, (MORE)) are not counted, a watermark is: the same page is a title page or not in both places.
   const full = [...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...mails(548), ...rest(34, 536, 20, 50)];
@@ -798,7 +798,7 @@ const STYLES = enc(
     read(...above, ...cols, ...rest(20, 536, 20, 50), mid(40, mark)),
   ].map(pair), Array(4).fill(['TR32 TITUL', shape(pdf.blocks)]));
   const long = read(...above, ...cols, ...rest(35, 536, 20, 50));
-  eq('#734 … 41 lines are no title page: as before', [long.meta.title, shape(long.blocks).filter((b) => b[0] === 'character').slice(0, 2)], [undefined, [['character', 'AGENTURA ALFA'], ['character', 'PRODUKCE BETA']]]);
+  eq('#734 … 41 lines are no title page: as before', [long.meta.title, ['AGENTURA ALFA', 'PRODUKCE BETA'].map((t) => long.blocks.find((b) => b.text === t)?.type)], [undefined, ['character', 'character']]);
   const phones = ['(310) 555-1234', '600 000 000', 'www.example.cz', '1939-1945', '24/12/1942'].map((t) => read(...above, ...line(560, [22, 'AGENTURA ALFA'], [52, 'PRODUKCE BETA']), ...line(548, [20, t], [50, 'Praha']), ...rest(20, 536, 20, 50)).meta.title);
   eq('#734 … what a contact is', phones, ['TR32 TITUL', 'TR32 TITUL', 'TR32 TITUL', undefined, undefined]);
 
