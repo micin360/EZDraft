@@ -1117,8 +1117,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return m;
   };
 
-  /** Whether a merge is among what the version `id` has and `known` has not. */
-  const putBack = (id: string, known: ReadonlySet<string>): boolean => [...closureOf(id).set].some((v) => !known.has(v) && onlyMerge(v));
+  /** Whether a merge (or an edit written over a version not read) is among what the version `id` has and `known` has not. */
+  const putBack = (id: string, known: ReadonlySet<string>): boolean => [...closureOf(id).set].some((v) => !known.has(v) && merged(v).length > 0);
   /**
    * Two versions whose common ones met at one place already (`Base.other`): each device merged those in its own order,
    * so either side may be the one that „changed“ it since. What was really written on wins (`X`, `Y`: the versions of
