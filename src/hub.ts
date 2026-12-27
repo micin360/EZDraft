@@ -2230,7 +2230,7 @@ export class ProjectsHub {
     const more = btn('hub-more', '⋯', `Další akce – ${p.title}`);
     more.addEventListener('click', () => {
       const r = more.getBoundingClientRect();
-      showContextMenu(r.left, r.bottom + 4, items());
+      showContextMenu(r.left, r.bottom + 4, items(), { opener: more });
     });
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2284,7 +2284,7 @@ export class ProjectsHub {
       locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }),
     );
     const more = btn('hub-more', '⋯', 'Další akce');
-    const menu = (x: number, y: number) =>
+    const menu = (x: number, y: number, opener?: HTMLElement) =>
       showContextMenu(x, y, [
         { label: 'Otevřít', action: () => card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
         {
@@ -2295,10 +2295,10 @@ export class ProjectsHub {
             if (await this.host.trashDrive(f)) void this.reload();
           },
         },
-      ]);
+      ], { opener });
     more.addEventListener('click', () => {
       const r = more.getBoundingClientRect();
-      menu(r.left, r.bottom + 4);
+      menu(r.left, r.bottom + 4, more);
     });
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();

@@ -264,12 +264,42 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   let left = x;
   // A submenu that doesn't fit on the right opens on the left of its parent item.
   if (left + w > window.innerWidth - 8) left = anchor ? anchor.left - w + 4 : window.innerWidth - w - 8;
-  menu.style.left = `${Math.max(8, left)}px`;
   let top = y;
-  if (top + h > window.innerHeight - 8 && button && button.top - h - 4 >= 8) top = button.top - h - 4;
-  menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - h - 8))}px`;
+  let height = h;
+  if (top + h > window.innerHeight - 8 && button) {
+    if (button.top - h - 4 >= 8) top = button.top - h - 4;
+    // (A right click on the button opens its menu at the pointer, within the button: only pushed into the window.)
+    else if (y >= button.bottom || y < button.top) {
+      const at = offButton(button, y, w, h);
+      left = at.left ?? left;
+      top = at.top;
+      height = at.height;
+      if (height < h) menu.style.maxHeight = `${height}px`;
+    }
+  }
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
   stack[level] = menu;
   if (level === 0) menu.querySelector<HTMLElement>('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
+}
+
+/** Less room than this (about three items) below and above a button: its menu opens next to it, if it fits there. */
+const LOW = 120;
+
+/**
+ * The place of a button's menu (`w` × `h`) that fits neither below the button nor above it (#796): the side with more
+ * room, lower and scrolled inside; next to the button when both are too low. Never over the button – a second press
+ * on it closes the menu, it does not choose an item.
+ */
+function offButton(button: DOMRect, y: number, w: number, h: number): { left?: number; top: number; height: number } {
+  const under = Math.max(8, y >= button.bottom ? y : button.bottom + 4);
+  const below = window.innerHeight - 8 - under;
+  const above = button.top - 4 - 8;
+  if (Math.max(below, above) < LOW) {
+    const left = button.right + 4 + w <= window.innerWidth - 8 ? button.right + 4 : button.left - 4 - w;
+    if (left >= 8) return { left, top: under, height: h }; // (pushed up into the window: it is not over the button)
+  }
+  return below >= above ? { top: under, height: Math.max(0, below) } : { top: 8, height: above };
 }
 
 /** Closes the menu without moving the focus. */

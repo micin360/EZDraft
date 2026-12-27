@@ -490,6 +490,12 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await hub.show();
   const more = (id: string) => [...document.querySelectorAll<HTMLElement>('.hub-card.shared')].find((x) => x.querySelector('.hub-title')!.textContent === `L ${id}`)?.querySelector('.hub-more')?.getAttribute('aria-label');
   eq('D-191 Hub: „⋯“ (Opustit projekt) only on an accepted project', [more('lm1'), more('lm2')], ['Další akce – L lm1', undefined]);
+  // #796: the menu knows its button – kept off it in a low window, a second press closes it.
+  const dots = document.querySelector<HTMLButtonElement>('.hub-card.shared .hub-more')!;
+  dots.click();
+  eq('#796 Hub: „⋯“ opens the menu as its own button', [document.querySelectorAll('.ctx-menu').length, dots.getAttribute('aria-expanded')], [1, 'true']);
+  dots.click();
+  eq('#796 Hub: … the second press closes it', [document.querySelectorAll('.ctx-menu').length, dots.getAttribute('aria-expanded')], [0, 'false']);
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 

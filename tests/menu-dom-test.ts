@@ -502,6 +502,65 @@ async function main() {
     win.innerHeight = h;
   }
 
+  // The menu of a button that fits neither below it nor above it (#796) never covers the button: lower, scrolled
+  // inside, or next to it. A taller window and a right click: as before.
+  {
+    const H = win.innerHeight;
+    const W = win.innerWidth;
+    const b = opener('btn-file');
+    const B = b as unknown as HTMLElement;
+    const make = doc.createElement;
+    /** Opens a menu whose content is `tall` px high; [left, top, the height it has]. */
+    const place = (x: number, y: number, tall: number, opts: object = { opener: B }) => {
+      doc.createElement = (tag: string) => Object.assign(new FakeEl(tag), tag === 'div' ? { tall } : {});
+      showContextMenu(x, y, fileMenu(), opts);
+      doc.createElement = make;
+      const m = menus()[0];
+      return [parseFloat(m.style.left), parseFloat(m.style.top), m.offsetHeight];
+    };
+    win.innerHeight = 750;
+    b.rect = { left: 40, top: 60 }; // (its bottom: 80)
+    eq('#796 „Soubor“ in a low window: stays under its button, lower (750 − 8 − 84)', place(40, 84, 720), [40, 84, 658]);
+    await tick();
+    eq('#796 … the focus on the first item', active(), 'Nový');
+    key('End');
+    eq('#796 … the last item reached by the keyboard', active(), 'Konec');
+    dispatch('scroll', menus()[0]);
+    eq('#796 … scrolled inside: stays open', menus().length, 1);
+    pointer('pointerdown', b);
+    showContextMenu(40, 84, fileMenu(), { opener: B });
+    eq('#796 … the second press on the button closes it', [menus().length, active()], [0, 'btn-file']);
+    const at = (x: number, y: number, tall: number, opts?: object) => {
+      const r = place(x, y, tall, opts);
+      closeContextMenu();
+      return r;
+    };
+    eq('#796 it just fits below: as before', at(40, 84, 658), [40, 84, 658]);
+    eq('#796 a taller window: as before', ((win.innerHeight = 900), at(40, 84, 720)), [40, 84, 720]);
+    win.innerHeight = 750;
+    b.rect = { left: 40, top: 600 };
+    eq('#796 more room above: above the button, lower (600 − 4 − 8)', at(40, 624, 720), [40, 8, 588]);
+    eq('#796 it just fits above: as before', at(40, 624, 588), [40, 8, 588]);
+    eq('#796 opened upwards (the status bar): above too', at(40, 596, 720), [40, 8, 588]);
+    b.rect = { left: 40, top: 100 };
+    eq('#796 … opened upwards near the top of the window: under the button', at(40, 96, 720), [40, 124, 618]);
+    b.rect = { left: 40, top: 60 };
+    eq('#796 a right click on the button: only pushed into the window, as before', at(50, 70, 720), [50, 22, 720]);
+    eq('#796 … at its very top edge too', at(50, 60, 720), [50, 22, 720]);
+    eq('#796 a menu without a button: only pushed into the window, as before', at(40, 84, 720, {}), [40, 22, 720]);
+    win.innerHeight = 200;
+    b.rect = { left: 40, top: 90 };
+    eq('#796 hardly any room below or above: next to the button, whole', at(40, 114, 150), [144, 42, 150]);
+    b.rect = { left: 1160, top: 90 };
+    eq('#796 … no room on the right: on its left', at(1160, 114, 150), [1056, 42, 150]);
+    win.innerWidth = 200;
+    b.rect = { left: 40, top: 80 };
+    eq('#796 … no room beside it either: under it, lower', at(40, 104, 150), [40, 104, 88]);
+    win.innerHeight = H;
+    win.innerWidth = W;
+    b.remove();
+  }
+
   // Opened from a modal dialog (#348): the menu goes into the dialog – the page under a modal is inert.
   {
     const dlg = doc.createElement('dialog');
