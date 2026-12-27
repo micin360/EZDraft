@@ -1,0 +1,129 @@
+// The spelling panel in the real SpellCheck and ScriptEditor (#715), with a stand-in for the worker whose answers the
+// test holds: a misspelling replaced by another misspelled word is underlined as soon as the answer comes – also when
+// it comes after the check that follows the edit.
+import { settle } from './dom-setup';
+import type { Block } from '../src/types';
+import type { SpellRequest, SpellResponse } from '../src/spell/protocol';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+
+const wrong = new Set(['chiba', 'chibba', 'chybba', 'zpatky']);
+/** The words asked about and not answered yet. */
+let held: (() => void)[] = [];
+const asked: string[] = [];
+class FakeWorker {
+  private f: (e: { data: SpellResponse }) => void = () => {};
+  addEventListener(type: string, f: (e: { data: SpellResponse }) => void) {
+    if (type === 'message') this.f = f;
+  }
+  postMessage(m: SpellRequest) {
+    const say = (data: SpellResponse) => this.f({ data });
+    if (m.type === 'init') queueMicrotask(() => say({ type: 'ready', ms: 1 }));
+    else if (m.type === 'suggest') queueMicrotask(() => say({ type: 'suggested', id: m.id, words: [] }));
+    else {
+      asked.push(...m.words);
+      held.push(() => say({ type: 'checked', id: m.id, wrong: m.words.filter((w) => wrong.has(w)) }));
+    }
+  }
+  terminate() {}
+}
+class FakeHighlight {
+  ranges: Range[];
+  constructor(...ranges: Range[]) {
+    this.ranges = ranges;
+  }
+}
+const highlights = new Map<string, FakeHighlight>();
+const g = globalThis as unknown as Record<string, unknown>;
+g.Worker = FakeWorker;
+g.Highlight = FakeHighlight;
+(CSS as unknown as { highlights: unknown }).highlights = highlights;
+const { ScriptEditor } = await import('../src/editor');
+const { SpellCheck, RECHECK_MS } = await import('../src/spell/spellview');
+const { newProject } = await import('../src/types');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const answer = async () => {
+  for (const f of held.splice(0)) f();
+  await settle();
+};
+const checkAgain = () => new Promise((r) => setTimeout(r, RECHECK_MS + 50));
+
+const root = document.body.appendChild(document.createElement('div'));
+root.contentEditable = 'true';
+const panel = document.body.appendChild(document.createElement('div'));
+const viewport = document.body.appendChild(document.createElement('div'));
+viewport.getBoundingClientRect = () => ({ top: 0, bottom: 800, height: 800, left: 0, right: 800, width: 800 }) as DOMRect;
+const project = newProject([]);
+const editor = new ScriptEditor(root, { change: () => spell.refresh(), caret: () => {} });
+const spell = new SpellCheck({
+  editor,
+  script: root,
+  panel,
+  project: () => project,
+  lang: () => 'cs',
+  setLang() {},
+  readOnly: () => false,
+  caret: () => null,
+  viewport: () => viewport,
+  typing: () => false,
+  showPanel() {},
+  restoreCaret() {},
+  say() {},
+  storage: () => localStorage,
+  historyKey: () => false,
+});
+const B = (id: string, text: string): Block => ({ id, type: 'action', text });
+const underlined = () => (highlights.get('spell')?.ranges ?? []).map((r) => r.toString());
+const current = () => highlights.get('spell-current')?.ranges.map((r) => r.toString()) ?? [];
+
+editor.load([B('a', 'Je tu chiba v textu.'), B('b', 'Jde zpatky domů.')]);
+await settle();
+spell.start(1);
+await settle();
+await answer();
+eq('(setup) the misspellings are underlined, the panel is at the first', [underlined(), current()], [['chiba', 'zpatky'], ['chiba']]);
+
+// The answer about the new word comes after the check that follows the edit.
+spell.replace('chibba');
+eq('replaced: the text', editor.getBlocks()[0].text, 'Je tu chibba v textu.');
+eq('replaced: the new word is asked about at once', asked.includes('chibba'), true);
+await checkAgain();
+eq('no answer yet: only what is known is underlined', underlined(), ['zpatky']);
+await answer();
+eq('the answer came late: the new misspelling is underlined right away', underlined(), ['chibba', 'zpatky']);
+
+// The answer comes first; a misspelling the panel is not at (from the context menu).
+const other = spell.missAt({ index: 0, offset: 7 });
+eq('(setup) the panel is at the other one', [current(), other?.word], [['zpatky'], 'chibba']);
+spell.replace('chybba', other);
+await answer();
+eq('the answer came before that check: underlined with it, the panel stays where it was', [underlined(), current()], [['chybba', 'zpatky'], ['zpatky']]);
+await checkAgain();
+await answer();
+eq('… and after it the same', underlined(), ['chybba', 'zpatky']);
+
+// A right word: nothing underlined there.
+spell.replace('zpátky');
+await answer();
+await checkAgain();
+eq('replaced by a right word: no underline', underlined(), ['chybba']);
+
+// The last misspelling replaced by a wrong word: the panel goes to it once it is known.
+spell.step(1);
+eq('(setup) the panel is at the last one', current(), ['chybba']);
+spell.replace('chiba');
+await settle();
+eq('replaced by a word known as wrong: at it at once', [underlined(), current()], [['chiba'], ['chiba']]);
+wrong.add('chibva');
+spell.replace('chibva');
+await checkAgain();
+await answer();
+eq('replaced by a word not known yet: at it once the answer comes', [underlined(), current()], [['chibva'], ['chibva']]);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

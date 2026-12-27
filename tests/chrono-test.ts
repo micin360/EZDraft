@@ -2,6 +2,7 @@
 // validation, sync (bchr), history, 3-way merge and the notice of an older version.
 import * as Y from 'yjs';
 import { cpuMs } from './cputime';
+import { rndFrom, tally } from './rnd';
 import {
   chronoJumps,
   chronoLabel,
@@ -463,21 +464,23 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
     return out.map((x) => x.id);
   };
   // Random boards: some cards with a key (equal keys too), some without, an unsafe id.
-  let seed = 7;
-  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+  const rnd = rndFrom(7);
+  const lanes = tally(2);
+  const digits = tally(8);
   let same = 0;
   const TRIES = 300;
   for (let t = 0; t < TRIES; t++) {
     const b = emptyBoard();
     const n = 1 + rnd(25);
-    for (let i = 0; i < n; i++) newBeat(b, rnd(2) ? 'lane1' : 'lane2', rnd(30), { title: String(i) });
+    for (let i = 0; i < n; i++) newBeat(b, lanes.add(rnd(2)) ? 'lane1' : 'lane2', rnd(30), { title: String(i) });
     if (t % 10 === 0) b.beats[0].id = 'constructor';
     const c: Record<string, { o: string }> = {};
-    for (const x of b.beats) if (rnd(3)) c[x.id] = { o: KEY_DIGITS[1 + rnd(8)] + (rnd(2) ? KEY_DIGITS[1 + rnd(5)] : '') };
+    for (const x of b.beats) if (rnd(3)) c[x.id] = { o: KEY_DIGITS[1 + digits.add(rnd(8))] + (rnd(2) ? KEY_DIGITS[1 + rnd(5)] : '') };
     if (t % 3) b.canvas.chrono = c;
     if (JSON.stringify(chronoOrder(b).map((x) => x.id)) === JSON.stringify(oldOrder(b))) same++;
   }
   eq(`#172 the new order is the earlier one on ${TRIES} random boards (keys, equal keys, cards without a key, unsafe ids)`, same, TRIES);
+  eq('#715 … and the boards really differ: both lines, every key', [lanes.even(), digits.even()], [true, true]);
 
   // A large project: 50 000 cards, half with a key, told backwards – quadratic work (the earlier
   // algorithm, ~6·10^8 steps) takes seconds here, O(n log n) some tens of ms.

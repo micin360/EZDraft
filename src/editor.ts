@@ -1701,13 +1701,17 @@ export class ScriptEditor {
         const no = br.label ?? String(br.page);
         if (el.dataset.break !== no) el.dataset.break = no;
         writeStyle(el, '--pad', `calc(var(--line) * ${br.pad})`);
-      } else if (el.dataset.break) {
-        delete el.dataset.break;
-        el.style.removeProperty('--pad');
-      }
+      } else this.dropBreak(el);
       this.applySplits(el, p.splits?.get(i));
     });
     writeStyle(this.root, '--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
+  }
+
+  /** The element starts no page (any more). */
+  private dropBreak(el: HTMLElement) {
+    if (!el.dataset.break) return;
+    delete el.dataset.break;
+    el.style.removeProperty('--pad');
   }
 
   /**
@@ -1721,12 +1725,30 @@ export class ScriptEditor {
     const up = new Map<HTMLElement, string>();
     const after = new Map<HTMLElement, string>();
     let tail = '';
+    const prop = (el: HTMLElement, attr: 'dualUp' | 'dualAfter', name: string, v: string | undefined) => {
+      if (v === undefined) {
+        if (el.dataset[attr] === undefined) return;
+        delete el.dataset[attr];
+        el.style.removeProperty(name);
+      } else {
+        if (el.dataset[attr] === undefined) el.dataset[attr] = '';
+        writeStyle(el, name, v);
+      }
+    };
     // The columns first: a note is measured at its column's width.
     for (const d of p.duals ?? []) for (let i = d.start; i < d.end && i < els.length; i++) side.set(els[i], i < d.mid ? 'l' : 'r');
     for (const el of els) {
       const s = side.get(el);
       if (s) {
         if (el.dataset.dual !== s) el.dataset.dual = s;
+        // An action after a pair or at a page's start that became a note (#715): its shift and page mark go before it
+        // is measured (a note has none, D-165) – counted in, they would move the columns until the next edit.
+        if (el.dataset.type === 'note') {
+          prop(el, 'dualUp', '--dual-up', undefined);
+          prop(el, 'dualAfter', '--dual-after', undefined);
+          this.dropBreak(el);
+          this.applySplits(el, undefined);
+        }
       } else if (el.dataset.dual) delete el.dataset.dual;
     }
     for (const d of p.duals ?? []) {
@@ -1748,16 +1770,6 @@ export class ScriptEditor {
       if (els[d.end]) after.set(els[d.end], extra);
       else tail = extra;
     }
-    const prop = (el: HTMLElement, attr: 'dualUp' | 'dualAfter', name: string, v: string | undefined) => {
-      if (v === undefined) {
-        if (el.dataset[attr] === undefined) return;
-        delete el.dataset[attr];
-        el.style.removeProperty(name);
-      } else {
-        if (el.dataset[attr] === undefined) el.dataset[attr] = '';
-        writeStyle(el, name, v);
-      }
-    };
     for (const el of els) {
       prop(el, 'dualUp', '--dual-up', up.get(el));
       prop(el, 'dualAfter', '--dual-after', after.get(el));

@@ -659,7 +659,10 @@ export class SpellCheck {
       return this.render();
     }
     const lang = this.host.lang();
-    void this.client(lang)?.check([checkForm(repl)]);
+    // (Shown when the answer comes, #715: the check a moment later doesn't wait for a word already asked about.)
+    void this.client(lang)
+      ?.check([checkForm(repl)])
+      .then((got) => got && this.host.lang() === lang && this.repaintNow());
     if (m === this.current) this.go(1, { index: m.index, offset: m.start + repl.length });
   }
 

@@ -4,6 +4,7 @@
 // Import and export of whole scripts with dual dialogue (#350) keep the formatting of both columns.
 import { blockedRequests } from './dom-setup';
 import { cpuMs } from './cputime';
+import { rndFrom, tally } from './rnd';
 const { alignRuns, fdxColor, fdxFormat, fdxRunAttrs, htmlRuns, HTML_LIMITS, parseEmphasis, toHtml, writeEmphasis } = await import('../src/markcodec');
 const { parseFountain, toFountain } = await import('../src/fountain');
 const { parseFdx, toFdx } = await import('../src/fdx');
@@ -51,8 +52,9 @@ const hl = (s: number, e: number, c: import('../src/textmarks').HlColor = 'yello
   // Crossing kinds can't be said in Fountain without being read otherwise: the text stays, the emphasis goes.
   eq('W7b crossing kinds: the text exactly, no emphasis rather than a wrong one', parseEmphasis(writeEmphasis('abcdef', [b(0, 4), it(2, 6)])).text, 'abcdef');
   // Property: any text with any spans – the text always comes back exactly.
-  let seed = 7;
-  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const rnd = rndFrom(7);
+  const letters = tally(8);
+  const formats = tally(3);
   const alphabet = ['a', 'b', ' ', '*', '_', '\\', 'ř', '\n'];
   let lost = 0;
   let wrong = 0;
@@ -60,12 +62,12 @@ const hl = (s: number, e: number, c: import('../src/textmarks').HlColor = 'yello
   for (let n = 0; n < 1500; n++) {
     const len = 1 + rnd(14);
     let t = '';
-    for (let i = 0; i < len; i++) t += alphabet[rnd(alphabet.length)];
+    for (let i = 0; i < len; i++) t += alphabet[letters.add(rnd(alphabet.length))];
     const spans: Span[] = [];
     for (let i = rnd(3); i > 0; i--) {
       const s = rnd(len);
       const e = s + 1 + rnd(len - s);
-      spans.push({ s, e, k: (['bold', 'italic', 'underline'] as const)[rnd(3)] });
+      spans.push({ s, e, k: (['bold', 'italic', 'underline'] as const)[formats.add(rnd(3))] });
     }
     const w = writeEmphasis(t, spans);
     const back = parseEmphasis(w);
@@ -80,6 +82,7 @@ const hl = (s: number, e: number, c: import('../src/textmarks').HlColor = 'yello
   }
   eq('W8 1 500 random texts: the text always comes back', lost, 0);
   eq('W9 … and never with formatting it didn’t have', [wrong, example], [0, '']);
+  eq('W10 … and the texts really differ: every letter, every kind (#715)', [letters.even(), formats.even()], [true, true]);
 }
 
 // ---- Final Draft runs
