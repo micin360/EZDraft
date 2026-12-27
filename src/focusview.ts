@@ -233,10 +233,14 @@ export class FocusView {
       this.host.say('Projekt je jen pro čtení – Jen piš dál tu nejde.');
       return;
     }
-    if (!this.on) this.enter();
+    // (In one: the bars going away move the text as well.)
+    ed.keepPlace(() => {
+      if (!this.on) this.enter();
+      if (!this.on) return;
+      ed.restoreCaret();
+      ed.setWriteLock(true);
+    });
     if (!this.on) return;
-    ed.restoreCaret();
-    ed.setWriteLock(true);
     this.syncButtons();
     this.host.say('Jen piš dál zapnuto – text nad prvkem, ve kterém píšete, je skrytý a zamčený.');
   }
