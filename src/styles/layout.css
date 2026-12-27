@@ -74,9 +74,11 @@
   margin-left: var(--sp-2);
   font-size: var(--fs-mini);
 }
-/* „Projekty“ is always whole (#712), its focus ring inside: the group clips what is out of it. */
-.bar .bar-start > .btn {
-  flex: none;
+/* „Projekty“ is always whole (#712; on a phone it gives way to the save state), its focus ring inside: the group clips what is out of it. */
+@media (min-width: 961px) {
+  .bar .bar-start > .btn {
+    flex: none;
+  }
 }
 .bar .bar-start > .btn:focus-visible {
   outline-offset: -2px;

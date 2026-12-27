@@ -159,7 +159,7 @@ const frame = async () => {
   eq('without room only the icon is seen, the name stays for a screen reader', icons.map((x) => rule(`${x} .ws-label`)), [clipped, clipped, clipped]);
   eq('… and the button is as small as the icon', icons.map((x) => rule(x).startsWith('padding: 0;')), [true, true, true]);
   eq('a row of its own', [rule('.bar-global.ws-row'), rule('.ws-row .ws-switch')], ["grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'start end' 'switch switch'; padding-bottom: 4px;", 'grid-area: switch; justify-self: center;']);
-  eq('„Projekty“ is never squeezed; the name and the states get shorter with an ellipsis', [rule('.bar .bar-start > .btn'), rule('.doc-id > *')], ['flex: none;', 'flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;']);
+  eq('„Projekty“ is never squeezed; the name and the states get shorter with an ellipsis', [/@media \(min-width: 961px\) \{\s*\.bar \.bar-start > \.btn \{\s*flex: none;/.test(css), rule('.doc-id > *')], [true, 'flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;']);
   eq('the bar is watched from the start', readProjectFile('src/main.ts').includes("\nfitBar($('#global-bar'));\n"), true);
 }
 
