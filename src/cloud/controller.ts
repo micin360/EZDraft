@@ -1617,7 +1617,9 @@ export class CloudController {
     // A colleague's project open now: joined again if the link's question is declined (D-191).
     // (Left already by who opens this one: it waits to be joined again.)
     const guest = this.isGuest ? this.info?.pid : this.pendingShared;
-    this.cameFrom = guest && guest !== pid && this.shows(guest) ? guest : null;
+    // (Or left by an opening before this one, which never showed its project.)
+    const came = guest && this.shows(guest) ? guest : this.cameFrom;
+    this.cameFrom = came && came !== pid && this.shows(came) ? came : null;
     // Before leave(): it waits for the server too (the presence), and what is waited for is said on time (#597).
     const WAITS = 'Otevírám sdílený projekt – čekám na server…';
     // Tried again by itself: the status says it all the time.
@@ -1720,6 +1722,7 @@ export class CloudController {
           done(); // now it may wait for the user
           if (!(await this.mayShow(pid))) throw new OpenCancelledError();
           if (!live()) return this.stale(s);
+          this.checkWriteLevel(s); // (what came while asked was not looked at)
           // The shared project is the open one now (also if showing it failed: the error is reported).
           try {
             this.loadSharedOwn(s.read(newProject()), info.title);
@@ -1801,6 +1804,7 @@ export class CloudController {
           done();
           if (!(await this.mayShow(pid))) throw new OpenCancelledError();
           if (!live()) return this.stale(s);
+          this.checkWriteLevel(s);
           try {
             this.loadSharedOwn(s.read(newProject()), info.title);
           } finally {

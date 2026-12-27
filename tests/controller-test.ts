@@ -3894,13 +3894,14 @@ async function colleagueChange(edit: (cp: Project) => void) {
   const applied = applyRemoteCalls;
   hs.mayReplace = async () => {
     asks++;
+    await wait(20); // (a colleague's change comes by a timer)
     (ctrl as unknown as { events(c: () => unknown): { remote(): void } }).events(() => priv.session).remote();
     await wait(60);
     return false;
   };
   const refusedFar = await said(() => ctrl.openCloud(far));
   await wait(50);
-  eq('#761 connected, asked: nothing of it in the project still open', [refusedFar, applyRemoteCalls - applied, local.meta.title, priv.session === null], [[], 0, 'Projekt B', true]);
+  eq('#761 connected, asked: nothing of it in the project still open', [refusedFar, asks, applyRemoteCalls - applied, local.meta.title, priv.session === null], [[], 2, 0, 'Projekt B', true]);
   connectivity.report(false);
   // … a project only being opened (never shown) is not opened by a refusal
   await switchTo(projectB());
@@ -3911,6 +3912,21 @@ async function colleagueChange(edit: (cp: Project) => void) {
   g2.open();
   await never;
   eq('#761 refused: a project that was never shown is not opened instead', [await said(() => ctrl.openCloud('pG761b')), (await wait(100), sameLoads.length), local.meta.title], [[], 0, 'Projekt B']);
+  // … a colleague's project shown, one opening given up for another, that one refused: the shown one is joined again
+  hs.mayReplace = async () => true;
+  await ctrl.openCloud('pG761b');
+  hs.mayReplace = async () => false;
+  await ctrl.leaveForSwitch();
+  const g3 = pauseLoadPersisted();
+  const first = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g3.open();
+  await first;
+  await seed('pG761d');
+  await ctrl.openCloud('pG761d');
+  await wait(300);
+  eq('#761 the second of two openings refused: the project shown is joined again', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
   hs.mayReplace = async () => (asks++, answer);
   asks = 1;
   await switchTo(projectB());
