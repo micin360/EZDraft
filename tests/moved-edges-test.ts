@@ -244,8 +244,9 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     eq(n(`… what was written on is there, ${who}`), missing(a, 'synopsis', ['dnes', 'venku']), []);
   }
   // Two wrote at once and nobody merged it; a third one opens the project only then (the text not shown is gone from the
-  // document, its number is not), it and the one whose text it was both move the scene.
-  for (const k of ['synopsis', 'color'] as const) {
+  // document, its number is not), it and the one whose text it was both move the scene. (The other way round only the one
+  // who is gone has the text not shown.)
+  for (const k of ids[1] > ids[0] ? (['synopsis', 'color'] as const) : []) {
     const [x, y] = devices(ids);
     const [one, two] = k === 'color' ? ['#ff0000', '#0000ff'] : ['První', 'Druhá'];
     x.edit((p) => void (scene(p)[k] = one));
