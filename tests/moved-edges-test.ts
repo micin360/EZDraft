@@ -262,6 +262,16 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n(`${k} not known to one of the two who moved it`), x, c);
     eq(n(`… ${k}: both are there`), missing(c, k, [one, two]), []);
   }
+  // Two others' texts merged by the very move, one of the two moved the scene too: the merged one, no record.
+  for (const [at, other] of [[1, 3], [3, 1]]) {
+    const [r, x, y] = devices(ids);
+    r.get(x.edit(syn('Ráno je tma venku')));
+    r.get(y.edit(syn('Dnes Ráno je tma')));
+    r.edit(move(at));
+    x.edit(move(other));
+    ends(n(`merged by the move, ${at} and ${other}`), r, x);
+    eq(n(`… both in the scene, no record, ${at} and ${other}`), [field(r, 'synopsis'), open(r).length], ['Dnes Ráno je tma venku', 0]);
+  }
   // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
   {
     const [d, x, m] = devices(ids);

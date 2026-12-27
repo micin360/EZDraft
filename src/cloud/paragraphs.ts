@@ -603,8 +603,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const saw = (client: number) => (k[client] ??= Y.getState(doc.store, client));
     for (const it of itemsOf(yt)) saw(it.id.client);
     const v: Entry['v'] = {};
+    let many = false;
     for (const [key, last] of m._map) {
-      for (let it: Y.Item | null = last; it; it = it.left) saw(it.id.client);
+      let n = 0;
+      for (let it: Y.Item | null = last; it; it = it.left) saw(it.id.client), (n += it.length);
+      if (n > VERSIONS) many = true;
       if (!last.deleted && (KEYS as readonly string[]).includes(key)) v[key as Key] = verOf(last);
     }
     // (Its footnotes are records of their own: which versions of them were seen.)
@@ -624,10 +627,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       keepLost(other, shoot(m, null));
     }
     const r = other ? [] : r0;
-    // (Still not merged nor told: the text of one is not known here, or the merging failed.)
-    const isWhole = !a && [...MERGED].every((x) => {
+    // (Still not merged nor told: the text of one is not known here, or the merging failed. Merged in this very step: only
+    // the document says so yet. More versions than are looked through: not known.)
+    const isWhole = !a && !many && [...MERGED].every((x) => {
       const it = m._map.get(x);
-      return !it || !madeOf(m, x, id, it, () => true).h?.some((y) => !isListed({ now: '', ch: [] }, { id: y, now: str(anc.get(y)) }));
+      const merged = (y: string) => doc.getMap(MERGED_MAP).has(`${verOf(it!)}>${y}`);
+      return !it || !madeOf(m, x, id, it, () => true).h?.some((y) => !merged(y) && !isListed({ now: '', ch: [] }, { id: y, now: str(anc.get(y)) }));
     });
     // (A text in too many pieces: only what was known, not where they went.)
     put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}), ...(isWhole ? { w: 1 as const } : {}), ...(other ? {} : { o: keyOf(m._map.get('text')!.id) }) });
