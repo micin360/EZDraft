@@ -105,6 +105,10 @@ export class WorkView {
   private shown = '';
   /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
   private newText = '';
+  /** Whether a new task is written and not added. */
+  get unsent(): boolean {
+    return this.dlg.open && !!this.newText.trim();
+  }
   /** The dialog is being drawn again. */
   private drawing = false;
   /** The day written over a collaborator's while its field is being typed into (#688, #695), as its record has it. */

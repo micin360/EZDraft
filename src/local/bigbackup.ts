@@ -35,6 +35,22 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
       requestPersistence();
       return key;
     },
+    putNow(prefix, content, info, now) {
+      const key = `${prefix}${Math.random().toString(36).slice(2, 10)}`;
+      try {
+        // The browser's own transaction: Dexie's would begin and commit only in later steps, which a closing window doesn't have.
+        const tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
+        const stored = new Promise<boolean>((r) => {
+          tx.oncomplete = () => r(true);
+          tx.onabort = () => r(false);
+        });
+        tx.objectStore('docs').add({ key, content, info, updatedAt: now });
+        tx.commit?.();
+        return { key, stored };
+      } catch {
+        return null; // not open (yet), closing
+      }
+    },
     async get(key) {
       const row = await within(db.docs.get(key), waitMs);
       return typeof row?.content === 'string' ? { content: row.content, info: row.info } : null;
