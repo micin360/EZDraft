@@ -19,7 +19,7 @@
  * - **A paragraph really deleted stays deleted**; the device that wrote into it puts its last text into the conflict
  *   list. If the paragraph comes back (Zpět, the stash written a moment later), the record gives way to the edit.
  * - **A new text is never taken out** (#750): of two who write the same paragraph over at once neither has seen the other's
- *   text – both stay there, one after the other, and somebody deletes the one too many (`isNew`).
+ *   text – both stay there, one after the other, and somebody deletes the one too many (`withoutNew`).
  */
 import * as Y from 'yjs';
 import { versionHash } from '../alts';
@@ -1310,20 +1310,32 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
 
   /**
-   * Whether the text `e` threw away was gone from `s` as well: nothing there is known to `e`, so it is another new text, no
-   * edit of the old one (#750). (Not the old one typed again or taken back; a split threw nothing away; beside
-   * „OMITTED“ stands nothing, the heading of a scene left out waits in the stash.)
+   * `s` without the new texts (#750): what was written there once the text `e` threw away was gone, `e` not knowing that. It
+   * is no edit of that text and stays where it is. New is all of it when nothing there is known to `e`, else what somebody
+   * wrote after they had thrown a text away themselves – not the old one typed again or taken back (Zpět). (A text split or
+   * taken back was not thrown away; beside „OMITTED“ stands nothing, the heading of a scene left out waits in the stash.)
    */
-  const isNew = (s: Shot, e: Entry): boolean => {
+  const withoutNew = (s: Shot, e: Entry): Shot => {
     const text = s.run.map((p) => p.s).join('');
-    if (e.a !== 2 || e.u || (e.n && !isBack(e)) || !text.trim() || valueHash(text) === e.h || s.run.some((p) => p.s && !unread(e, p.c, p.k))) return false;
-    const [c, k] = s.m.split(':').map(Number);
-    return text.trim().toUpperCase() === OMITTED ? !e.n : !textOf(c, k).toUpperCase().includes(OMITTED);
+    if (s.over !== undefined || e.a !== 2 || e.u || e.n || !text.trim() || valueHash(text) === e.h) return s;
+    const [mc, mk] = s.m.split(':').map(Number);
+    if (s.type === 'scene' && text.trim().toUpperCase() !== OMITTED && textOf(mc, mk).toUpperCase().includes(OMITTED)) return s;
+    const backs = entriesOf(s.m).filter(isBack);
+    const isOld = (p: Piece) => !unread(e, p.c, p.k) || backs.some((x) => ((at) => at >= 0 && !unread(e, ...idAt(x.r, at)!))(placeIn(x.n!, p.c, p.k)));
+    const run = s.run.filter((p) => p.s);
+    if (!run.some(isOld)) return { ...s, run: [] };
+    const over = (p: Piece) => {
+      const at = Math.max(-1, ...[...(byMap.get(s.m) ?? [])].filter((key) => Number(key.split('|')[1]) === p.c && known.get(key)!.e!.a === 2).map(clockOf).filter((k) => k < p.k));
+      return at >= 0 && unread(e, p.c, at) && !backs.some((x) => x.n!.some(([c, from]) => c === p.c && from > at && from <= p.k));
+    };
+    const rest = run.filter((p) => isOld(p) || !over(p));
+    return rest.length < run.length ? { ...s, run: rest } : s;
   };
   /** Whether `s` has anything `e` did not know. */
-  const has = (s: Shot, e: Entry): boolean => {
+  const has = (shot: Shot, e: Entry): boolean => {
+    const s = withoutNew(shot, e);
     if (s.over !== undefined) return true;
-    if (isNew(s, e)) return false;
+    if (s !== shot && !s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1))) return false;
     if (s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1) || Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)))) return true;
     // (Only what was taken away here: characters of elsewhere an entry speaks of are none of this paragraph's.)
     if ((s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) return true;
@@ -1974,7 +1986,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const before = [...(byMap.get(s.m) ?? [])].filter((k) => known.get(k)!.e!.a && clockOf(k) >= (s.sv[Number(k.split('|')[1])] ?? 0)).sort((a, b) => clockOf(a) - clockOf(b));
       for (const k of before) {
         const e = known.get(k)!.e!;
-        if (!anc.keptAt(`s${s.m}|${k}`) && isOf(s, e) && has(s, e) && !isKept(s, e)) anc.keepAt(`s${s.m}|${k}`, s);
+        const old = withoutNew(s, e);
+        if (!anc.keptAt(`s${s.m}|${k}`) && isOf(s, e) && has(s, e) && !isKept(old, e)) anc.keepAt(`s${s.m}|${k}`, old);
       }
       const run = notThrown(s);
       if (total(run.map((p) => [p.c, p.k, p.s.length])) < total(s.run.map((p) => [p.c, p.k, p.s.length]))) anc.keepAt(key, { ...s, run });
@@ -2112,7 +2125,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const s = m instanceof Y.Map && m.parent === engine.blocks ? ((anc.keptAt(`sP${mapOf(key)}`) as Shot | undefined) ?? shoot(m as Y.Map<unknown>, tr)) : null;
       if (!s) continue;
       if (!isOf(s, e) || !has(s, e)) continue;
-      if (!isKept(s, e)) keep(`s${s.m}|${key}`, s);
+      const old = withoutNew(s, e);
+      if (!isKept(old, e)) keep(`s${s.m}|${key}`, old);
     }
     if (!waiting) for (const [key] of anc.kept('sP')) anc.dropAt(key);
   };

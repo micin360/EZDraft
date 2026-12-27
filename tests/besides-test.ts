@@ -480,7 +480,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   take(c, b);
   take(b, a);
   // (b, who has not heard that the alternate was thrown away, puts its own text there: that one comes back, D-199.)
-  eq('… thrown away long after: nothing told', [alts().every((x) => x.includes(TWO[1])), besides(a).length], [true, 0]);
+  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [['Jan volá.Eva spí.'], 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
