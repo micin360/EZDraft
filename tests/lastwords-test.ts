@@ -1371,6 +1371,27 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await card(T, 'qv4');
     eq('#739 held for a moment by another window: tried again', texts(T.w.shown), WHOLE);
     await end(T, 'QV4');
+    // A big project's content is in a row stored while the window was closing, later than the backup's own time
+    for (const ro of [false, true]) {
+      const n = ro ? '7' : '6';
+      await cutAfter(`QV${n}a`, `qv${n}`);
+      const [big] = waitingIds();
+      const { project, ...place } = JSON.parse(ls.getItem(slotKey(big))!) as BackupData;
+      const row = await bigBackups().put(`wbak:${Date.now().toString(36)}-${big}-`, JSON.stringify({ ...(project as Project), blocks: [...(project as Project).blocks, { id: 'uz', type: 'action', text: 'úplně poslední' }] }), { ...place, at: place.at! + 5000 }, Date.now());
+      ls.setItem(slotKey(big), JSON.stringify({ project, ...place, next: [row] }));
+      const holder = new ProjectLocks(hub.client(`QV${n}h`), bus.client(`QV${n}h`), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
+      if (ro) await holder.acquire(`drive:qv${n}`, 300);
+      const G = await ready(`QV${n}`);
+      await card(G, `qv${n}`);
+      if (!ro) eq('#739 the last state in a later row: it comes back', [texts(G.w.shown), G.w.notes.map((x) => /Doplnil jsem je/.test(x.text))], [[...WHOLE, 'úplně poslední'], [true]]);
+      else {
+        const b = G.w.notes[0]?.backup;
+        const r = await G.opener.restoreBackup(b!.id, { unsaved: true, at: b!.at });
+        eq('#739 … read-only: told, and „Otevřít zálohu“ opens it', [kept(G), r.msg, texts(G.w.shown)], [[[true, true]], null, [...WHOLE, 'úplně poslední']]);
+      }
+      await end(G, `QV${n}`);
+      hub.crash(`QV${n}h`);
+    }
     // Its very last state is missing
     await cutAfter('QV5a', 'qv5');
     const [o] = waitingIds();
@@ -1392,14 +1413,18 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     S.backups.start = async () => (await startOf({ abandoned: false }), S.backups.take('ulozeny1'));
     const look = S.backups.waiting.bind(S.backups);
     let next: Promise<void> | null = null;
+    let over: unknown = null;
     S.backups.waiting = async (...a) => {
       const t = await look(...a);
       next ??= card(S, 'qk2');
+      await next;
+      S.type('hned');
+      over = [S.opener.starting, S.writer.writeNow()];
       return t;
     };
     const r = await S.opener.restoreLast();
     await next;
-    eq('#739 another card while the start looks for the words: that one, the start gives way', [r.r, S.store.locKey, texts(S.w.shown)], ['stale', 'drive:qk2', FILE]);
+    eq('#739 another card while the start looks for the words: that one, backed up at once, the start gives way', [r.r, S.store.locKey, texts(S.w.shown), over], ['stale', 'drive:qk2', [...FILE, 'hned'], [null, true]]);
     await end(S, 'QN6');
     // The window's own backup counts until its start has decided
     const O = await ready('QN7');
@@ -1434,6 +1459,19 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await c9;
     eq('#739 „Pokračovat“ after the card: the project of the start', [r9.r, r9.go, texts(P.w.shown)], [true, true, ['neuložený']]);
     await end(P, 'QN9');
+    // … the start has nothing after all: the card
+    await cutAfter('QN10a', 'qn10');
+    const [ten] = waitingIds();
+    const N = open('QN10');
+    N.backups.tell(ten, (JSON.parse(ls.getItem(slotKey(ten))!) as BackupData).at!);
+    const pn = N.opener.restoreLast(() => new Promise<void>((x) => (go = x)));
+    const cn = card(N, 'qn10');
+    N.opener.continueStart();
+    await wait(5);
+    go();
+    await Promise.all([pn, cn]);
+    eq('#739 … with nothing to go on with, the card is opened', [N.store.locKey, texts(N.w.shown)], ['drive:qn10', WHOLE]);
+    await end(N, 'QN10');
   }
   {
     // Another account's backup of the same file: not a word, not touched

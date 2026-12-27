@@ -855,7 +855,7 @@ export class ProjectOpener {
    * it is open. False = nothing is being opened, what is open now is the choice.
    */
   continueStart(): boolean {
-    this.joins++; // the last choice: a card clicked before gives way
+    this.wentOn = this.joins; // the last choice: a card clicked before gives way
     return this.goOnStart();
   }
   private goOnStart(): boolean {
@@ -879,11 +879,13 @@ export class ProjectOpener {
       const gen = this.h.attempts.generation;
       await new Promise<void>((r) => this.asking.push(r));
       if (this.h.attempts.generation !== gen || n !== this.joins) return true; // something else chosen meanwhile
+      if (this.startNow && this.wentOn === n) return true; // „Pokračovat“ (with nothing to go on with, the card is opened)
       if (this.startNow && !go && !sameProject(this.startKey, key)) this.setStarting({ ...this.startNow, go });
     }
     return !!this.startNow && sameProject(this.startKey, key) && this.goOnStart();
   }
   private joins = 0;
+  private wentOn = -1;
   /** A project is open and its backup is being looked for: is it still the one chosen last? */
   private finishing: (() => boolean) | null = null;
 
@@ -903,12 +905,18 @@ export class ProjectOpener {
     this.finishing = still;
     // What the window's backup says of the project before is over: it isn't left behind as unsaved (#739).
     await writer.write().catch(() => false);
+    if (!still()) {
+      if (this.finishing === still) this.finishing = null;
+      return null;
+    }
     // The window's backup may become the one taken (#68).
     const release = writer.hold();
     // Another project opened meanwhile is backed up at once.
     const off = attempts.onNext(release);
+    // Read-only: the backup is only looked at, not taken – so never put into the project, whatever changes meanwhile.
+    const look = store.readOnly;
     try {
-      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d), store.readOnly).catch(() => null);
+      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d), look).catch(() => null);
       if (!t) return null;
       let used = false;
       try {
@@ -917,7 +925,7 @@ export class ProjectOpener {
         if (!still() || !sameProject(store.locKey, key)) return null;
         const w = weigh(t.data, normalizeProject(JSON.parse(content)));
         // Read-only here, or changed since it was loaded: the backup stays (D-073).
-        const ahead = w.ahead && !store.readOnly && !dropped && attempts.shown() === shown && stamp() === rev && !writer.touched ? w.ahead : null;
+        const ahead = w.ahead && !look && !store.readOnly && !dropped && attempts.shown() === shown && stamp() === rev && !writer.touched ? w.ahead : null;
         const o = { ...w, ahead, kept: w.kept && !ahead, older: t.data.older };
         const text = fileNote(o, t.data.name || t.info.title);
         if (o.kept) return backups.isTold?.(t.info.id, t.info.at) ? null : { text: text!, backup: { id: t.info.id, at: t.info.at } };
@@ -951,7 +959,7 @@ export class ProjectOpener {
     const { backups, attempts } = this.h;
     const t = (await backups.waiting?.(`shared:${pid}`, () => true, true).catch(() => null)) ?? null;
     if (!t) return null;
-    if (backups.isTold?.(t.info.id, t.info.at) || (!t.data.project && t.data.missing !== 'unread')) return null;
+    if (backups.isTold?.(t.info.id, t.info.at) || !t.data.unsent || (!t.data.project && t.data.missing !== 'unread')) return null;
     try {
       if (t.data.project && sameContent(attempts.shown(), normalizeProject(t.data.project))) return null;
     } catch {
@@ -1081,7 +1089,10 @@ export class ProjectOpener {
       // Opened as its file is: another closed window may have left changes of it (#739).
       if (o.r === true && note === null && !o.ahead && o.file !== undefined) {
         const still = this.h.attempts.stillFn();
-        off = this.h.attempts.onNext(release);
+        off = this.h.attempts.onNext(() => {
+          release();
+          this.setStarting(null);
+        });
         const n = await this.bringBack(o.file, still);
         if (!still()) return { r: 'stale', note: null };
         if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true } : {}) };

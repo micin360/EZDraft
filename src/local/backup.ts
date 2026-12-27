@@ -378,7 +378,7 @@ export const sameProject = (a: string | null, b: string | null): boolean => !!a 
 export const projectKeyOf = (d: BackupData): string | null => locKeyOf(d.loc) ?? (typeof d.guestPid === 'string' && d.guestPid ? `shared:${d.guestPid}` : null);
 
 /** It has changes of this project that may be nowhere else: not saved into its file / not in the queue of edits yet (#739). */
-const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent : !!d.pending) && sameProject(projectKeyOf(d), key);
+const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent || !!d.next?.length : !!d.pending) && sameProject(projectKeyOf(d), key);
 
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
@@ -1573,9 +1573,9 @@ export class WindowBackups {
    * (its start has not decided about it yet).
    */
   speaks(key: string, own = false): boolean {
-    const flag = key.startsWith('shared:') ? '"unsent":true' : '"pending":true';
+    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":['] : ['"pending":true'];
     const has = (id: string, raw: string | null) => {
-      if (!raw || (!own && id === this.slot) || !raw.includes(flag)) return false; // (parsed only when it may be one)
+      if (!raw || (!own && id === this.slot) || !flags.some((f) => raw.includes(f))) return false; // (parsed only when it may be one)
       const d = parseBackup(raw);
       return !!d && waitsFor(d, key);
     };
@@ -1595,14 +1595,18 @@ export class WindowBackups {
     if (key.startsWith('drive:')) await this.noteSent(key.slice('drive:'.length));
     const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
     const [e] = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
-    if (e && look) return { info: e.info, data: await this.full(e.info.id, e.data), own: false, adopt: () => undefined, abandon: () => undefined };
+    if (e && look) {
+      const data = await this.full(e.info.id, e.data);
+      return { info: describe(e.info.id, data), data, own: false, adopt: () => undefined, abandon: () => undefined };
+    }
     let t: Taken | null = null;
     // (Held for a moment: another window's Projects page learning that its window ended, #731.)
     for (let i = 0; e && !t && i < 10; i++) {
       if (i) await new Promise((r) => setTimeout(r, 50));
       t = await this.take(e.info.id);
     }
-    if (!e || !t || (ok(t.data, t.info) && t.info.at === e.info.at)) return t;
+    // (Its content may come from a row with a later time than the backup's own, #720: what is stored under the key tells.)
+    if (!e || !t || (ok(t.data, t.info) && this.get(slotKey(e.info.id)) === e.raw)) return t;
     t.abandon(); // written meanwhile
     return null;
   }
