@@ -1853,7 +1853,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * A local edit written over `o`, which nobody cleared: it goes on from it – unless `o` was never shown here: then from
    * the version the project here has and this device's one still waiting, and it has nothing of `o`: merged with it too.
    */
-  const goesOn = (where: Where, type: Y.AbstractType<unknown>, key: string, cur: Y.Item, o: string, isNew: (id: Y.ID) => boolean) => {
+  const continues = (where: Where, type: Y.AbstractType<unknown>, key: string, cur: Y.Item, o: string, isNew: (id: Y.ID) => boolean) => {
     if (!unseen.has(o)) return;
     const k = placeKey(where);
     const tip = ownTip(k);
@@ -2031,7 +2031,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const o = overDeleted(cur);
           const where: Where = { col, item: key, json: true };
           if (o && isAway(where, idKey(o))) {
-            goesOn(where, map as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);
+            continues(where, map as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);
             continue;
           }
           const over = o ? idKey(o) : returned?.has(item) ? marksOf('g', item).find((m) => m.client === String(doc.clientID))?.v[0] : undefined;
@@ -2056,7 +2056,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const o = overDeleted(cur);
           if (!o) continue;
           if (isAway(where, idKey(o))) {
-            goesOn(where, type as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);
+            continues(where, type as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);
             continue;
           }
           readKeys();
