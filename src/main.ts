@@ -159,7 +159,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
-import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsavedQuestion, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -4596,7 +4596,6 @@ async function cmdRename() {
   if (!name || sanitizeName(name) === old) return;
   if (!still()) return showNotice(OTHER_PROJECT, 0); // (#575; loaded again meanwhile it is the same one, #767)
   if (cloud.isGuest) return void cloud.renameShared(); // (joined to its sharing meanwhile)
-  if (store.readOnly) return flashLockBanner();
   if (isReadOnly()) return showNotice(NOW_READONLY, 0);
   await renameProject(name);
 }
@@ -6332,8 +6331,8 @@ if (isTauri()) {
     },
     save: async () => !store.pending || store.saveCurrent(),
     placed: () => store.placed(),
-    unsaved: () => state.dirty,
-    busy: () => store.placing || store.pending,
+    unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),
+    busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),
     backup: () => writer.settle(),
     closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
