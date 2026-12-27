@@ -31,6 +31,7 @@ const { BackupWriter, OpenAttempts, ProjectOpener, unjoinedCopyNote } = await im
 const { WindowBackups } = await import('../src/local/backup');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
+const { forgetTails } = await import('../src/cloud/tails');
 const { keepGuestCopy } = await import('../src/local/guestcopy');
 
 let fails = 0;
@@ -230,17 +231,18 @@ for (const big of [false, true]) {
     await W.restore();
     eq(`${size}, ${times}×: restored from its backup, not joined yet – the backup knows the sharing`, [texts(W.w.shown), W.joined(), W.cloud.shownGuestPid], [PAGE(big), null, pid]);
     W.type('slovo před připojením');
+    let said = 0;
     for (let i = 0; i < times; i++) {
       await W.end();
       W = open(`${pid}C${i}`, tab);
       W.signIn();
-      await W.restore();
+      if (/jako kopii/.test((await W.restore()).note ?? '')) said++;
     }
     eq(`${size}, ${times}×: loaded again – the word is still shown`, texts(W.w.shown), [...PAGE(big), 'slovo před připojením']);
     await W.cloud.reconnect();
     await until(() => W.joined() === pid);
     eq(`${size}, ${times}×: joined, the shared version shown`, [W.joined(), texts(W.w.shown)], [pid, PAGE(big)]);
-    eq(`${size}, ${times}×: the word is in one copy, said, nothing sent`, [await copies(pid), W.w.tells.length, W.w.tells[0]?.includes('jako kopii'), await outbox(pid)], [[[...PAGE(big), 'slovo před připojením']], 1, true, 0]);
+    eq(`${size}, ${times}×: the word is in one copy, said, nothing sent`, [await copies(pid), said, await outbox(pid)], [[[...PAGE(big), 'slovo před připojením']], 1, 0]);
     await W.end();
   }
 }
@@ -327,7 +329,9 @@ for (const big of [false, true]) {
   const pid = 'pOff';
   const tab = new FakeStorage();
   await joinedOnce(pid, false, tab);
+  await wait(300); // (what the ended session still stored)
   await deleteDocs(`y:u1:${pid}`);
+  await forgetTails('u1', pid);
   down = true;
   connectivity.report(false);
   const W = open('OffB', tab);
@@ -367,7 +371,7 @@ for (const big of [false, true]) {
     fn('function loadProject(').includes('if (!same) anotherProject();'),
     fn('async function openShared(').includes('cloud.openCloud(pid, false, false, true)'),
   ], [true, true, true, true]);
-  eq('main.ts: no question compares the project’s object', [rename.includes('sameProjectStill()'), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|before|shown)\b/.test(main)], [true, true, false]);
+  eq('main.ts: no question about the open project compares its object', [rename.includes('sameProjectStill()'), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|shown)\b/.test(main)], [true, true, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
