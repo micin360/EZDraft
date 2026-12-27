@@ -1311,14 +1311,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /**
    * Whether the text `e` threw away was gone from `s` as well: nothing there is known to `e`, so it is another new text, no
-   * edit of the old one (#750). (Not the old one typed again or taken back; a split threw nothing away; a scene left out
-   * has its heading elsewhere.)
+   * edit of the old one (#750). (Not the old one typed again or taken back; a split threw nothing away; beside
+   * „OMITTED“ stands nothing, the heading of a scene left out waits in the stash.)
    */
   const isNew = (s: Shot, e: Entry): boolean => {
     const text = s.run.map((p) => p.s).join('');
     if (e.a !== 2 || e.u || (e.n && !isBack(e)) || !text.trim() || valueHash(text) === e.h || s.run.some((p) => p.s && !unread(e, p.c, p.k))) return false;
     const [c, k] = s.m.split(':').map(Number);
-    return !textOf(c, k).toUpperCase().includes(OMITTED);
+    return text.trim().toUpperCase() === OMITTED || !textOf(c, k).toUpperCase().includes(OMITTED);
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (s: Shot, e: Entry): boolean => {
