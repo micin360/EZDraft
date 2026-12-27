@@ -170,9 +170,8 @@ export class FootnoteBubble {
     const c = this.cur;
     const text = this.input.value.replace(/\s+/g, ' ').trim();
     if (!c || !text || text === c.text || this.input.readOnly || !this.markOf(c.id)) return;
-    this.write(c, text);
-    const now = this.host.editor.footnoteAt(this.markOf(c.id))?.text;
-    if (now === undefined) return;
+    if (!this.write(c, text)) return; // (read-only meanwhile: what is written stays in the bubble)
+    const now = this.host.editor.footnoteAt(this.markOf(c.id))?.text ?? text;
     c.text = now;
     if (now !== text) this.input.value = now; // with a collaborator's words
   }
@@ -202,14 +201,15 @@ export class FootnoteBubble {
     if (save) this.host.editor.focusFootnote(c.id);
   }
 
-  private write(c: { id: string; text: string; fresh: boolean }, text: string) {
+  private write(c: { id: string; text: string; fresh: boolean }, text: string): boolean {
     const theirs = this.host.editor.footnoteAt(this.markOf(c.id))?.text ?? c.text;
     let m = savedOver(c.text, text, theirs, true);
     if (m.value.length > FOOTNOTE_MAX) m = { value: text, other: theirs };
     const place = { col: 'footnote', item: c.id, field: 'text' };
-    if (!this.host.editor.setFootnote(c.id, m.value, c.fresh)) return;
+    if (!this.host.editor.setFootnote(c.id, m.value, c.fresh)) return false;
     if (m.other !== undefined) clashed({ place, kept: m.value, other: m.other });
     wrote(place, m.value, theirs);
+    return true;
   }
 
   private remove() {

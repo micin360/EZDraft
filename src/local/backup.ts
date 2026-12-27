@@ -70,6 +70,19 @@ const newerRow = (rows: readonly string[], id: string, named: string): string | 
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
 
+/** How many rows asked for and not known to be stored a backup names. */
+const NEXT_MAX = 4;
+/** The rows asked for of a stored backup (`next`, always written last), read without parsing a big one. */
+const nextOf = (raw: string | null): string[] => {
+  const m = /"next":(\["wbak:[a-z0-9-]+"(?:,"wbak:[a-z0-9-]+")*\])\}$/.exec(raw?.slice(-600) ?? '');
+  return m ? (JSON.parse(m[1]) as string[]) : [];
+};
+/** All rows a stored backup names. */
+const rowsOf = (raw: string | null): string[] => {
+  const row = rowOf(raw);
+  return row ? [row, ...nextOf(raw)] : nextOf(raw);
+};
+
 /** sessionStorage: the backup this tab's start could not open (#656) – tried again after a reload. '' = none. */
 export const UNOPENED_KEY = 'aidraft.unopened';
 
@@ -164,8 +177,11 @@ export interface BackupData {
   base?: string;
   /** Without `project` (#652): the row with its content; null = only where the project is. */
   big?: string | null;
-  /** The row before `big`, while that one was only asked for (the window was closing, #720): used when `big` isn't there. */
-  was?: string;
+  /**
+   * Rows with newer content than this backup's own, the newest first, asked for while the window was closing (#720): the
+   * first one that is there is the backup's content, else its own. Always written last (`nextOf`).
+   */
+  next?: string[];
   /** The project's title, for a backup without `project`. */
   title?: string;
   /** A colleague's project (#720): the last changes weren't in the device's queue of edits yet – only here. */
@@ -460,18 +476,19 @@ export class WindowBackups {
 
   /** Stores a backup; the row the previous one named goes. */
   private replace(k: string, v: string): boolean {
-    const old = rowOf(this.get(k));
+    const old = rowsOf(this.get(k));
     if (!this.put(k, v)) return false;
     this.last = v;
-    if (old && old !== rowOf(v)) this.dropRow(old);
+    const named = rowsOf(v);
+    for (const row of old) if (!named.includes(row)) this.dropRow(row);
     return true;
   }
 
   /** Removes a backup with its row. */
   private forget(k: string) {
-    const row = rowOf(this.get(k));
+    const rows = rowsOf(this.get(k));
     this.remove(k);
-    if (row) this.dropRow(row);
+    for (const row of rows) this.dropRow(row);
   }
 
   private dropRow(row: string) {
@@ -480,25 +497,48 @@ export class WindowBackups {
 
   /** The backup with its project read from its row (or a later one of it, `newerRow`); `missing` says why there is none. */
   private async full(id: string, d: BackupData): Promise<BackupData> {
+    const { next, ...base } = d;
+    if (!Array.isArray(next) || !next.length) return this.own(id, d);
+    // Asked for while the window was closing (#720): the newest one that got there; else what the backup held before.
+    let missed = false;
+    for (const key of next) {
+      if (typeof key !== 'string' || !key.startsWith(BIG_PREFIX)) continue;
+      try {
+        const r = await this.o.big?.get(key);
+        const own = r && this.stored(id, key, r);
+        if (own) return missed ? { ...own, older: true } : own;
+      } catch {
+        // Can't be read now: it waits, an older content never takes its place.
+        const { project: _p, ...place } = base;
+        return { ...place, missing: 'unread' };
+      }
+      missed = true;
+    }
+    const before = await this.own(id, base);
+    return before.project ? { ...before, older: true } : before;
+  }
+
+  /** The backup in a row. Whose it is and where it belongs is what was stored with it, never what the older one says (D-204). */
+  private stored(id: string, key: string, r: { content: string; info?: unknown }): BackupData | null {
+    const project = parseBackup(`{"project":${r.content}}`)?.project;
+    const own = project && r.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: key } : null;
+    return own && !this.foreign(describe(id, own)) ? own : null;
+  }
+
+  private async own(id: string, d: BackupData): Promise<BackupData> {
     if (d.project) return d;
     if (typeof d.big !== 'string') return { ...d, missing: 'place' };
     const big = this.o.big;
     try {
       if (!big) return { ...d, missing: 'unread' };
-      const parse = (content: string) => parseBackup(`{"project":${content}}`)?.project;
       const row = await big.get(d.big);
       if (row) {
-        const project = parse(row.content);
+        const project = parseBackup(`{"project":${row.content}}`)?.project;
         return project ? { ...d, project } : { ...d, missing: 'gone' };
       }
-      let later = newerRow(await big.keys(), id, d.big);
-      let r = later ? await big.get(later) : null;
-      // Asked for while the window was closing and not stored after all (#720): the state before it.
-      if (!r && typeof d.was === 'string' && d.was.startsWith(BIG_PREFIX)) r = await big.get((later = d.was));
-      const project = r && parse(r.content);
-      // Whose it is and where it belongs is what was stored with it, never what the older backup says (D-204).
-      const own: BackupData | null = project && r?.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later, ...(later === d.was ? { older: true as const } : {}) } : null;
-      return own && !this.foreign(describe(id, own)) ? own : { ...d, missing: 'gone' };
+      const later = newerRow(await big.keys(), id, d.big);
+      const r = later ? await big.get(later) : null;
+      return (r && this.stored(id, later!, r)) || { ...d, missing: 'gone' };
     } catch {
       return { ...d, missing: 'unread' };
     }
@@ -516,13 +556,13 @@ export class WindowBackups {
       const named = new Set<string>();
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
-        const row = k?.startsWith(LEGACY_KEY) ? rowOf(s.getItem(k)) : null;
+        const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
+        for (const r of nextOf(raw)) named.add(r);
+        const row = rowOf(raw);
         if (!row) continue;
         named.add(row);
         const later = rows.includes(row) ? null : newerRow(rows, idOf(k!), row);
         if (later) named.add(later);
-        const was = parseBackup(s.getItem(k!))?.was;
-        if (typeof was === 'string') named.add(was);
       }
       for (const row of rows) if (!named.has(row) && Math.abs(this.clock() - rowAt(row)) > ROW_GRACE_MS) await big.remove(row);
     } catch {
@@ -1304,40 +1344,35 @@ export class WindowBackups {
     const had = parseBackup(before);
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock());
     if (!put) return { r: 'off' };
-    // The last state surely stored stays named until the new one is there; another project's is no state of this one.
-    const loc = locKeyOf(data.loc);
-    const same = !!had && (had.backupId === data.backupId || (!!loc && locKeyOf(had.loc) === loc && had.uid === data.uid));
-    const old = rowOf(before);
-    const safe = same ? (had.was ?? old) : null;
-    const stub = JSON.stringify({ big: put.key, ...(safe ? { was: safe } : {}), title, ...place });
-    // Whole in localStorage with changes that are nowhere else: replaced only once the new state is stored.
-    if (same && had.project && (had.pending || had.dirty)) {
-      written();
-      return {
-        r: 'storing',
-        done: put.stored.then((ok) => {
-          if (ok && this.get(key) === before && this.put(key, JSON.stringify({ big: put.key, title, ...place }))) {
-            this.last = this.get(key);
-            return true;
-          }
-          this.dropRow(put.key);
-          return false;
-        }),
-      };
+    const plain = JSON.stringify({ big: put.key, title, ...place });
+    // Work in it that may be nowhere else stays, whole or in its row, until the new content is stored: beside it only
+    // the rows asked for are named, the newest first (`full` reads them, #720).
+    const work = !!had && hasContent(had) && (describe('x', had).unsaved || !locKeyOf(had.loc));
+    let now = plain;
+    if (work) {
+      const { next: _n, ...rest } = had;
+      now = JSON.stringify({ ...rest, next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
     }
-    if (!this.put(key, stub)) {
-      void put.stored.then(() => this.dropRow(put.key));
-      return { r: 'off' };
+    if (!this.put(key, now)) {
+      if (!work) {
+        void put.stored.then(() => this.dropRow(put.key));
+        return { r: 'off' };
+      }
+      now = before!; // (no room even for the name)
     }
-    this.last = stub;
+    this.last = now;
     written();
     const done = put.stored.then((ok) => {
-      const mine = this.get(key) === stub;
+      const cur = this.get(key);
+      const mine = cur === now;
       if (ok) {
-        // (Not named any more: a later state took over and keeps what it needs.)
-        if (!mine || !this.put(key, JSON.stringify({ big: put.key, title, ...place }))) return mine;
-        this.last = this.get(key);
-        for (const row of new Set([old, safe])) if (row) this.dropRow(row);
+        // A later state took over: it knows what it needs.
+        if (!mine || !this.put(key, plain)) {
+          if (!rowsOf(cur).includes(put.key)) this.dropRow(put.key);
+          return false;
+        }
+        this.last = plain;
+        for (const row of rowsOf(now)) if (row !== put.key) this.dropRow(row);
         return true;
       }
       // Not there: the backup says again what it said before.

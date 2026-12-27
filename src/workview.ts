@@ -107,7 +107,7 @@ export class WorkView {
   private newText = '';
   /** Whether a new task is written and not added. */
   get unsent(): boolean {
-    return !!this.newText.trim();
+    return this.dlg.open && !!this.newText.trim();
   }
   /** The dialog is being drawn again. */
   private drawing = false;

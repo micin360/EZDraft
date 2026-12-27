@@ -69,7 +69,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
   let hidden = 'visible';
   Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
   const script = doc.body.appendChild(doc.createElement('div'));
-  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '' };
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0 };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
     io,
@@ -109,7 +109,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     afterOpen: () => writer.schedule(),
     beforeSwitch: async () => true,
     setDirty: (d) => void (w.dirty = d && store.loc.kind === 'memory'),
-    setPendingShared() {},
+    setPendingShared: (pid) => void (w.joins = pid),
     notify() {},
     addRecent() {},
     errMsg: String,
@@ -130,6 +130,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     backup: () => writer.writeNow() || !!o.guest?.(),
     save: () => store.saveNow(),
     unsaved: () => (w.dirty && !o.guest?.()) || !!(store.pending && store.error),
+    back: () => void w.back++,
   });
   const type = (text: string) => {
     w.shown = { ...w.shown, blocks: [...w.shown.blocks, { id: `t${Math.random().toString(36).slice(2, 8)}`, type: 'action', text } as Block] };
@@ -166,7 +167,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     await go(3000);
     await writer.write();
   };
-  return { w, store, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
+  return { w, win, store, backups, writer, opener, doc, script, type, leave, gone, hide, go, onDrive, timers };
 }
 type Win = ReturnType<typeof open>;
 const rawOf = (x: Win) => JSON.parse(ls.getItem(slotKey(x.backups.id!)) ?? 'null') as BackupData | null;
@@ -435,7 +436,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   hold = true;
   A.leave();
   const now = rawOf(A)!;
-  eq('big: the state before named beside the new one', [now.big !== first, now.was, (await rows()).includes(first)], [true, first, true]);
+  eq('big: the state before stays, the new one named beside it', [now.big, now.next?.length, (await rows()).includes(first)], [first, 1, true]);
   const kept = ls.getItem(slotKey(id))!;
   const R = open('W2');
   eq('big: the new one never got there – the one before is read', texts((await R.backups.readFull(id))?.project), ['velký', 'první']);
@@ -450,7 +451,20 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   A.leave();
   const both = rawOf(A)!;
   const older = await R.backups.readFull(id);
-  eq('big: two not stored in a row – still the last one that is, and it is known to be older', [both.big !== now.big, both.was, texts(older?.project), older?.older], [true, first, ['velký', 'první'], true]);
+  eq('big: two not stored in a row – still the last one that is, and it is known to be older', [both.big, both.next?.length, texts(older?.project), older?.older], [first, 2, ['velký', 'první'], true]);
+  // The former of the two got there after all: that one, known to be older; the latter: whole
+  const row = (await db.docs.get(first))!;
+  const got = async (key: string, text: string) => {
+    await db.docs.put({ ...row, key, content: JSON.stringify(proj('Velký 2', text)) });
+    const d = await R.backups.readFull(id);
+    return [texts(d?.project), !!d?.older];
+  };
+  eq('big: the newest one that got there is read', [await got(both.next![1], 'třetí'), await got(both.next![0], 'čtvrtá')], [[['třetí'], true], [['čtvrtá'], false]]);
+  await db.docs.bulkDelete(both.next!);
+  const no: BigStore = { ...okBig, get: async () => Promise.reject(new Error('test')) };
+  const U = open('W5', { big: no });
+  const unread = await U.backups.readFull(id);
+  eq('big: can’t be read now – it waits, no older content instead', [unread?.missing, unread?.project], ['unread', undefined]);
   const at = { ls: ls.snapshot(), docs: (await db.docs.toArray()) as unknown[] };
   // The clearing of rows nobody names leaves it, however old
   const later = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('W3'), newId: () => 'w3', big: okBig, now: () => Date.now() + 3 * 3600_000 });
@@ -459,7 +473,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   lost(false);
   stored(false);
   await wait(10);
-  eq('big: … kept named whatever fails', [rawOf(A)?.was ?? rawOf(A)?.big], [first]);
+  eq('big: … kept named whatever fails', [rawOf(A)?.big, (await rows()).includes(first)], [first, true]);
   hold = false;
   const commits = { n: 0 };
   const proto = IDBTransaction.prototype;
@@ -473,9 +487,9 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const committed = commits.n;
   proto.commit = real;
   eq('big: committed in that very step', committed > 0, true);
-  await until(() => !rawOf(A)?.was);
+  await until(() => rawOf(A)?.big !== first);
   await wait(20);
-  eq('big: stored – one row, the older one gone', [(await rows()).length, (await rows())[0] === rawOf(A)?.big, rawOf(A)?.was], [1, true, undefined]);
+  eq('big: stored – one row, the older one gone', [(await rows()).length, (await rows())[0] === rawOf(A)?.big, rawOf(A)?.next], [1, true, undefined]);
   // The tab ended before any of the two was stored: what is opened says that the last changes are missing
   await cut(A, 'W', at);
   const N = open('W4');
@@ -510,6 +524,26 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   await A.store.flush();
   A.store.set({ kind: 'memory' }, 'konec');
   hub.crash('Y');
+  // The new one stored, the window ended before it could say so: read all the same; not stored: the older one, known
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  const E = open('Y2');
+  await E.onDrive('y2', proj('Roste 2', 'x'.repeat(5 * 1024 * 1024 - 40_000)));
+  E.type('malé');
+  await E.writer.write();
+  E.type('z'.repeat(60_000));
+  E.leave();
+  const id = E.backups.id!;
+  const there = rawOf(E)!;
+  const raw = ls.getItem(slotKey(id))!;
+  await until(() => !rawOf(E)?.project);
+  ls.setItem(slotKey(id), raw);
+  const whole = await E.backups.readFull(id);
+  await db.docs.bulkDelete(there.next!);
+  const less = await E.backups.readFull(id);
+  eq('… cut off in between: the newer one if it is there, else the older one and it is known', [texts(there.project), texts(whole?.project), whole?.older, texts(less?.project), less?.older], [['velký', 'malé'], ['velký', 'malé', 'velký'], undefined, ['velký', 'malé'], true]);
+  await E.store.flush();
+  E.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('Y2');
   for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
   await db.docs.where('key').startsWith('wbak:').delete();
 }
@@ -584,7 +618,22 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const copies = await listDeviceCopies('uT');
   const content = copies[0] && JSON.parse((await db.docs.get(copies[0].key))!.content!);
   eq('a colleague’s, cut off before the queue: shown, kept as a copy, said', [texts(G2.w.shown), copies.length, texts(content), /jako kopii/.test(rg.note ?? ''), rg.stay], [['jejich', 'moje slova'], 1, ['jejich', 'moje slova'], true, true]);
-  hub.crash('G2');
+  eq('… and joined again', G2.w.joins, 'pG');
+  const again2 = async (id: string) => {
+    hub.crash(id === 'G3' ? 'G2' : 'G3');
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    for (const [k, v] of Object.entries(cutThere)) ls.setItem(k, v);
+    const x = open(id, { account: 'uT' });
+    return { x, r: await x.opener.restoreLast() };
+  };
+  await again2('G3');
+  eq('… the same backup restored again: no second copy', (await listDeviceCopies('uT')).length, 1);
+  await db.docs.bulkDelete(((await db.docs.toCollection().primaryKeys()) as string[]).filter((k) => /copy/.test(k)));
+  db.docs.hook('creating', refuse);
+  const G4 = await again2('G4');
+  db.docs.hook('creating').unsubscribe(refuse);
+  eq('… no room for the copy: opened unsaved, not joined, said', [texts(G4.x.w.shown), G4.x.w.joins, G4.x.w.dirty, /není místo/.test(G4.r.note ?? ''), G4.r.stay], [['jejich', 'moje slova'], null, true, true, true]);
+  hub.crash('G4');
   for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
   // An own shared project is a file (Drive) as well: its words are in both, nothing is asked once the backup has them
   const own = new CollabSession(offline, 'owner', me, ev, 'pO');
@@ -645,10 +694,19 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const rich = A.doc.body.appendChild(A.doc.createElement('div'));
   rich.setAttribute('contenteditable', 'true');
   rich.tabIndex = 0;
-  rich.addEventListener('blur', () => A.type('na místě'));
+  rich.textContent = 'text';
+  const sel = A.doc.getSelection()!;
+  rich.addEventListener('blur', () => {
+    A.type('na místě');
+    sel.removeAllRanges();
+  });
   rich.focus();
+  const r = A.doc.createRange();
+  r.setStart(rich.firstChild!, 2);
+  sel.removeAllRanges();
+  sel.addRange(r);
   A.leave();
-  eq('a text edited in place: written, the focus stays', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich], [['na místě'], true]);
+  eq('a text edited in place: written, the focus and the caret stay', [texts(rawOf(A)?.project).slice(-1), A.doc.activeElement === rich, sel.rangeCount && sel.getRangeAt(0).startOffset], [['na místě'], true, 2]);
   rich.remove();
   // One step failing never takes the backup with it
   for (const step of ['settle', 'forms']) {
@@ -663,6 +721,7 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   eq('nothing written, nothing asked; what waits is put into the project each time', [A.leave(), A.w.settled - settled], [false, 1]);
   // A dialog confirmed by its button: asked while the user's text is in it
   const dlg = A.doc.body.appendChild(A.doc.createElement('dialog'));
+  dlg.className = 'prompt-dialog';
   dlg.setAttribute('open', '');
   dlg.innerHTML = '<form method="dialog"><input type="search"><input type="text" value="předvyplněno"><textarea></textarea></form>';
   const write = (sel: string, v: string) => {
@@ -672,8 +731,20 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
     return A.leave();
   };
   eq('a dialog’s form: only the user’s own text is asked about', [A.leave(), write('[type=search]', 'hledám'), write('textarea', 'moje poznámka'), write('textarea', '  '), write('[type=text]', 'jméno')], [false, false, true, false, true]);
+  dlg.className = 'work-dialog';
+  const self = A.leave();
+  dlg.className = 'prompt-dialog';
+  eq('… a dialog that saves its fields itself: no question', [self, A.leave()], [false, true]);
   dlg.removeAttribute('open');
-  eq('… closed: no question', A.leave(), false);
+  const shut = A.leave();
+  dlg.dispatchEvent(new Event('close'));
+  dlg.setAttribute('open', '');
+  eq('… closed: no question, nor when opened again', [shut, A.leave()], [false, false]);
+  const kept = new Event('pageshow');
+  A.win.dispatchEvent(kept);
+  const plain = A.w.back;
+  A.win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  eq('the page brought back as it was: told', [plain, A.w.back], [0, 1]);
   hub.crash('F');
 }
 
@@ -787,7 +858,9 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = src.slice(src.indexOf('installLastWords(window, document, {'));
   const has = (s: string) => at.slice(0, 1600).includes(s);
-  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes('unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
+  eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
+  eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
+  eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && copied) copiedTell = note;')], [true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

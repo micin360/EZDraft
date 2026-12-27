@@ -11,7 +11,7 @@ import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSou
 import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, legacyOwner } from './local/db';
-import { addProjectCopy } from './local/devicecopies';
+import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { follows } from './caps';
 import { sameContent } from './local/merge';
@@ -292,7 +292,7 @@ export class BackupWriter {
       if (this.storing === at) this.storing = -1;
       if (id !== this.id) return;
       if (ok) kept();
-      else this.schedule();
+      if (!ok || data.unsent) this.schedule();
     });
     return false;
   }
@@ -550,7 +550,8 @@ export function aheadNote(title: string, older = false): string {
 export const OLDER_NOTE = ' Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.';
 
 /** A colleague's project whose last changes may not have got into the queue: its shared version is shown soon (#720). */
-export function copiedNote(title: string): string {
+export function copiedNote(title: string, kept = true): string {
+  if (!kept) return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání a v zařízení není místo na jejich kopii. Otevřel jsem je jako neuložený projekt – uložte ho přes Soubor → Uložit jako.`;
   return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
 
@@ -575,7 +576,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720). */ copied?: true };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720); false = no room for it: opened unsaved, not joined. */ copied?: boolean };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -811,7 +812,7 @@ export class ProjectOpener {
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
    * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242).
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; go?: true }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; copied?: true; go?: true }> {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
@@ -821,7 +822,7 @@ export class ProjectOpener {
     }
   }
 
-  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; copied?: true }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -897,9 +898,9 @@ export class ProjectOpener {
       const title = taken.data.name || taken.info.title;
       const note =
         o.r !== true ? (o.why ?? null)
-        : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud)
-        : taken.foreign ? detachedMessage('foreign', title)
-        : o.copied ? copiedNote(title)
+        : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
+        : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
+        : o.copied !== undefined ? copiedNote(title, o.copied)
         : o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
         : o.lost ? lostNote(title)
         : o.ahead ? (taken.own && !o.older ? null : aheadNote(title, o.older))
@@ -909,7 +910,7 @@ export class ProjectOpener {
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied) ? { r: o.r, note, stay: true } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.copied ? { copied: true as const } : {}) } : { r: o.r, note };
     } finally {
       off();
       release();
@@ -996,8 +997,8 @@ export class ProjectOpener {
     let lost = false;
     /** A Drive project's changes that only wait to be saved into it (#720). */
     let ahead: Project | null = null;
-    let copied = false;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied ? { copied: true } : {}) });
+    let copied: boolean | null = null;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied !== null ? { copied } : {}) });
     /**
      * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
      * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
@@ -1176,7 +1177,8 @@ export class ProjectOpener {
       // are kept as a copy of that account (#720). Never sent again – they could double.
       if (data.unsent && owner && data.guestPid && !copy) {
         const { share: _s, ...rest } = p;
-        copied = (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content: JSON.stringify(rest), guest: true })) !== null;
+        const content = JSON.stringify(rest);
+        copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;
         if (!o.still()) return res('stale');
       }
       this.h.load(p);
@@ -1221,9 +1223,10 @@ export class ProjectOpener {
         }
       } else if (!copy) this.h.writer.continueFrom(data);
       o.done = true;
-      this.h.setPendingShared(copy ? null : (data.guestPid ?? null));
+      // (No room for the copy: not joined – the shared version would replace the only place that has them.)
+      this.h.setPendingShared(copy || copied === false ? null : (data.guestPid ?? null));
       // A copy (#66) is unsaved work of this window.
-      this.h.setDirty(copy || !!data.dirty);
+      this.h.setDirty(copy || copied === false || !!data.dirty);
       return res(true, true);
     } catch {
       // Neither the file nor the backup could be opened: never stay bound to the file (the sample

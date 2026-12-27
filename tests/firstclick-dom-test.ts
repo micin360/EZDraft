@@ -210,8 +210,10 @@ for (const colleague of [false, true]) {
   const before = v.unsent;
   type(add, 'Rozepsaný');
   const during = v.unsent;
-  type(add, '');
-  eq('Úkoly: a new task written and not added is known (#720)', [before, during, v.unsent], [false, true, false]);
+  v.dlg.close();
+  const closed = v.unsent;
+  v.open('tasks');
+  eq('Úkoly: a new task written and not added is known (#720)', [before, during, closed, v.unsent], [false, true, false, false]);
   v.dlg.close();
   for (const press of [true, false]) {
     const how = press ? 'click' : 'Tab';

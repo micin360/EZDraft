@@ -2702,7 +2702,15 @@ const cloud = new CloudController({
     if (state.localEdit) revisions.track(editor.getBlocks(), !state.noRevision);
     return state.project;
   },
-  loadShared: (p, title) => opener.loadShared(p, title),
+  loadShared: (p, title) => {
+    const tell = copiedTell;
+    const waits = restoredNote !== null;
+    opener.loadShared(p, title);
+    copiedTell = null;
+    // Where the last changes are (#720): said over the shared version too, which replaced them.
+    if (tell && waits) restoredNote = { text: tell, stay: true };
+    else if (tell) showUrgent(tell, true);
+  },
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
@@ -3199,7 +3207,7 @@ function projectName(): string {
 }
 
 /** Written and not sent or added yet: a comment, a chat message, a new item of the breakdown, a new task. */
-const unsentTexts = (): boolean => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent;
+const unsentTexts = (): boolean => unsentDraft((key) => remoteGone.has(key) || draftItemThere(key)) || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent;
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -3612,6 +3620,8 @@ function scheduleAutosave() {
  * the file was opened, its backup (changes that aren't in it) waits for a decision (#66).
  */
 let restoredNote: { text: string; backup?: Notice['backup']; stay?: boolean } | null = null;
+/** A colleague's project restored whose last changes are kept as a copy: told until its shared version is shown (#720). */
+let copiedTell: string | null = null;
 function showRestoredNote() {
   if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup, !!restoredNote.stay);
   restoredNote = null;
@@ -3625,20 +3635,21 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   const { msg, opened } = await opener.restoreBackup(id, opts);
   if (!opened) return msg;
   // Unsaved work stays unsaved (afterOpen marks an opened project as saved): asked before it is closed.
-  if (opened.used && (opened.data.dirty || opened.detached) && store.loc.kind === 'memory' && !cloud.isGuest) {
+  if (opened.used && (opened.data.dirty || opened.detached || opened.copied === false) && store.loc.kind === 'memory' && !cloud.isGuest) {
     state.dirty = true;
     updateTitle();
     scheduleAutosave();
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig), true);
-  else if (opened.copied) showUrgent(copiedNote(opened.data.name || ''), true);
+  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig) + (opened.older ? OLDER_NOTE : ''), true);
+  else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
   else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
-  const pid = opened.detached === 'differs' ? null : opened.data.guestPid;
+  const pid = opened.detached === 'differs' || opened.copied === false ? null : opened.data.guestPid;
+  copiedTell = pid && opened.copied ? copiedNote(opened.data.name || '') : null;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
@@ -3660,7 +3671,7 @@ async function downloadBackup(id: string): Promise<Prepared | string> {
 /** A backup's project as a file (read right away: a download from the message bar happens in the click – a big one's content is read first). */
 function backupFile(id: string): Prepared | string | Promise<Prepared | string> {
   const data = backups.read(id);
-  if (typeof data?.big === 'string') return backups.readFull(id).then((d) => fileOfBackup(id, d));
+  if (typeof data?.big === 'string' || data?.next) return backups.readFull(id).then((d) => fileOfBackup(id, d));
   return fileOfBackup(id, data);
 }
 function fileOfBackup(id: string, data: BackupData | null): Prepared | string {
@@ -3699,6 +3710,7 @@ function loadProject(p: Project) {
   cloud.noteLoaded(p);
   writer.projectLoaded();
   restoredNote = null;
+  copiedTell = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   dropNotices();
   // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
@@ -6104,6 +6116,8 @@ if (!isTauri() || mobileApp) {
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
     unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts(),
+    // An entry of the Bible finished on leaving: its fields write into a new draft.
+    back: () => bibleView.discard(),
   });
 }
 
@@ -6207,10 +6221,11 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay, go } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go, copied } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
+  if (restored === true && copied) copiedTell = note;
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
