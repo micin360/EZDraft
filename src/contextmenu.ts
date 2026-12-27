@@ -5,6 +5,7 @@
  * a letter goes to the next item starting with it. Every menu is named (#131).
  */
 import { buttonName } from './btnname';
+import { captureFocus, restoreFocus, returnAfterDialog, writtenIn, type FocusReturn } from './focusreturn';
 
 export interface MenuItem {
   label: string;
@@ -22,7 +23,8 @@ export interface MenuOptions {
   label?: string;
   /**
    * The button that opens this menu (a menu button): names the menu, carries `aria-expanded` while it
-   * is open and gets the focus back – also where a click does not focus a button (WebKit; #131).
+   * is open and gets the focus back – also where a click does not focus a button (WebKit; #131). Who was writing in a
+   * field when they clicked it goes on writing there instead, their caret and selection as they were (#763).
    */
   opener?: HTMLElement;
   /** Where the focus goes back after Esc / a chosen item; default = the element focused at opening
@@ -63,6 +65,30 @@ let listening = false;
 let returnTo: HTMLElement | null = null;
 let fallbackFocus: HTMLElement | null = null;
 let restore: MenuOptions['restore'] | null = null;
+/** The field written in before the open menu, with its caret; `toField` = the focus goes back to it (#763). */
+let wrote: FocusReturn | null = null;
+let toField = false;
+
+/** The last press: on what, and the field that was written in – once the click comes, the button may have the focus. */
+let press: { on: Node; field: FocusReturn | null } | null = null;
+/** The menu is used by a finger or a pen: a field given the focus back would open the keyboard on the screen (D-099). */
+let touch = false;
+const writing = (): FocusReturn | null => (writtenIn(document.activeElement) ? captureFocus(document, false) : null);
+const inMenu = (): boolean => stack.some((m) => m.contains(document.activeElement));
+if (typeof document !== 'undefined') {
+  // (A button pressed by a key later on is not the one pressed by the mouse before.)
+  document.addEventListener?.('keydown', () => void (press = null), true);
+  document.addEventListener?.(
+    'pointerdown',
+    (e) => {
+      const on = e.target as Node;
+      touch = !!e.pointerType && e.pointerType !== 'mouse';
+      // (Another menu's button pressed while one is open: the field before that one.)
+      press = { on, field: inMenu() ? wrote : document.activeElement?.contains(on) ? null : writing() };
+    },
+    true,
+  );
+}
 
 /** Marks `el` as a menu button from the start: announced as one and collapsed until its menu opens (#136). */
 export function menuButton<T extends HTMLElement>(el: T): T {
@@ -73,6 +99,8 @@ export function menuButton<T extends HTMLElement>(el: T): T {
 
 export function showContextMenu(x: number, y: number, items: MenuItem[], opts: MenuOptions = {}) {
   // A second press on the button whose menu is open closes it (a menu button toggles, #136).
+  const pressed = press && opts.opener?.contains(press.on) ? press.field : null;
+  press = null;
   if (opts.opener && stack.length && openers[0] === opts.opener) {
     close('escape');
     return;
@@ -80,7 +108,10 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   // The focused element before this menu (if one is open, the one before that menu).
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
+  const field = (inMenu() ? wrote : writing()) ?? pressed;
   close('api');
+  wrote = field;
+  toField = !!opts.opener && opts.returnFocus === undefined && !opts.restore;
   returnTo =
     opts.returnFocus === false
       ? null
@@ -199,7 +230,9 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
     } else {
       b.addEventListener('click', () => {
         // Focus back first, so an action that moves the focus itself (inspector, dialog) wins.
-        close('item');
+        const field = close('item');
+        // (A dialog it opens gives the focus back to the field when closed, the caret goes with it.)
+        if (field) returnAfterDialog(field);
         it.action?.();
       });
       // Hovering a plain item closes a deeper submenu.
@@ -256,14 +289,19 @@ export function afterMenu(f: () => void): void {
   else f();
 }
 
-function close(reason: CloseReason) {
+/** Closes the menu; the field written in before it when the focus went back there. */
+function close(reason: CloseReason): FocusReturn | null {
   const open = stack.length > 0;
   const back = open && restore && (reason === 'escape' || reason === 'item') ? restore : null;
+  const chosen = reason === 'escape' || reason === 'item';
+  const field = open && toField && chosen && !touch ? wrote : null;
   const target = open && !back ? focusAfterClose(reason, returnTo, fallbackFocus) : null;
   removeLevels(0);
   returnTo = null;
   fallbackFocus = null;
   restore = null;
+  wrote = null;
+  toField = false;
   if (listening) {
     listening = false;
     document.removeEventListener('pointerdown', onOutside, true);
@@ -272,11 +310,13 @@ function close(reason: CloseReason) {
     window.removeEventListener('resize', onResize);
     window.removeEventListener('blur', onBlur);
   }
+  const written = !!field && restoreFocus(field);
   if (back) back(reason as 'escape' | 'item');
-  else target?.focus({ preventScroll: true });
+  else if (!written) target?.focus({ preventScroll: true });
   const list = waiting;
   waiting = [];
   if (list.length) setTimeout(() => list.forEach(afterMenu), 0);
+  return written ? field : null;
 }
 
 const onResize = () => close('resize');
@@ -307,6 +347,7 @@ function onScroll(e: Event) {
 
 function onKey(e: KeyboardEvent) {
   if (!stack.length) return;
+  touch = false;
   const active = document.activeElement as HTMLElement | null;
   const level = stack.findIndex((m) => m.contains(active));
   const menu = stack[level >= 0 ? level : stack.length - 1];

@@ -9,6 +9,7 @@ import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCop
 import { shownVersion } from './conflictwords';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
+import { captureFocus, returnFocus, type FocusReturn } from './focusreturn';
 import { imageBlob, showableImage } from './imagedata';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
 import type { MergeConflict, Project } from './types';
@@ -97,7 +98,7 @@ export class ConflictPanel {
   private countEl!: HTMLElement;
   private live!: HTMLElement;
   private chips = new Map<Filter, HTMLButtonElement>();
-  private opener: HTMLElement | null = null;
+  private opener: FocusReturn | null = null;
   private bulkBtn!: HTMLButtonElement;
   /** Deletions confirmed but not yet done (can be taken back), with their timer. */
   private pending: { ids: string[]; timer: number; index: number } | null = null;
@@ -318,7 +319,7 @@ export class ConflictPanel {
   }
 
   open(open: boolean, filter?: Filter) {
-    if (open && !this.isOpen) this.opener = document.activeElement as HTMLElement | null;
+    if (open && !this.isOpen) this.opener = captureFocus(document, false);
     // Read again on opening: another window may have kept or removed versions meanwhile.
     if (open && !this.isOpen) this.forgetDevice();
     if (!open) this.commitPending();
@@ -328,7 +329,7 @@ export class ConflictPanel {
     if (open) {
       this.render();
       (this.list.querySelector('button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close'))?.focus();
-    } else this.opener?.focus?.();
+    } else returnFocus(this.opener);
   }
 
   /** The list changed (merge, collaborator, edit): the count always, the panel when open. */

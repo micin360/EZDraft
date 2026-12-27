@@ -9,6 +9,7 @@
  */
 import { inPair, textDiff } from './textdiff';
 import { shortcutLetter } from './keys';
+import { keepsCaret } from './focusreturn';
 import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from './types';
 import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
@@ -294,6 +295,16 @@ export class ScriptEditor {
     });
     root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
+    // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
+    let kept: Range | null = null;
+    keepsCaret(root, {
+      seen: () => {
+        const sel = window.getSelection();
+        const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
+        kept = r && root.contains(r.startContainer) && root.contains(r.endContainer) ? r.cloneRange() : null;
+      },
+      back: () => void (kept ? this.restoreSelection(kept) : this.restoreCaret()),
+    });
   }
 
   // ------------------------------------------------------------------ public API

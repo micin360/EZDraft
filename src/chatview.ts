@@ -10,6 +10,7 @@
 import { showNote } from './announce';
 import type { ChatMessage, ChatQuote } from './chatdata';
 import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from './chat';
+import { captureFocus, returnFocus, type FocusReturn } from './focusreturn';
 import { formatDate } from './identity';
 import { shortcutLetter } from './keys';
 
@@ -54,7 +55,7 @@ export class ChatView {
   private current = '';
   private choices: string[] = [];
   private choice = 0;
-  private returnTo: HTMLElement | null = null;
+  private returnTo: FocusReturn | null = null;
   private shownSig = '';
 
   constructor(private host: ChatViewHost) {
@@ -114,8 +115,7 @@ export class ChatView {
 
   open(focus = true) {
     if (!this.isOpen) {
-      const a = document.activeElement;
-      this.returnTo = a instanceof HTMLElement && !this.el.contains(a) ? a : null;
+      this.returnTo = this.el.contains(document.activeElement) ? null : captureFocus(document, false);
       this.place();
       this.el.hidden = false;
       document.body.classList.add('chat-open');
@@ -143,7 +143,7 @@ export class ChatView {
     this.host.closed();
     const back = this.returnTo;
     this.returnTo = null;
-    if (back?.isConnected) back.focus();
+    returnFocus(back);
   }
 
   toggle() {
