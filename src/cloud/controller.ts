@@ -1683,8 +1683,9 @@ export class CloudController {
         // Edits that follow up on what only the server has aren't shown before it answers (#742): said, not to be written twice.
         const later = `later:${pid}`;
         if (s.incomplete && !connectivity.up('firebase')) this.host.say?.(LATER, later);
+        const session = s;
         void s.connectInBackground().then(() => {
-          if (!s.incomplete) this.host.unsay?.(later);
+          if (!session.incomplete) this.host.unsay?.(later);
           this.renderStatus();
         });
       } else {

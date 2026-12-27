@@ -669,10 +669,7 @@ export class CollabSession {
       }
     }
     if (this.engine.isEmpty()) return false; // (never opened from the queue alone)
-    if (applyQueued(this.engine.doc, queued, PERSIST_ORIGIN)) {
-      this.unread = true;
-      this.schedulePersist();
-    }
+    if (applyQueued(this.engine.doc, queued, PERSIST_ORIGIN)) this.unread = true;
     return true;
   }
 

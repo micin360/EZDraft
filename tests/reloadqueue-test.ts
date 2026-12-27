@@ -64,8 +64,9 @@ class Server {
     } as unknown as Transport;
   }
   /** A collaborator edits what the server has. */
-  edits(change: (p: Project) => void) {
+  edits(change: (p: Project) => void, client = 0) {
     const e = new SyncEngine();
+    if (client) e.doc.clientID = client;
     Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(this.doc));
     const p = e.read(p0);
     change(p);
@@ -138,6 +139,29 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(server.doc));
   eq('… and the server has it', e.read(p0).blocks[1].text, 'Petr jde ven a čeká.');
   await s.stop();
+  // Written just before the connection, the queue slow: in it once, not found missing.
+  const all = syncQueue.enqueueAll;
+  syncQueue.enqueueAll = async function (this: typeof syncQueue, ...a: Parameters<typeof all>) {
+    await wait(60);
+    return all.apply(this, a);
+  } as typeof all;
+  const { s: slow } = await opened(pid, server);
+  write(slow, (p) => (p.schedule.days[0].title = 'Den první'));
+  again = 0;
+  syncQueue.enqueue = function (this: typeof syncQueue, ...a: Parameters<typeof enqueue>) {
+    again++;
+    return enqueue.apply(this, a);
+  } as typeof enqueue;
+  await slow.start();
+  syncQueue.enqueue = enqueue;
+  syncQueue.enqueueAll = all;
+  eq('… an edit on its way into the queue isn\'t queued twice either', again, 0);
+  await until(async () => (await queued(pid)) === 0);
+  // Two writes of the copy at once: one after the other, nothing taken for another window's.
+  await Promise.all([slow.persistNow(), slow.persistNow()]);
+  const row = (await getDoc(`y:u1:${pid}`))!;
+  eq('two writes of the copy at once: one after another', [row.info, (slow as unknown as { rowTag: string | null }).rowTag === row.version], [undefined, true]);
+  await slow.stop();
   // A lost queue entry is still found.
   const { s: z } = await opened(pid, server);
   write(z, (p) => (p.blocks[1].text = 'Petr jde ven a čeká. Dlouho.'));
@@ -181,8 +205,8 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     await s2.stop();
   }
   // One window open all the time, another one opened later, written in and closed; a collaborator wrote the same.
-  {
-    const pid = 'p742z';
+  for (const client of [3, 4294967290]) {
+    const pid = `p742z${client}`;
     await copy(pid);
     const server = new Server();
     const { s: a } = await opened(pid, server);
@@ -190,7 +214,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     const { s: b } = await opened(pid, server);
     write(b, (p) => (p.schedule.days[0].notes = 'Zavřené okno'));
     await gone(b);
-    server.edits((p) => (p.schedule.days[0].notes = 'Kolegovo'));
+    server.edits((p) => (p.schedule.days[0].notes = 'Kolegovo'), client);
     await a.start();
     a.read(p0);
     eq('the edit of a window closed since, a collaborator wrote the same: one shown, the other told', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Kolegovo', 'Zavřené okno'], 1]);
@@ -369,9 +393,11 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   const at = (t: string) => (write(w, (p) => (p.blocks[1].text = t)), w.held());
   const [h1, h2] = [at('Petr jde po ulici.'), at('Petr jde po ulici sám.')];
   await gone(w);
-  await db.sync_queue.where('key').equals(pid).last((x) => db.sync_queue.delete(x!.seq!)); // the last edit never got into the queue
+  const last = (await db.sync_queue.where('key').equals(pid).last())!; // the last edit never got into the queue
+  await db.sync_queue.delete(last.seq!);
+  await db.sync_queue.add({ kind: 'yjs', key: pid, payload: last.payload, timestamp: 1, attempts: 0, uid: 'u2' }); // (another account's isn't it)
   const { s } = await opened(pid, server);
-  const all = (asked: boolean) => [h0, h1, h2, null, `jiny|${h1!.split('|').slice(1).join('|')}`, `${pid}|***`].map((h) => s.relation(h, asked));
+  const all = (asked: boolean) => [h0, h1, h2, null, `p742g|${h1!.split('|').slice(1).join('|')}`, `${pid}|***`].map((h) => s.relation(h, asked));
   eq('content against the shared copy: older, the very same, with the last words only it has; another project\'s, unreadable: not known', all(false), ['older', 'level', 'newer', null, null, null]);
   eq('… what the device has of it with its queue', [await deviceHas('u1', pid, h1), await deviceHas('u1', pid, h2), await deviceHas('u2', pid, h1), await deviceHas('u1', pid, null)], [true, false, false, false]);
   // The server is known to have them: only it can fill them in.
@@ -410,10 +436,11 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     writes.push(a[2].length);
     return all.apply(this, a);
   } as typeof all;
+  const before = syncQueue.status.pending;
   const type = (t: string) => write(s, (p) => (p.blocks[1].text += t));
   for (const t of 'abcdef') type(t);
   await until(() => s.stored);
-  eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid)], [[1, 5], 6]);
+  eq('what is typed while the queue is being written goes in the next write, all at once', [writes, await queued(pid), syncQueue.status.pending - before], [[1, 5], 6, 6]);
   // The window closed with edits not in the queue: written in that very step; nothing after it may run.
   writes.length = 0;
   for (const t of 'ghi') type(t);
@@ -427,6 +454,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   for (const t of 'jkl') type(t);
   s.storeNow();
   await until(async () => (await queued(pid)) === 12);
+  eq('… counted among those that wait', [await until(() => syncQueue.status.pending - before === 12), syncQueue.status.pending - before], [true, 12]);
   (s as unknown as { unstored: unknown[]; closing: number }).unstored = [];
   (s as unknown as { closing: number }).closing = 0;
   const x = s as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
@@ -435,6 +463,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   x.hasState = false;
   syncQueue.enqueueAll = all;
   const { s: z } = await opened(pid, server);
+  eq('… under the account', [...new Set((await db.sync_queue.where('key').equals(pid).toArray()).map((i) => i.uid))], ['u1']);
   eq('… cut off: everything is there the next time', [text(z), z.incomplete], ['Petr jde.abcdefghijkl', false]);
   // Not possible now (no room): they stay on their way as before.
   const now = syncQueue.enqueueNow;
@@ -529,24 +558,29 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   }
   {
     // Another window wrote the copy meanwhile, the same field in both: one is shown, the other told.
-    const pid = 'p742u';
+    for (const client of [3, 4294967290]) {
+    const pid = `p742u${client}`;
     await copy(pid);
     const { s } = await opened(pid, new Server());
     only(s, (p) => (p.schedule.days[0].notes = 'Toto okno'));
+    await until(async () => (await db.docs.where('key').startsWith(`anc:u1:${pid}:c`).count()) >= 1);
     s.storeNow();
     await until(async () => (await tailsOf(pid)).length === 1);
     await until(() => s.stored);
     cut(s);
     const other = new SyncEngine();
+    other.doc.clientID = client;
     Y.applyUpdate(other.doc, seed);
     const p = other.read(p0);
     p.schedule.days[0].notes = 'Druhé okno';
     other.pushData(p);
+    await putDoc({ key: `anc:u1:${pid}:c${client}`, info: { id: `c${client}`, t: Date.now() }, updatedAt: Date.now() } as never);
     await copy(pid, Y.encodeStateAsUpdate(other.doc), 'z');
     const { s: a } = await opened(pid, new Server());
     eq('another window wrote the copy meanwhile, the same field: one shown, the other told once', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Druhé okno', 'Toto okno'], 1]);
     await gone(a);
     await db.sync_queue.clear();
+    }
   }
   {
     // No copy yet (a project just joined): from what was left at closing alone; never another account's.
@@ -575,9 +609,11 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
 
 // ------------------------------------------------------------------ writing without a pause
 {
-  const pid = 'p742m';
+  for (const [cost, only] of [[0, 0], [50, 0], [50, 1]]) {
+  const pid = `p742m${cost}${only}`;
   await copy(pid);
   const { s } = await opened(pid, new Server());
+  Object.assign(s, { persistCost: cost, unqueued: only }); // (`unqueued`: an edit that is only here)
   const now = Date.now; // (a clock of its own: 100 ms with every key, however busy the computer is)
   let clock = now();
   Date.now = () => clock;
@@ -595,7 +631,7 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   };
   const from = Date.now();
   let at = 0;
-  for (let i = 0; !at && Date.now() - from < PERSIST_MAX_MS + 2_000; i++) {
+  for (let i = 0; !at && Date.now() - from < PERSIST_MAX_MS + 4_000; i++) {
     write(s, (p) => (p.blocks[1].text += `${i % 10}`));
     await tick(100);
     if ((await getDoc(`y:u1:${pid}`))!.version !== 'x') at = Date.now() - from;
@@ -609,9 +645,10 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   window.setTimeout = real;
   globalThis.clearTimeout = clear;
   eq('… the next one not at once', (await getDoc(`y:u1:${pid}`))!.version, version);
-  eq('written on and on: the copy is written all the same, not with every key', at, PERSIST_MAX_MS);
+  eq(`written on and on: the copy is written all the same, not with every key${cost ? ', a big one less often' : ''}${only ? ', unless it is the only place' : ''}`, at, cost && !only ? cost * 100 : PERSIST_MAX_MS);
   await s.stop();
   await db.sync_queue.clear();
+  }
 }
 
 // ------------------------------------------------------------------ a long script, thousands of edits waiting

@@ -768,6 +768,21 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   eq('#742 the backup knows how far into the shared document it goes', rawOf(G)?.held, held);
   await s.stop();
   await again.stop();
+  {
+    // … an own shared project's too
+    const O = open('Own742', {});
+    await O.backups.start({ abandoned: false });
+    O.writer.projectLoaded();
+    O.w.shown = { ...proj('Vlastní', 'moje'), share: { pid: 'pO', owner: 'uT' } };
+    heldNow.of = () => 'pO|AA==|0';
+    O.type('dál');
+    O.writer.writeNow();
+    heldNow.of = null;
+    eq('#742 … an own shared project’s too', rawOf(O)?.held, 'pO|AA==|0');
+    O.writer.cancel();
+    hub.crash('Own742');
+    ls.removeItem(slotKey(O.backups.id));
+  }
   // The queue had no room for an edit: not on the device
   const full = new CollabSession(offline, 'editor', me, ev, 'pF');
   await full.loadPersisted();

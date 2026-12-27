@@ -3302,6 +3302,43 @@ async function colleagueChange(edit: (cp: Project) => void) {
       await ctrl.leave();
     }
     {
+      // Typed into a restored backup before the shared copy was shown: never written over without a copy.
+      const pid = 'pQ21';
+      const w = await written(pid, T);
+      connectivity.report(false);
+      await setup(pid, B0(), B0(), { synced: B0(), wrote: B0() });
+      await putDoc({ key: `y:u1:${pid}`, state: w.seed });
+      for (const payload of w.updates) await db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0, uid: 'u1' });
+      const older = normalizeProject({ ...clone(w.states[1]), share: { pid, owner: 'u1' } });
+      noteHeld(older, w.held[1]);
+      local = older;
+      ctrl.noteLoaded(local);
+      editorBlocks = clone(local.blocks);
+      editorBlocks[1].text = 'Dopsáno do zálohy.';
+      local.blocks = editorBlocks;
+      eq('#742 typed into an older backup before the shared copy was shown: kept as a copy', [await ctrl.openCloud(pid, true), local.blocks[1].text, conflictCopies.length], [true, T[2], 1]);
+      await ctrl.leave();
+    }
+    {
+      // Quite offline: why the shared project waits is said. A colleague's project: shown, and what isn't there yet said.
+      const pid = 'pQ22';
+      const w = await written(pid, U, C);
+      const net = connectivity as unknown as { browserOnline: boolean };
+      net.browserOnline = false;
+      const said: string[] = [];
+      const host742 = (ctrl as unknown as { host: { say?: (t: string, k?: string) => void } }).host;
+      const say = host742.say;
+      host742.say = (t) => void said.push(t);
+      const own = await open742(pid, w, w.states[1], { synced: B0(), wrote: w.states[1] });
+      eq('#742 offline, the edits follow up on what isn\'t here: the file stays, said why', [own, alerts.some((a) => a.includes('navazují na změny'))], [[false, U[1], U[1], 0], true]);
+      await ctrl.leave();
+      const theirs = await open742('pQ23', await written('pQ23', U, C), B0(), {}, 'editor');
+      eq('#742 … a colleague\'s: shown without them, said', [theirs[0], said.filter((t) => t.includes('ukážou se po připojení')).length], [true, 1]);
+      net.browserOnline = true;
+      host742.say = say;
+      await ctrl.leave();
+    }
+    {
       // Deleted last, and that didn't get into the queue: it stays deleted.
       const pid = 'pQ20';
       const w = await written(pid, [T[2], 'Jana čeká.']);
