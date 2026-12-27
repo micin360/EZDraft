@@ -4188,6 +4188,28 @@ async function colleagueChange(edit: (cp: Project) => void) {
   sh.sharingStarts = -1;
   await ctrl.reconnect(true);
   eq('#767 not joined while it is being shared as an own one', [meanwhile, joined()], [null, 'pG767r']);
+  // … the sharing not started: joined again – but never in the way of another project opened meanwhile
+  server.set('pG767x9', S);
+  for (const another of [false, true]) {
+    await ctrl.openCloud('pG767r');
+    await ctrl.leaveForSwitch();
+    let refuse = () => {};
+    const claim = new Promise<void>((r) => (refuse = r));
+    h.claimShared = async () => (await claim, false);
+    const starting = ctrl.startSharing();
+    const p10 = another ? pauseLoadPersisted() : null;
+    const other = another ? ctrl.openCloud('pG767x9') : null;
+    await wait(30);
+    refuse();
+    await starting;
+    await wait(30);
+    p10?.open();
+    await other;
+    await till(() => joined() !== null);
+    eq(`#767 the sharing not started${another ? ', another project opened meanwhile: that one' : ': the colleague’s joined again'}`, joined(), another ? 'pG767x9' : 'pG767r');
+    delete h.claimShared;
+  }
+  await ctrl.openCloud('pG767r');
   // Another project may be opened over it without a question?
   await ctrl.leaveForSwitch();
   const same9 = ctrl.guestKept(false);

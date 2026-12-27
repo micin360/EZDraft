@@ -2875,7 +2875,7 @@ export class CloudController {
     } finally {
       done();
       if (this.sharingStarts === loads) this.sharingStarts = -1;
-      if (!shared && this.loads === loads && this.rejoinPid) void this.reconnect(true); // still the colleague's
+      if (!shared && !this.openings && this.loads === loads && this.rejoinPid) void this.reconnect(true); // still the colleague's
       if (claimed && !shared) this.host.unclaimShared?.();
     }
   }

@@ -3788,9 +3788,9 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied) + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
+  else if (neverJoined(opened)) showUrgent(UNJOINED + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
-  else if (neverJoined(opened)) showUrgent(UNJOINED, true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' || opened.copied === false ? null : opened.data.guestPid;
   copiedTell = pid ? sharedTell(opened, opened.data.name || '') : null;

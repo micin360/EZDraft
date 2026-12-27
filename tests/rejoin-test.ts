@@ -417,7 +417,7 @@ for (const big of [false, true]) {
     fn('function loadProject(').includes('if (!same) anotherProject();'),
     fn('async function openShared(').includes('cloud.openCloud(pid, false, false, true)'),
   ], [true, true, true, true]);
-  eq('main.ts: no question about the open project compares its object', [(rename.match(/sameProjectStill\(\)/g) ?? []).length, fn('async function cmdRename()').lastIndexOf('if (cloud.isGuest)') > fn('async function cmdRename()').indexOf('if (!still())'), main.includes('else bibleView.loadedAgain(was);'), main.includes('conflictPanel.discardPending(same);'), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|shown)\b/.test(main)], [2, true, true, true, true, false]);
+  eq('main.ts: no question about the open project compares its object', [(rename.match(/sameProjectStill\(\)/g) ?? []).length, fn('async function cmdRename()').lastIndexOf('if (cloud.isGuest)') > fn('async function cmdRename()').indexOf('if (!still())'), main.includes('else bibleView.loadedAgain(was);'), main.includes('conflictPanel.discardPending(same);') && main.includes("else if (neverJoined(opened)) showUrgent(UNJOINED + (opened.older ? OLDER_NOTE : ''), true);"), fn('async function openBranchAsNew(').includes('sameProjectStill()'), /state\.project [!=]== (asked|renamed|shown)\b/.test(main)], [2, true, true, true, true, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
