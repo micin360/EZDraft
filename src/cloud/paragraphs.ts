@@ -785,7 +785,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const goes = each(idsOf(yt)).filter(([c, k]) => rest.some(([x]) => x === c) || inShot(c, k));
     if (goes.length) erase(goes);
     const kept = yt.toString();
-    const others = rest.filter(([c]) => c !== mine).map(([, x]) => x);
+    const others: { text: string; short: boolean }[] = rest.filter(([c]) => c !== mine).map(([, x]) => x);
     if (mine !== undefined) {
       const [from, to] = put.get(mine) ?? [0, 0];
       others.push({ text, short: Array.from({ length: to - from }, (_, i) => from + i).some((k) => !inShot(mine, k)) });
