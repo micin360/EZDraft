@@ -1,5 +1,5 @@
 // What a colleague's change doesn't touch stays in the page (#725, D-257): the screen is still exactly the one a full
-// redraw gives – after many random changes, with the focus anywhere – and what stayed works with the project of now.
+// redraw gives – after many random changes, with the focus in the view – and what stayed works with the project of now.
 import { settle } from './dom-setup';
 import 'fake-indexeddb/auto';
 import type { Project } from '../src/types';
@@ -19,6 +19,7 @@ const { addShot } = await import('../src/shots');
 const { Stripboard } = await import('../src/stripboard');
 const { BudgetView } = await import('../src/budgetview');
 const { ShotView } = await import('../src/shotview');
+const { closeContextMenu } = await import('../src/contextmenu');
 const { arrange, drawnFrom, sameDrawing } = await import('../src/sameparts');
 
 let fails = 0;
@@ -185,7 +186,7 @@ const SHOTS: Change[] = [
 ];
 
 const cases = [
-  { name: 'Natáčení', changes: [...DAYS, ...SCRIPT], items: '.sched-day', make: (root: HTMLElement, bar: HTMLElement) => new Stripboard(root, { project: () => p, scenes, change: () => {}, readOnly: () => ro, openScene: () => {}, exportPdf: () => {} }, bar) },
+  { name: 'Natáčení', changes: [...DAYS, ...SCRIPT], items: '.sched-bank-list .strip, .sched-day .strip', make: (root: HTMLElement, bar: HTMLElement) => new Stripboard(root, { project: () => p, scenes, change: () => {}, readOnly: () => ro, openScene: () => {}, exportPdf: () => {} }, bar) },
   { name: 'Rozpočet', changes: [...MONEY, ...DAYS, ...SCRIPT], items: '[data-row]', make: (root: HTMLElement, bar: HTMLElement) => new BudgetView(root, { project: () => p, scenes, change: () => {}, readOnly: () => ro, openInBible: () => {}, openSchedule: () => {} }, bar) },
   { name: 'Záběry', changes: [...SHOTS, ...SHOTS, ...SCRIPT], items: '[data-shot]', make: (root: HTMLElement, bar: HTMLElement) => new ShotView(root, { project: () => p, scenes, change: () => {}, readOnly: () => ro, skipped: () => {}, openScene: () => {}, say: () => {} }, bar) },
 ];
@@ -236,8 +237,9 @@ for (const c of cases) {
         s.dispatchEvent(new Event('input', { bubbles: true }));
         (view as InstanceType<typeof Stripboard>).follow(`s${step % 24}`);
       }
-    const [active, seen] = [document.activeElement, root.contains(document.activeElement)];
-    const before = new Map([...root.querySelectorAll<HTMLElement>(c.items)].map((x) => [x, screen(x)]));
+    const listOf = (x: Element | null) => x?.closest<HTMLElement>('[data-list]')?.dataset.list ?? '';
+    const before = new Map([...root.querySelectorAll<HTMLElement>(c.items)].map((x) => [x, { s: screen(x), list: listOf(x) }]));
+    const [active, at] = [document.activeElement, listOf(document.activeElement)];
     p = next;
     v.refresh();
     await settle();
@@ -246,10 +248,10 @@ for (const c of cases) {
     if (d) wrong.push(`${step}:${act}: ${d}`);
     const now = new Set(root.querySelectorAll<HTMLElement>(c.items));
     for (const x of before.keys()) if (now.has(x)) same++;
-    // What says the same has no reason to be another element.
+    // What says the same in the same list has no reason to be another element (unless the focus went to another list with its item).
     const kept = new Set([...now].filter((x) => before.has(x)).map((x) => screen(x)));
-    // (What had the focus is gone: all is new.)
-    if (!seen || active!.isConnected) for (const [x, s] of before) if (!now.has(x) && x.outerHTML && !kept.has(s) && [...now].some((y) => y.outerHTML === x.outerHTML && screen(y) === s)) lost++;
+    if (!active?.isConnected || listOf(active) === at)
+      for (const [x, was] of before) if (!now.has(x) && !kept.has(was.s) && [...now].some((y) => y.outerHTML === x.outerHTML && screen(y) === was.s && listOf(y) === was.list)) lost++;
     if (root.contains(document.activeElement)) focused++;
     // What is written into a day shown goes into that day (its field may have stayed since long ago).
     const into = v instanceof Stripboard && !ro ? pick([...root.querySelectorAll<HTMLInputElement>('.sched-day .sched-day-title')].filter((x) => x !== document.activeElement), r) : undefined;
@@ -369,8 +371,22 @@ for (const c of cases) {
   await theirs((q) => (q.schedule.days.find((d) => d.id === 'D1')!.items[0].pageCountEighths = 11));
   strip('I1-0').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   eq('the menu of a strip whose length the colleague set', /1 3\/8/.test(document.querySelector('.ctx-menu')?.textContent ?? ''), true);
-  document.dispatchEvent(new Event('pointerdown', { bubbles: true })); // (nothing is drawn under an open menu)
-  eq('… closed', document.querySelector('.ctx-menu'), null);
+  closeContextMenu(); // (nothing is drawn under an open one)
+  await settle();
+  // … also when the strip stayed (it has the focus) and only what is in it is new.
+  const s = strip('I1-1');
+  s.tabIndex = -1;
+  s.focus();
+  await theirs((q) => (q.schedule.days.find((d) => d.id === 'D1')!.items.find((x) => x.id === 'I1-1')!.pageCountEighths = 13));
+  s.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const entry = [...document.querySelectorAll<HTMLElement>('.ctx-menu .ctx-item')].find((x) => x.textContent!.includes('Nastavit délku ručně'))!;
+  eq('… of one that stayed under the focus', [strip('I1-1') === s, /1 5\/8/.test(entry.textContent!)], [true, true]);
+  entry.click();
+  await settle();
+  eq('… and its length is written in the page', strip('I1-1').querySelector<HTMLInputElement>('.strip-pages-input')?.value, '1 5/8');
+  closeContextMenu();
+  (document.activeElement as HTMLElement).blur();
+  await settle();
   root.remove();
 }
 
@@ -393,6 +409,7 @@ for (const c of cases) {
   row.dispatchEvent(new Event('pointerenter'));
   const said = tip().textContent;
   await theirs((q) => (q.budget.items[1].description = 'Jiný popis'));
+  eq('drawn', root.querySelector<HTMLInputElement>('[data-row="R1"] .budget-desc')!.value, 'Jiný popis');
   eq('the bubble of a bar that stayed is still there', [row.isConnected, tip().hidden, tip().textContent === said, root.querySelectorAll('.budget-tip').length], [true, false, true, 1]);
   row.dispatchEvent(new Event('pointerleave'));
   eq('… and goes with the pointer', tip().hidden, true);
@@ -449,13 +466,15 @@ for (const mode of ['budget', 'table', 'board'] as const) {
     if (focus) eq(`${mode}: … what is being written stays`, [text(ids[1]) === field, document.activeElement === field, field.value.endsWith(' rozeps')], [true, true, true]);
   }
   // The item as shown now goes with a text written into it after it is deleted.
+  // (The focus in its list: the item itself stays, only the name in it is new.)
   text(ids[1]).blur();
+  const item = items().get(ids[2])!;
+  item.querySelector<HTMLSelectElement>('select')!.focus();
   await rename(ids[2], 'Přejmenovaná');
-  const other = items().get(ids[2])!.querySelector<HTMLInputElement>('.budget-desc, .shot-move')!;
-  other.dispatchEvent(new Event('change', { bubbles: true }));
-  const num = items().get(ids[2])!.querySelectorAll<HTMLInputElement>('.budget-num')[1];
-  num?.dispatchEvent(new Event('change', { bubbles: true }));
-  eq(`${mode}: a field knows its item as it is shown`, kept.slice(-2).map((x) => (x[1] as { description?: string; name?: string })[mode === 'budget' ? 'description' : 'name']), kept.slice(-2).map(() => 'Přejmenovaná'));
+  kept.length = 0;
+  (mode === 'budget' ? item.querySelectorAll<HTMLInputElement>('.budget-num')[1] : item.querySelector<HTMLInputElement>('.shot-move')!).dispatchEvent(new Event('change', { bubbles: true }));
+  eq(`${mode}: a field knows its item as it is shown`, [items().get(ids[2]) === item, kept.map((x) => (x[1] as { description?: string; name?: string })[mode === 'budget' ? 'description' : 'name'])], [true, ['Přejmenovaná']]);
+  (document.activeElement as HTMLElement).blur();
   root.remove();
 }
 

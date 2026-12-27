@@ -115,8 +115,12 @@ export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => vo
     return false;
   }
   const item = itemOf(el, root);
-  const there = item === root ? null : sameItem(item, root, fresh);
-  root.replaceChildren(...fresh.childNodes);
+  let there = item === root ? null : sameItem(item, root, fresh);
+  if (parts) {
+    arrange(root, [...fresh.childNodes], parts);
+    if (a === document.activeElement && root.contains(a)) return true; // (of several alike: this one is the same)
+    there = item === root ? null : sameItem(item, root, root);
+  } else root.replaceChildren(...fresh.childNodes);
   if (a !== document.activeElement && document.activeElement && document.activeElement !== document.body) return true; // (the palette has it)
   const to = (fresher && !off && twin) || (there as HTMLElement | null);
   if (!to) home?.();
