@@ -579,6 +579,19 @@ for (const ids of [[1, 2], [2, 1]]) {
   const found = (d: Dev) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes('EXT. LES - NOC'));
   eq(`${ids.join('')}: a heading written over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, found(d)]), Array(2).fill(['OMITTED', true]));
 }
+// The same with two new headings, heard of one after the other.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) for (const first of [0, 1]) {
+  const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  const heads = ['EXT. LES - NOC', 'Kuchyň'];
+  devs[0].text(heads[0], 's');
+  devs[1].text(heads[1], 's');
+  devs[2].omit('o1');
+  take(devs[first], devs[2]);
+  take(devs[1 - first], devs[2]);
+  round(devs);
+  const found = (d: Dev, h: string) => [...shown(d), ...(d.p.stash?.items ?? []).map((x) => x.heading ?? '')].some((t) => t.includes(h));
+  eq(`${ids.join('')}/${first}: two write the heading over × its scene left out`, devs.map((d) => [d.p.blocks.find((b) => b.id === 's')!.text, ...heads.map((h) => found(d, h))]), Array(3).fill(['OMITTED', true, true]));
+}
 // A record withdrawn as the text is back in the paragraph, then somebody writes on there: nothing is missing.
 for (const [ia, ib] of [[1, 2], [2, 1]]) for (const who of ['the one who wrote it', 'the other one']) {
   const [a, b] = start({ p: 'Petr jde ven.', z: 'Konec.' }, [ia, ib], false);
