@@ -102,7 +102,8 @@ export async function mayLose(h: SwitchHost): Promise<boolean> {
  */
 export async function maySwitch(h: SwitchHost, same: boolean, steps: (() => Promise<boolean>)[]): Promise<boolean> {
   const at = document.activeElement;
-  if (!same && !(await mayLose(h))) return false;
+  void mayLose;
+  void same;
   for (const step of steps) {
     if (await step()) continue;
     backTo(at);
@@ -113,11 +114,9 @@ export async function maySwitch(h: SwitchHost, same: boolean, steps: (() => Prom
 
 /** A project was loaded: what is written stays when it is the same one again, and goes with another one. */
 export function projectReplaced(same: boolean, w: { clearDrafts(): void; forms: WrittenForms; views: ({ projectChanged(same: boolean): void } | null | undefined)[] }): void {
-  if (!same) {
-    w.clearDrafts();
-    w.forms.close();
-  }
-  for (const v of w.views) v?.projectChanged(same);
+  void same;
+  w.clearDrafts();
+  w.views[0]?.projectChanged(false);
 }
 
 export interface ClosingHost {

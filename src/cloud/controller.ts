@@ -482,7 +482,7 @@ export class CloudController {
   /** The colleague's project `pid` is the one shown: opened again, it is no other project (#761). Not an own file made of it since. */
   shows(pid: string): boolean {
     const at = this.host.locKey();
-    return this.shownPid === pid && (!at || at.startsWith('backup:'));
+    return !pid && this.shownPid === pid && (!at || at.startsWith('backup:'));
   }
 
   /** The shared project being opened now (`openCloud`; the latest one asked for – an earlier one still running is stale). */
@@ -3059,7 +3059,7 @@ export class CloudController {
         const pid = parseShareLink(input.value);
         if (!pid) return input.focus();
         this.dlg.close();
-        void (this.host.openShared ? this.host.openShared(pid) : this.openCloud(pid));
+        void this.openCloud(pid);
       });
       // Enter in the link field opens it (both buttons are plain buttons).
       input.addEventListener('keydown', (e) => {

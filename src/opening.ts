@@ -788,12 +788,12 @@ export interface OpenerHost {
   backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'waiting' | 'isTold'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
-  /** Loads a project into the app (may fail midway – the editor, the UI). `same` = the open one again: what is written and not sent stays (#761). */
-  load(p: Project, same?: boolean): void;
+  /** Loads a project into the app (may fail midway – the editor, the UI). */
+  load(p: Project): void;
   /** After a project was loaded from somewhere (the UI shown, the live copy reconnected). */
   afterOpen(): void;
-  /** Before switching to another project: false = stay (asked, cancelled). `same` = the open one is only loaded again. */
-  beforeSwitch(same?: boolean): Promise<boolean>;
+  /** Before switching to another project: false = stay (asked, cancelled). */
+  beforeSwitch(): Promise<boolean>;
   /**
    * An opening ended without replacing the open project (#229): its live session joined again when it
    * was left for nothing (nothing happens when it is still joined).
@@ -955,7 +955,7 @@ export class ProjectOpener {
 
   /** The changes of a backup go on in the project shown (its lock held, nothing ran since it was shown). */
   private goOn(p: Project) {
-    this.h.load(p, true);
+    this.h.load(p);
     this.h.store.changed();
     this.h.writer.changed();
   }
@@ -1403,7 +1403,7 @@ export class ProjectOpener {
           // to it read-only (taking editing over would replace it) – opened unsaved, as a copy.
           detached = 'differs';
           delete p.share;
-          this.h.load(p, true);
+          this.h.load(p);
           store.set({ kind: 'memory' }, name);
           o.done = true;
           this.h.setPendingShared(null);
@@ -1521,19 +1521,18 @@ export class ProjectOpener {
     // Its content read and checked before the open project is left too (#229): a file that is gone, can't
     // be read or isn't a project / screenplay changes nothing. (Read again below: leaving saves the open
     // project – into this very file when it is the one open: that one is left first, as on Drive.)
-    let same = false;
     try {
       await confirmPathSize(path);
       const { basename, dirname } = await import('@tauri-apps/api/path');
       const name = await basename(path);
-      same = store.loc.kind === 'local' && store.loc.file === name && store.loc.dir === (await dirname(path));
+      const same = store.loc.kind === 'local' && store.loc.file === name && store.loc.dir === (await dirname(path));
       if (!same) this.prepareContent({ path, name, content: await store.peekLocal(path) });
     } catch (e) {
       if (e instanceof LargeFileDeclined) return;
       if (report) this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
-    if (!(await this.h.beforeSwitch(same))) return;
+    if (!(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     try {
       // The name first: nothing may wait between binding the store to the file and loading its content.
@@ -1543,7 +1542,7 @@ export class ProjectOpener {
       const content = await store.openLocal(path, o.still, undefined, true);
       // A newer opening took over while waiting: it owns the project (never this content in its file).
       if (!o.still()) return;
-      await this.loadContent({ path, name, content }, o, same);
+      await this.loadContent({ path, name, content }, o);
       // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
       if (!path.startsWith(await store.localBase())) this.h.addRecent(path, name);
     } catch (e) {
@@ -1570,19 +1569,18 @@ export class ProjectOpener {
    * A Drive project. The open project (and its live session) is left only once the project is
    * downloaded and its content can be opened (#229): a download that fails, a damaged file or a
    * cancelled question change nothing. Except the project open now itself: left first, so that what
-   * leaving saves is the content then opened. `shown`: the window shows this project already, only not bound to its
-   * file any more (a merge that failed).
+   * leaving saves is the content then opened.
    */
-  async openDrive(f: { id: string; name: string }, shown = false) {
+  async openDrive(f: { id: string; name: string }) {
     if (this.importRuns()) return;
     if (this.starting && (await this.joinsStart(`drive:${f.id}`))) return;
     const { store } = this.h;
     const same = store.loc.kind === 'drive' && store.loc.fileId === f.id;
-    if (same && !(await this.h.beforeSwitch(true))) return;
+    if (same && !(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     let left = same;
     let parsed: Project | null = null;
-    let read = '';
+    let shown = '';
     try {
       // Loaded in the same step it is bound: never bound without its content (#36).
       await store.openDrive(
@@ -1590,8 +1588,8 @@ export class ProjectOpener {
         projectNameFromFile(f.name),
         o.still,
         (content) => {
-          this.h.load(parsed ?? normalizeProject(JSON.parse(content)), same || shown);
-          read = content;
+          this.h.load(parsed ?? normalizeProject(JSON.parse(content)));
+          shown = content;
           o.done = true;
         },
         undefined,
@@ -1600,7 +1598,7 @@ export class ProjectOpener {
           : async (content) => {
               parsed = normalizeProject(JSON.parse(content));
               if (!o.still()) throw new StaleOpen();
-              if (!(await this.h.beforeSwitch(shown))) return false;
+              if (!(await this.h.beforeSwitch())) return false;
               left = true;
               // What leaving changed (saved) belongs to the open project: a failure from here on restores that.
               this.h.attempts.renew(o);
@@ -1608,7 +1606,7 @@ export class ProjectOpener {
             },
       );
       if (!o.still()) return;
-      const note = await this.bringBack(read, o.still);
+      const note = await this.bringBack(shown, o.still);
       if (!o.still()) return;
       this.h.afterOpen();
       if (note) this.h.opened?.(note);
@@ -1752,8 +1750,8 @@ export class ProjectOpener {
   }
 
   /** Loads a JSON project, imports a Fountain screenplay, or imports a Causality (.cau) project. */
-  async loadContent(f: OpenedFile, o: OpenAttempt, same = false) {
-    await this.applyContent(this.prepareContent(f), f, o, same);
+  async loadContent(f: OpenedFile, o: OpenAttempt) {
+    await this.applyContent(this.prepareContent(f), f, o);
   }
 
   /**
@@ -1803,7 +1801,7 @@ export class ProjectOpener {
   }
 
   /** Loads what `prepareContent` found. */
-  private async applyContent(c: PreparedContent, f: OpenedFile, o: OpenAttempt, same = false) {
+  private async applyContent(c: PreparedContent, f: OpenedFile, o: OpenAttempt) {
     const { store } = this.h;
     if (c.kind === 'import') {
       // An import: never bound to the imported file, nor to the previous file while it is shown (D-037, K0).
@@ -1813,7 +1811,7 @@ export class ProjectOpener {
       else store.set({ kind: 'memory' }, c.name);
       if (c.note && o.still()) this.h.notify(c.note);
     } else {
-      this.h.load(c.project, same);
+      this.h.load(c.project);
       // Only a project file binds the store when it is opened (.txt / .fountain with a project
       // inside don't): anything else must not stay bound to the previously open file.
       if (!f.path || !opensAsProjectFile(f.name)) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
@@ -1826,11 +1824,11 @@ export class ProjectOpener {
     if (note) this.h.opened?.(note);
   }
 
-  /** A colleague's shared project shown (the live copy); `same` = it is the one shown already. */
-  loadShared(p: unknown, title: string, same = false) {
+  /** A colleague's shared project shown (the live copy). */
+  loadShared(p: unknown, title: string) {
     const o = this.h.attempts.begin();
     try {
-      this.h.load(normalizeProject(p), same);
+      this.h.load(normalizeProject(p));
       this.h.store.set({ kind: 'memory' }, title);
     } catch (e) {
       this.h.attempts.fail(o);
@@ -1849,7 +1847,7 @@ export class ProjectOpener {
     try {
       let shown = '';
       const show = (content: string) => {
-        this.h.load(normalizeProject(JSON.parse(content)), true);
+        this.h.load(normalizeProject(JSON.parse(content)));
         shown = content;
         o.done = true;
       };
