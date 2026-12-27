@@ -170,7 +170,9 @@ export class SamePlace {
       }
       const v = this.valueAt(w.place);
       w.rounds = w.rounds.filter((r) => now - r.at < RECENT_MS);
-      if (v !== w.shown && w.done !== undefined && !w.waits && now - w.done > LATE_MS) this.next(w);
+      // (A moment after the notice it may be the same writing still: the other version of its record got there after all.)
+      const late = () => now - w.done! <= LATE_MS && this.open(w).some((c) => [c.kept!, c.other!].some((t) => !this.inside(w, t, w.shown ?? '') && this.inside(w, t, v ?? '')));
+      if (v !== w.shown && w.done !== undefined && !w.waits && !late()) this.next(w);
       const ids = [...w.ids];
       const before = w.rounds.flatMap((r) => [...r.ids]);
       // (Decided by somebody: nothing is added or put right after them.)

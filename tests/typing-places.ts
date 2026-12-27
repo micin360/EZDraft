@@ -227,6 +227,38 @@ const KINDS: [Kind, string][] = [
   ['rewrite', 'words written and taken out again'],
 ];
 
+/** One shared project open on all the devices. */
+const opened = (all: Device[], field: Field): Device[] => {
+  const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
+  p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
+  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
+  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
+  p.blocks[0].synopsis = BASE;
+  p.meta.title = BASE;
+  all[0].e.seed(p);
+  const state = Y.encodeStateAsUpdate(all[0].e.doc);
+  for (const d of all) {
+    d.field = field;
+    if (d !== all[0]) Y.applyUpdate(d.e.doc, state, REMOTE_ORIGIN);
+    d.read();
+    d.others = all.filter((x) => x !== d);
+  }
+  return all;
+};
+/** Two of them write into one word at once (all of it is there and read at the end): a conflict. */
+const meetIn = (clock: Clock, [a, b]: Device[], word: string, texts: readonly [string, string], pause: () => number = () => 170) => {
+  for (const [d, t] of [[a, texts[0]], [b, texts[1]]] as const) {
+    d.caret = d.text.indexOf(word) + 3;
+    [...t].forEach((c, i) => clock.at(200 + i * pause(), () => d.key(c)));
+  }
+  clock.run();
+};
+/** … and one of them takes the whole text out and writes it again. */
+const anew = (clock: Clock, d: Device, text: string) => {
+  clock.at(1_000, () => d.put(''));
+  [...text].forEach((c, i) => clock.at(1_500 + i * 150, () => d.key(c)));
+};
+
 /** What becomes of the place after the conflict the runs with an older record begin with. */
 type Old = 'written anew' | 'put right' | 'left';
 const OLD: Old[] = ['written anew', 'put right', 'left'];
@@ -249,35 +281,14 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
   let field = FIELDS[Math.max(0, rnd(6) - 2)];
   if (leaves) field = FIELDS[rnd2(FIELDS.length)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
-  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
-  const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
-  p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
-  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
-  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
-  p.blocks[0].synopsis = BASE;
-  p.meta.title = BASE;
-  all[0].e.seed(p);
-  const state = Y.encodeStateAsUpdate(all[0].e.doc);
-  for (const d of all) {
-    d.field = field;
-    if (d !== all[0]) Y.applyUpdate(d.e.doc, state, REMOTE_ORIGIN);
-    d.read();
-    d.others = all.filter((x) => x !== d);
-  }
+  const all = opened(ids.slice(0, people).map((id) => new Device(clock, id, delay, joins, (n) => (mixed ? rnd(n) : 0))), field);
   // An older record there, still open (#782): two of them wrote into one word at once.
   let before: string[] = [];
   if (old) {
-    const at0 = BASE.indexOf('kocour') + 3;
-    for (const [d, t] of [[all[0], 'xá'], [all[1], 'yé']] as const) {
-      d.caret = at0;
-      [...t].forEach((c, i) => clock.at(200 + i * (150 + rnd2(60)), () => d.key(c)));
-    }
-    clock.run();
+    meetIn(clock, all, 'kocour', ['xá', 'yé'], () => 150 + rnd2(60));
     const d = all[rnd2(2)];
-    if (old === 'written anew') {
-      clock.at(1_000, () => d.put(''));
-      [...BASE].forEach((c, i) => clock.at(1_500 + i * 150, () => d.key(c)));
-    } else if (old === 'put right') clock.at(1_000, () => d.put(BASE));
+    if (old === 'written anew') anew(clock, d, BASE);
+    else if (old === 'put right') clock.at(1_000, () => d.put(BASE));
     clock.run();
     // (At once, or when nothing of it is remembered as one writing any more.)
     if (rnd2(2)) clock.at(90_000, () => {});
@@ -349,7 +360,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
       const list = texts.split(/[^\p{L}]+/u);
       const known = BASE.split(/[^\p{L}]+/u);
       const parts = (w: string) => [...w].some((_, i) => i > 0 && list.some((x) => x.startsWith(w.slice(0, i)) && !known.includes(x)) && list.some((x) => x.endsWith(w.slice(i)) && !known.includes(x)));
-      return both.filter((w) => !texts.includes(w) && !parts(w));
+      return [...both, ...(old ? ['kocxá', 'kocyé'] : [])].filter((w) => !texts.includes(w) && !parts(w));
     });
   }
   return {
@@ -414,23 +425,63 @@ export const older = (people: number, n: number) => {
     }
   }
 };
+/** The very steps of #782: one word written into by both, the note taken out and written again, then each elsewhere (or at one place again). */
+export const steps = () => {
+  const NOTE = 'Ranní mlha leží nad řekou a rybář čeká u starého mostu.';
+  for (const ids of [[1, 2], [2, 1]] as const) {
+    for (const [ms, wait] of [[60, 0], [700, 0], [4_000, 0], [700, 4_000], [700, 90_000]] as const) {
+      for (const [how, a, b] of [
+        ['elsewhere', ' Potom zatáhne za prut.', ' a pára'],
+        ['elsewhere, letters taken back', ' Potomx< zatáh<<hne zaq<.', ' a pox<<ára'],
+        ['at one place', ' a za ním pes', ' i starý převozník'],
+      ] as const) {
+        const clock = new Clock();
+        const field = FIELDS[0];
+        const all = opened(ids.map((id) => new Device(clock, id, () => ms, true, () => 0)), field);
+        const [x, y] = all;
+        x.put(NOTE);
+        clock.run();
+        meetIn(clock, all, 'rybář', ['xá', 'yé']);
+        const before = x.records();
+        for (const d of all) d.told = [];
+        const name = `#782, klienti ${ids.join('/')}, zpoždění ${ms} ms, po ${wait} ms, ${how}`;
+        eq(`${name}: one record of the first conflict`, [before.length, y.records()], [1, before]);
+        anew(clock, x, NOTE);
+        clock.run();
+        clock.at(wait, () => {});
+        clock.run();
+        const same = how === 'at one place';
+        x.caret = same ? NOTE.indexOf(' čeká') : NOTE.length;
+        y.caret = same ? NOTE.indexOf(' čeká') : 'Ranní mlha'.length;
+        [...a].forEach((c, i) => clock.at(i * 190, () => x.key(c)));
+        [...b].forEach((c, i) => clock.at(90 + i * 230, () => y.key(c)));
+        clock.run();
+        const added = (d: Device) => d.records().filter((r) => !before.includes(r));
+        eq(`${name}: the first record is there as it was`, all.map((d) => before.every((r) => d.records().includes(r))), [true, true]);
+        if (same) {
+          eq(`${name}: one more record, both texts whole`, [x.text === y.text, added(x).length, added(y).length, [a, b].map((t) => [x.text, ...added(x)].some((r) => r.includes(t)))], [true, 1, 1, [true, true]]);
+        } else eq(`${name}: all of it in the note, no other record, nothing said`, [x.text, y.text, added(x), added(y), x.told, y.told], [...Array(2).fill(`Ranní mlha a pára${NOTE.slice(10)}${how === 'elsewhere' ? a : ' Potom zatáhne za.'}`), [], [], [], []]);
+      }
+    }
+  }
+};
 const oldSeed = (people: number, kind: Kind, old: Old, k: number) => 5 + k * 7907 + people * 104_723 + old.length * 15_487_469 + kind.length * 1_299_721 + kind.charCodeAt(0) * 15_473;
 /** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */
-export const meeting = (n: number) => {
+export const meeting = (n: number, old?: Old) => {
   for (const [kind, name] of KINDS) {
     const bad: string[] = [];
     let records = 0;
     for (let k = 0; k < n; k++) {
       const seed = 17 + k * 6151 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485;
       try {
-        const r = run(seed, 3, kind, true);
+        const r = run(seed, 3, kind, true, false, old);
         records += r.records;
         if (r.text || r.differ || r.markers) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers`);
       } catch (e) {
         bad.push(`${seed}: ${(e as Error).message}`);
       }
     }
-    eq(`two people at one place and the third one elsewhere, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
+    eq(`two people at one place and the third one elsewhere${old ? `, an older record there, ${old}` : ''}, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
     eq(`… and few records (${records} in ${n} runs)`, records <= 10 * n || records, true);
   }
 };
