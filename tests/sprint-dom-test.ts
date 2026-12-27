@@ -741,7 +741,7 @@ v.init();
     /\}\)\(\)\.finally\(\(\) => \{\n  endStart\(\);\n  startOver\(\);\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
     /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
   ], [true, true, true, true, true]);
-  eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
+  eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /new WindowClosing\(\{[\s\S]*?closing: async \(\) => \{\n[^\n]*\n      await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \},/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  sameplace\.before\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);

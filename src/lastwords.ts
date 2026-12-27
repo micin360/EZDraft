@@ -20,7 +20,7 @@ export interface LastWordsHost {
   backup(): boolean;
   /** Begins the save that waits for a quiet moment. */
   save(): void;
-  /** Asked about whatever the backup holds: a project saved nowhere, a failed save, a text not confirmed or sent. */
+  /** Asked about whatever the backup holds: a project saved nowhere, a failed save, a text not confirmed or sent (closing.ts). */
   unsaved(): boolean;
   /** The page came back as it was left (the browser kept it): forms finished on leaving are drawn again. */
   back?(): void;
@@ -45,18 +45,7 @@ function leaveField(doc: Document, script: Element) {
   }
 }
 
-/** Dialogs whose text counts only once confirmed (a note, a question for a text, a citation); the others save what is written when a field is left. */
-const FORMS = ['dialog.prompt-dialog[open]', 'dialog.sn-dialog[open]:not([aria-labelledby="sn-tags-title"])'];
-const FORM_TEXT = FORMS.flatMap((d) => ['textarea', 'input:not([type])', 'input[type="text"]'].map((f) => `${d} ${f}`)).join(', ');
-
 export function installLastWords(win: Window, doc: Document, h: LastWordsHost): void {
-  /** Fields the user wrote in: a dialog confirmed by its button would be lost with its text. */
-  const written = new WeakSet<EventTarget>();
-  doc.addEventListener('input', (e) => e.target && written.add(e.target), true);
-  // Confirmed or given up: the same dialog opened again starts anew.
-  doc.addEventListener('close', (e) => (e.target as Element | null)?.querySelectorAll?.('input, textarea').forEach((f) => written.delete(f)), true);
-  const formOpen = () => [...doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FORM_TEXT)].some((f) => written.has(f) && !!f.value.trim());
-
   /** One step failing never stops the ones after it: the backup is written whatever happens. */
   const did = (step: () => void): boolean => {
     try {
@@ -85,7 +74,7 @@ export function installLastWords(win: Window, doc: Document, h: LastWordsHost): 
   });
   win.addEventListener('beforeunload', (e) => {
     const kept = keep(true);
-    if (!kept || h.unsaved() || formOpen()) e.preventDefault();
+    if (!kept || h.unsaved()) e.preventDefault();
   });
   win.addEventListener('pagehide', () => void keep(false));
   win.addEventListener('pageshow', (e) => {
