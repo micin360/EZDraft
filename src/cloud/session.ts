@@ -24,7 +24,7 @@ import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
-import { writingNow } from '../writingplace';
+import { writingNow, writingOver } from '../writingplace';
 import { beyond, deletedIn, reachOf, readHeld, toHeld, type Held, type Reach } from './heldstate';
 import { dropTails, forgetTails, putTail, readTails, tailKey, type Tail } from './tails';
 
@@ -490,7 +490,7 @@ export class CollabSession {
     // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
     // The versions its edits write over are kept on the device with the queue of edits (#571, D-199).
     // What is being written in stays there while it is written (#695, D-248).
-    if (this.canWrite) this.watch = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore(), { writing: writingNow });
+    if (this.canWrite) this.watch = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore(), { writing: writingNow, over: writingOver });
     this.ancestors = this.watch?.ancestors ?? null;
     this.engine.doc.on('afterTransaction', (tr: Y.Transaction) => {
       if (tr.origin !== LOCAL_ORIGIN) this.deletedSince += deletedIn(tr.deleteSet);

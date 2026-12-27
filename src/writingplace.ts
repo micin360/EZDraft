@@ -40,5 +40,11 @@ export const writtenAt = (place: ConflictPlace): Written | undefined => last.fin
 /** The place being written in now. */
 export const writingNow = (now = Date.now()): Written | undefined => (last[0] && now - last[0].at < WRITING_MS ? last[0] : undefined);
 
+let over: (record: string) => boolean = () => false;
+/** Calls `f` to ask whether the writing a record is about is over (sameplace.ts). */
+export const onWritingOver = (f: typeof over): void => void (over = f);
+/** Whether the writing a record is about is over (#782): what is written there now is another one. */
+export const writingOver = (record: string): boolean => over(record);
+
 /** Another project: nothing was written in it yet. */
 export const forgetWritten = (): void => void (last = []);

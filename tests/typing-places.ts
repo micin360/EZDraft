@@ -90,7 +90,7 @@ class Device {
 
   constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean, private any: (n: number) => number) {
     this.e.doc.clientID = client;
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),
@@ -368,7 +368,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
     differ: shared.some((t) => t !== shared[0]),
     records: Math.max(...all.map((d) => d.records().filter((x) => !before.includes(x)).length)),
     /** The older record is there as it was. */
-    old: !old || (before.length === 1 && all.every((d) => before.every((x) => d.records().includes(x)))),
+    old: !old || (before.length > 0 && all.every((d) => before.every((x) => d.records().includes(x)))),
     told: all.reduce((n, d) => n + d.told.length, 0),
     markers: Math.max(...all.map((d) => d.markers)),
     say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}${old ? ` (${old}, ${before.length} before)` : ''}${all[0].open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
@@ -432,7 +432,7 @@ export const steps = () => {
     for (const [ms, wait] of [[60, 0], [700, 0], [4_000, 0], [700, 4_000], [700, 90_000]] as const) {
       for (const [how, a, b] of [
         ['elsewhere', ' Potom zatáhne za prut.', ' a pára'],
-        ['elsewhere, letters taken back', ' Potomx< zatáh<<hne zaq<.', ' a pox<<ára'],
+        ['elsewhere, letters taken back', ' Potomx< zatq<áhne zaq<.', ' a pox<<ára'],
         ['at one place', ' a za ním pes', ' i starý převozník'],
       ] as const) {
         const clock = new Clock();

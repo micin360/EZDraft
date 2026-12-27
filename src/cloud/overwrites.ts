@@ -525,6 +525,8 @@ const CLOSED_MAX = 400_000;
 export interface WatchOptions {
   /** The place the user of this device is writing in right now and since when: their version stays there (#695). */
   writing?: () => { place: ConflictPlace; since: number } | undefined;
+  /** Whether the writing a record is about is over (#782): a new one takes its place only with all of both its texts. */
+  over?: (record: string) => boolean;
 }
 
 /**
@@ -1014,8 +1016,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /**
    * Whether `now` are later forms of the two versions `was`, in either order: each side the same, or written on by the
    * one who wrote it. Anything else (a third person, a text rewritten, one edited into the other) is in doubt: false.
+   * `word`: also with the one word rewritten that is being typed.
    */
-  const sameWriting = (where: Where, field: string, was: Sides, now: Sides): boolean => {
+  const sameWriting = (where: Where, field: string, was: Sides, now: Sides, word: boolean): boolean => {
     const known = closure([now[0].v, now[1].v]).set;
     if (!was.every((x) => known.has(x.v))) return false;
     const common = (a: string, b: string) => ((d) => d.p + b.length - d.newEnd)(textDiff(a, b));
@@ -1028,7 +1031,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const [from, to] = [a, b].map((x) => originIn(where, field, x));
       if (from[0] !== to[0] || Number(to[1]) < Number(from[1])) return false;
       const how = writtenOn(a.text, b.text);
-      return how === 'whole' || (how === 'word' && known.every((t) => t !== undefined) && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
+      return how === 'whole' || (word && how === 'word' && known.every((t) => t !== undefined) && writtenOn(rest.text, b.text) !== 'whole' && common(a.text, b.text) >= common(rest.text, b.text));
     };
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
@@ -1067,9 +1070,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (!now) return out;
     const check = (x: string, was: Sides | null, old = false) => {
       if (!was || out.skip) return;
+      const typing = !opts.over?.(x); // (another word there now is an edit of its own, #782)
       const texts = (y: Sides) => JSON.stringify([y[0].text, y[1].text].sort());
-      if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : !old && sameWriting(where, p.field, now, was)) out.skip = true;
-      else if (!old && sameWriting(where, p.field, was, now)) out.gone.push(x);
+      if (texts(was) === texts(now) ? !doc.getMap('conflicts').has(id) || x < id : !old && sameWriting(where, p.field, now, was, typing)) out.skip = true;
+      else if (!old && sameWriting(where, p.field, was, now, typing)) out.gone.push(x);
     };
     for (const [x, raw] of mergeRecords(doc)) {
       if (x === id || gone?.has(x) || typeof raw !== 'string' || !raw.includes(JSON.stringify(p.item)) || doc.getMap('cgone').has(x) || doc.getMap('cres').has(x)) continue;

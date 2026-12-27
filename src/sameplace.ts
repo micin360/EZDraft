@@ -211,6 +211,11 @@ export class SamePlace {
     }
   }
 
+  /** Whether the writing a record is about is over (seen here, told, or of nobody writing here). */
+  isOver(id: string): boolean {
+    return this.known.has(id) && ![...this.writing.values()].some((w) => w.done === undefined && w.ids.has(id));
+  }
+
   /** The very same two values met once more, their record is still open: no other one, said again all the same. */
   again(place: ConflictPlace): void {
     const had = this.said.get(keyOf(place));
