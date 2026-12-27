@@ -596,7 +596,10 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   await tokens(null);
   eq('#706 Drive connected in another window: told once, the access is known', await tokens(access(3_500_000)), [1, true]);
   eq('#706 … the token only renewed: nothing is read again', await tokens(access(3_600_000)), [0, true]);
+  const account = () => document.querySelector<HTMLElement>('#account button');
+  account()!.focus();
   eq('#706 … the access lost there: told', await tokens(null), [1, false]);
+  eq('#706 … the focus stays on the account button', !!account() && document.activeElement === account(), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

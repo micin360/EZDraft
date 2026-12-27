@@ -1122,6 +1122,33 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     await settle();
     eq(`#706 ${k} while it is being read: nothing moves, shown once it is over`, [during, names()], [had, next.map((b) => b.id)]);
   }
+  // „Obnovit“ on a card whose changes were sent just before: the card goes, what was said is read above the lists
+  {
+    const had = host.restoreBackup;
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+    host.restoreBackup = async () => ((list = [b706('n2')]), 'Soubor je otevřený v jiném okně.');
+    document.getElementById('bk-n3')!.closest('.hub-backup')!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
+    await settle();
+    const note = document.getElementById('hub-recovery-note');
+    eq('#706 the card gone after its action: said above the lists, focused', [names(), note?.textContent, !!note && document.activeElement === note], [['n2'], 'Soubor je otevřený v jiném okně.', true]);
+    host.restoreBackup = had;
+    // All read again (Drive connected in another window): writing in the search goes on
+    const search = () => document.querySelector<HTMLInputElement>('.hub-search')!;
+    search().focus();
+    search().value = 'abc';
+    search().dispatchEvent(new Event('input', { bubbles: true }));
+    search().setSelectionRange(1, 2);
+    const old = search();
+    await hub['reload']();
+    await settle();
+    eq('#706 read again while the user types in the search: it goes on', [search() !== old, search().value, document.activeElement === search(), search().selectionStart, search().selectionEnd], [true, 'abc', true, 1, 2]);
+    search().value = '';
+    search().dispatchEvent(new Event('input', { bubbles: true }));
+    search().blur();
+    list = [b706('n2'), b706('n3')];
+    await hub['refreshBackups']();
+  }
   // A question open in a card: nothing is drawn under it, afterwards it is
   const ask = document.createElement('div');
   ask.className = 'hub-backup-confirm';

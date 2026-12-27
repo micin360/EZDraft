@@ -870,12 +870,20 @@ export class ProjectsHub {
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const onCurrent = !!this.body.querySelector('.hub-current')?.contains(document.activeElement);
     const link = this.focusedDownload();
+    // Read again because of another window (#706): writing in the search goes on.
+    const old = document.activeElement;
+    const sought = old instanceof HTMLInputElement && old.matches('.hub-search') && this.body.contains(old) ? ([old.selectionStart, old.selectionEnd] as const) : null;
     this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') && was.dataset.at === String(this.againBackup()?.at) ? was : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
       again?.focus();
       again?.setSelectionRange(...caret);
+    }
+    if (sought) {
+      const search = this.body.querySelector<HTMLInputElement>('.hub-search');
+      search?.focus();
+      search?.setSelectionRange(...sought);
     }
     this.renderLists();
     const { asked } = this;
@@ -1905,6 +1913,7 @@ export class ProjectsHub {
     if (this.backupBusy) return;
     this.backupBusy = true;
     this.clearMsgs();
+    this.recoveryNote = null;
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1920,8 +1929,15 @@ export class ProjectsHub {
     ++this.backupsGen;
     this.gotBackups(await this.host.backups().catch(() => [] as BackupInfo[]));
     this.backupBusy = false;
+    // The card is gone (its changes were sent meanwhile, #706): what was said about it is shown above the lists instead.
+    const said = this.backups.some((b) => b.id === id) ? undefined : this.backupMsg.get(id);
+    if (said) {
+      this.recoveryNote = said;
+      this.backupMsg.delete(id);
+    }
     this.renderLists();
-    this.focusBackup(id, act, ids);
+    if (said) this.body.querySelector<HTMLElement>('#hub-recovery-note')?.focus();
+    else this.focusBackup(id, act, ids);
   }
 
   /** Focus stays in the list: the same button of the same card, the next card, or the search (list empty). */

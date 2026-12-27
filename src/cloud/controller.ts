@@ -500,6 +500,13 @@ export class CloudController {
     syncQueue.subscribe(() => this.countUnsent());
     // A shared title chosen without a connection (#660).
     connectivity.onChange('firebase', (on) => on && void this.sendTitles());
+    // Drive connected (or lost) in another window (#706), also while this one is starting: the account button and Projekty follow.
+    onDriveAccessElsewhere(() => {
+      if (!this.user) return;
+      const focused = this.accountEl.contains(document.activeElement);
+      this.renderAccount();
+      if (focused) this.accountEl.querySelector<HTMLElement>('button')?.focus();
+    });
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
@@ -578,8 +585,6 @@ export class CloudController {
       const follow = () => void (told && wasSignedIn() && this.watch(false, true));
       onSignedInElsewhere(() => ((told = true), follow()));
       connectivity.onChange('firebase', (on) => on && follow()); // (Firebase couldn't be loaded then)
-      // Drive connected (or lost) in another window (#706): the account button and Projekty follow.
-      onDriveAccessElsewhere(() => this.user && this.renderAccount());
     }
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
