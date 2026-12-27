@@ -743,6 +743,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (whole) {
       if (closedSize > CLOSED_MAX) {
         closed.clear();
+        bases.clear();
         closedSize = 0;
       }
       closed.set(id, out);

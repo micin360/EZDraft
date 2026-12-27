@@ -1,5 +1,5 @@
 // Several people writing at different places of one text (#695, D-248): two and three devices (real engines, D-198),
-// letter by letter, every message with a delay of its own (up to 26 s, the order of one device kept), a window that
+// letter by letter, every message with a delay of its own (0.5 to 26 s, the order of the server kept), a window that
 // stops for a few seconds now and then. The ordinary merge has all of it: at the end the text has what every one of
 // them wrote, exactly – a word changed and put back, one taken out and letters taken back too – with no record, no
 // notice and no marker. The clock is the test's own: nothing waits.
@@ -80,8 +80,9 @@ class Device {
   private cancel = () => {};
   /** The window stopped: what is to happen in it once it goes on. */
   private stopped: (() => void)[] | null = null;
-  /** When the last message sent to each of the others gets there. */
-  private last = new Map<Device, number>();
+  /** When its last message gets to the server, and the last one from there here. */
+  private sent = 0;
+  private last = 0;
   private out: Uint8Array[] = [];
   private sending = false;
 
@@ -105,16 +106,14 @@ class Device {
   private send(delay: () => number) {
     const u = this.out.length === 1 ? this.out[0] : Y.mergeUpdates(this.out);
     this.out = [];
-    let most = 0;
-    for (const d of this.others) {
-      const t = Math.max(this.last.get(d) ?? 0, this.clock.now + delay());
-      this.last.set(d, t);
-      most = Math.max(most, t - this.clock.now);
-      this.clock.at(t - this.clock.now, () => d.does(() => d.receive(u)));
-    }
-    if (!this.joins) return;
-    this.sending = true;
-    this.clock.at(most, () => {
+    this.sent = Math.max(this.sent, this.clock.now + delay() / 2);
+    this.sending = this.joins;
+    this.clock.at(this.sent - this.clock.now, () => {
+      // (On the server: from there everybody gets all the messages in the one order it has them.)
+      for (const d of this.others) {
+        d.last = Math.max(d.last, this.clock.now + delay() / 2);
+        this.clock.at(d.last - this.clock.now, () => d.does(() => d.receive(u)));
+      }
       this.sending = false;
       if (this.out.length) this.send(delay);
     });
