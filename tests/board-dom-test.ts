@@ -187,6 +187,20 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   eq('the first one deleted: the others say their new numbers', [...h.querySelectorAll('.card .num')].map((n) => n.textContent), ['1', '2', '3']);
   list = start;
   update();
+  // The card pressed is drawn anew before the drag begins: none begins, the next one does.
+  const said1 = moves.length;
+  send(cards()[0].querySelector('.drag-handle')!, 'pointerdown', 45);
+  list = start.map((s, i) => (i === 0 ? { ...s, synopsis: 'Jiná' } : s));
+  update();
+  send(window, 'pointermove', 260);
+  const begun = !!h.querySelector('.sort-placeholder') || document.body.classList.contains('is-sorting');
+  send(window, 'pointerup', 260);
+  await new Promise((r) => setTimeout(r, 400));
+  const none = moves.length === said1;
+  list = start;
+  update();
+  await drag(0, 260);
+  eq('the card pressed drawn anew: no drag of it, the next one works', [begun, none, moves.length - said1], [false, true, 1]);
   // A card shown from elsewhere has the focus itself; the „+“ of a row's start isn't the one of the row's end.
   const third = cards()[2];
   third.tabIndex = -1;
