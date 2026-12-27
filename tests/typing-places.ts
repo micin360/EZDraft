@@ -210,7 +210,8 @@ class Device {
   }
   /** The open records, as the list shows them. */
   records() {
-    return this.open.map((c) => `${c.id} ${c.kept} | ${c.other}`).sort();
+    // (Two devices may have told the very same one each the other way round.)
+    return this.open.map((c) => `${c.id} ${[c.kept, c.other].sort().join(' | ')}`).sort();
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
@@ -407,7 +408,7 @@ export const older = (people: number, n: number) => {
         }
         const now = { text: Number(r.text), differ: Number(r.differ), records: Number(r.records > 0), told: Number(r.told > 0), markers: Number(r.markers > 0), old: Number(!r.old) };
         for (const x of Object.keys(sum) as (keyof typeof sum)[]) sum[x] += now[x];
-        if (Object.values(now).some(Boolean) && bad.length < 3) bad.push(`${r.say} · ${r.records} new records, ${r.told} notices, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
+        if (Object.values(now).some(Boolean) && bad.length < 3) { bad.push(`${r.say} · ${r.records} new records, ${r.told} notices, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`); if (bad.length < 2) trace(people, kind, old, k); }
       }
       eq(`${people} people at different places, an older record open there, the text ${old}, ${name}, ${n} random runs: runs with another text at the end, with different texts, new records, notices, markers, the older record changed`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0, old: 0 }, []]);
     }
