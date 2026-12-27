@@ -270,6 +270,25 @@ for (const [name, said, open, end] of kinds) {
   nowhere = false;
 }
 
+// ---- the order of the events a browser may send
+{
+  const d = document.body.appendChild(document.createElement('dialog'));
+  d.className = 'prompt-dialog';
+  d.setAttribute('aria-label', 'Okno');
+  d.setAttribute('open', '');
+  const f = d.appendChild(document.createElement('input'));
+  const send = (type: string, value = f.value) => {
+    f.value = value;
+    (type === 'close' ? d : f).dispatchEvent(new Event(type, { bubbles: type !== 'close' }));
+    return forms();
+  };
+  // The dialog's last closing told only after the field was entered: what is written now is never its beginning
+  eq('written, then entered again without a known beginning: asked about', [send('input', 'text'), send('focusin')], [['Okno'], ['Okno']]);
+  send('close');
+  eq('opened again: compared with what is in it now', [send('focusin', 'Petr'), send('input', 'Petra'), send('close'), send('focusin', ''), send('input', 'Petr')], [[], ['Okno'], [], [], ['Okno']]);
+  d.remove();
+}
+
 // main.ts can't run here: it gives the closing and the web the one rule, and leaves fields only in `finish`
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
