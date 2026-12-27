@@ -438,6 +438,7 @@ export class ConflictPanel {
       const otherMissing = c.other === undefined && (!!c.onDevice || !!c.cut);
       const mineMissing = c.kept === undefined && (!!c.onDevice || !!c.cut);
       dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine, mineMissing)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other, otherMissing)));
+      if (v.was) dl.append(h('dt', 'cf-was-k', 'Dřív tu bylo'), h('dd', 'cf-was', show(v.was, false)));
       li.append(dl);
       if (v.why) li.append(h('p', 'cf-note', v.why));
     }

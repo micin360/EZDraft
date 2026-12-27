@@ -315,6 +315,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         clock += 30_000;
         settle(a, c);
         soon = where(read(a), NEW);
+        // (No sooner and no later than the two of them are to look again by themselves, #703.)
+        const due = Math.min(...[a, c].map((d) => d.e.concurrent!.paras.nextLook()));
+        eq(`clients ${ca}/${cb}: a new text of a footnote × ${how}: the two look again within a minute`, due - clock > 0 && due - clock <= 31_000, true);
         clock += 31_000;
         settle(a, c);
       } else if (mode === 'restarted') {

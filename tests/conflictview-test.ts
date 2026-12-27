@@ -336,6 +336,24 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   }
 }
 
+// Neither version is in the paragraph any more (#728, D-258): the one kept at the merge is shown too, to be copied.
+{
+  const p = clone(base);
+  p.blocks[1].text = 'Ne, Eva jde.';
+  p.mergeConflicts = [{ id: 'mc1abc', state: 'open', kind: 'value', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Eva spí.', other: 'Jan volá.', at: NOW }];
+  const c = p.mergeConflicts[0];
+  const see = (text: string) => ((v) => [v.mine, v.other, v.was ?? null, v.canUseOther])(viewConflict({ ...p, blocks: p.blocks.map((b) => (b.id === 'a1' ? { ...b, text } : b)) }, c));
+  eq('#728 changed since: all three texts, the other one is not offered', see('Ne, Eva jde.'), ['Ne, Eva jde.', 'Jan volá.', 'Eva spí.', false]);
+  eq('#728 the kept one is there: two texts, the other one may be used', see('Eva spí.'), ['Eva spí.', 'Jan volá.', null, true]);
+  eq('#728 the other one is there: the two texts', see('Jan volá.'), ['Jan volá.', 'Eva spí.', null, true]);
+  eq('#728 written on from the kept one: nothing of it is missing', see('Eva spí. Dlouho.'), ['Eva spí. Dlouho.', 'Jan volá.', null, false]);
+  eq('#728 cleared: the kept one is shown', see(''), ['', 'Jan volá.', 'Eva spí.', false]);
+  const q = clone(p);
+  eq('#728 „Použít druhou“ does nothing, „Ponechat moji“ leaves the text and the record', [resolveConflict(q, c.id, 'other').ok, resolveConflict(q, c.id, 'kept').ok, q.blocks[1].text, viewConflict(q, q.mergeConflicts![0]).was], [false, true, 'Ne, Eva jde.', 'Eva spí.']);
+  c.kept = '';
+  eq('#728 nothing was there: nothing more to show', see('Ne, Eva jde.')[2], null);
+}
+
 // An edit of an item a collaborator deleted (#571, D-199): recorded, readable whether the item is gone or back.
 {
   const p = clone(base);
