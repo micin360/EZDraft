@@ -1730,7 +1730,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       withdraw(s.gone);
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
-      const cuts = paras.tellCuts();
+      const cuts = paras.tellCuts(s.writes.length + s.deletes.length + s.gone.size > 0);
       return script || cuts || s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => {

@@ -49,6 +49,8 @@ const ALT_MS = 15_000;
 const WAIT_MS = DAY_MS;
 /** After this time another device tells what its writer's one has not. */
 const LATE_MS = 60_000;
+/** A text shorter than this is looked for as whole words only. */
+const SHORT = 12;
 /** Characters the marks speak of, read at most. */
 const COPIES = 200_000;
 /** Marks of letters taken away for somebody else (`w:<the paragraph's map>|cut|<client>|<clock>`, #703): kept at most. */
@@ -355,6 +357,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Something a kept text may wait for has come (`tellCuts`), or its time has. */
   let asked = true;
   let askAt = Infinity;
+  /** Records of a paragraph's text withdrawn just now (since when), its edit put where the paragraph is (`tellLeft`). */
+  const unlisted = new Map<string, { raw: string; at: number; /** The record that tells it, and whether it was with the paragraph, when looked at last. */ told?: string; there?: boolean; /** Merged since then; since when the paragraph is nowhere. */ merged?: boolean; gone?: number }>();
+  /** Something was merged, here or by another device, since that was looked at. */
+  let merged = false;
+  /** … looked at in this very transaction, at its end. */
+  let lookedNow = false;
+  /** When something here waits no longer, though nothing comes (`nextLook`); Infinity = nothing waits. */
+  let due = Infinity;
+  /** … of these texts. */
+  let leftAt = Infinity;
   const learn = (key: string) => {
     asked = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
@@ -396,7 +408,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     read = true;
     for (const key of pd().keys()) learn(key);
   };
-  pd().observe((ev) => {
+  // (What a read wrote itself is known to it: `tellLeft` has looked since.)
+  const byOthers = (tr: Y.Transaction) => {
+    if (!tr.local || !lookedNow) merged = true;
+  };
+  doc.getMap(MERGED_MAP).observe((_, tr) => byOthers(tr));
+  pd().observe((ev, tr) => {
+    if ([...ev.keysChanged].some((key) => key.startsWith('w:'))) byOthers(tr);
     if (read) for (const key of ev.keysChanged) learn(key);
   });
   const entriesOf = (map: string): Entry[] => {
@@ -1631,6 +1649,78 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return wrote;
   };
 
+  /**
+   * A record withdrawn because its edit went where the paragraph is now – but the text is not there: the one who wrote
+   * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list. Looked at
+   * for a while: what another device merged at the same time may take it from there yet. Once there and gone with nothing
+   * merged since, somebody wrote it over who saw it.
+   */
+  const tellLeft = (): boolean => {
+    let wrote = false;
+    const byMerge = merged;
+    [merged, lookedNow, leftAt] = [false, true, Infinity];
+    if (!unlisted.size) return false;
+    const blocks = new Map(engine.blocks.toArray().flatMap((m): [string, Y.Map<unknown>][] => (m instanceof Y.Map ? [[str(m.get('id')), m as Y.Map<unknown>]] : [])).reverse());
+    const values = (col: string) => [...doc.getMap<string>(col).entries()].map(([id, raw]) => ({ id, x: obj(raw) }));
+    const [alts, stash] = [values('alt'), values('stash')];
+    /** Not the letters of a short one in another word („Ne“ in „Nevím“). */
+    const holds = (all: unknown, text: string, part = false): boolean => {
+      const t = wellFormed(str(all));
+      const letter = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+      for (let i = t.indexOf(text); i >= 0; i = t.indexOf(text, i + 1)) if (part || text.length >= SHORT || !((letter(text[0]) && letter(t[i - 1])) || (letter(text[text.length - 1]) && letter(t[i + text.length])))) return true;
+      return false;
+    };
+    const conflicts = doc.getMap<string>('conflicts');
+    /** Of a long text, by its paragraph: whether the part before was found. */
+    const found = new Map<string, boolean>();
+    for (const [was, had] of [...unlisted]) {
+      unlisted.delete(was);
+      const r = obj(had.raw);
+      const at = r?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
+      const [item, text] = [str(at?.item), wellFormed(str(r?.other))];
+      const id = besides(conflictId(['left', was]));
+      if (!text.trim() || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk') || conflicts.has(id) || doc.getMap('cgone').has(id)) continue;
+      // (In the list meanwhile, and the user is done with it.)
+      if (had.told && (doc.getMap('cres').has(had.told) || (doc.getMap('cgone').has(had.told) && !doc.getMap(MERGED_MAP).has(`x:${had.told}`)))) continue;
+      // (A part of a long one may begin and end within a word.)
+      const part = / \(část \d+ z \d+\)$/.test(str(r!.kept));
+      const stashed = obj(doc.getMap<string>('sblk').get(item));
+      const out = stash.find((y) => y.x?.omit === item);
+      const of = alts.filter((y) => y.x?.b === item);
+      const now = blocks.has(item) ? String(blocks.get(item)!.get('text') ?? '') : null;
+      const places = new Set([item, out?.id, ...of.map((y) => y.id)]);
+      // (The last few letters of a long one would be found anywhere: they are where the part before them is.)
+      const tail = part && text.length < SHORT ? found.get(item) : undefined;
+      const told = tail === false ? undefined : [...conflicts.entries()].find(([id, raw]) => {
+        const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
+        return !!x && places.has(str((x.place as { item?: unknown } | undefined)?.item)) && holds(x.other, text, part);
+      })?.[0];
+      const there = tail ?? [now, stashed?.text, out?.x!.heading, ...of.map((y) => y.x!.text)].some((t) => holds(t, text, part));
+      if (part) found.set(item, !!told || there || (!!had.there && !byMerge && !had.merged));
+      if (told || there) {
+        // (Its time over: this was the last look.)
+        if (Math.abs(Date.now() - had.at) <= LATE_MS) unlisted.set(was, { raw: had.raw, at: had.at, told: told ?? had.told, there });
+        continue;
+      }
+      const by = byMerge || !!had.merged;
+      // (Put into the stash, a scene left out: the script comes first, the stash a moment after it.)
+      const gone = had.gone ?? Date.now();
+      if (!out && !stashed && (now === null || now.trim().toUpperCase() === OMITTED) && Math.abs(Date.now() - gone) < ALT_MS) {
+        unlisted.set(was, { ...had, merged: by, gone });
+        leftAt = Math.min(leftAt, gone + ALT_MS);
+        continue;
+      }
+      if (had.there && !by) continue;
+      // (Where the text is now: the heading of a scene left out is in the stash. A long one – also a part of it – or one of
+      // a paragraph that is no more: as it was told, to be copied.)
+      const [col, to, field, kept] = out ? ['stash', out.id, 'heading', wellFormed(str(out.x!.heading))] : now !== null ? ['blocks', item, 'text', now] : ['sblk', item, 'text', stashed && wellFormed(str(stashed.text))];
+      const fits = typeof kept === 'string' && Math.max(kept.length, text.length) <= CONFLICT_LIMITS.value && !part;
+      engine.addRecords(new Map([[id, fits ? conflictRecord({ kind: 'value', place: { col: str(col), item: str(to), field: str(field) }, kept, other: text }, new Date().toISOString())[1] : had.raw]]));
+      wrote = true;
+    }
+    return wrote;
+  };
+
   /** Puts `m` where the characters of `e` are now (it had none: into `empty`); false = they are nowhere in the script. */
   const apply = (s: Shot, e: Entry, m: Merge, empty?: Y.Text): boolean => {
     const len = total(e.r);
@@ -2134,6 +2224,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
 
+  /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
+  const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
+    for (const t of texts) if (t.trim()) for (const [id, rec] of tell(item, type, '', 'text', t, alt)) unlisted.set(id, { raw: rec, at: Date.now() });
+  };
+
   /** New texts of footnotes deleted meanwhile by someone who did not know them (#631), since when known here. */
   const unseenTexts = new Map<string, number>();
   const deleted = goneNotes(doc);
@@ -2193,6 +2288,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = unseenText(doc, key);
       if (x?.text && !isOwn(x.client) && Date.now() - since <= LATE_MS) {
         marked = true;
+        due = Math.min(due, since + LATE_MS + 1);
         continue;
       }
       unseenTexts.delete(key);
@@ -2210,6 +2306,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Inside a transaction of the engine; true = something written. */
   const settle = (): boolean => {
     const wrote = settleAll();
+    if (wrote) merged = true;
     return withdraw() || wrote;
   };
   const settleAll = (deep = 0): boolean => {
@@ -2217,8 +2314,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       looked = true;
       deleted.keys().forEach(learnOwn);
     }
-    if (!marked) return false;
+    if (!marked && Date.now() < due) return false;
     marked = false;
+    due = Infinity;
     let wrote = false;
     readAll();
     // The same characters put in by two devices: those of the lowest client stay.
@@ -2300,10 +2398,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       engine.addRecords(new Map(fresh));
       wrote = true;
     };
-    const drop = (ids: readonly string[] = []) => {
+    /** `anew` = told in another record by this very step, as it is now: no text of these is missing. */
+    const drop = (ids: readonly string[] = [], anew = false) => {
       for (const id of ids) {
         // (Nor one another edit of the paragraph has told: a footnote that went on with it.)
         if (!conflicts.has(id) || needed.has(id) || shots().some(([k, o]) => k !== key && o.told?.includes(id))) continue;
+        if (!anew) unlisted.set(id, { raw: str(conflicts.get(id)), at: Date.now() });
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
         doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
@@ -2336,7 +2436,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (after.length) return end();
       // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
       const [waiting, k] = [doc.store.pendingStructs !== null, evicted(s.m)];
-      if (waiting && Date.now() - s.at < WAIT_MS) return wrote;
+      if (waiting && Date.now() - s.at < WAIT_MS) {
+        due = Math.min(due, s.at + WAIT_MS);
+        return wrote;
+      }
       const gone: Entry = { i: s.id, d: 0, r: [], h: '', k: k ?? {}, v: {}, u: true, ...(thrown ? { a: 2 as const } : {}) };
       if ((!waiting && !k) || !has(s, gone)) return end();
       list.push(gone);
@@ -2391,6 +2494,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     const wait = () => {
       marked = true;
+      due = Math.min(due, s.at + LATE_MS + 1);
       return wrote;
     };
     // Moved by one who had not seen the alternate taken in here (#619): taken in there – or it lost there to another one.
@@ -2530,6 +2634,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!at) return true;
         if (!(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return !applied;
         marked = true;
+        due = Math.min(due, Date.now() + 1); // (that choice is made at once, not when somebody writes)
         return false;
       };
       for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j) && chosen(p.c, p.k + j)) ids.push([p.c, p.k + j]);
@@ -2680,6 +2785,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (col === 'alt' && mine.put.size && written.some((p) => isMine(p.c)) && !said.has(s.id)) said.set(s.id, 'text');
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
+        if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
@@ -2797,6 +2903,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       if ((e.a === 1 || left) && home && Date.now() - s.at < ALT_MS) {
         marked = true; // (the alternate comes right after the text)
+        due = Math.min(due, s.at + ALT_MS);
         return wrote;
       }
     }
@@ -2828,7 +2935,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
       const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, key, valueHash(text)])), rec]];
-      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)));
+      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)), true);
       set([...recs, ...notes]);
       anc.keepAt(key, { ...s, text, told: [...recs.map(([x]) => x), ...noted] });
       return wrote;
@@ -2836,17 +2943,19 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Deleted: it stays deleted, what was written here is in the list.
     const recs = own || (thrown && s.told && written.length) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
     if (!s.told && others) return wait();
+    const anew = recs.length > 0;
     if (e && !thrown) recs.push(...synopsis(), ...settings());
     recs.push(...notes);
     if (!recs.length) return end();
     const ids = recs.map(([id]) => idNow(id));
-    drop((s.told ?? []).filter((id) => !ids.includes(id)));
+    drop((s.told ?? []).filter((id) => !ids.includes(id)), anew);
     set(recs);
     anc.keepAt(key, { ...s, text, told: ids });
     return wrote;
   };
 
   doc.on('afterTransaction', (tr: Y.Transaction) => {
+    lookedNow = false;
     try {
       look(tr);
     } catch (e) {
@@ -2855,13 +2964,21 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
   });
   /** (Whatever goes wrong here is in nobody's way.) */
-  const tellMore = (): boolean => {
-    try {
-      return tellCuts();
-    } catch (e) {
-      console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
-      return false;
-    }
+  const tellMore = (mergedHere = false): boolean => {
+    let wrote = false;
+    if (mergedHere) merged = true;
+    for (const tell of [tellLeft, tellCuts])
+      try {
+        if (tell()) wrote = true;
+      } catch (e) {
+        console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
+      }
+    return wrote;
   };
-  return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  /**
+   * When what waits here for a while is to be looked at (by the next read), though nobody writes anything (#703): a text
+   * another device may still tell, a place still to come. Infinity = nothing waits.
+   */
+  const nextLook = () => Math.min(due, askAt, leftAt);
+  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }
