@@ -76,7 +76,7 @@ const cloud = {
   listRescued: async () => [],
   discardRescued: async () => undefined,
 } as unknown as CloudController;
-const store = { listLocal: async () => [] } as unknown as ProjectStore;
+const store = { loc: { kind: 'memory' }, listLocal: async () => [] } as unknown as ProjectStore;
 const none = async () => null;
 let currentProject: { name: string; where: string } | null = null;
 let continued = 0;
@@ -1071,6 +1071,36 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await press('a');
   eq('#680 the Hub hidden meanwhile: left as it was', names(), ['a']);
   [host.isDesktop, host.recent, host.openRecent] = was;
+}
+
+// ---- the start opened the project after its card was drawn (#739): the click goes on with it, never opens it again
+{
+  const s = store as unknown as { loc: unknown; listLocal(): Promise<unknown[]> };
+  const was = [host.isDesktop, host.recent, host.openRecent, host.openLocal, s.listLocal] as const;
+  const opened: string[] = [];
+  host.isDesktop = () => true;
+  host.recent = () => [{ path: 'D:/F/a.aidraft.json', name: 'nedávný', at: 0 }] as unknown as ReturnType<HubHost['recent']>;
+  host.openRecent = async (r) => void opened.push(r.name);
+  host.openLocal = async (p) => void opened.push(p.name);
+  s.listLocal = async () => [{ name: 'místní', dir: 'D:/Moje', file: 'm.aidraft.json', modified: 0 }];
+  hub.hide();
+  await hub.show();
+  await settle();
+  const press = async (n: string) => {
+    [...document.querySelectorAll<HTMLElement>('.hub-project')].find((c) => c.querySelector('.hub-title')!.textContent === n)!.querySelector<HTMLButtonElement>('.hub-open')!.click();
+    await settle();
+  };
+  const before = continued;
+  await press('místní');
+  await press('nedávný');
+  const other = [...opened, continued - before];
+  s.loc = { kind: 'local', dir: 'D:/Moje', file: 'm.aidraft.json' };
+  await press('místní');
+  s.loc = { kind: 'local', dir: 'D:/F', file: 'a.aidraft.json' };
+  await press('nedávný');
+  eq('#739 a card drawn before its project was open: goes on with it', [other, opened.length, continued - before], [['místní', 'nedávný', 0], 2, 2]);
+  s.loc = { kind: 'memory' };
+  [host.isDesktop, host.recent, host.openRecent, host.openLocal, s.listLocal] = was;
 }
 
 // #706: the changes of a backup were sent (or it was taken over) elsewhere: the card goes without coming back here

@@ -15,7 +15,7 @@ import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { follows } from './caps';
 import { sameContent } from './local/merge';
-import { BackupData, type BackupInfo, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
+import { BackupData, type BackupInfo, projectKeyOf, sameProject, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
 import { isForbidden, type AccessGate } from './local/access';
@@ -44,6 +44,11 @@ export class OpenAttempts {
     this.cur = o;
     this.notify();
     return o;
+  }
+
+  /** The project shown now. */
+  shown(): Project {
+    return this.d.project();
   }
 
   /** The project shown is still the one open when `o` began (or was renewed). */
@@ -240,6 +245,10 @@ export class BackupWriter {
     this.since = this.changedAt || 1;
     this.limitTimer = this.timers.set(() => this.limit(), Math.min(BACKUP_LIMIT_MAX_MS, Math.max(BACKUP_LIMIT_MS, this.cost * COST_TIMES)));
     this.limitAt = 0;
+  }
+  /** The user changed the project shown since it was loaded. */
+  get touched(): boolean {
+    return this.changes !== this.loadedAt;
   }
   private limitAt = 0;
   private limit() {
@@ -571,6 +580,41 @@ export function goesOn(file: Project, backup: Project): boolean {
   return file.rev.version === backup.rev.version && file.rev.updatedAt === backup.rev.updatedAt;
 }
 
+/** What a backup's unsaved changes are to the content of its file: `kept` – not put into it, `lost` – not there. */
+type Weighed = { kept: boolean; lost: boolean; /** The project with them, when they only wait to be saved into it. */ ahead: Project | null };
+
+/** The one place that decides it, however the project is opened (D-073, D-256, D-263). */
+export function weigh(data: BackupData, file: Project): Weighed {
+  if (!data.pending) return { kept: false, lost: false, ahead: null };
+  // Its content can't be read now: kept for later. Not there at all: said.
+  if (!data.project) return { kept: data.missing === 'unread', lost: data.missing !== 'unread', ahead: null };
+  try {
+    const own = normalizeProject(data.project);
+    const kept = !sameContent(file, own);
+    return { kept, lost: false, ahead: kept && data.loc?.kind === 'drive' && goesOn(file, own) ? own : null };
+  } catch {
+    return { kept: true, lost: false, ahead: null };
+  }
+}
+
+/** What to say about the changes of a backup whose file was opened; null = nothing. */
+function fileNote(o: { kept?: boolean; lost?: boolean; ahead?: unknown; older?: boolean }, title: string): string | null {
+  return (
+    o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
+    : o.lost ? lostNote(title)
+    : o.ahead ? aheadNote(title, o.older)
+    : o.older ? lostNote(title)
+    : null
+  );
+}
+
+/** Said right after a project was opened (#739): its changes came from a backup, or `backup` with them waits for a decision. */
+export type OpenedNote = { text: string; backup?: { id: string; at: number }; stay?: boolean };
+
+/** A colleague's project shown while a closed window's backup of it may have changes that were never sent (#739). */
+export const sharedKeptNote = (title: string): string =>
+  `Záloha sdíleného projektu „${title || 'Bez názvu'}“ obsahuje změny, které se před zavřením možná nestihly připravit k odeslání. Zálohu můžete otevřít jako neuložený projekt, stáhnout, nebo nechat na úvodní stránce.`;
+
 export function restoreMessage(t: Taken): string {
   return t.info.locKey
     ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
@@ -582,7 +626,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720); false = no room for it: opened unsaved, not joined. */ copied?: boolean };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The content of its file, when that was opened. */ file?: string; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720); false = no room for it: opened unsaved, not joined. */ copied?: boolean };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -630,8 +674,11 @@ const FINDING: StartOpening = { id: null, title: '', kind: 'memory', fileName: '
 export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access' | 'differs' | 'foreign' | 'large';
 
 /** `canConfirm`: access can be confirmed here (desktop, #115) – iPadOS and Android can't. `noCloud`: this build has none (#668). */
-export function detachedMessage(why: Detached, title: string, canConfirm = true, noCloud = false): string {
+export function detachedMessage(why: Detached, title: string, canConfirm = true, noCloud = false, shared = false): string {
   const name = title || 'Bez názvu';
+  if (why === 'differs' && shared) {
+    return `Zálohu sdíleného projektu „${name}“ jsem otevřel jako neuložený projekt – sdílený projekt zůstal beze změny. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
+  }
   if (why === 'account' && noCloud) {
     return `Zálohu projektu „${name}“ z Google Disku jsem otevřel jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako. ${NO_CLOUD}`;
   }
@@ -729,7 +776,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'waiting' | 'isTold'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). */
@@ -753,6 +800,8 @@ export interface OpenerHost {
   /** The project just loaded from a backup is a colleague's, opened under this account (D-204; null = not one). */
   setCopyOwner?(uid: string | null): void;
   notify(msg: string): void;
+  /** A project is open, this is to be said about the backup of it that waited (#739). */
+  opened?(note: OpenedNote): void;
   /** Remembers a file opened from outside the projects folder. */
   addRecent(path: string, name: string): void;
   errMsg(e: unknown): string;
@@ -788,10 +837,15 @@ export class ProjectOpener {
   get starting(): StartOpening | null {
     return this.startNow;
   }
+  /** The project the start is opening (`projectKeyOf`), and who waits until it is known (#739). */
+  private startKey: string | null = null;
+  private asking: (() => void)[] = [];
   private setStarting(s: StartOpening | null) {
     if (s === this.startNow) return;
     this.startNow = s;
     this.h.startChanged?.();
+    if (s && !s.id) return;
+    for (const fn of this.asking.splice(0)) fn();
   }
   private startPhase(phase: StartOpening['phase']) {
     if (this.startNow && this.startNow.phase !== phase) this.setStarting({ ...this.startNow, phase });
@@ -804,6 +858,94 @@ export class ProjectOpener {
     if (!this.startNow) return false;
     if (!this.startNow.go) this.setStarting({ ...this.startNow, go: true });
     return true;
+  }
+
+  /**
+   * The user opens the very project the start is opening (#739): the same as „Pokračovat v psaní“ – its opening goes
+   * on, nothing is begun beside it. Which one it is may not be known yet: waited for only when a backup on the device
+   * has unsaved changes of it. True = nothing more to do.
+   */
+  async joinsStart(key: string): Promise<boolean> {
+    if (this.startNow && !this.startNow.id) {
+      if (!this.h.backups.speaks?.(key)) return false;
+      this.continueStart();
+      const gen = this.h.attempts.generation;
+      await new Promise<void>((r) => this.asking.push(r));
+      if (this.h.attempts.generation !== gen) return true; // something else chosen meanwhile
+    }
+    return sameProject(this.startKey, key) && this.continueStart();
+  }
+
+  /**
+   * After every opening of a project from its file (`content`, just loaded; #739, D-263): the newest backup of it left by
+   * a window that ended is weighed as at the start – its changes go on in the project, or it stays and is told. Without
+   * such a backup nothing is waited for and nothing asked. What to say, null = nothing.
+   */
+  private async bringBack(content: string, still: () => boolean): Promise<OpenedNote | null> {
+    const { store, backups, writer, attempts } = this.h;
+    const key = store.locKey;
+    if (!key || !backups.waiting || !backups.speaks?.(key)) return null;
+    const shown = attempts.shown();
+    // The window's backup may become the one taken (#68).
+    const release = writer.hold();
+    try {
+      const t = await backups.waiting(key, (d) => d.loc?.kind !== 'drive' || this.isMine(d)).catch(() => null);
+      if (!t) return null;
+      let used = false;
+      try {
+        if (!still() || !sameProject(store.locKey, key)) return null;
+        const w = weigh(t.data, normalizeProject(JSON.parse(content)));
+        // Read-only here, or changed since it was loaded: the backup stays (D-073).
+        const ahead = w.ahead && !store.readOnly && attempts.shown() === shown && !writer.touched ? w.ahead : null;
+        const o = { ...w, ahead, kept: w.kept && !ahead, older: t.data.older };
+        const text = fileNote(o, t.data.name || t.info.title);
+        if (o.kept) return backups.isTold?.(t.info.id, t.info.at) ? null : { text: text!, backup: { id: t.info.id, at: t.info.at } };
+        if (ahead) this.goOn(ahead);
+        used = true;
+        t.adopt();
+        writer.schedule();
+        return text === null ? null : { text, ...(o.lost || o.older ? { stay: true } : {}) };
+      } finally {
+        if (!used) t.abandon();
+      }
+    } finally {
+      release();
+    }
+  }
+
+  /** The changes of a backup go on in the project shown (its lock held, nothing ran since it was shown). */
+  private goOn(p: Project) {
+    this.h.load(p);
+    this.h.store.changed();
+    this.h.writer.changed();
+  }
+
+  /**
+   * A colleague's project is shown (its shared version): a closed window's backup of it with changes that may never
+   * have been sent is told (#739) – never put into it, they could double (D-204, D-256).
+   */
+  async sharedWaiting(pid: string): Promise<OpenedNote | null> {
+    const { backups, attempts } = this.h;
+    const t = (await backups.waiting?.(`shared:${pid}`, () => true).catch(() => null)) ?? null;
+    if (!t) return null;
+    t.abandon();
+    if (backups.isTold?.(t.info.id, t.info.at) || (!t.data.project && t.data.missing !== 'unread')) return null;
+    try {
+      if (t.data.project && sameContent(attempts.shown(), normalizeProject(t.data.project))) return null;
+    } catch {
+      /* told */
+    }
+    return { text: sharedKeptNote(t.data.name || t.info.title) + (t.data.older ? OLDER_NOTE : ''), backup: { id: t.info.id, at: t.info.at } };
+  }
+
+  /**
+   * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier version (no `uid`)
+   * the account that owns the earlier data (none known = the signed-in one, as before).
+   */
+  private isMine(data: BackupData): boolean {
+    const acc = currentAccount();
+    if (!acc) return false;
+    return (typeof data.uid === 'string' ? data.uid : (legacyOwner() ?? acc)) === acc;
   }
 
   /** A script import runs (#536): no other opening now – said, nothing changes. */
@@ -864,6 +1006,7 @@ export class ProjectOpener {
         return { r: 'stale', note: null };
       }
       const { title: named, kind, fileName, guest } = taken.info;
+      this.startKey = projectKeyOf(taken.data);
       this.setStarting({ ...(this.startNow ?? FINDING), id, title: taken.data.name || named, kind, fileName, guest, phase: this.h.access && taken.data.loc?.kind === 'local' ? 'access' : 'opening' });
       // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
       // (It may wait for a question of another window – #629: a project opened meanwhile is backed up at once.)
@@ -907,14 +1050,16 @@ export class ProjectOpener {
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
-        : o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
-        : o.lost ? lostNote(title)
-        : o.ahead ? (taken.own && !o.older ? null : aheadNote(title, o.older))
-        : o.older ? (o.used ? restoreMessage(taken) + OLDER_NOTE : lostNote(title))
-        : !taken.own && o.used ? restoreMessage(taken)
-        : null;
+        : o.ahead && taken.own && !o.older ? null // (the same tab again)
+        : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
+        : fileNote(o, title);
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
+      // Opened as its file is: another closed window may have left changes of it (#739).
+      if (o.r === true && note === null && !o.ahead && o.file !== undefined) {
+        const n = await this.bringBack(o.file, this.h.attempts.stillFn());
+        if (n) return { r: true, note: n.text, ...(n.backup ? { kept: n.backup } : {}), ...(n.stay ? { stay: true } : {}) };
+      }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
       return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}) } : { r: o.r, note };
@@ -1005,33 +1150,14 @@ export class ProjectOpener {
     /** A Drive project's changes that only wait to be saved into it (#720). */
     let ahead: Project | null = null;
     let copied: boolean | null = null;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied !== null ? { copied } : {}) });
-    /**
-     * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
-     * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
-     */
-    const backupIsMine = () => {
-      const acc = currentAccount();
-      if (!acc) return false;
-      const owner = typeof data.uid === 'string' ? data.uid : (legacyOwner() ?? acc);
-      return owner === acc;
-    };
+    let file: string | null = null;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied !== null ? { copied } : {}), ...(file !== null && !used ? { file } : {}) });
+    const backupIsMine = () => this.isMine(data);
     /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
     const fromFile = (content: string) => {
       const p = normalizeProject(JSON.parse(content));
-      if (data.pending && !data.project) {
-        // Its content can't be read now: kept for later. Not there at all: said.
-        kept = data.missing === 'unread';
-        lost = !kept;
-      } else if (data.pending) {
-        try {
-          const own = normalizeProject(data.project);
-          kept = !sameContent(p, own);
-          if (kept && loc.kind === 'drive' && goesOn(p, own)) ahead = own;
-        } catch {
-          kept = true;
-        }
-      }
+      ({ kept, lost, ahead } = weigh(data, p));
+      file = content;
       return p;
     };
     /**
@@ -1072,7 +1198,8 @@ export class ProjectOpener {
     }
     let failed: unknown = null;
     try {
-      if (opts.force && loc.kind !== 'memory') detached = opts.force;
+      // (A colleague's project told about (#739): as a copy too, never joined.)
+      if (opts.force && (loc.kind !== 'memory' || (opts.force === 'differs' && data.guestPid))) detached = opts.force;
       else if (loc.kind === 'local' && isTauri()) {
         const { join } = await import('@tauri-apps/api/path');
         const content = await store.openLocal(await join(loc.dir, loc.file), o.still, accept, opts.sized);
@@ -1111,9 +1238,7 @@ export class ProjectOpener {
         // Bound, its lock held, nothing ran since it was shown: the user's changes go on in it (read-only: the backup stays, D-073).
         if (ahead && !store.readOnly) {
           kept = false;
-          this.h.load(ahead);
-          store.changed();
-          this.h.writer.changed();
+          this.goOn(ahead);
           return { ...res(true), ahead: true };
         }
         return res(true);
@@ -1322,6 +1447,10 @@ export class ProjectOpener {
    */
   async openPath(path: string, report = true) {
     if (this.importRuns()) return;
+    if (this.starting) {
+      const { basename, dirname } = await import('@tauri-apps/api/path');
+      if (await this.joinsStart(`local:${await dirname(path)}/${await basename(path)}`)) return;
+    }
     const { store } = this.h;
     // Outside the permitted folders (#115): access confirmed before the open project is left. Another
     // file picked instead: that one is opened (and remembered) – the original stays in the recent list.
@@ -1387,12 +1516,14 @@ export class ProjectOpener {
    */
   async openDrive(f: { id: string; name: string }) {
     if (this.importRuns()) return;
+    if (this.starting && (await this.joinsStart(`drive:${f.id}`))) return;
     const { store } = this.h;
     const same = store.loc.kind === 'drive' && store.loc.fileId === f.id;
     if (same && !(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     let left = same;
     let parsed: Project | null = null;
+    let shown = '';
     try {
       // Loaded in the same step it is bound: never bound without its content (#36).
       await store.openDrive(
@@ -1401,6 +1532,7 @@ export class ProjectOpener {
         o.still,
         (content) => {
           this.h.load(parsed ?? normalizeProject(JSON.parse(content)));
+          shown = content;
           o.done = true;
         },
         undefined,
@@ -1417,7 +1549,10 @@ export class ProjectOpener {
             },
       );
       if (!o.still()) return;
+      const note = await this.bringBack(shown, o.still);
+      if (!o.still()) return;
       this.h.afterOpen();
+      if (note) this.h.opened?.(note);
     } catch (e) {
       // Left and then overtaken, or another account signed in meanwhile: the session joined again.
       if (this.h.attempts.overtaken(o, e)) return left ? this.rejoinIf(o) : undefined;
@@ -1626,7 +1761,10 @@ export class ProjectOpener {
     }
     if (!o.still()) throw new StaleOpen();
     o.done = true;
+    const note = c.kind === 'project' ? await this.bringBack(f.content, o.still) : null;
+    if (!o.still()) throw new StaleOpen();
     this.h.afterOpen();
+    if (note) this.h.opened?.(note);
   }
 
   /** A colleague's shared project shown (the live copy). */

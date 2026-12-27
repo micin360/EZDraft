@@ -152,7 +152,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unkeptMessage } from './opening';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2756,6 +2756,9 @@ const cloud = new CloudController({
     if (guestSeen !== cloud.guestPidShown) {
       guestSeen = cloud.guestPidShown;
       scheduleRefresh();
+      // Changes of it left in a closed window's backup (#739).
+      const pid = guestSeen;
+      if (pid) void opener.sharedWaiting(pid).then((n) => void (n && cloud.guestPidShown === pid && sayOpened(n)));
     }
   },
   setShare: (share) => {
@@ -3035,6 +3038,7 @@ const hub = new ProjectsHub({
   openDrive: (f) => openFromDrive(f),
   openShared: async (pid) => {
     if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
+    if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
     const uid = cloud.user?.uid;
     if (!(await beforeSwitch()) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
     await cloud.openCloud(pid);
@@ -3624,6 +3628,7 @@ const opener: ProjectOpener = new ProjectOpener({
   },
   setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
+  opened: (n) => sayOpened(n),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
   access: access ?? undefined,
@@ -3654,6 +3659,9 @@ function showRestoredNote() {
   restoredNote = null;
 }
 
+/** What the opener says about the backup of the project just opened (#739). */
+const sayOpened = (n: OpenedNote) => showNotice(n.text, 0, 0, undefined, n.backup, !!n.stay);
+
 /**
  * Hub: „Obnovit“ an abandoned backup; `unsaved` – its content over its file (#66: the message about it, `at` as
  * told). A message for its card, or null (done / cancelled).
@@ -3668,7 +3676,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
     scheduleAutosave();
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig) + (opened.older ? OLDER_NOTE : ''), true);
+  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig, !!opened.data.guestPid) + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.copied !== undefined) showUrgent(copiedNote(opened.data.name || '', opened.copied) + (opened.older ? OLDER_NOTE : ''), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
   else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);

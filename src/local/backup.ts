@@ -364,6 +364,18 @@ const hasContent = (d: BackupData): boolean => !!d.project || typeof d.big === '
 
 const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
 
+/** A location key with a local path however it is written (letter case, separators – as its locks are). */
+const fileKey = (k: string): string => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
+
+/** `a` and `b` (keys of `projectKeyOf`) are the same project. */
+export const sameProject = (a: string | null, b: string | null): boolean => !!a && !!b && fileKey(a) === fileKey(b);
+
+/** Whose backup it is (#739): its file (`local:…` / `drive:…`), a colleague's shared project (`shared:<pid>`), else null. */
+export const projectKeyOf = (d: BackupData): string | null => locKeyOf(d.loc) ?? (typeof d.guestPid === 'string' && d.guestPid ? `shared:${d.guestPid}` : null);
+
+/** It has changes of this project that may be nowhere else: not saved into its file / not in the queue of edits yet (#739). */
+const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent : !!d.pending) && sameProject(projectKeyOf(d), key);
+
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
   return a.length === b.length && a.every((x, i) => INFO_KEYS.every((k) => x[k] === b[i][k]));
@@ -1523,9 +1535,44 @@ export class WindowBackups {
     if (!this.supported) return null;
     const { open, ok } = await this.openFiles(this.all());
     if (!ok) return null;
-    const same = (k: string) => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
-    const want = same(locKey);
-    return [...open].some((k) => same(k) === want);
+    return [...open].some((k) => sameProject(k, locKey));
+  }
+
+  /**
+   * Another backup on the device says it has unsaved changes of this project (`projectKeyOf`, #739). Told at once from
+   * what is stored: a project without one is opened with nothing asked and nothing waited for.
+   */
+  speaks(key: string): boolean {
+    const flag = key.startsWith('shared:') ? '"unsent":true' : '"pending":true';
+    const has = (id: string, raw: string | null) => {
+      if (!raw || id === this.slot || !raw.includes(flag)) return false; // (parsed only when it may be one)
+      const d = parseBackup(raw);
+      return !!d && waitsFor(d, key);
+    };
+    return has(LEGACY_ID, this.get(LEGACY_KEY)) || Object.entries(this.marked(SLOT_PREFIX)).some(([id, raw]) => has(id, raw));
+  }
+
+  /**
+   * The newest abandoned backup with unsaved changes of the project just opened (#739), under its lock (`adopt` /
+   * `abandon` it): never a running window's, never two windows the same one. The older ones stay on the start page –
+   * also when the newest was taken by another window meanwhile. `mine`: may this account have it.
+   */
+  async waiting(key: string, mine: (d: BackupData) => boolean): Promise<Taken | null> {
+    if (!this.supported || !this.speaks(key)) return null;
+    await this.leaving;
+    // Its changes reached the file after its window was gone (#706): not told as missing in it.
+    if (key.startsWith('drive:')) await this.noteSent(key.slice('drive:'.length));
+    const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
+    const [e] = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
+    let t: Taken | null = null;
+    // (Another window opening the project at the same moment may only be looking at it: read-only there, it lets it go.)
+    for (let i = 0; e && !t && i < 10; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      t = await this.take(e.info.id);
+    }
+    if (!e || !t || (ok(t.data, t.info) && t.info.at === e.info.at)) return t;
+    t.abandon(); // written meanwhile
+    return null;
   }
 
   /**

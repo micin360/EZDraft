@@ -11,6 +11,7 @@ import { FakeStorage } from './fakes/storage';
 import type { Transport } from '../src/cloud/transport';
 import type { BackupData, BigStore } from '../src/local/backup';
 import type { DriveIO } from '../src/store';
+import type { OpenedNote } from '../src/opening';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
@@ -24,6 +25,7 @@ const { ProjectStore } = await import('../src/store');
 const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
+const { lockName } = await import('../src/local/projectlock');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
@@ -42,12 +44,14 @@ async function until(cond: () => unknown, ms = 5000) {
 }
 
 const drive = new Map<string, string>();
+/** What Drive was asked for. */
+let asked: string[] = [];
 const io: DriveIO = {
-  version: async (id) => String(drive.get(id)!.length),
-  read: async (id) => drive.get(id)!,
+  version: async (id) => (asked.push(`version ${id}`), String(drive.get(id)!.length)),
+  read: async (id) => (asked.push(`read ${id}`), drive.get(id)!),
   upload: async () => ({ version: '1' }),
   copy: async () => undefined,
-  open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
+  open: async (id) => (asked.push(`open ${id}`), { file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const proj = (title: string, ...lines: string[]): Project => {
   const p = newProject();
@@ -69,7 +73,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
   let hidden = 'visible';
   Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
   const script = doc.body.appendChild(doc.createElement('div'));
-  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0 };
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[] };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
     io,
@@ -111,6 +115,7 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
     setDirty: (d) => void (w.dirty = d && store.loc.kind === 'memory'),
     setPendingShared: (pid) => void (w.joins = pid),
     notify() {},
+    opened: (n) => void w.notes.push(n),
     addRecent() {},
     errMsg: String,
   });
@@ -224,26 +229,27 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   eq('Drive: all on the device, only not sent – no question', [(await queued('d2')).length, B.leave()], [1, false]);
   hub.crash('B1');
 }
+/** A window that saved „uložené“ and ended with „poslední“ in its backup only. */
+const cutAfter = async (id: string, file: string, share?: Project['share']) => {
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k); // the backups of the windows before
+  await db.sync_queue.clear();
+  const A = open(id);
+  await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
+  A.type('uložené');
+  await A.store.flush();
+  // … and sent: Drive and the device's base have it
+  const sent = (await queued(file))[0].payload as string;
+  drive.set(file, sent);
+  await putDoc({ key: driveBaseKey('uT', file), content: sent, version: String(sent.length) });
+  await db.sync_queue.clear();
+  const before = await device();
+  A.type('poslední');
+  A.leave();
+  before.ls = ls.snapshot();
+  await cut(A, id, before);
+};
 {
   // A project saved at least once by this version: the backup goes on from exactly what it holds – put into it (#720)
-  const cutAfter = async (id: string, file: string, share?: Project['share']) => {
-    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k); // the backups of the windows before
-    await db.sync_queue.clear();
-    const A = open(id);
-    await A.onDrive(file, { ...proj(`Dál ${file}`, 'původní'), ...(share ? { share } : {}) } as Project);
-    A.type('uložené');
-    await A.store.flush();
-    // … and sent: Drive and the device's base have it
-    const sent = (await queued(file))[0].payload as string;
-    drive.set(file, sent);
-    await putDoc({ key: driveBaseKey('uT', file), content: sent, version: String(sent.length) });
-    await db.sync_queue.clear();
-    const before = await device();
-    A.type('poslední');
-    A.leave();
-    before.ls = ls.snapshot();
-    await cut(A, id, before);
-  };
   await cutAfter('C1', 'c1');
   const B = open('C2');
   const r = await B.opener.restoreLast();
@@ -926,6 +932,271 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   ], [true, true, false, true, false, false]);
 }
 
+// ==================================================================== #739: opened from a card, not by the start
+{
+  /** Everything of the windows before gone. */
+  const clean = async () => {
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    await db.sync_queue.clear();
+  };
+  const card = (x: Win, file: string) => x.opener.openDrive({ id: file, name: `${file}.aidraft.json` });
+  /** A window whose start has nothing to open (the backups wait for the user). */
+  const ready = async (id: string, o: Parameters<typeof open>[1] = {}) => {
+    const x = open(id, o);
+    await x.backups.start({ abandoned: false });
+    return x;
+  };
+  const end = async (x: Win, id: string) => {
+    x.writer.cancel();
+    await x.store.flush();
+    x.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(id);
+  };
+  const waitingIds = () => Object.keys(ls.snapshot()).filter((k) => k.startsWith(`${LEGACY_KEY}:`)).map((k) => k.slice(LEGACY_KEY.length + 1));
+  const FILE = ['původní', 'uložené'];
+  const WHOLE = [...FILE, 'poslední'];
+  const kept = (x: Win) => x.w.notes.map((n) => [!!n.backup, /obsahuje změny, které nejsou v souboru/.test(n.text)]);
+
+  // A card, the window that had it closed long ago
+  await cutAfter('K1', 'k1');
+  asked = [];
+  const A = await ready('K2');
+  await card(A, 'k1');
+  const withBackup = asked;
+  eq('#739 a card: the last words are in the project, said, to be saved', [texts(A.w.shown), A.w.notes.map((n) => [/nestihly uložit\. Doplnil/.test(n.text), !!n.backup]), A.store.pending], [WHOLE, [[true, false]], true]);
+  await A.store.flush();
+  eq('#739 … saved once, nothing left on the start page', [texts(JSON.parse((await queued('k1'))[0].payload as string)), (await queued('k1')).length, (await A.backups.list()).length], [WHOLE, 1, 0]);
+  await end(A, 'K2');
+
+  // Without a backup: nothing waited for, Drive asked the same
+  await clean();
+  await db.docs.clear();
+  drive.set('k2', drive.get('k1')!);
+  const B = await ready('K3');
+  let queries = 0;
+  const waits = B.backups.waiting.bind(B.backups);
+  B.backups.waiting = (...a) => (queries++, waits(...a));
+  asked = [];
+  await card(B, 'k2');
+  eq('#739 without a backup: no lock looked at, Drive asked as many times as with one', [texts(B.w.shown), B.w.notes.length, queries, asked.map((x) => x.split(' ')[0])], [FILE, 0, 0, withBackup.map((x) => x.split(' ')[0])]);
+  await end(B, 'K3');
+
+  // Clicked while the start is still finding out / already opening it: as if the user had waited
+  for (const when of ['finding', 'opening'] as const) {
+    const [id, file] = when === 'finding' ? ['K4', 'k4'] : ['K5', 'k5'];
+    await cutAfter(`${id}a`, file);
+    const S = open(id);
+    let go = () => undefined as void;
+    const account = new Promise<void>((r) => (go = r));
+    const start = S.opener.restoreLast(() => (when === 'finding' ? account : Promise.resolve()));
+    if (when === 'opening') await until(() => S.opener.starting?.id);
+    const phase = S.opener.starting?.phase;
+    const clicks = [card(S, file), card(S, file)];
+    await wait(20);
+    go();
+    const r = await start;
+    await Promise.all(clicks);
+    await S.store.flush();
+    eq(`#739 the card clicked while the start is ${when}: the same as waiting`, [phase, r.r, r.go, /Doplnil/.test(r.note ?? ''), texts(S.w.shown), (await queued(file)).length, (await S.backups.list()).length, S.w.notes.length], [when, true, true, true, WHOLE, 1, 0, 0]);
+    await end(S, id);
+  }
+  {
+    // … it turns out to be opening another one: the card's is opened, the other offered
+    await cutAfter('K6a', 'k6');
+    const other = JSON.stringify({ project: proj('Jiný', 'neuložený'), loc: { kind: 'memory' }, name: 'Jiný', dirty: true, guestPid: null, backupId: 'jiny', at: Date.now() + 1000, pending: false });
+    ls.setItem(slotKey('jinyjiny'), other);
+    const S = open('K6');
+    const start = S.opener.restoreLast();
+    await card(S, 'k6');
+    const r = await start;
+    eq('#739 … another one is being opened by the start: the card’s with its words, the other one offered', [r.r, texts(S.w.shown), S.w.notes.length, (await S.backups.list()).map((b) => b.title)], ['stale', WHOLE, 1, ['Jiný']]);
+    await end(S, 'K6');
+    // Something else chosen while it is being found out: that one
+    await cutAfter('K7a', 'k7');
+    const T = open('K7');
+    let go = () => undefined as void;
+    const t = T.opener.restoreLast(() => new Promise<void>((x) => (go = x)));
+    const first = card(T, 'k7');
+    await wait(5);
+    const second = card(T, 'k2');
+    go();
+    await Promise.all([t, first, second]);
+    eq('#739 … another card clicked meanwhile: that one stays', [T.store.locKey, texts(T.w.shown)], ['drive:k2', FILE]);
+    await end(T, 'K7');
+  }
+  {
+    // Two of the same project: the newest, the other one stays
+    await cutAfter('L1', 'l1');
+    const [id] = waitingIds();
+    const raw = JSON.parse(ls.getItem(slotKey(id))!) as BackupData;
+    ls.setItem(slotKey('starsi11'), JSON.stringify({ ...raw, at: raw.at! - 5000, project: { ...(raw.project as Project), blocks: [{ id: 'q', type: 'action', text: 'starší' }] } }));
+    const S = await ready('L2');
+    await card(S, 'l1');
+    eq('#739 two backups: the newest goes on, the older one waits on the start page', [texts(S.w.shown), (await S.backups.list()).map((b) => b.id)], [WHOLE, ['starsi11']]);
+    await end(S, 'L2');
+  }
+  {
+    // A window that still runs has it
+    await cutAfter('L3', 'l3');
+    const [id] = waitingIds();
+    const raw = ls.getItem(slotKey(id));
+    let letGo = () => undefined as void;
+    void hub.client('L4').request(lockName.backup(id), {}, () => new Promise<void>((r) => (letGo = r)));
+    await wait(5);
+    const S = await ready('L5');
+    await card(S, 'l3');
+    eq('#739 the backup of a running window is never taken', [texts(S.w.shown), S.w.notes.length, ls.getItem(slotKey(id)) === raw], [FILE, 0, true]);
+    letGo();
+    await end(S, 'L5');
+    hub.crash('L4');
+  }
+  {
+    // Two windows open it at once
+    await cutAfter('L6', 'l6');
+    const X = await ready('L7');
+    const Y = await ready('L8');
+    await Promise.all([card(X, 'l6'), card(Y, 'l6')]);
+    await X.store.flush();
+    await Y.store.flush();
+    const has = [X, Y].map((x) => texts(x.w.shown).filter((t) => t === 'poslední').length);
+    eq('#739 two windows at once: the words come back at most once in each, saved at most once', [Math.max(...has) <= 1, (await queued('l6')).length <= 1, [X, Y].filter((x) => x.w.notes.length).length], [true, true, 1]);
+    await end(X, 'L7');
+    await end(Y, 'L8');
+  }
+  {
+    // Changed elsewhere meanwhile: its version, told at once with the actions – once
+    await cutAfter('M1', 'm1');
+    const other = JSON.parse(drive.get('m1')!) as Project;
+    drive.set('m1', JSON.stringify({ ...other, blocks: [...other.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: { ...other.rev!, version: other.rev!.version + 1, updatedAt: Date.now() + 5, id: 'jinyjinyji.1', anc: { ...other.rev!.anc, jinyjinyji: 1 } } }));
+    const S = await ready('M2');
+    await card(S, 'm1');
+    const b = S.w.notes[0]?.backup;
+    eq('#739 changed elsewhere: that version, told at once', [texts(S.w.shown), kept(S), S.store.pending, (await S.backups.list()).map((x) => x.id === b?.id)], [[...FILE, 'odjinud'], [[true, true]], false, [true]]);
+    S.backups.tell(b!.id, b!.at);
+    await card(S, 'm1');
+    eq('#739 … told already: not again, still on the start page', [S.w.notes.length, (await S.backups.list()).length], [1, 1]);
+    const r = await S.opener.restoreBackup(b!.id, { unsaved: true, at: b!.at });
+    eq('#739 … „Otevřít zálohu“ opens it unsaved', [r.opened?.detached, texts(S.w.shown), S.store.loc.kind], ['differs', WHOLE, 'memory']);
+    await end(S, 'M2');
+  }
+  {
+    // A shared one: its shared copy has them, never twice
+    await cutAfter('M3', 'm3', { pid: 'pX' } as Project['share']);
+    const S = await ready('M4');
+    await card(S, 'm3');
+    eq('#739 an own shared project: told, not put into it', [texts(S.w.shown), kept(S)], [FILE, [[true, true]]]);
+    await end(S, 'M4');
+    // Edited by another window: read-only here
+    await cutAfter('M5', 'm5');
+    const holder = new ProjectLocks(hub.client('M6'), bus.client('M6'), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
+    await holder.acquire('drive:m5', 300);
+    const R = await ready('M7');
+    await card(R, 'm5');
+    eq('#739 edited in another window: read-only, told', [R.store.readOnly, texts(R.w.shown), kept(R)], [true, FILE, [[true, true]]]);
+    await end(R, 'M7');
+    hub.crash('M6');
+    // Written into while it is being looked for: never replaced
+    await cutAfter('M8', 'm8');
+    const T = await ready('M9');
+    const look = T.backups.waiting.bind(T.backups);
+    T.backups.waiting = async (...a) => {
+      const t = await look(...a);
+      T.type('mezitím');
+      return t;
+    };
+    await card(T, 'm8');
+    eq('#739 written into meanwhile: what is written stays, told', [texts(T.w.shown), kept(T)], [[...FILE, 'mezitím'], [[true, true]]]);
+    await end(T, 'M9');
+  }
+  {
+    // Another account's backup of the same file: not a word, not touched
+    await cutAfter('N1', 'n1');
+    const [id] = waitingIds();
+    const raw = JSON.stringify({ ...JSON.parse(ls.getItem(slotKey(id))!), uid: 'uZ' });
+    ls.setItem(slotKey(id), raw);
+    const S = await ready('N2', { account: 'uT' });
+    await card(S, 'n1');
+    eq('#739 another account’s backup: never shown nor used', [texts(S.w.shown), S.w.notes, ls.getItem(slotKey(id)) === raw], [FILE, [], true]);
+    await end(S, 'N2');
+  }
+  {
+    // The same tab again with the project saved, another closed tab left the words
+    await cutAfter('N3', 'n3');
+    const [id] = waitingIds();
+    const raw = ls.getItem(slotKey(id))!;
+    ls.removeItem(slotKey(id));
+    const session = new FakeStorage();
+    const S = await ready('N4', { session });
+    await card(S, 'n3');
+    await S.writer.write();
+    await end(S, 'N4');
+    ls.setItem(slotKey(id), raw);
+    const T = open('N5', { session });
+    const r = await T.opener.restoreLast();
+    eq('#739 the start opens a saved project: the words another closed tab left come back too', [r.r, texts(T.w.shown), /Doplnil/.test(r.note ?? ''), (await T.backups.list()).length], [true, WHOLE, true, 0]);
+    await end(T, 'N5');
+  }
+  {
+    // A file on the device: always decided by the user (D-073)
+    await clean();
+    const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
+    g.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, a: { path?: string }) => {
+        const p = String(a?.path ?? '').replace(/\\/g, '/');
+        if (cmd === 'plugin:path|basename') return p.split('/').pop();
+        if (cmd === 'plugin:path|dirname') return p.split('/').slice(0, -1).join('/');
+        return { size: 10 };
+      },
+    };
+    const file = proj('Soubor', 'v souboru');
+    const put = (project: Project) => ls.setItem(slotKey('soubor11'), JSON.stringify({ project, loc: { kind: 'local', dir: 'C:/Film', file: 'film.aidraft.json' }, name: 'film', dirty: false, guestPid: null, backupId: 'soubor', at: 5000, pending: true }));
+    put({ ...file, blocks: [...file.blocks, { id: 'n', type: 'action', text: 'jen v záloze' } as Block] });
+    const local = async (id: string) => {
+      const S = await ready(id);
+      S.store.peekLocal = async () => JSON.stringify(file);
+      S.store.localBase = async () => 'C:/Dokumenty/AIDraft';
+      S.store.openLocal = async () => (S.store.set({ kind: 'local', dir: 'C:/Film', file: 'film.aidraft.json' }, 'film'), JSON.stringify(file));
+      await S.opener.openPath('C:/Film/film.aidraft.json');
+      return S;
+    };
+    const S = await local('P1');
+    eq('#739 a file: opened as it is, its backup told at once', [texts(S.w.shown), kept(S), S.w.notes[0]?.backup?.id], [['v souboru'], [[true, true]], 'soubor11']);
+    S.writer.cancel();
+    S.store.set({ kind: 'memory' }, 'konec');
+    hub.crash('P1');
+    // … nothing more in it than the file has: nothing said, nothing left
+    put(file);
+    const T = await local('P2');
+    eq('#739 a file whose backup has nothing more: nothing said, nothing left behind', [T.w.notes, (await T.backups.list()).length], [[], 0]);
+    T.writer.cancel();
+    T.store.set({ kind: 'memory' }, 'konec');
+    hub.crash('P2');
+    delete g.__TAURI_INTERNALS__;
+  }
+  {
+    // A colleague's project: told once its shared version is shown, opened as a copy
+    await clean();
+    const put = (x: object = {}) => ls.setItem(slotKey('kolega11'), JSON.stringify({ project: proj('Kolegův', 'jejich', 'moje'), loc: { kind: 'memory' }, name: 'Kolegův', dirty: false, guestPid: 'pK', owner: 'uT', backupId: 'kolega', at: 7000, pending: false, unsent: true, ...x }));
+    put();
+    const S = await ready('P3', { account: 'uT' });
+    S.w.shown = proj('Kolegův', 'jejich');
+    const n = await S.opener.sharedWaiting('pK');
+    eq('#739 a colleague’s project: its changes that may not be sent are told', [n?.backup, /možná nestihly připravit/.test(n?.text ?? ''), await S.opener.sharedWaiting('pJ')], [{ id: 'kolega11', at: 7000 }, true, null]);
+    const r = await S.opener.restoreBackup('kolega11', { unsaved: true, at: 7000 });
+    eq('#739 … opened as an unsaved copy, not joined', [r.opened?.detached, texts(S.w.shown), S.w.joins, S.w.dirty], ['differs', ['jejich', 'moje'], null, true]);
+    S.writer.cancel();
+    hub.crash('P3');
+    for (const x of [{ owner: 'uZ' }, { unsent: false }]) {
+      await clean();
+      put(x);
+      const T = await ready(`P4${Object.keys(x)}`, { account: 'uT' });
+      eq(`#739 … ${'owner' in x ? 'another account’s' : 'one whose changes are in the queue'}: nothing`, await T.opener.sharedWaiting('pK'), null);
+      hub.crash(`P4${Object.keys(x)}`);
+    }
+  }
+  await clean();
+}
+
 // main.ts (not loadable here): what it gives the listeners
 {
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
@@ -934,6 +1205,11 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
   eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
   eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
+}
+
+{
+  const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('#739 main.ts: said after opening, a colleague’s once shown, the card of what the start opens', [src.includes('opened: (n) => sayOpened(n)'), /showNotice\(n\.text, 0, 0, undefined, n\.backup, !!n\.stay\)/.test(src), src.includes('opener.sharedWaiting(pid).then((n) => void (n && cloud.guestPidShown === pid && sayOpened(n)))'), src.includes('if (await opener.joinsStart(`shared:${pid}`)) return;')], [true, true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
