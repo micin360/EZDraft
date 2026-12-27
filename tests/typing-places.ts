@@ -392,5 +392,5 @@ export const trace = (seed: number, people: number, kind: string) => {
   Device.log = [];
   console.log(run(seed, people, kind as Kind, false, true).say.slice(0, 200));
   const i = Device.log.findIndex((x) => / [1-9]\d* rec /.test(x));
-  for (const x of Device.log.slice(Math.max(0, i - 45), i + 2)) console.log('✗ ' + x);
+  for (const x of Device.log.slice(Math.max(0, i - 45), i + 2)) console.log('FAIL ' + x);
 };
