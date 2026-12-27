@@ -536,7 +536,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const doc = engine.doc;
   const anc = new Ancestors(store);
   /** Paragraphs of the script deleted or moved over an edit (#577, D-200). */
-  const paras = watchParagraphs(engine, anc, origins, { from: (id) => from(id), isCleared: (item, field, id) => isCleared({ col: 'blocks', item, field, json: false }, id), onlyMerge: (id) => onlyMerge(id) });
+  const paras = watchParagraphs(engine, anc, origins);
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
   /**
@@ -1756,57 +1756,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     engine.addRecords(new Map([...records].map(([id, { rec }]) => [id, rec])));
   };
 
-  /** What a merge gives, as versions that hold the merged ones. */
-  const writeValues = (writes: Settled['writes']) => {
-    for (const w of writes) {
-      const was = versionId(w.map, w.key)!;
-      const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
-      w.map.set(w.key, w.value);
-      const now = versionId(w.map, w.key)!;
-      ownMerges.add(now);
-      // (The user's text put back over a version that has it already: a merge all the same.)
-      hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);
-      if (w.typing !== undefined && burst) [burst.v, burst.own] = [now, w.typing];
-      if (w.blind) mv().set(`${now}!${was}`, '1');
-      if (w.item) setMark('a', w.item, [now, ...edits].join(' '));
-    }
-  };
-
-  /**
-   * `ConcurrentHooks.settleAt`: only what waits at that paragraph, everything else goes on waiting for the read. Also what
-   * others wrote at once and only they would merge: who of them comes back is not known, and the old paragraph goes.
-   */
-  const settleAt = (m: Y.Map<unknown>, id: string) => {
-    const here = [...pending].filter(([, r]) => (r.type as unknown) === m && r.others.size > 0);
-    for (const { key, others } of paras.apartAt(m, id)) {
-      const where: Where = { col: 'blocks', item: id, json: false, field: key };
-      const k = placeKey(where);
-      const had = here.find(([x]) => x === k)?.[1];
-      if (!had) here.push([k, { type: m as unknown as Y.AbstractType<unknown>, key, where, others }]);
-      else for (const [x, v] of others) if (![...had.others.keys()].some((y) => closure([y]).set.has(x))) had.others.set(x, v);
-    }
-    if (!here.length) return;
-    const rest = { pending: [...pending], revived: [...revived], parts: [...parts], arrived: [...arrived], marked };
-    for (const x of [pending, revived, parts, arrived]) x.clear();
-    marked = false;
-    for (const [k, r] of here) pending.set(k, r);
-    try {
-      const s = settle();
-      anc.keep(here.flatMap(([k, r]) => [...r.others].map(([id, v]) => ({ id, k, v }))));
-      writeValues(s.writes);
-      withdraw(s.gone);
-      replaced.push(...s.gone);
-      writeRecords(s.records);
-    } finally {
-      pending.clear();
-      for (const [k, r] of rest.pending) if (!here.some(([, x]) => x === r)) pending.set(k, r);
-      for (const [k, r] of rest.revived) revived.set(k, r);
-      for (const k of rest.parts) parts.add(k);
-      for (const k of rest.arrived) arrived.add(k);
-      marked = rest.marked;
-    }
-  };
-
   /** This device's own version waiting to be merged with the one shown (a local edit continues it). */
   const ownTip = (k: string): string | null => {
     const r = pending.get(k);
@@ -1986,7 +1935,18 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       arrived.clear();
       for (const id of s.again) arrived.add(id);
       marked = false;
-      writeValues(s.writes);
+      for (const w of s.writes) {
+        const was = versionId(w.map, w.key)!;
+        const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
+        w.map.set(w.key, w.value);
+        const now = versionId(w.map, w.key)!;
+        ownMerges.add(now);
+        // (The user's text put back over a version that has it already: a merge all the same.)
+        hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);
+        if (w.typing !== undefined && burst) [burst.v, burst.own] = [now, w.typing];
+        if (w.blind) mv().set(`${now}!${was}`, '1');
+        if (w.item) setMark('a', w.item, [now, ...edits].join(' '));
+      }
       for (const d of s.deletes) {
         // What went with it at the first deletion goes with this one too: back with it when a later edit comes.
         const ver = versionId(d.map, d.key);
@@ -2006,7 +1966,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const m = over(where, doc.getMap<unknown>(col), key, seen, local, there, (b, l, r) => mergeConcurrent(col, key, b as string | undefined, l as string, r as string));
       return m && { value: m.value as string, done: m.done };
     },
-    settleAt,
     waits: (place) => pending.has(place) && pending.get(place)!.others.size > 0,
     mergeText: (m, id, field, seen, local, there) => {
       const where: Where = { col: 'blocks', item: id, field, json: false };
@@ -2234,8 +2193,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // happened (and a big first load stays cheap). Two windows' work met in the stored copy: loaded in two steps.
     if (![...tr.beforeState.values()].some((n) => n > 0)) return;
     const watched = origins.includes(tr.origin);
-    // (A paragraph deleted or moved by the other device: its versions go on where it went, `paras` – never merged here too, #769.)
-    if (watched) for (const [k, r] of [...pending]) if (r.where.col === 'blocks' && r.type._item?.deleted && Y.isDeleted(tr.deleteSet, r.type._item.id)) pending.delete(k);
     const isNew = (it: Y.Item) => it.id.clock >= (tr.beforeState.get(it.id.client) ?? 0);
     const fresh = new Map<Y.AbstractType<unknown>, Map<string, Y.Item[]>>();
     for (const [client, after] of tr.afterState) {
