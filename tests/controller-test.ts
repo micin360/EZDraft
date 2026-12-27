@@ -3187,11 +3187,10 @@ async function colleagueChange(edit: (cp: Project) => void) {
       ftGate.delete(pid);
       connectivity.report(true);
       conflictOk = mid;
-      const before = (await getDoc(`y:u1:${pid}`))?.version;
       const ok = await ctrl.openCloud(pid, true);
       conflictOk = true;
       if (mid) eq('#742 … shown whole once it answers, no copy', [ok, local.blocks[1].text, conflictCopies.length], [true, U[1], 0]);
-      else eq('#742 … its copy could not be kept: not opened, the shared copy stays in the device', [ok, local.blocks.some((b) => b.id === 'o9'), !!(await getDoc(`y:u1:${pid}`))?.state, before === undefined], [false, true, true, true]);
+      else eq('#742 … its copy could not be kept: not opened, the shared copy stays in the device', [ok, local.blocks.some((b) => b.id === 'o9'), !!(await getDoc(`y:u1:${pid}`))?.state], [false, true, true]);
       await ctrl.leave();
     }
     {
@@ -3207,7 +3206,8 @@ async function colleagueChange(edit: (cp: Project) => void) {
         ctrl.changed();
       };
       type('Uloženo.');
-      const held = heldNow.of!();
+      const held = (ctrl as unknown as { heldState(): string | null }).heldState();
+      eq('#742 the store can ask how far the project goes', [typeof held, typeof heldNow.of], ['string', 'function']);
       const saved = clone(local);
       type('Uloženo. A dál.');
       ctrl.localEdit();

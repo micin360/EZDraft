@@ -423,7 +423,6 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
   await until(async () => (await queued(pid)) === 12);
   (s as unknown as { unstored: unknown[]; closing: number }).unstored = [];
   (s as unknown as { closing: number }).closing = 0;
-  Object.assign(s, { queued: undefined });
   const x = s as unknown as { stopped: boolean; persistTimer: number; hasState: boolean };
   clearTimeout(x.persistTimer);
   x.stopped = true;
