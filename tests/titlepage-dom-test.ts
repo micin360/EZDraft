@@ -344,7 +344,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
 // ---- the preview fills in exactly what is printed (#726): the labels of locked pages, the revision by its colour's place
 {
   const q = newProject([B('s1', 'scene', 'INT. BYT - DEN'), ...Array.from({ length: 90 }, (_, i) => B(`a${i}`, 'action', `Akce ${i} pro posun stránky dál.`))]);
-  const paged = () => pagesOf(q, q.blocks, pageGeometry(q), pageRules(q), q.pageSize);
+  const paged = (size = q.pageSize) => pagesOf(q, q.blocks, pageGeometry(q), pageRules(q), size);
   q.pageLock = lockPages(q.blocks, paged());
   q.blocks.splice(3, 0, ...Array.from({ length: 40 }, (_, i) => B(`n${i}`, 'action', `Nová ${i}.`)));
   // As written by an app before D-169: named by its place in the list of then.
@@ -365,12 +365,26 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   const count = paged().labels!.at(-1);
   eq('#726: printed on the second page', line(paper).slice(0, 3), ['Ruiny 2. verze', `1A/${count}`, 'Růžová']);
   eq('#726: the preview shows the same', line(dlg.querySelector('.tpv-paper')!), line(paper));
+  // Another paper chosen: its own pages (the lock off, so that their number differs).
+  const [lock, blocks] = [q.pageLock, q.blocks];
+  delete q.pageLock;
+  q.blocks = [...blocks, ...Array.from({ length: 900 }, (_, i) => B(`k${i}`, 'action', 'Další.'))];
+  const paperSel = dlg.querySelector<HTMLSelectElement>('select[name="pageSize"], select[name="size"]') ?? [...dlg.querySelectorAll('select')].find((x) => [...x.options].some((o) => o.value === 'letter'))!;
+  const own = q.pageSize;
+  const other = own === 'a4' ? 'letter' : 'a4';
+  paperSel.value = other;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… on another paper chosen its own number of pages', [line(dlg.querySelector('.tpv-paper')!)[1], paged(own).pageCount !== paged(other).pageCount], [`2/${paged(other).pageCount}`, true]);
+  paperSel.value = own;
+  q.pageLock = lock;
+  q.blocks = blocks;
+  paperSel.dispatchEvent(new Event('change', { bubbles: true }));
   eq('… and calls the page by its label', /Náhled strany 1A/.test(dlg.textContent!), true);
   dlg.close();
   for (const f of ['hdrL', 'hdrR', 'ftrC', 'ftrR'] as const) q.meta[f] = '';
   view.open('hf');
   await settle();
-  eq('#726: no template: the number as printed', dlg.querySelector('.tpv-paper .phf-top .phf-r')?.textContent, (await printed()).querySelector('.pnum')?.textContent);
+  eq('#726: no template: the number as printed', [dlg.querySelector('.tpv-paper .phf-top .phf-r')?.textContent, (await printed()).querySelector('.pnum')?.textContent], ['1A.', '1A.']);
   dlg.remove();
 }
 

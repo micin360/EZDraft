@@ -1,6 +1,6 @@
 import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
-import { arrange, takeAttributes } from './sameparts';
+import { arrange, itemKey, takeAttributes } from './sameparts';
 import { inPair, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
 
@@ -308,16 +308,19 @@ export function redrawAround(root: Element, fresh: Element, field: Element, know
   const [mine, theirs] = [kits.get(field) ?? [], kits.get(twin) ?? []];
   theirs.forEach((x, i) => mine[i] && fresh.contains(x) && x.replaceWith(mine[i]));
   let parent = root;
+  // Kept with what is in another item now (a banner moved to another day): the controls around it are of that one – new.
+  let same = parts;
   keep.forEach((stay, i) => {
     const model = next[i];
     const beside = [...(model.parentNode?.childNodes ?? [])];
-    if (parts) arrange(parent, beside, parts, { el: stay, model });
+    if (same) arrange(parent, beside, same, { el: stay, model });
     else {
       const at = beside.indexOf(model);
       for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
       stay.before(...beside.slice(0, at));
       stay.after(...beside.slice(at + 1));
     }
+    if (itemKey(stay) !== itemKey(model)) same = undefined;
     if (stay !== field) takeAttributes(stay, model);
     parent = stay;
   });

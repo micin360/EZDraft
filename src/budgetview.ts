@@ -59,6 +59,8 @@ export class BudgetView {
   private visible = false;
   private pending = false;
   private tip!: HTMLElement;
+  /** The bar the bubble was shown for. */
+  private tipRow: HTMLElement | null = null;
   /** A row deleted by a collaborator under the caret (#620). */
   private left: LeftBehind;
 
@@ -141,6 +143,7 @@ export class BudgetView {
     this.pending = false;
     const ro = this.host.readOnly();
     const { lines, sum } = this.compute();
+    const tip = this.tip;
     const scroll = holdScroll(this.root, '.budget-scroll', '[data-row], [data-cat]');
 
     // Top bar
@@ -207,6 +210,11 @@ export class BudgetView {
       this.paintNumbers(lines, sum, fresh); // (first: a line of the same total is the same line)
       this.pending = !redrawKeeping(this.root, fresh, home, PARTS);
       this.tip = this.root.querySelector<HTMLElement>('.budget-tip')!;
+      // Shown for a bar that stayed: the pointer is still on it.
+      if (tip !== this.tip && !tip.hidden && this.tipRow?.isConnected) {
+        this.tip.replaceWith(tip);
+        this.tip = tip;
+      }
       if (this.pending) {
         this.syncPerDay();
         this.paintNumbers(lines, sum);
@@ -268,6 +276,7 @@ export class BudgetView {
   }
 
   private showTip(row: HTMLElement, title: string, text: string) {
+    this.tipRow = row;
     const card = row.closest('.budget-card') as HTMLElement;
     const r = row.getBoundingClientRect();
     const cr = card.getBoundingClientRect();

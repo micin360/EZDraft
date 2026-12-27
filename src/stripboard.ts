@@ -389,8 +389,10 @@ export class Stripboard {
     date.disabled = ro;
     date.setAttribute('aria-label', `Datum dne ${i + 1}`);
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
-    // (The one beside it now: of the two only one may be new.)
-    const sayWeekday = () => date.parentElement?.querySelector('.sched-weekday')?.replaceChildren(weekday(date.value));
+    // (Also the one beside it now: of the two only one may be new.)
+    const sayWeekday = () => {
+      for (const x of [wd, date.parentElement?.querySelector('.sched-weekday')]) if (x) x.textContent = weekday(date.value);
+    };
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'date', date.value);
@@ -596,9 +598,9 @@ export class Stripboard {
     el.addEventListener('dblclick', () => this.host.openScene(s.id));
     el.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
-      this.stripMenu(ev.clientX, ev.clientY, s, item, pages, f);
+      // (As it is now: the strip may stay when what is in it is drawn again.)
+      this.stripMenu(ev.clientX, ev.clientY, s, item && (this.stripNow(item.id) ?? item), el.querySelector<HTMLElement>('.strip-pages') ?? pages, this.facts.get(s.id) ?? f);
     });
-    drawnFrom(el, [item, f.eighths]);
     return el;
   }
 

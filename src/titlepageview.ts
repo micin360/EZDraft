@@ -24,8 +24,8 @@ export interface TitleHost {
    * would need it is left out).
    */
   save(next: MetaValues, size: PageSize, lang: ScriptLang, closing?: boolean): boolean | Promise<boolean | 'changed'>;
-  /** The script's pages (for the preview of {{pg}} / {{pages}}). */
-  pages(): { pageCount: number; labels?: string[] };
+  /** The script's pages on paper of this size (for the preview of {{pg}} / {{pages}}). */
+  pages(size: PageSize): { pageCount: number; labels?: string[] };
 }
 
 const TABS: { id: TitleTab; label: string }[] = [
@@ -510,7 +510,7 @@ export class TitlePageView {
       // (Without a template nothing is printed on the first page, whatever is ticked – #719.)
       const pg = hasHeaderFooter(meta) && metaField(meta, 'hfFirst') === '1' ? 1 : 2;
       // As printed (#726); a script of one page: the second one as if it were there.
-      const pages = this.host.pages();
+      const pages = this.host.pages(size);
       const v = hfValuesOf(this.host.project(), pages.pageCount < pg ? { pageCount: pg } : pages, meta)(pg);
       const hf = headerFooter(meta, v);
       // No template: the page number as printed today.
