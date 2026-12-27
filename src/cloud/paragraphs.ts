@@ -429,7 +429,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   doc.getMap(MERGED_MAP).observe((_, tr) => byOthers(tr));
   pd().observe((ev, tr) => {
-    if ([...ev.keysChanged].some((key) => key.startsWith('w:'))) byOthers(tr);
+    // (Also an alternate taken in once more where the paragraph was moved to: words go into the one put away.)
+    if ([...ev.keysChanged].some((key) => key.startsWith('w:') || key.startsWith(BACK))) byOthers(tr);
     if (read) for (const key of ev.keysChanged) learn(key);
   });
   const entriesOf = (map: string): Entry[] => {
