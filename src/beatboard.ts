@@ -38,6 +38,7 @@ import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { askDelete, goesOn, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { sameProjectStill } from './projectturn';
 import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
@@ -1032,7 +1033,7 @@ export class BeatBoard {
   private async deleteBeatsAsk(ids: string[]) {
     if (this.readOnly || this.asking) return;
     const current = () => ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
-    const data = this.data;
+    const still = sameProjectStill();
     let list = current();
     if (!list.length) return;
     const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || moreScenes(this.data, b.id).length || hasLinks(this.data, b));
@@ -1046,7 +1047,7 @@ export class BeatBoard {
         // What the cards hold, not their places: a card a collaborator writes into while asking is asked about again (#575).
         const answer = await askDelete({
           now: () => {
-            if (this.data !== data) return null; // another project opened while asking
+            if (!still()) return null; // another project opened while asking
             list = current();
             return new Map(list.map((b) => [b.id, this.cardWork(b)]));
           },
@@ -2009,7 +2010,7 @@ export class BeatBoard {
   private async clearChronoAsk() {
     if (this.readOnly || this.asking) return;
     if (this.canvasLock) return this.lockedAttempt();
-    const data = this.data;
+    const still = sameProjectStill();
     this.asking = true;
     try {
       if (!(await ask('Vrátit pořadí děje všech kartiček podle scénáře?\n\nŠtítky v ději se smažou. Vrátit to můžete pomocí Ctrl+Z.', { ok: 'Zrušit pořadí děje', cancel: 'Ponechat' }))) return;
@@ -2017,7 +2018,9 @@ export class BeatBoard {
       this.asking = false;
     }
     // Another project opened while asking: its chronology is not the one the user meant.
-    if (this.data !== data) return this.showNotice(OTHER_PROJECT);
+    if (!still()) return this.showNotice(OTHER_PROJECT);
+    if (this.readOnly) return this.showNotice(NOW_READONLY);
+    if (this.canvasLock) return this.lockedAttempt();
     if (this.chronoEdit(() => clearChrono(this.data))) this.showNotice('Pořadí děje je zase podle scénáře.');
   }
 
@@ -2719,9 +2722,9 @@ export class BeatBoard {
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
     // While the question is open (#575) the project may become read-only or be closed, and a collaborator may
     // change the acts and sequences the template replaces.
-    const data = this.data;
+    const still = sameProjectStill();
     const answer = await askDelete({
-      now: () => (this.data !== data ? null : [data.acts.map((a) => [a.id, a.name, a.length]), data.canvas.seq ?? {}]),
+      now: () => (still() ? [this.data.acts.map((a) => [a.id, a.name, a.length]), this.data.canvas.seq ?? {}] : null),
       text: () => msg,
       readOnly: () => this.readOnly,
     });
@@ -5043,18 +5046,18 @@ export class BeatBoard {
           const made = ep ? this.season?.colNote(a.id) === 'Scénář vytvořen' : false;
           const why = made ? '\n\nEpizoda už má scénář: jeho soubor zůstane a propojené kartičky se do série dál převezmou.' : '';
           const count = () => this.data.beats.filter((b) => actIndexAt(this.data, b.start) === at()).length;
-          const data = this.data;
+          const still = sameProjectStill();
           // The act as it is after the question (#575): its cards stay, its name and sequences go.
           const now = () => {
-            const x = this.data === data ? data.acts[at()] : undefined;
-            return x && [x.name, x.length, Object.entries(data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
+            const x = still() ? this.data.acts[at()] : undefined;
+            return x && [x.name, x.length, Object.entries(this.data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
           };
-          const text = () => `Smazat „${iso(data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
+          const text = () => `Smazat „${iso(this.data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
           if (count() || made) {
             const answer = await askDelete({ now, text, readOnly: () => this.readOnly });
             if (!goesOn(answer, (t) => this.showNotice(t))) return;
           }
-          if (at() < 0) return;
+          if (at() < 0 || !still()) return;
           this.record();
           removeAct(this.data, at());
           this.sel = null;

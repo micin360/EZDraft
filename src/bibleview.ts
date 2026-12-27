@@ -438,6 +438,11 @@ export class BibleView {
     return d ? this.bible.entities.find((x) => x.id === d.id) : undefined;
   }
 
+  /** The same project was loaded again (#767): the entry being edited goes on in it. */
+  loadedAgain(was: Project) {
+    if (this.draftOf === was) this.draftOf = this.host.project();
+  }
+
   /** The entry being edited was deleted meanwhile: its edited texts are not lost (#571). True = there were some.
    *  `now`: saved by the user (the window may be closing); else once the change that deleted it is applied whole. */
   private keepGoneDraft(now = false): boolean {

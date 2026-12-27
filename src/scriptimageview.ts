@@ -15,6 +15,7 @@ import { collectImages, type PickedFile } from './imagefit';
 import { downscaleSized, pickFiles, type SizedImage } from './images';
 import { IMAGE_SIZES, limitRefusal, rememberedImage, rememberImage, SCRIPT_IMAGE_BYTES, SCRIPT_IMAGE_PX, type BlockImage, type ImageSize } from './scriptimages';
 import type { Block } from './types';
+import { sameProjectStill } from './projectturn';
 
 export interface ScriptImageHost {
   editor: ScriptEditor;
@@ -169,11 +170,11 @@ export class ScriptImages {
   /** Picked files fitted under the limits; refused ones said (each by its name). */
   private async fit(files: readonly PickedFile<Blob>[], replacingId?: string): Promise<SizedImage[]> {
     this.busy = true;
-    const project = this.host.project();
+    const still = sameProjectStill();
     try {
       const { out, refused } = await collectImages(files, (b, name) => downscaleSized(b, SCRIPT_IMAGE_PX, name, SCRIPT_IMAGE_BYTES));
       // Another project opened while the pictures were being fitted: nothing goes into it.
-      if (this.host.project() !== project) return [];
+      if (!still()) return [];
       // The script's limits: count and size of all its pictures together (the paragraph whose picture is
       // replaced no longer counts – the same picture in another one still does).
       const blocks: Block[] = this.host.editor.getBlocks().filter((b) => b.id !== replacingId);

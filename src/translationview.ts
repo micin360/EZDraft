@@ -10,6 +10,7 @@
  * a field the previous / next field, Alt+Enter the paragraph in the Editor, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z (Ctrl+Y)
  * Zpět / Znovu – in the fields too (the workspace's history, not the field's).
  */
+import { sameProjectStill } from './projectturn';
 import { announce, describeDialog } from './announce';
 import { ELEMENT_LABELS, TRANSLATION_TEXT_MAX, trId, type Block, type Project } from './types';
 import type { SceneInfo } from './scenes';
@@ -147,8 +148,6 @@ export class TranslationView {
   private lastRow: string | null = null;
   /** A machine translation is running (one at a time). */
   private busy = false;
-  /** Bumped by another project: an answer arriving for the previous one is dropped. */
-  private gen = 0;
 
   constructor(
     private root: HTMLElement,
@@ -190,7 +189,6 @@ export class TranslationView {
 
   /** Another project: its own history, its language. */
   load() {
-    this.gen++;
     this.history.clear();
     this.lang = '';
     this.shown = CHUNK;
@@ -380,10 +378,8 @@ export class TranslationView {
     if (this.host.readOnly()) return this.host.say('Projekt je teď jen pro čtení.');
     if (this.busy) return this.host.say('Strojový překlad už běží.');
     // The project this run is for: any wait (the key, the dialog, the service) may see another one opened.
-    const gen = this.gen;
-    // (Its key may change meanwhile – saved, renamed, shared: still the same project, #591.)
-    const project = this.host.project();
-    const same = () => gen === this.gen && project === this.host.project();
+    // (Its key may change meanwhile – saved, renamed, shared: still the same project, #591; loaded again too, #767.)
+    const same = sameProjectStill();
     const l = this.language;
     const src = this.host.sourceLang();
     if (l.split('-')[0] === src.split('-')[0]) return this.host.say(`Jazyk překladu je stejný jako jazyk scénáře (${langLabel(src)}).`);
