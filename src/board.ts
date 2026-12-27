@@ -7,6 +7,7 @@ import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
 import { composingIn, fieldPlace, followProject, movedCaret } from './livefield';
+import { arrange } from './sameparts';
 
 /** Board layout: 5 cards + 6 "+" slots per row. */
 const MAX_COLS = 5;
@@ -487,6 +488,8 @@ export class Board {
       const card = document.createElement('article');
       card.className = 'card' + (s.omitted ? ' omitted' : '');
       card.dataset.index = String(s.index);
+      card.dataset.scene = s.id;
+      if (s.id === this.current) markCard(card, true);
       const color = plot.find((p) => p.id === s.color)?.color;
       if (color) card.style.setProperty('--c', color);
 
@@ -557,8 +560,8 @@ export class Board {
         items.push(br);
       }
     });
-    this.grid.replaceChildren(...items);
-    this.markCurrent();
+    // A card that says the same stays (D-257): a scene moved is two new cards, not the hundreds of a long script (#773).
+    arrange(this.grid, items, ':not(*)');
   }
 
   /**
@@ -576,11 +579,8 @@ export class Board {
     let found: HTMLElement | null = null;
     for (const card of Array.from(this.grid.querySelectorAll<HTMLElement>('.card'))) {
       const on = !!this.current && this.scenes[Number(card.dataset.index)]?.id === this.current;
-      card.classList.toggle('card-current', on);
-      if (on) {
-        card.setAttribute('aria-current', 'true');
-        found = card;
-      } else card.removeAttribute('aria-current');
+      markCard(card, on);
+      if (on) found = card;
     }
     return found;
   }
@@ -593,6 +593,13 @@ function btn(cls: string, text: string, label: string): HTMLButtonElement {
   b.textContent = text;
   b.setAttribute('aria-label', label);
   return b;
+}
+
+/** The card of the scene of the script's caret. */
+function markCard(card: HTMLElement, on: boolean) {
+  card.classList.toggle('card-current', on);
+  if (on) card.setAttribute('aria-current', 'true');
+  else card.removeAttribute('aria-current');
 }
 
 /** Insert slot between cards; `end` places it on the right edge of the last card. */

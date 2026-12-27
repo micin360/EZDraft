@@ -167,6 +167,23 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   eq('… a change that came meanwhile: only then', [waited, shown().endsWith('MÍSTO 9')], [true, true]);
   list = mine;
   update();
+  // What says the same stays in the page (D-257), the scene of the caret marked or not.
+  b.follow('k3');
+  const old = cards();
+  const start = list;
+  const [s1, s2, ...rest] = start;
+  list = [{ ...s2, index: 0, label: '1' }, { ...s1, index: 1, label: '2' }, ...rest];
+  update();
+  eq('two scenes swapped: only their cards are new', [shown().split(' MÍSTO').length, cards().map((c) => old.includes(c)), cards()[2].getAttribute('aria-current')], [4, [false, false, true, true], 'true']);
+  list = start;
+  update();
+  eq('… and back', [shown(), all() === grown.replace('|card2', '|card card-current2'), cards().map((c) => old.includes(c))], [order, true, [false, false, true, true]]);
+  list = start.slice(1).map((s, i) => ({ ...s, index: i, label: String(i + 1) }));
+  b.follow(undefined);
+  update();
+  eq('the first one deleted: the others say their new numbers', [...h.querySelectorAll('.card .num')].map((n) => n.textContent), ['1', '2', '3']);
+  list = start;
+  update();
   // The name of a line typed: in all that says it, and nothing is drawn again.
   const name = () => h.querySelector<HTMLInputElement>('.board-legend input')!;
   const said = (sel: string) => h.querySelector(`${sel}[data-plot="${lines[0].id}"]`)!.getAttribute('aria-label');
