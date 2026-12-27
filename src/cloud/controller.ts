@@ -2321,7 +2321,7 @@ export class CloudController {
       return;
     }
     if (this.rejoin === pid) this.rejoin = null; // nothing to join
-    const here = showing || this.shows(pid); // (the open one, not joined just now)
+    const here = () => still() && (showing || this.shows(pid)); // (the open one, also when it was not joined just now)
     // The project still shown is joined again, unless this one takes its place.
     const back = () => void (!showing && still() && this.stayWithOpen(pid));
     const cached = await this.cachedShare(uid, pid);
@@ -2370,7 +2370,7 @@ export class CloudController {
     void notify(
       shown
         ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
-        : here
+        : here()
           ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
           : state
             ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`

@@ -1143,7 +1143,7 @@ export class ProjectOpener {
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
-        : apart ? (taken.own ? '' : `${restoreMessage(taken)} `) + UNJOINED + (o.older ? OLDER_NOTE : '')
+        : apart ? (taken.own ? '' : 'Obnovena záloha po neočekávaném ukončení. ') + UNJOINED + (o.older ? OLDER_NOTE : '')
         : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);

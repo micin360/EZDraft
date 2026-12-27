@@ -24,7 +24,7 @@ setCurrentAccount('uT');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
-const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell, unjoinedNote } = await import('../src/opening');
+const { BACKUP_LIMIT_MAX_MS, BACKUP_LIMIT_MS, BackupWriter, goesOn, OpenAttempts, ProjectOpener, sharedTell, UNJOINED, unjoinedNote } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, WindowBackups } = await import('../src/local/backup');
 const { lockName } = await import('../src/local/projectlock');
@@ -1698,7 +1698,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     };
     eq('#739 … the same tab again', [await sameTab('QG5', {}), await sameTab('QG6', { next: ['wbak:zzz-neni-abc'] })], [[true, null, null], [true, old, advice]]);
     eq('#739 … nobody signed in to join it: the advice', await start('QG3', null, { unsent: false, owner: null }), [true, both, 'pK', advice, false, null, null]);
-    eq('#739 … a project saved nowhere: the advice', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, advice, false, null, null]);
+    eq('#739 … not joined to any sharing: said, with the advice (#767)', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, `Obnovena záloha po neočekávaném ukončení. ${UNJOINED}`, true, null, null]);
   }
   await clean();
 }
