@@ -441,8 +441,8 @@ export class CloudController {
   private askingShown: Promise<boolean> | null = null;
   /** The colleague's project shown before the one being opened; joined again when that one is refused. */
   private cameFrom: string | null = null;
-  private stayWithOpen() {
-    if (this.cameFrom) this.pendingShared = this.cameFrom;
+  private stayWithOpen(refused: string) {
+    if (this.cameFrom && this.cameFrom !== refused) this.pendingShared = this.cameFrom;
     void this.reconnect();
   }
 
@@ -1619,7 +1619,7 @@ export class CloudController {
     const guest = this.isGuest ? this.info?.pid : this.pendingShared;
     // (Or left by an opening before this one, which never showed its project.)
     const came = guest && this.shows(guest) ? guest : this.cameFrom;
-    this.cameFrom = came && came !== pid && this.shows(came) ? came : null;
+    this.cameFrom = came && this.shows(came) ? came : null;
     // Before leave(): it waits for the server too (the presence), and what is waited for is said on time (#597).
     const WAITS = 'Otevírám sdílený projekt – čekám na server…';
     // Tried again by itself: the status says it all the time.
@@ -1865,7 +1865,7 @@ export class CloudController {
       // Declined in the question (D-191, #761): nothing to tell – the project open before is joined to its sharing
       // again (its content is still shown), unless something else was loaded meanwhile.
       else if (e instanceof OpenCancelledError) {
-        if (this.loads === loads && this.requests === req) this.stayWithOpen();
+        if (this.loads === loads && this.requests === req) this.stayWithOpen(pid);
       } else {
         let why = errMsg(e);
         if (e instanceof NoAccessError) {
@@ -2205,7 +2205,7 @@ export class CloudController {
     let shown = false;
     if (kept && !showing && still() && !(await this.mayShow(pid))) {
       kept = null; // (it stays stored)
-      if (still()) this.stayWithOpen();
+      if (still()) this.stayWithOpen(pid);
     }
     if (kept && still()) {
       try {

@@ -3927,6 +3927,17 @@ async function colleagueChange(edit: (cp: Project) => void) {
   await ctrl.openCloud('pG761d');
   await wait(300);
   eq('#761 the second of two openings refused: the project shown is joined again', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
+  // … also when it was only being joined again itself
+  await ctrl.leaveForSwitch();
+  const g4 = pauseShareInfo('pG761b');
+  const again = ctrl.reconnect();
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g4.open();
+  await again;
+  await ctrl.openCloud('pG761d');
+  await wait(300);
+  eq('#761 … also when that one was only being joined itself', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
   hs.mayReplace = async () => (asks++, answer);
   asks = 1;
   await switchTo(projectB());
