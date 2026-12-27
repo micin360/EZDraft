@@ -3544,6 +3544,7 @@ function refresh() {
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
   scheduleAutosave();
+  editor.untilDrawn();
 }
 
 function sceneAt(blockIndex: number): number {
@@ -5909,7 +5910,11 @@ window.addEventListener('keydown', (e) => {
   const step = e.defaultPrevented || (e.target as HTMLElement).isContentEditable ? null : undoKey(e, keyContext(document, e.target instanceof Element ? e.target : null), layoutOf(state.view, state.split));
   if (step) {
     e.preventDefault();
-    actions[step]();
+    // The script's steps wait for each other while the key is held (#741), on the Nástěnka with its cards drawn.
+    const moves = editor.historyMoves;
+    if (historyOwner(layoutOf(state.view, state.split)) === 'editor') editor.stepByKey(step, e);
+    else actions[step]();
+    if (e.repeat && editor.historyMoves !== moves) refresh();
     return;
   }
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
