@@ -225,6 +225,17 @@ for (const then of [TEXTS[2], '']) for (const reads of [false, true]) for (const
   settle(devs);
   return same(devs) && devs[0].now.includes(then) && times([devs[0].now, ...devs[0].open.map((x) => String(x.other))].join('|'), TEXTS[1]) === 1 ? '' : show(devs);
 });
+// … or takes its own back: the other text is there or told.
+for (const reads of [false, true]) each3(`written over and taken back × written over, ${reads ? 'one by one' : 'at once'}`, (devs) => {
+  const [a, b] = devs;
+  a.text(TEXTS[0]);
+  b.text(TEXTS[1]);
+  take(b, a);
+  if (!reads) put(diff(a, b), b);
+  b.text(WAS);
+  settle(devs);
+  return same(devs) && times([devs[0].now, ...devs[0].open.map((x) => String(x.other))].join('|'), TEXTS[0]) === 1 ? '' : show(devs);
+});
 // What one had cleared long ago, known to everybody, makes no new text of a word added now (D-200).
 for (const later of ['adds', 'splits', 'splits and joins']) for (const by of [0, 2]) each3(`written over long ago, now ${later} and adds a word (${by}) × written over`, (devs) => {
   const [a, b] = devs;

@@ -18,8 +18,8 @@
  *   both put there is shown once, the engine's read). What was typed into it goes the same way as into any text thrown away.
  * - **A paragraph really deleted stays deleted**; the device that wrote into it puts its last text into the conflict
  *   list. If the paragraph comes back (Zpět, the stash written a moment later), the record gives way to the edit.
- * - **A new text is never taken out** (#750): of two who write the same paragraph over at once neither has seen the other's
- *   text – both stay there, one after the other, and somebody deletes the one too many (`withoutNew`).
+ * - **Written over by two at once** (#750): neither has seen the other's text – both stay there, one after the other, and
+ *   somebody deletes the one too many (`withoutNew`).
  */
 import * as Y from 'yjs';
 import { versionHash } from '../alts';
@@ -1324,8 +1324,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (e.n) return s;
     const backs = entriesOf(s.m).filter(isBack);
-    const isOld = (c: number, k: number, n = 0): boolean =>
-      !unread(e, c, k) || (n < 50 && backs.some((x) => ((at) => at >= 0 && isOld(...idAt(x.r, at)!, n + 1))(placeIn(x.n!, c, k))));
+    const seen = new Set<string>();
+    const isOld = (c: number, k: number): boolean =>
+      !unread(e, c, k) || (seen.size < seen.add(`${c}:${k}`).size && backs.some((x) => ((at) => at >= 0 && isOld(...idAt(x.r, at)!))(placeIn(x.n!, c, k))));
     return s.run.some((p) => isOld(p.c, p.k)) ? s : { ...s, run: [] };
   };
   /** Whether `s` has anything `e` did not know. */
