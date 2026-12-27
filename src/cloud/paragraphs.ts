@@ -2909,5 +2909,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return false;
     }
   };
-  return { settle, tellCuts: tellMore, emptied, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }

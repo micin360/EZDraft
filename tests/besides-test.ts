@@ -405,6 +405,27 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     eq(`${ids.join('')}, ${how}: put away by one of the two who had read both`, missing(devs), []);
   }
 }
+// The record is withdrawn as the text is among the alternates: nothing is told besides, nor when somebody throws that
+// one away long after.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
+  const [a, b, c] = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
+  a.text(TWO[0]);
+  take(a, c);
+  b.text(TWO[1]);
+  take(b, a);
+  c.alt('p', 'x1');
+  a.move('p', 2);
+  take(c, a);
+  const alts = () => (a.p.alts ?? []).filter((x) => x.b === 'p').map((x) => x.text);
+  eq(`${ids.join('')}: among the alternates, its record withdrawn`, [alts().includes(TWO[0]), (a.p.mergeConflicts ?? []).filter((x) => x.state === 'open' && x.other === TWO[0]).length], [true, 0]);
+  settle([a]);
+  clock += 120_000;
+  a.p.alts = [];
+  a.push();
+  a.text('Konec dne.');
+  a.read();
+  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
+}
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, [2, 3, 1], false);

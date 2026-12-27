@@ -1711,10 +1711,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const w of s.writes) {
         const was = versionId(w.map, w.key)!;
         const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
-        if (w.map === doc.getMap<unknown>('alt')) {
-          const [now, ...had] = [w.value, w.map.get(w.key), ...w.holds.map(rawAt)].map((v) => parse(v) as { b?: unknown; type?: unknown; text?: unknown } | undefined);
-          if (!String(now?.text ?? '').trim()) paras.emptied(String(now?.b ?? ''), String(now?.type ?? ''), w.key, had.map((x) => String(x?.text ?? '')));
-        }
         w.map.set(w.key, w.value);
         const now = versionId(w.map, w.key)!;
         ownMerges.add(now);

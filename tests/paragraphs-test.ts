@@ -402,6 +402,19 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n('written on over an unread deletion: one record'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Jde pomalu']]);
   }
+  // … written anew each time: the earlier ones are nobody's lost text (#728).
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(b.e.read(base()));
+    change(a.e, (q) => drop(q, 'a2'));
+    send(a.e, b.e);
+    for (const t of ['Jde rychle.', 'Stojí u okna.', 'Spí.']) {
+      blk(p, 'a2').text = t;
+      push(b.e, p);
+    }
+    converge(a.e, b.e);
+    eq(n('written anew over an unread deletion: the last text only'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Spí.']]);
+  }
 }
 // Every other way a text is thrown away (or its deletion heard of): the edit made without knowing is somewhere – once.
 type Mode = 'at once' | 'one by one' | 'backwards' | 'queued';
