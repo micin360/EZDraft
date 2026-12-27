@@ -1228,10 +1228,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /** The version of a breakdown mark deleted by somebody that `id` (`value`) only moved to another place; null = none (#782). */
   const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
+    const mine = placeless(value);
     let v: string | null = id;
-    for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
-    const was = v && v !== id ? rawAt(v) : undefined;
-    return was !== undefined && placeless(was) === placeless(value) ? v : null;
+    for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
+      // (Taken back by a merge: as the one it took over.)
+      v = !renewed.has(v) ? writtenOver(v) : onlyMerge(v) ? merged(v)[0] : null;
+      const was = v ? rawAt(v) : undefined;
+      if (was !== undefined && placeless(was) !== mine) return null; // (edited on the way, even if it was put back since)
+    }
+    return v && v !== id && rawAt(v) !== undefined ? v : null;
   };
 
   const settle = (): Settled => {

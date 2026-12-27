@@ -140,6 +140,11 @@ export class SamePlace {
   private last(w: Writing): Writing | Round | undefined {
     return w.texts.length ? w : [...w.rounds].reverse().find((r) => r.texts.length);
   }
+  /** The user's last text was in the place when its writing was over, and is not now (`v`): told, if it is nowhere. */
+  private pushedOut(w: Writing, v: string): void {
+    const r = w.texts.length ? undefined : [...w.rounds].reverse().find((x) => x.texts.length);
+    for (const t of r?.texts ?? []) t.told ||= !this.inside({ place: w.place, base: r!.base }, t.last, v);
+  }
   private mine(w: Writing, value: string): void {
     const last = w.texts[w.texts.length - 1];
     // (A number is rewritten as a whole: what it was before is no text to keep.)
@@ -212,6 +217,7 @@ export class SamePlace {
       for (const id of gone) for (const x of [w, ...w.rounds]) x.ids.delete(id);
       // (One of an earlier writing taken out: whether its texts are still told is looked at again.)
       if (gone.length) [w.had, w.done] = [true, undefined];
+      if (gone.length) this.pushedOut(w, v);
       if (v === w.shown && !gone.length) continue;
       const last = w.texts[w.texts.length - 1];
       if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
@@ -233,11 +239,8 @@ export class SamePlace {
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);
-      if (writer && !w.texts.length) {
-        w.base = writer.base;
-        // (Its text was in the place when that writing was over, and is not now: told, if nowhere.)
-        for (const r of w.rounds) if (r === writer) for (const t of r.texts) t.told ||= !this.inside(w, t.last, w.shown ?? '');
-      }
+      if (writer && !w.texts.length) w.base = writer.base;
+      this.pushedOut(w, w.shown ?? '');
       [w.had, w.fresh, w.at, w.done] = [true, true, now, undefined];
       // (Saved at once – a form, a field left: nothing more is coming.)
       if (own) this.wait(key);

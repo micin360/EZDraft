@@ -324,6 +324,15 @@ const FIRST = [text(' a za barem'), text(' i okno')];
   x.rest();
   eq('written elsewhere by the other one, then a late version and the record of the user\'s text gone: told again', x.open().some((c) => c.includes(text(' a za barem'))), true);
 }
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(text(' i okna'));
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest();
+  eq('the text pushed out of the place first, its record gone only after that: told again', x.open(), [[text(' i okna'), text(' a za barem')]]);
+}
 // The very same two texts in two records: every window takes out the same one, whatever order it has them in.
 for (const turned of [false, true]) {
   const x = setup();

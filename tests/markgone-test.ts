@@ -105,6 +105,9 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     all[deletes].mark(null);
     sync(all);
     eq(`${name}: given to another entity by one, deleted by the other: the edit stays`, all.map((d) => d.marks), all.map(() => ['m1 a2 e2', OTHER]));
+    all[moves].mark({ entityId: 'e1' });
+    sync(all);
+    eq(`${name}: … and given back to the first one: it stays`, all.map((d) => d.marks), all.map(() => ['m1 a2 e1', OTHER]));
   }
   for (const seen of [false, true]) {
     const all = start(ids);
@@ -168,6 +171,21 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     a.push();
     sync(all);
     eq(`${name}: taken back before the move of its text comes: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+  }
+  {
+    // The same, deleted once more on purpose before the other one's word of it comes.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    const take = () => b.take(Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(b.e.doc)));
+    a.mark(null);
+    b.mark(MOVED);
+    take();
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    take();
+    a.mark(null);
+    sync(all);
+    eq(`${name}: taken back and deleted again before the move of its text comes: gone`, shown(all), everywhere(all, [OTHER]));
   }
   {
     // Its entity deleted (the mark goes with it) and taken back.
