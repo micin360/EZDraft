@@ -2296,6 +2296,21 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (!here && isTold(where) && !isCleared(where, id)) left = waited(it, id);
           break;
         }
+        // An item deleted, then a version that was gone when it came, now the one written over that (#770): as if both came
+        // at once. (Only over versions never shown here: one that was had the deletion settled.)
+        const passed = new Set<string>();
+        if (prev?.deleted && !Y.isDeleted(tr.deleteSet, prev.id) && !cur.deleted && where.json && TOLD.has(where.col)) {
+          let x: Y.Item | null = prev;
+          for (let id = idKey(verId(x)); x?.deleted && unseen.has(id) && !isCleared(where, id); id = x ? idKey(verId(x)) : '') {
+            passed.add(id);
+            do x = x.left;
+            while (x && isNew(x));
+          }
+          if (x?.deleted && !Y.isDeleted(tr.deleteSet, x.id) && isCleared(where, idKey(verId(x)))) {
+            prev = null;
+            left = [];
+          } else passed.clear();
+        }
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
@@ -2319,7 +2334,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           for (let id = cur.origin; first; ) {
             const o: Y.Item | null = id && structAt(doc, id);
             if (!o || !id) break;
-            if (id.clock < (tr.beforeState.get(id.client) ?? 0)) {
+            if (id.clock < (tr.beforeState.get(id.client) ?? 0) && !passed.has(idKey(id))) {
               was = anc.get(idKey(id));
               here = anc.deletedHere(idKey(id));
               over = idKey(id);
@@ -2332,7 +2347,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           // The version the other side had when it deleted the item may be a later one than the edit started from: what
           // it changed there is merged too, and its parts are the ones that went with it.
           let tail: Y.Item | null = cur;
-          while (tail && isNew(tail)) tail = tail.left;
+          while (tail && (isNew(tail) || passed.has(idKey(verId(tail))))) tail = tail.left;
           const had = tail && idKey(verId(tail));
           if (had && was !== undefined && (had !== over || !held.has(had))) {
             over = had;
