@@ -201,6 +201,16 @@ const script = (): Block[] => [
   eq('a page break in another text: between two emoji', Array.from(el('t2').childNodes, (n) => (n.nodeType === 3 ? n.textContent : '|')).join(''), `${'😀'.repeat(3)}|${'😀'.repeat(5)}`);
   ed.replaceBlocks(b);
 
+  // Zpět from the toolbar while an input method composes in the paragraph: its formatting goes back as well.
+  const plain = el('a4').innerHTML;
+  ed.selectRange('a4', 0, 4);
+  ed.toggleFormat('italic');
+  caretAt(el('a4'), 2);
+  root.dispatchEvent(new Event('compositionstart'));
+  ed.undo();
+  eq('Zpět while composing: the formatting is drawn', el('a4').innerHTML, plain);
+  root.dispatchEvent(new Event('compositionend'));
+
   // The caret in the script stays in its paragraph.
   root.focus();
   caretAt(el('a3'), 3);
