@@ -102,7 +102,7 @@ const run = (ch: Change, mv: (typeof MOVES)[number], when: (typeof WHEN)[number]
 };
 
 const all = 's1,s2,s3,x1,x2';
-for (const mv of [] as typeof MOVES)
+for (const mv of MOVES)
   for (const ch of CHANGES) {
     const bad: Record<string, string[]> = { ends: [], differ: [], blocks: [], lost: [], value: [], records: [] };
     let runs = 0;
@@ -176,7 +176,7 @@ const third = (ch: Change, ids: number[], has: string, first: boolean, reads: bo
   const got = there.map((d) => state(d, ch.get));
   return { ends, same: got.every((x) => JSON.stringify(x) === JSON.stringify(got[0])), got: got[0] };
 };
-for (const ch of ([] as Change[]).filter((x) => x.mover && !x.name.startsWith('the type'))) {
+for (const ch of CHANGES.filter((x) => x.mover && !x.name.startsWith('the type'))) {
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'something lost': [], 'another value': [], 'other records': [] };
   let runs = 0;
   for (const ids of [IDS[0], IDS[1], IDS[3], IDS[4]])
@@ -231,8 +231,6 @@ const decide = (p: Project, how: 'kept' | 'other', gone: boolean): string | null
   Object.assign(c, { state: gone ? 'gone' : 'resolved', res: { how, chosen: valueHash(chosen) } });
   return chosen;
 };
-let trace = false;
-const dump = (what: string, d: App) => { if (!trace) return; const doc = d.e.doc; const m = (n: string) => JSON.stringify([...doc.getMap(n).entries()].filter(([k, v]) => n !== "pd" || k.startsWith("w:") || String(v).includes("\"v\"")).map(([k, v]) => [k, String(v).slice(0, 260)])); const s = [...(doc.getArray("blocks").toArray() as any[])].filter((b) => b?.get?.("id") === "s1").map((b) => `${b._item.id.client}:${b._item.id.clock}=${b.get("synopsis")}`); console.log(`NOTE ${doc.clientID} ${what} | blocks ${s.join(" ; ")} | sblk ${m("sblk")} | ow ${m("mv")} | conf ${m("conflicts")} | pd ${m("pd")}`); };
 const random = (seed: number, real: boolean, choices = false) => {
   let x = seed * 2654435761 + 1;
   const rnd = (n: number) => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) | 0), ((x >>> 8) % n));
@@ -302,27 +300,25 @@ const random = (seed: number, real: boolean, choices = false) => {
       if (!list.length) continue;
       had[n][from] = sent[from].length;
       d.get(Y.mergeUpdates(list));
-      story.push(`${n}<-${from}`); dump(story[story.length - 1], d);
+      story.push(`${n}<-${from}`);
       continue;
     } else {
       d.read();
       story.push(`${n}:read`);
     }
-    dump(story[story.length - 1], d);
     const u = Y.encodeStateAsUpdate(d.e.doc, before);
     if (u.length > 2) sent[n].push(u);
   }
-  if (trace) for (let q = 0; q < 2; q++) { for (const x of apps) for (const y of apps) if (x !== y) { y.get(Y.encodeStateAsUpdate(x.e.doc, Y.encodeStateVector(y.e.doc))); dump(`got ${x.e.doc.clientID} (${q})`, y); } for (const d of apps) { d.read(); dump(`read (${q})`, d); } }
   const ends = converge(...apps);
   const got = apps.map((d) => ({ ...state({ p: { ...d.p, blocks: [scene(d.p) ?? ({ id: 's1' } as Block)] } } as App, (b) => b.synopsis), s: inStash(d.p)?.synopsis }));
   const text = JSON.stringify(got[0]);
   return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w) && !free.has(w)), blocks: apps.every((d) => [...new Set([...d.p.blocks, ...put(d.p)].map((b) => b.id))].sort().join() === all && d.p.blocks.length === new Set(d.p.blocks.map((b) => b.id)).size), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
 };
-for (const choices of [true]) {
+for (const choices of [false, true]) {
   // (Moved by one and put away by another one at once, the scene is in both places: neither is thrown away.)
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
-  for (const seed of [9914, 13252]) {
-    trace = true; const r = random(seed, true, choices); trace = false; console.log(`NOTE SEED ${r.lost.length ? "LOST " + r.lost.join() : "fine"} ${r.say}`);
+  for (let seed = 1; seed <= RUNS; seed++) {
+    const r = random(seed, true, choices);
     const fine = r.ends && r.same && r.blocks && !r.lost.length && !r.twice.length;
     if (fine) continue;
     const o = random(seed, false, choices);
