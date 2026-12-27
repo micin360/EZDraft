@@ -1,7 +1,8 @@
 /**
  * Two copies of one paragraph (returned from the stash by two people at once, #772): whether one of them has exactly the
  * text it was put into the script with, and what was done to the other one since. Only from the ids of the characters in
- * the shared text – a text is written whole when it is put there, its characters have the ids right after its own.
+ * the shared text – a text is written whole when it is put there: its characters have the ids right after its own, and
+ * something else is written after them (`blockToMap`), so what is typed later never goes on from there.
  */
 import * as Y from 'yjs';
 import type { Span } from '../textmarks';
@@ -37,18 +38,17 @@ const lettersOf = (yt: Y.Text): Letter[] =>
 export function editsSince(yt: Y.Text, start: string): Edits | null {
   const own = yt._item?.id;
   if (!own) return null;
-  // Its first characters by their clocks: the place of each in `start`.
+  // Its first characters by their clocks: the place of each in `start`. They have to be all of it, no more and no less.
   const place = new Map<number, number>();
   let n = 0;
   let clock = own.clock + 1;
   for (const it of items(yt).filter((x) => x.id.client === own.client).sort((a, b) => a.id.clock - b.id.clock)) {
-    if (n >= start.length) break;
-    if (it.id.clock !== clock) return null;
+    if (it.id.clock !== clock) break;
     clock += it.length;
     const str = it.content instanceof Y.ContentString && !it.deleted ? it.content.str : null;
     if (str === null && !it.deleted) continue; // (formatting)
-    for (let i = 0; i < it.length && n < start.length; i++, n++) {
-      if (str !== null && str[i] !== start[n]) return null;
+    for (let i = 0; i < it.length; i++, n++) {
+      if (n >= start.length || (str !== null && str[i] !== start[n])) return null;
       if (str !== null) place.set(it.id.clock + i, n);
     }
   }
@@ -79,16 +79,15 @@ const lettersIn = (yt: Y.Text, root: Root): Map<string, boolean> => {
 
 /**
  * The very text `yt` was put there with when nobody has written into it – but what `other` has too (put into both of
- * them from a third copy). Null = somebody has. Something deleted in it may have been a part of that text: then only when
- * `known` (the one the paragraph had before).
+ * them from a third copy). Null = somebody has.
  */
-export function untouched(yt: Y.Text, other: Y.Text, root: Root, known: (text: string) => boolean): string | null {
+export function untouched(yt: Y.Text, other: Y.Text, root: Root): string | null {
   const there = lettersIn(other, root);
   const own = lettersOf(yt).filter((x) => root(`${x.c}:${x.k}`) === `${x.c}:${x.k}` || !there.has(root(`${x.c}:${x.k}`)));
   const start = own.map((x) => x.s).join('');
   const e = editsSince(yt, start);
   if (!e || e.at.includes(-1) || e.at.length !== own.length || own.some((x, i) => e.now[e.at[i]].k !== x.k)) return null;
-  return !items(yt).some((x) => x.deleted) || known(start) ? start : null;
+  return start;
 }
 
 /** The formatting of the text `start`, over the text it is now. */

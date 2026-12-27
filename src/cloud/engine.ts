@@ -179,9 +179,10 @@ function withRefs(raw: string, refs: string): string {
 function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
   m.set('id', b.id);
-  m.set('type', b.type);
   // Formatting (#353) as attributes of the text (footnotes: `placeNotes` once it is in the document).
+  // (Before the type: that way what is typed right after never continues the ids of these characters, `editsSince`.)
   m.set('text', newText(b.text, spans));
+  m.set('type', b.type);
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);

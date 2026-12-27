@@ -173,23 +173,138 @@ for (const clients of [[1, 2], [2, 1]]) {
   const end = settle(all);
   eq(`written into by both (${clients}): one in the script, the other one told`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort(), records(a.p).length], ['', ['Klid v domě. Prší.', 'Klid v domě. Sněží.'], 1]);
 }
+// … a third one returned it and wrote nothing: one of the two texts, the other one told – never a mixture of them
+for (const clients of permutations([1, 2, 3])) {
+  for (const place of ['a', 'z']) {
+    const all = people(clients, ['k1']);
+    const [a, b, c] = all;
+    back(a, place);
+    back(b);
+    back(c, place);
+    a.write('k1', (t) => `${t} Prší.`);
+    b.write('k1', (t) => `Noc. ${t}`);
+    for (const x of all) for (const y of all) if (x !== y) give(x, y);
+    const end = settle(all);
+    eq(`written into by two of three (${clients}, ${place})`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort(), a.p.blocks.length], ['', ['Klid v domě. Prší.', 'Noc. Klid v domě.'], 6]);
+  }
+}
+for (const clients of [[1, 2], [2, 1]]) {
+  for (const [name, f, g] of [
+    ['one deleted, the other one typed', (t: string) => t.replace(' v domě', ''), (t: string) => `${t} Sněží.`],
+    ['both deleted', (t: string) => t.replace(' v domě', ''), (t: string) => t.replace('Klid ', '')],
+    ['one wrote it over whole', () => 'Nahoře hoří.', (t: string) => `${t} Sněží.`],
+  ] as [string, (t: string) => string, (t: string) => string][]) {
+    const all = people(clients, ['k1']);
+    const [a, b] = all;
+    for (const x of all) back(x);
+    a.write('k1', f);
+    b.write('k1', g);
+    const end = settle(all);
+    eq(`${name} (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort()], ['', [f('Klid v domě.'), g('Klid v domě.')].sort()]);
+  }
+  // The only one who wrote wrote it over whole.
+  {
+    const all = people(clients, ['k1']);
+    for (const x of all) back(x);
+    all[1].write('k1', () => 'Nahoře hoří.');
+    eq(`written over whole by one (${clients})`, [settle(all), all[0].text('k1'), records(all[0].p)], ['', 'Nahoře hoří.', []]);
+  }
+  // Longer than a record holds: merged, no copy under a new id.
+  {
+    const all = people(clients, ['k1'], (x) => void x.write('k1', () => 'x'.repeat(20_000)));
+    for (const x of all) back(x);
+    all[1].write('k1', (t) => `${t}Y`);
+    eq(`a very long one (${clients})`, [settle(all), all[0].text('k1')?.length, all[0].p.blocks.length, records(all[0].p).length], ['', 20_001, 6, 0]);
+  }
+  // Bold in the stash already; written into, a bold word deleted.
+  {
+    const all = people(clients, ['k1'], (x) => {
+      x.marks.set('k1', [{ s: 5, e: 11, k: 'bold' }]);
+      x.push();
+      x.read();
+    });
+    for (const x of all) {
+      back(x);
+      x.marks.set('k1', [{ s: 5, e: 11, k: 'bold' }]);
+      x.push();
+    }
+    all[1].write('k1', (t) => `Noc. ${t}`);
+    const end = settle(all);
+    eq(`bold in the stash already (${clients})`, [end, all[0].text('k1'), (all[0].marks.get('k1') ?? []).map((m) => `${m.k} ${m.s}-${m.e}`), records(all[0].p)], ['', 'Noc. Klid v domě.', ['bold 10-16'], []]);
+  }
+  // Moved in the script after it was returned and written into; joined to the one before: as before, nothing lost.
+  for (const joined of [false, true]) {
+    const all = people(clients, ['k1']);
+    const [a, b] = all;
+    for (const x of all) back(x);
+    b.write('k1', (t) => `${t} Sněží.`);
+    const i = b.p.blocks.findIndex((x) => x.id === 'k1');
+    const [k] = b.p.blocks.splice(i, 1);
+    if (joined) b.p.blocks[i - 1].text += k.text;
+    else b.p.blocks.push(k);
+    b.push();
+    const end = settle(all);
+    eq(`${joined ? 'joined' : 'moved'} by the one who wrote (${clients}): its words are there`, [end, [...a.p.blocks.map((x) => x.text), ...records(a.p).flat()].some((t) => t.includes('Sněží.')), new Set(a.p.blocks.map((x) => x.id)).size === a.p.blocks.length], ['', true, true]);
+  }
+}
 {
   // The stash item edited by one of them before it is returned: its new words are never taken for an untouched copy.
+  // (Shortened there: the beginning of the other one's text, which nobody has written into.)
+  const shorter = (t: string) => t;
   for (const clients of [[1, 2], [2, 1]]) {
-    for (const f of [(t: string) => `${t} Sněží.`, (t: string) => t.replace('domě', '')]) {
+    for (const f of [(t: string) => `${t} Sněží.`, (t: string) => t.replace('domě', ''), shorter]) {
       const all = people(clients, ['k1']);
       const [a, b] = all;
       const x = a.p.stash!.paras.find((y) => y.id === 'k1')!;
-      x.text = 'Klid v lese.';
+      x.text = f === shorter ? 'Klid v' : 'Klid v lese.';
       a.push();
       back(a);
       back(b);
       const mine = f('Klid v domě.');
       b.write('k1', () => mine);
       const end = settle(all);
-      eq(`edited in the stash by one, written into by the other (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort()], ['', [mine, 'Klid v lese.'].sort()]);
+      eq(`edited in the stash by one, written into by the other (${clients}): both texts there`, [end, [a.text('k1'), ...records(a.p).map((r) => r[1])].sort()], ['', [mine, f === shorter ? 'Klid v' : 'Klid v lese.'].sort()]);
     }
   }
+}
+
+// ---- taken over by a third one who is never heard of again; the copy it went into deleted or put into the stash meanwhile
+for (const clients of permutations([1, 2, 3])) {
+  for (const away of ['deleted', 'stashed'] as const) {
+    for (const first of ['a', 'd'] as const) {
+      const [a, b, d] = people(clients, ['k1']);
+      back(a);
+      back(b);
+      b.write('k1', (t) => `${t} Prší.`);
+      give(a, d);
+      give(b, d);
+      d.read();
+      if (away === 'deleted') a.p.blocks = a.p.blocks.filter((x) => x.id !== 'k1');
+      else a.p.blocks = ok(takeSelection(a.p, a.p.blocks, { id: 'k1', offset: 0 }, { id: 'k1', offset: 'Klid v domě.'.length }, '', 1, () => 'i2'));
+      a.push();
+      for (const x of first === 'a' ? [a, d] : [d, a]) {
+        give(x, b);
+        b.read();
+      }
+      const real = Date.now;
+      Date.now = () => real() + 120_000; // (what another one would tell is waited for a while)
+      const end = settle([a, b]);
+      Date.now = real;
+      const all = JSON.stringify([a.p.blocks, a.p.stash?.paras ?? [], records(a.p)]);
+      eq(`taken over, the copy ${away} meanwhile (${clients}, ${first} first): the words are there`, [end, all.includes('Prší.')], ['', true]);
+    }
+  }
+}
+// … a line written over by one, the same word written there by another one: nothing of it goes
+for (const clients of permutations([1, 2, 3])) {
+  const all = people(clients, []);
+  const [a, b, c] = all;
+  c.write('k1', (t) => t.replace(' v domě', ''));
+  a.write('k1', () => 'Ne.');
+  give(a, b);
+  b.read();
+  b.write('k1', (t) => `${t}Ne.`);
+  eq(`the same word twice, written one after another (${clients})`, [settle(all), a.text('k1')], ['', 'Ne.Ne.']);
 }
 
 // ---- formatting, a footnote, a synopsis and a colour are joined
@@ -262,12 +377,29 @@ for (const clients of permutations([1, 2, 3])) {
   const end = settle(all);
   eq(`… restored by three (${clients})`, [end, a.p.blocks.map((x) => x.text), records(a.p)], ['', START.map((x) => x.text), []]);
 }
-{
-  const all = people([1, 2], []);
-  all[0].write('k1', () => 'Nahoře hoří.');
-  all[1].write('k1', () => 'Dole teče voda.');
-  settle(all);
-  console.log(`NOTE a line written over by both: ${JSON.stringify([all[0].text('k1'), records(all[0].p)])}`);
+// … its heading written into right after that: never left empty, both texts there or told
+for (const clients of [[1, 2], [2, 1]]) {
+  for (const both of [false, true]) {
+    const all = people(clients, []);
+    const [a, b] = all;
+    a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+    a.push();
+    give(a, b);
+    for (const x of all) {
+      x.read();
+      x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+      x.push();
+    }
+    b.write('s1', (t) => `${t} 2`);
+    if (both) a.write('s1', (t) => t.replace('DŮM', 'LES'));
+    const end = settle(all);
+    const want = [both ? 'INT. LES - NOC' : 'INT. DŮM - NOC', 'INT. DŮM - NOC 2'];
+    const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+    eq(`… its heading written into since by ${both ? 'both' : 'one'} (${clients})`, [end, want.includes(there[0]), there.includes(want[1]), !both || there.includes(want[0]), records(a.p).length <= 1], ['', true, true, true, true]);
+    // (Typed on after the choice.)
+    b.write('s1', (t) => `${t}!`);
+    eq('… and it is written into on', [settle(all), a.text('s1')], ['', `${there[0]}!`]);
+  }
 }
 
 // ---- the same alternate taken in by two (one shared text of the paragraph wins, D-219)
@@ -368,7 +500,7 @@ for (const clients of [[1, 2], [2, 1]]) {
   }
 }
 
-// ---- a long script: reading without two copies costs nothing more, with a whole script twice it ends
+// ---- a long script: reading without two copies costs nothing more; many returned and written into at once
 {
   const long = (x: Person) => {
     x.p.blocks = [...x.p.blocks, ...Array.from({ length: 3000 }, (_, i) => B(`l${i}`, `Odstavec číslo ${i}, trochu textu navíc.`))];
@@ -390,6 +522,26 @@ for (const clients of [[1, 2], [2, 1]]) {
   dedupe(a);
   console.log(`NOTE … with one paragraph twice: ${(cpuMs() - t1).toFixed(2)} ms`);
   eq('… one of them twice', [settle([a, b]), a.text('k1'), records(a.p)], ['', 'Klid v domě. Prší.', []]);
+}
+
+{
+  const ids = Array.from({ length: 300 }, (_, i) => `m${i}`);
+  const all = people([1, 2], ids, (x) => {
+    x.p.blocks.splice(2, 0, ...ids.map((id, i) => B(id, `Odstavec číslo ${i}, trochu textu navíc.`)));
+    x.push();
+    x.read();
+  });
+  const [a, b] = all;
+  back(a);
+  back(b);
+  for (const x of b.p.blocks) if (x.id.startsWith('m')) x.text += ' Dál.';
+  b.push();
+  give(b, a);
+  const t0 = cpuMs();
+  a.read();
+  const ms = cpuMs() - t0;
+  console.log(`NOTE dedupe of 300 paragraphs returned twice, each written into: ${ms.toFixed(0)} ms`);
+  eq('300 paragraphs returned twice, each written into: all of it', [settle(all), a.p.blocks.filter((x) => x.text.endsWith(' Dál.')).length, a.p.blocks.length, records(a.p).length, ms < 3000], ['', 300, 305, 0, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
