@@ -4,9 +4,9 @@
 import * as Y from 'yjs';
 import { cycleAlt } from '../src/alts';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { conflictRecord, resolveConflict } from '../src/conflicts';
+import { resolveConflict } from '../src/conflicts';
 import { omitScene } from '../src/stash';
-import { type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
+import { conflictRecord, type AncestorRow, watchOverwrites } from '../src/cloud/overwrites';
 import { type Block, newProject, type Project } from '../src/types';
 
 let fails = 0;
