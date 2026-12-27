@@ -356,6 +356,57 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     eq(n(`… ${then}: nothing missing`), missing(x, 'synopsis', [back, ...(then === 'moved, written elsewhere' ? ['Dnes'] : then === 'moved, written there' ? ['šero'] : [])]), []);
     if (['moved', 'moved by both', 'put away'].includes(then)) eq(n(`… ${then}: the one put back is there, no record more`), [field(x, 'synopsis'), open(x).length], [back, before]);
   }
+  // Written at one place by both, merged by each on its own; one of them changes it or decides and moves the scene, all of it
+  // comes at once: the merge of the other one is nothing new.
+  for (const k of ['color', 'synopsis'] as const) for (const act of ['cleared', 'written anew', 'decided', 'decided, record deleted']) for (const how of ['moved then', 'moved before', 'put away']) for (const third of [false, true]) {
+    const [a, x, y] = devices(ids);
+    const [va, vx, vn] = k === 'color' ? ['#ff0000', '#0000ff', '#00aa00'] : ['Ráno je zima', 'Ráno je světlo', 'Večer'];
+    const one = a.edit((p) => void (scene(p)[k] = va));
+    const two = x.edit((p) => void (scene(p)[k] = vx));
+    a.get(two);
+    x.get(one);
+    y.get(Y.mergeUpdates([one, two]));
+    a.read();
+    x.read();
+    if (third) y.read();
+    const shown = field(x, k);
+    if (how === 'moved before') x.edit(move(3));
+    x.edit((p) => {
+      if (act === 'cleared') delete scene(p)[k];
+      else if (act === 'written anew') scene(p)[k] = vn;
+      else p.mergeConflicts = act === 'decided' ? p.mergeConflicts!.map((r) => ({ ...r, state: 'resolved', res: { how: 'kept' } }) as never) : [];
+    });
+    if (how === 'moved then') x.edit(move(3));
+    if (how === 'put away') x.edit(stash);
+    const records = open(x).length;
+    const name = `${k} merged by each, ${act}, ${how}${third ? ', three' : ''}`;
+    a.get(all(x));
+    if (third) y.get(all(x));
+    ends(n(name), ...(third ? [a, x, y] : [a, x]));
+    eq(n(`… ${name}: as it was left, no record more`), [field(x, k), open(x).length], [act === 'cleared' ? '' : act === 'written anew' ? vn : shown, records]);
+  }
+  // … one of them kept its own (as while typing), deleted the record and moved the scene.
+  {
+    const [a, x] = devices(ids);
+    const one = a.edit(syn('Ráno je zima'));
+    a.get(x.edit(syn('Ráno je světlo')));
+    a.read();
+    const m = x.e.doc.getArray<Y.Map<unknown>>('blocks').toArray().find((y) => y.get('id') === 's1')!;
+    const ver = () => ((it) => `${it.id.client}:${it.id.clock + it.length - 1}`)(m._map.get('synopsis')!);
+    const own = ver();
+    x.get(one);
+    const other = [...x.e.doc.store.clients.keys()].length ? `${ids[0]}:${lastOf(a, 'synopsis', ids[0])}` : '';
+    x.e.doc.transact(() => {
+      m.set('synopsis', 'Ráno je světlo');
+      for (const v of [own, other]) x.e.doc.getMap('mv').set(`${ver()}>${v}`, 'm');
+    }, LOCAL_ORIGIN);
+    x.p = clone(x.e.read(base()));
+    x.edit((p) => void (p.mergeConflicts = []));
+    x.edit(move(3));
+    a.get(all(x));
+    ends(n('its own kept, record deleted, moved'), a, x);
+    eq(n('… its own is not lost'), missing(x, 'synopsis', ['světlo']), []);
+  }
   // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
   {
     const [d, x, m] = devices(ids);
