@@ -346,7 +346,7 @@ eq('what is a marker', ['⟦druhá verze: x⟧', ' {{druhá verze: x}}', 'druhá
   check('a long merge remembered', ends(1) === 0 && first > 0, String(first));
   for (let i = 2; i < 6; i++) ends(i);
   check('... until long texts take too much', ends(1) > 0);
-  const over = 'Slovo dál a dál. '.repeat(40_000);
+  const over = `${'slovo'.repeat(20)}. `.repeat(2200);
   const [o1, o2] = [`Petr šel. ${over}`, `${over}Jana šla.`];
   eq('a text over the limit', now.mergeShort(over, o1, o2).text === `Petr šel. ${over}Jana šla.`, true);
 
