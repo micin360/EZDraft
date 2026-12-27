@@ -147,7 +147,8 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
     const render = () => {
       file.textContent = `„${fileName}“ · ${FORMAT_LABELS[result.format]}${result.layout ? ' · rozpoznáno podle odsazení' : ''}`;
       const m = result.meta;
-      title.textContent = m.title ? `Titulní strana: ${m.title}${m.author ? ` – ${authorLine(m.author)}` : ''}` : '';
+      const sub = clipText(m.subtitle ?? '', 1000).replace(/\s+/g, ' ').trim();
+      title.textContent = m.title ? `Titulní strana: ${m.title}${sub ? ` (podtitul: ${sub})` : ''}${m.author ? ` – ${authorLine(m.author)}` : ''}` : '';
       title.hidden = !m.title;
       summary.textContent = summaryText(result);
       notes.replaceChildren(...result.notes.map((n) => el('li', '', n)));

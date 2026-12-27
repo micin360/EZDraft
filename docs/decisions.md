@@ -995,6 +995,13 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 
 **Import:** odstavec na střed velkými písmeny, který jmenuje akt, je akt (stejná pravidla jako PDF, `src/acts.ts`). Prázdné obecné odstavce a akce na konci souboru se vynechají, pokud nenesou poznámku. Podtitul se pozná jako v D-237, velikost písma a mezera se čtou z odstavce. Další autoři na vlastních řádcích hned pod prvním a ve stejném sloupci patří do pole Autor, když řádek vypadá jako celé jméno (ne firma, místo, verze, jiná profese ani práva) a titulek není v jednotném čísle („Napsal“, „Autorka“). Náhled importu počítá různé postavy, ne řádky se jmény, a poznámky pod jménem nazývá „poznámky v závorce“. Cena: ve Fade In, který mezeru bere z typu, stojí obecné odstavce ve scénáři bez prázdného řádku nad sebou.
 
+**D-251 – Import titulní strany: podtitul i tam, kde jsou všechny řádky stejně daleko od sebe; náhled importu ho ukazuje** · 2026-12-27 · platí (rozhodnuto za vlastníka v samostatném režimu k #707; **upřesňuje D-237 a D-247**) · `src/fdx.ts`, `src/importpreview.ts` · issue #707
+
+**Stejné mezery** (tak tiskne titulní stranu Fade In, PDF i .fdx): když název není verzálkami, je řádek pod ním podtitul. Musí stát nad titulkem („Scénář“, „written by“, „Napsala“) a nesmí být blíž názvu než dalšímu řádku. V názvu dál zůstává řádek hned pod ním, verzálky, věta pokračující malým písmenem, větší písmo a název pod řádkem „Studio uvádí“. Bez titulku je druhý řádek autor jako dřív.
+**Titulek není název:** titulek pod menším řádkem se nebere jako „větší písmo pod názvem“, podtitul menším písmem se proto pozná i nad ním.
+**Náhled importu** píše „Titulní strana: název (podtitul: …) – autor“.
+**Cena:** název na dvou řádcích se stejnou mezerou jako zbytek strany („Dlouhá cesta“ / „Domů“) od podtitulu odlišit nejde, druhý řádek skončí v poli Podtitul. **Formát:** ne.
+
 **D-223 – Import titulní strany z FDX: vlastní export se pozná zpětným zápisem, jinak rozhodují prázdné řádky a zarovnání** · 2026-12-24 · platí (issue #627, samostatný režim; **upřesňuje D-122 a D-221**) · `src/fdx.ts` · issue #627
 
 **Vlastní export:** import hledá takové vyplnění polí, které po novém zápisu dá přesně tytéž odstavce. Když ho najde, vrátí se každý údaj do svého pole i s více řádky autora a námětu a s prázdnými řádky uvnitř kontaktů; prázdný titulek zůstane prázdný (nedoplní se „Scénář“). Datum je poslední řádek pravého bloku, jen když jako datum vypadá; jiný text zůstane v pravém kontaktu (prázdný řádek nad ním může patřit kontaktu).
