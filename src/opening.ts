@@ -12,14 +12,15 @@ import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
 import { deviceHas, heldNow, noteHeld } from './cloud/heldstate';
 import { currentAccount, legacyOwner } from './local/db';
-import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
-import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
+import { addProjectCopy } from './local/devicecopies';
+import { keepGuestCopy } from './local/guestcopy';
+import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, locKeyOf, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { follows } from './caps';
 import { sameContent } from './local/merge';
 import { BackupData, type BackupInfo, projectKeyOf, sameProject, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
-import { isForbidden, type AccessGate } from './local/access';
+import { FileForbidden, isForbidden, type AccessGate } from './local/access';
 import { inBrackets } from './neterror';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
@@ -123,7 +124,7 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon'>>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon' | 'id'>>;
   store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
@@ -152,6 +153,8 @@ export interface BackupWriterHost {
 
 /** Writing on without a pause (#720): what was typed is in the backup after this long at the latest … */
 export const BACKUP_LIMIT_MS = 5000;
+/** Closing the window waits for its backup at most this long (#765). */
+const SETTLE_MS = 10_000;
 /** … or, where storing it takes long (a big project), after this many times as long, up to BACKUP_LIMIT_MAX_MS. */
 const COST_TIMES = 50;
 export const BACKUP_LIMIT_MAX_MS = 20_000;
@@ -188,6 +191,8 @@ export class BackupWriter {
   private unkept = false;
   /** `pending` as written into the backup last. */
   private writtenPending = false;
+  /** What the last backup was made of (`mark`). */
+  private written = '';
   private timer = 0;
   /** Held while a backup is being restored (nothing written until it is adopted or let go – #68). */
   private holds = 0;
@@ -280,6 +285,7 @@ export class BackupWriter {
     const h = this.h;
     if (!h.backups.writeNow || this.blocked() || h.attempts.midSwitch()) return false;
     const at = this.changes;
+    const mark = this.mark();
     const { data, key, pending } = this.content();
     const w = h.backups.writeNow(data);
     if (w.r === 'off') return false;
@@ -288,6 +294,7 @@ export class BackupWriter {
     const id = this.id;
     const kept = () => {
       this.stored = at;
+      this.written = mark;
       this.unkept = false;
       this.quotaWarned = false;
       this.writtenPending = pending;
@@ -314,6 +321,19 @@ export class BackupWriter {
   private blocked(): boolean {
     const { store } = this.h;
     return store.lockReadOnly || store.newer === 'opened' || (this.showingSample && !this.h.dirty()) || this.holds > 0;
+  }
+
+  private mark(): string {
+    const { store, backups } = this.h;
+    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.()]);
+  }
+
+  /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). */
+  async settle(limit = SETTLE_MS): Promise<void> {
+    if (this.written === this.mark()) return;
+    let timer = 0;
+    await Promise.race([this.write(), new Promise((r) => (timer = this.timers.set(() => r(null), limit)))]);
+    this.timers.clear(timer);
   }
 
   /** What the backup is to hold now. */
@@ -368,7 +388,7 @@ export class BackupWriter {
     if (!this.unkept || this.quotaWarned) return;
     const what: Unkept | null =
       h.store.loc.kind !== 'memory' ? (h.store.pending && h.store.error ? 'failed' : null)
-      : !h.guestPid() && (h.dirty() || this.key()) ? 'unsaved'
+      : !(h.guestPid() && h.isGuest()) && (h.dirty() || this.key()) ? 'unsaved' // (waiting to be joined, it is nowhere else)
       : null;
     if (!what) return;
     this.quotaWarned = true;
@@ -529,6 +549,7 @@ export class BackupWriter {
     const began = this.now();
     const at = this.changes;
     this.untimed();
+    const mark = this.mark();
     const { data, key, pending } = this.content();
     const r = await h.backups.write(data);
     this.cost = this.now() - began;
@@ -542,6 +563,7 @@ export class BackupWriter {
       else this.quotaWarned = false;
     }
     if (r !== 'ok') return false;
+    this.written = mark;
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -579,6 +601,16 @@ export function copiedNote(title: string, kept = true): string {
   if (!kept) return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání a v zařízení není místo na jejich kopii. Otevřel jsem je jako neuložený projekt – uložte ho přes Soubor → Uložit jako.`;
   return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
+
+/** Of a colleague's project loaded again that is not joined to any sharing (#767). */
+export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
+
+/** A backup opened with its content: of a colleague's project without a sharing to join, not a file (#767). */
+export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && (o.data.loc?.kind ?? 'memory') === 'memory';
+
+/** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
+export const unjoinedCopyNote = (title: string): string =>
+  `Do sdíleného projektu „${title || 'Bez názvu'}“ jste psali, když zrovna nebyl připojený ke sdílení. Kolegům se to neodeslalo. Verzi s těmito úpravami najdete na stránce Projekty jako kopii.`;
 
 /** What stays said once the shared version of a colleague's project takes the place of its backup (#720); null = nothing. */
 export function sharedTell(o: Pick<BackupOpen, 'detached' | 'copied' | 'older'>, title: string): string | null {
@@ -828,7 +860,9 @@ export interface OpenerHost {
   addRecent(path: string, name: string): void;
   errMsg(e: unknown): string;
   /** Desktop: access to files outside the permitted folders, confirmed once per run (#115). */
-  access?: Pick<AccessGate, 'file'>;
+  access?: Pick<AccessGate, 'file'> & Partial<Pick<AccessGate, 'folder'>>;
+  /** The project was found under the new name of a rename that was cut off (#765): what is kept by its place goes with it. */
+  moved?(from: string, to: string): void;
   /**
    * A script import runs (read, previewed, opened – #536): no other project is opened meanwhile (its preview
    * would replace that one); said like a second import (#521).
@@ -1096,6 +1130,7 @@ export class ProjectOpener {
       });
       const overtaken = () => this.h.attempts.generation !== gen;
       const access = await this.backupAccess(taken.data, true, () => !overtaken()).finally(off);
+      if (this.startKey) this.startKey = projectKeyOf(taken.data); // (renamed)
       if (access === 'none' || overtaken()) {
         taken.abandon();
         if (overtaken()) return { r: 'stale', note: null };
@@ -1124,12 +1159,15 @@ export class ProjectOpener {
       // A colleague's project is joined to its sharing right away: saving it elsewhere is advised only when it isn't (#739).
       const joins = !!taken.data.guestPid && !!currentAccount();
       const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && (!taken.own || o.older) && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
+      // A colleague's project that is never joined again by itself (#767): said by the same tab too.
+      const apart = neverJoined({ used: o.used, data: taken.data });
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
+        : apart ? (taken.own ? '' : 'Obnovena záloha po neočekávaném ukončení. ') + UNJOINED + (o.older ? OLDER_NOTE : '')
         : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);
@@ -1148,7 +1186,7 @@ export class ProjectOpener {
       }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.lost || o.older ? { lacks: true as const } : {}), ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || apart || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(o.lost || o.older ? { lacks: true as const } : {}), ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
     } finally {
       off();
       release();
@@ -1201,6 +1239,19 @@ export class ProjectOpener {
    */
 
   private async backupAccess(data: BackupData, auto: boolean, still?: () => boolean): Promise<'ok' | 'denied' | 'none'> {
+    const old = data.loc as Location | undefined;
+    // The app ended while the project was being renamed (#765): its file is under the new name.
+    if (old?.kind === 'local' && typeof old.dir === 'string' && typeof old.file === 'string' && isTauri()) {
+      const find = () => this.h.store.movedOff(old, data.at);
+      const now = await find().catch(async (e) => {
+        const ok = e instanceof FileForbidden && (await this.h.access?.folder?.(e.path, { auto, why: 'šel najít projekt, který se před ukončením přejmenovával' }).catch(() => false));
+        return ok ? find().catch(() => null) : null;
+      });
+      if (now) {
+        if (now.own) this.h.moved?.(locKeyOf(old)!, locKeyOf(now.loc)!);
+        Object.assign(data, { loc: now.loc, name: now.name });
+      }
+    }
     const l = data.loc as Location | undefined;
     if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
     const { join } = await import('@tauri-apps/api/path');
@@ -1398,9 +1449,7 @@ export class ProjectOpener {
       const here = !!data.unsent && !!owner && !!data.guestPid && !copy && (await deviceHas(owner, data.guestPid, data.held));
       if (!o.still()) return res('stale');
       if (data.unsent && owner && data.guestPid && !copy && !here) {
-        const { share: _s, ...rest } = p;
-        const content = JSON.stringify(rest);
-        copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;
+        copied = await keepGuestCopy(owner, data.guestPid, sanitizeName(name || p.meta.title || 'Sdílený projekt'), p);
         if (!o.still()) return res('stale');
       }
       this.h.load(p);
@@ -1519,7 +1568,10 @@ export class ProjectOpener {
         unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
       );
       if (o.r !== true) {
-        if (o.r === false) this.h.backups.unopened?.(id);
+        if (o.r === false) {
+          this.h.backups.unopened?.(id);
+          this.h.rejoin?.(); // the project still shown (#767)
+        }
         const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
         return { msg: o.r === 'stale' ? null : (o.why ?? (other ? this.h.noCloud ? NO_CLOUD : 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
       }
@@ -1683,6 +1735,7 @@ export class ProjectOpener {
       this.h.load(p);
     } catch (e) {
       this.h.attempts.fail(o);
+      this.rejoinIf(o);
       throw e;
     }
     try {

@@ -8,6 +8,7 @@
  */
 import { announce, describeDialog } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { sameProjectStill } from './projectturn';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts, tooLong } from './alts';
 import {
@@ -342,13 +343,13 @@ export class BranchView {
     if (this.host.guest()) return this.tell('Větev sdíleného projektu kolegy tu vytvořit nejde – nejdřív si ho uložte jako vlastní (Soubor › Uložit jako).');
     const near = this.host.locKey();
     if (!near) return this.tell('Nejdřív projekt uložte (Soubor › Uložit jako) – větev vznikne vedle něj.');
-    const asked = this.host.project();
+    const still = sameProjectStill();
     const name = await this.host.prompt('Vytvořit větev', 'Název větve (např. Varianta konce)', '', 'Vytvořit');
     if (name === null) return;
     const clean = cleanBranchName(name);
     if (!clean) return this.tell('Zadejte název větve.');
-    // Read-only or another project meanwhile (#575).
-    if (this.host.project() !== asked) return this.tell(OTHER_PROJECT);
+    // Read-only or another project meanwhile (#575); loaded again it is the same one, made of the version shown now (#767).
+    if (!still()) return this.tell(OTHER_PROJECT);
     if (this.busy) return;
     if (this.host.refused()) return this.tell(NOW_READONLY);
     this.busy = true;
@@ -360,14 +361,14 @@ export class BranchView {
       this.host.changed(); // the record is the project's own change right away
       const branch = await makeBranch(p, rec, this.host.name());
       const now = this.host.project();
+      if (!still()) return this.tell('Projekt se mezitím zavřel – větev nevznikla.');
       if ('error' in branch) {
         const i = now.branches?.findIndex((x) => x.id === rec.id) ?? -1;
         if (i >= 0) now.branches!.splice(i, 1);
         this.host.changed();
         return this.tell(branch.error);
       }
-      if (now !== p) return this.tell('Projekt se mezitím zavřel – větev nevznikla.');
-      // A collaborator's change meanwhile may have replaced the list: the record again.
+      // A collaborator's change (or a newer version loaded) meanwhile may have replaced the list: the record again.
       if (!findBranch(now, rec.id)) (now.branches ??= []).push(rec);
       this.host.changed(); // the record goes to the main version's file (and to collaborators) before the window switches
       await rememberPlaces(rec.id, { main: near });

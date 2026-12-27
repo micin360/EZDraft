@@ -8,6 +8,10 @@ export interface FocusReturn {
   el: HTMLElement;
   /** The selection inside an editing host. */
   range: Range | null;
+  /** The node its start was in (another one later: the text was drawn again, the range is only near it). */
+  node: Node | null;
+  /** Selected backwards (from its end to its start). */
+  backward: boolean;
   /** The selection of an input / textarea, with its value then. */
   text: { start: number; end: number; dir: 'forward' | 'backward' | 'none'; value: string } | null;
 }
@@ -41,11 +45,31 @@ export function releaseFocus(): void {
   held = null;
 }
 
-const textField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement;
+/** The selection was made from its end to its start. */
+export const isBackward = (sel: Selection): boolean => {
+  const r = sel.getRangeAt(0);
+  return !r.collapsed && sel.focusNode === r.startContainer && sel.focusOffset === r.startOffset;
+};
+/** The selection set to `r`, in its direction. */
+export function selectRange(sel: Selection, r: Range, backward: boolean): void {
+  sel.removeAllRanges();
+  if (backward) sel.setBaseAndExtent(r.endContainer, r.endOffset, r.startContainer, r.startOffset);
+  else sel.addRange(r);
+}
 
-/** The focused element and its selection, held for typingTarget until restoreFocus / releaseFocus (null = the page itself). */
-export function captureFocus(doc: Document = document): FocusReturn | null {
-  held = null;
+const textField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => /^(textarea|input)$/i.test(el.tagName);
+
+/** Input types that hold no text. */
+export const NO_TEXT = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
+/** Whether `el` is written in: a text field or an editing host. */
+export const writtenIn = (el: Element | null): el is HTMLElement => el instanceof HTMLElement && (el.isContentEditable || (textField(el) && !NO_TEXT.has(el.type)));
+
+/**
+ * The focused element and its selection, held for typingTarget until restoreFocus / releaseFocus (null = the page itself).
+ * `hold` false: only noted, nothing is held.
+ */
+export function captureFocus(doc: Document = document, hold = true): FocusReturn | null {
+  if (hold) held = null;
   const el = doc.activeElement;
   if (!(el instanceof HTMLElement) || el === doc.body) return null;
   let text: FocusReturn['text'] = null;
@@ -56,12 +80,12 @@ export function captureFocus(doc: Document = document): FocusReturn | null {
       /* an input type without a selection (a checkbox) */
     }
   }
-  const sel = doc.getSelection();
+  const sel = doc.getSelection?.();
   const r = !text && el.isContentEditable && sel?.rangeCount ? sel.getRangeAt(0) : null;
   const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
   carets.get(el)?.seen();
-  held = el;
-  return { el, range, text };
+  if (hold) held = el;
+  return { el, range, node: range?.startContainer ?? null, backward: !!range && isBackward(sel!), text };
 }
 
 /** Back to the element and its selection; false = it is gone or could not take the focus (hidden meanwhile). */
@@ -69,6 +93,7 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
   held = null;
   if (!f || !f.el.isConnected) return false;
   f.el.focus({ preventScroll: true });
+  if (doc.activeElement !== f.el) return false;
   // A value changed meanwhile (a collaborator's text taken in): the field's own selection stays – the old
   // numbers would point elsewhere.
   if (f.text && textField(f.el) && f.el.value === f.text.value) {
@@ -79,15 +104,69 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
       /* no selection for this type */
     }
   } else if (carets.has(f.el)) carets.get(f.el)!.back();
-  else if (f.range) {
-    const r = f.range;
-    // Still in the field (a range follows the edits; a removed node moves it to its parent): there; else where
-    // focus() put it.
-    if (r.startContainer.isConnected && r.endContainer.isConnected && f.el.contains(r.startContainer) && f.el.contains(r.endContainer)) {
-      const sel = doc.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(r);
-    }
-  }
+  else toRange(f, doc);
   return doc.activeElement === f.el;
+}
+
+/** The selection of an editing host back; false = its text was drawn again meanwhile. */
+function toRange(f: FocusReturn, doc: Document): boolean {
+  const r = f.range;
+  if (!r) return false;
+  // Still in the field (a range follows the edits; a removed node moves it to its parent): there; else where
+  // focus() put it.
+  if (!r.startContainer.isConnected || !r.endContainer.isConnected || !f.el.contains(r.startContainer) || !f.el.contains(r.endContainer)) return false;
+  const sel = doc.getSelection();
+  if (sel) selectRange(sel, r, f.backward);
+  return true;
+}
+
+/**
+ * The selection is somewhere in `f`'s field (focusing it then keeps it, in a browser too) – not only where the nodes it was
+ * in, drawn again meanwhile, have left it.
+ */
+const selectedIn = (f: FocusReturn, doc: Document): boolean => {
+  const sel = doc.getSelection();
+  const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  const left = f.range?.startContainer !== f.node && r?.startContainer === f.range?.startContainer && r?.startOffset === f.range?.startOffset;
+  return !!r && !left && f.el.contains(r.startContainer);
+};
+
+/** The caret of an editing host back, noted or – its text drawn again meanwhile – as the host itself knows it. */
+function caretBack(f: FocusReturn, doc: Document): void {
+  const own = carets.get(f.el);
+  if (own && f.range?.startContainer !== f.node) own.back();
+  else if (!toRange(f, doc)) own?.back();
+}
+
+/**
+ * Back to a field a panel took the focus from a longer time ago (#763). `focus()` alone puts the caret of an editing host
+ * at the start of its text once the selection was elsewhere; one still (or again) in it stays – the user went there since.
+ */
+export function returnFocus(f: FocusReturn | null, doc: Document = document): void {
+  if (!f?.el.isConnected) return;
+  const lost = f.el.isContentEditable && !selectedIn(f, doc);
+  f.el.focus({ preventScroll: true });
+  if (lost && doc.activeElement === f.el) caretBack(f, doc);
+}
+
+let ended: (() => void) | null = null;
+/**
+ * A command was chosen in a menu while `f` was written in (#763): when it opens a dialog, the browser gives back only the
+ * focus once that is closed – the caret goes back with it, before anything a command does then. Until the user presses or
+ * types something outside a dialog.
+ */
+export function returnAfterDialog(f: FocusReturn, doc: Document = document): void {
+  ended?.();
+  if (!f.el.isContentEditable) return;
+  const used = () => void (doc.querySelector('dialog[open]') || ended?.());
+  const focused = () => void (selectedIn(f, doc) || caretBack(f, doc));
+  f.el.addEventListener('focusin', focused);
+  doc.addEventListener('pointerdown', used, true);
+  doc.addEventListener('keydown', used, true);
+  ended = () => {
+    ended = null;
+    f.el.removeEventListener('focusin', focused);
+    doc.removeEventListener('pointerdown', used, true);
+    doc.removeEventListener('keydown', used, true);
+  };
 }

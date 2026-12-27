@@ -29,6 +29,9 @@ const clean = (t: string) => !/failed to|os error|tester|AIDraft|[A-Z]:\\/i.test
 const said: string[] = [];
 let placeNow = 'local:serie-v-testu';
 let onConfirm: (() => void) | null = null;
+/** Is what makes and records the episodes known to whatever closes the window (#765)? */
+let known = false;
+const wasKnown: boolean[] = [];
 const view = (project: Project, readKey: (key: string) => Promise<string>, createNear?: () => Promise<{ key: string } | { error: string }>) => {
   const v = new SeasonView({
     project: () => project,
@@ -38,8 +41,12 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
     readKey,
     openKey: async () => false,
     pickFile: async () => null,
-    createNear: createNear ?? (async () => ({ error: 'v testu není' })),
-    apply: () => {},
+    createNear: (createNear && (() => (wasKnown.push(known), createNear()))) ?? (async () => ({ error: 'v testu není' })),
+    during: async (run) => {
+      known = true;
+      await run().finally(() => (known = false));
+    },
+    apply: () => void wasKnown.push(known),
     showBeat: () => {},
     author: () => '',
     say: (t) => void said.push(t),
@@ -129,5 +136,6 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
 eq('the reason of a missing file as the dialog says it; others unchanged', [unreadable('soubor nebo složka neexistuje'), unreadable('na místě je jiný soubor')], ['soubor nebyl nalezen – použijte Najít…', 'na místě je jiný soubor']);
 eq('seasonview shows errors through errText', readFileSync('src/seasonview.ts', 'utf8').includes('const errMsg = errText;'), true);
 
+eq('#765: closing the window waits for the episodes being made and noted in the season', [wasKnown.length > 0, wasKnown.every(Boolean)], [true, true]);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

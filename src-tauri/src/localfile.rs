@@ -21,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum Expect {
     /// A new file: written only if none is there.
     Absent,
+    /// A new file in a new folder made with it (#765): `Exists` when the folder is there already.
+    NewFolder,
     /// An existing file (its time unknown): never re-created if it vanished.
     Exists,
     /// An existing file with this time of change (ms, as the fs plugin reports it).
@@ -35,6 +37,7 @@ impl Expect {
     pub fn parse(s: &str) -> Option<Expect> {
         match s {
             "absent" => Some(Expect::Absent),
+            "newfolder" => Some(Expect::NewFolder),
             "exists" => Some(Expect::Exists),
             _ => {
                 if let Some(m) = s.strip_prefix("mtime:") {
@@ -363,10 +366,39 @@ fn written(real: &Path, atomic: bool, copy: Option<String>) -> Outcome {
     }
 }
 
+/// A new project: its folder and the file in it, in one step the page can't be closed in the middle of (#765).
+/// A failed write takes the folder back – only the one made here and only while it is empty (`remove_dir`).
+fn write_new_folder(locks: &Locks, dir: &Path, file: &str, data: &[u8], allowed: &dyn Fn(&Path) -> bool) -> io::Result<Outcome> {
+    if let Err(why) = check_dir(dir).and_then(|_| check_name(file)) {
+        return Ok(Outcome::Forbidden(why));
+    }
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return Ok(Outcome::Forbidden("chybí název složky".into()));
+    };
+    let Ok(parent) = fs::canonicalize(parent) else { return Ok(Outcome::Missing) };
+    // `write` checks it again; asked here first: nothing is made outside the permitted folders, not even for a moment.
+    if !allowed(&parent.join(name).join(file)) {
+        return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
+    }
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Outcome::Exists),
+        Err(e) => return Err(e),
+    }
+    let res = write(locks, dir, file, data, &Expect::Absent, allowed);
+    if !matches!(res, Ok(Outcome::Written { .. })) {
+        let _ = fs::remove_dir(dir);
+    }
+    res
+}
+
 /// Writes `data` to `dir`/`file` under the OS lock if `expect` still holds (see the module comment).
 /// `allowed`: whether the real path may be written (the permitted folders). Errors other than the
 /// outcomes come back as `Err` (shown as „not saved“; the file is untouched).
 pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect, allowed: &dyn Fn(&Path) -> bool) -> io::Result<Outcome> {
+    if *expect == Expect::NewFolder {
+        return write_new_folder(locks, dir, file, data, allowed);
+    }
     let real = match resolve(dir, file) {
         Ok(r) => r,
         Err(o) => return Ok(o),
@@ -1009,6 +1041,36 @@ mod tests {
         assert_eq!(t.read("p.json"), Q);
         assert!(t.leftovers().is_empty(), "no temporary file left");
         assert!(matches!(write(&l, &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { .. }));
+    }
+
+    #[test]
+    fn a_new_folder_is_made_with_its_file_or_not_at_all() {
+        let t = T::new("newdir");
+        let l = t.locks();
+        let d = t.0.join("Nový film");
+        assert_eq!(Expect::parse("newfolder"), Some(Expect::NewFolder));
+        assert!(matches!(write(&l, &d, "p.json", P, &Expect::NewFolder, &any).unwrap(), Outcome::Written { .. }));
+        assert_eq!(fs::read(d.join("p.json")).unwrap(), P);
+        // The folder is there already: nothing written into it, nothing removed
+        assert_eq!(write(&l, &d, "q.json", Q, &Expect::NewFolder, &any).unwrap(), Outcome::Exists);
+        assert!(d.join("p.json").exists() && !d.join("q.json").exists());
+        let empty = t.0.join("prázdná");
+        fs::create_dir(&empty).unwrap();
+        assert_eq!(write(&l, &empty, "p.json", P, &Expect::NewFolder, &any).unwrap(), Outcome::Exists);
+        assert!(empty.exists(), "a folder of somebody else stays, empty too");
+        // Refused: no folder
+        let e = t.0.join("jiný");
+        assert_eq!(write(&l, &e, "p.json", P, &Expect::NewFolder, &|_| false).unwrap(), Outcome::Forbidden(OUTSIDE_SCOPE.into()));
+        assert_eq!(write(&l, &e, "p.json", b"{}", &Expect::NewFolder, &any).unwrap(), Outcome::NotProject);
+        assert!(matches!(write(&l, &e, "p.txt", P, &Expect::NewFolder, &any).unwrap(), Outcome::Forbidden(_)));
+        assert_eq!(write(&l, &t.0.join("není").join("x"), "p.json", P, &Expect::NewFolder, &any).unwrap(), Outcome::Missing);
+        assert!(!e.exists());
+        // The write fails once the folder is made (another instance holds the file's lock): the folder goes
+        let held = lock(&l, &fs::canonicalize(&t.0).unwrap().join("jiný").join("p.json")).unwrap();
+        assert_eq!(write(&l, &e, "p.json", P, &Expect::NewFolder, &any).unwrap(), Outcome::Busy);
+        assert!(!e.exists(), "no empty folder left");
+        drop(held);
+        assert!(matches!(write(&l, &e, "p.json", P, &Expect::NewFolder, &any).unwrap(), Outcome::Written { .. }));
     }
 
     /// Only missing access is marked `scope` (the web view may ask for it, #115) – its own test, so it

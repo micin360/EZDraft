@@ -232,7 +232,7 @@ fn body_bytes(body: &tauri::ipc::InvokeBody) -> Option<Vec<u8>> {
 }
 
 /// Writes a project file under the OS lock, atomically, if the expected state still holds
-/// (body: the content; headers, URI-encoded: `ezd-dir`, `ezd-file`, `ezd-expect` = absent | exists |
+/// (body: the content; headers, URI-encoded: `ezd-dir`, `ezd-file`, `ezd-expect` = absent | newfolder | exists |
 /// mtime:<ms> | damaged:<ms>:<len>:<hash>:<label> – replace a damaged file, kept first as a copy, #27).
 #[tauri::command]
 async fn local_write<R: tauri::Runtime>(app: tauri::AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<serde_json::Value, String> {

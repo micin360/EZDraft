@@ -1233,6 +1233,9 @@ export class CollabSession {
     }, 16);
   }
 
+  /** Stopped with edits this device had no room for – neither in the queue, nor in its copy (#767). */
+  lost = false;
+
   async stop() {
     if (this.stopped) return; // once – a second call must not persist / destroy again
     this.stopped = true;
@@ -1240,7 +1243,10 @@ export class CollabSession {
     clearTimeout(this.persistTimer);
     clearTimeout(this.lookTimer);
     try {
-      if (this.pid) await this.persist();
+      if (this.pid && !(await this.persist())) {
+        await this.allStored();
+        this.lost = this.unqueued > 0;
+      }
     } finally {
       // Even if writing the local copy failed: no listener / presence may stay behind.
       if (this.pid) {

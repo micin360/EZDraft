@@ -635,7 +635,7 @@ const canvasProject = () => {
 // ==================================================================== opening a shared project (openCloud)
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { connectivity } = await import('../src/local/connectivity');
-const { FirestoreTransport } = await import('../src/cloud/firestore');
+const { FirestoreTransport, OpenCancelledError } = await import('../src/cloud/firestore');
 const alerts: string[] = [];
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => alerts.push(String(m));
 (ctrl as unknown as { user: unknown }).user = { uid: 'u1', name: 'Eva', email: '', photo: null };
@@ -3984,8 +3984,9 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const titleB = titleNow();
     local.meta.title = 'Psáno mezi tím';
     if (purpose) {
+      (host as unknown as Record<string, unknown>).keepGuestCopy = async () => true;
       await ctrl.leaveForSwitch();
-      await ctrl.openCloud('pG761b');
+      await ctrl.openCloud('pG761b', false, false, true);
       one.open();
     } else {
       local.meta.title = titleB;
@@ -4001,6 +4002,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(300);
     eq(`#761 joined again twice${purpose ? ', the second time on purpose' : ''}`, [priv.loaded, titleNow() === 'Psáno mezi tím', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], purpose ? [true, false, 0] : [false, true, 1]);
   }
+  delete (host as unknown as Record<string, unknown>).keepGuestCopy;
   // … loaded from its backup since (other content than when it was left): joined again
   await switchTo(projectB());
   hs.mayReplace = async () => true;
@@ -4050,6 +4052,253 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, (await wait(300), local.share?.pid), (priv.info as { pid: string } | null)?.pid], [3, 0, 'pG761own', 'pG761own']);
   delete hs.mayReplace;
   await switchTo(projectB());
+  fileLoc = locBefore;
+}
+
+// #767. A colleague's project shown is joined to its sharing again after every opening of another one that failed; the
+// window's backup knows it meanwhile; what can't be joined is said once and never joined.
+{
+  const cu = ctrl as unknown as { setUser(u: unknown): void };
+  const flags = ctrl as unknown as { remoteApplyFailed: boolean; newerCopyFailed: boolean };
+  const locBefore = fileLoc;
+  fileLoc = null;
+  const h = host as unknown as Record<string, unknown>;
+  const kept: unknown[] = [];
+  /** What is shown once a colleague's change came during the copying. */
+  const keptShown: number[] = [];
+  let room = true;
+  h.keepGuestCopy = async (uid: string, pid: string) => {
+    kept.push([uid, pid, local.meta.title, readOnly]);
+    const applied = applyRemoteCalls;
+    (ctrl as unknown as { events(c: () => unknown): { remote(): void } }).events(() => priv.session).remote(); // a colleague's change just then
+    keptShown.push(applyRemoteCalls - applied);
+    await wait(20);
+    return room;
+  };
+  const failStart = (pid: string, e: Error) => {
+    const f = Promise.reject(e);
+    f.catch(() => undefined);
+    ftGate.set(pid, f);
+  };
+  const S = Y.encodeStateAsUpdate(seeded(sharedProject()).doc);
+  const show = async (pid: string) => {
+    server.set(pid, S);
+    await cacheShare(pid, 'editor');
+    await putDoc({ key: `y:u1:${pid}`, state: S });
+    await switchTo(projectB());
+    await ctrl.openCloud(pid);
+  };
+  const joined = () => (priv.loaded ? ((priv.info as { pid: string } | null)?.pid ?? null) : null);
+  const till = async (c: () => boolean) => {
+    for (let i = 0; i < 100 && !c(); i++) await wait(10);
+  };
+  const apartSaid = () => alerts.filter((a) => a.includes('kolegové ještě nemají')).length;
+  connectivity.report(true);
+  for (const [name, err] of [['no access', new NoAccessError()], ['gone', new SharedGoneError()], ['network', new Error('Failed to get document because the client is offline.')]] as const) {
+    const [pid, other] = [`pG767${name[0]}`, `pG767${name[0]}x`];
+    await show(pid);
+    await cacheShare(other, 'editor');
+    failStart(other, err);
+    alerts.length = 0;
+    const loads = sameLoads.length;
+    await ctrl.openCloud(other);
+    await till(() => joined() === pid);
+    eq(`#767 another project not opened (${name}): said, the one shown is joined again, nothing copied`, [joined(), alerts.length, sameLoads.slice(loads), ctrl.shownGuestPid, kept.length], [pid, 1, [true], pid, 0]);
+    // … written in it while the other one was tried
+    let go!: (e: Error) => void;
+    const gate = new Promise<void>((_, no) => (go = no));
+    gate.catch(() => undefined);
+    ftGate.set(other, gate);
+    await cacheShare(other, 'editor');
+    const trying = ctrl.openCloud(other);
+    await wait(50);
+    eq(`#767 … while it is tried, the backup knows the one shown (${name})`, ctrl.shownGuestPid, pid);
+    local.meta.title = 'Psáno při čekání';
+    eq(`#767 … and that something of it is nowhere else (${name})`, ctrl.guestUnsent(false), true);
+    go(err);
+    await trying;
+    await till(() => joined() === pid);
+    eq(`#767 … what was written goes into a copy first, read-only meanwhile (${name})`, [joined(), kept.splice(0), local.meta.title, readOnly, apartSaid()], [pid, [['u1', pid, 'Psáno při čekání', true]], 'Sdílený film', false, 0]);
+    ftGate.delete(other);
+  }
+  // Restored from its backup
+  await show('pG767r');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  eq('#767 restored: known to the backup before it is joined, nothing unsent', [ctrl.shownGuestPid, ctrl.guestUnsent(false), ctrl.guestUnsent(true)], ['pG767r', false, true]);
+  await switchTo(projectB());
+  eq('#767 … another project loaded: no more', ctrl.shownGuestPid, null);
+  // No room for the copy
+  ctrl.restoredShared('pG767r');
+  ctrl.setCopyOwner('u1');
+  ctrl.restoredShared('pG767r');
+  local.meta.title = 'Nemá kam';
+  room = false;
+  alerts.length = 0;
+  await ctrl.reconnect();
+  await ctrl.reconnect(true);
+  await wait(50);
+  eq('#767 no room for the copy: it stays, not joined, said once', [joined(), local.meta.title, ctrl.shownGuestPid, apartSaid(), readOnly, kept.splice(0).length], [null, 'Nemá kam', null, 1, false, 1]);
+  room = true;
+  // What must not be joined: said once, whatever happens then
+  for (const what of ['remoteApplyFailed', 'newerCopyFailed'] as const) {
+    await show('pG767r');
+    flags[what] = true;
+    if (what === 'newerCopyFailed') {
+      (ctrl as unknown as { docTooNew: boolean }).docTooNew = true; // (nothing is sent any more)
+      local.meta.title = 'Neodeslané';
+    }
+    alerts.length = 0;
+    await ctrl.leaveForSwitch();
+    await ctrl.reconnect(true);
+    await ctrl.reconnect(true);
+    await wait(50);
+    eq(`#767 ${what}: not joined, said once, the backup never joins it`, [joined(), ctrl.shownGuestPid, ctrl.pendingShared, apartSaid(), kept.length], [null, null, null, 1, 0]);
+    await ctrl.openCloud('pG767r', false, false, true);
+    eq(`#767 ${what}: opened on purpose, joined – what has no copy goes into one first`, [joined(), kept.splice(0).length], ['pG767r', what === 'newerCopyFailed' ? 1 : 0]);
+  }
+  // Refused in the question about its link: said once, not asked again by itself
+  await show('pG767q');
+  await ctrl.leaveForSwitch();
+  failStart('pG767q', new OpenCancelledError());
+  alerts.length = 0;
+  const asked = ftStarts.get('pG767q') ?? 0;
+  await deleteDocs('y:u1:pG767q');
+  await ctrl.reconnect(true);
+  await wait(200);
+  eq('#767 the link’s question refused: asked once, said, not joined', [(ftStarts.get('pG767q') ?? 0) - asked, alerts.filter((a) => a.includes('nepřipojený ke sdílení')).length, ctrl.shownGuestPid], [1, 1, null]);
+  ftGate.delete('pG767q');
+  // One only being opened when another opening came to nothing: the one shown is joined, not that one
+  for (const ms of [0, 30]) {
+    await show('pG767r');
+    await cacheShare('pG767x9', 'editor');
+    const p9 = pauseLoadPersisted();
+    const slow = ctrl.openCloud('pG767x9');
+    if (ms) await wait(ms); // (0: the session before it is still being left)
+    await ctrl.leaveForSwitch();
+    p9.open();
+    await slow;
+    await ctrl.reconnect(true);
+    eq(`#767 an opening given up${ms ? '' : ' at once'} for one that failed: the project shown is joined`, joined(), 'pG767r');
+  }
+  // Being shared as the user's own: not joined meanwhile
+  await ctrl.leaveForSwitch();
+  const sh = ctrl as unknown as { sharingStarts: number; loads: number };
+  sh.sharingStarts = sh.loads;
+  await ctrl.reconnect(true);
+  const meanwhile = joined();
+  sh.sharingStarts = -1;
+  await ctrl.reconnect(true);
+  eq('#767 not joined while it is being shared as an own one', [meanwhile, joined()], [null, 'pG767r']);
+  // … the sharing not started: joined again – but never in the way of another project opened meanwhile
+  server.set('pG767x9', S);
+  for (const another of [false, true]) {
+    await ctrl.openCloud('pG767r');
+    await ctrl.leaveForSwitch();
+    let refuse = () => {};
+    const claim = new Promise<void>((r) => (refuse = r));
+    h.claimShared = async () => (await claim, false);
+    const starting = ctrl.startSharing();
+    const p10 = another ? pauseLoadPersisted() : null;
+    const other = another ? ctrl.openCloud('pG767x9') : null;
+    await wait(30);
+    refuse();
+    await starting;
+    await wait(30);
+    p10?.open();
+    await other;
+    await till(() => joined() !== null);
+    eq(`#767 the sharing not started${another ? ', another project opened meanwhile: that one' : ': the colleague’s joined again'}`, joined(), another ? 'pG767x9' : 'pG767r');
+    delete h.claimShared;
+  }
+  await ctrl.openCloud('pG767r');
+  // Another project may be opened over it without a question?
+  await ctrl.leaveForSwitch();
+  const same9 = ctrl.guestKept(false);
+  local.meta.title = 'Jen tady';
+  eq('#767 not joined: asked before another project only when something was written', [same9, ctrl.guestKept(false)], [true, false]);
+  // Edits this device had no room for (neither the queue nor its copy): a copy before the shared version replaces them
+  await show('pG767r');
+  const se = priv.session as unknown as { unqueued: number; persist(): Promise<boolean> };
+  se.unqueued = 1;
+  se.persist = async () => false;
+  await ctrl.leaveForSwitch();
+  const unsentNow = ctrl.guestUnsent(false);
+  local.meta.title = 'Jen v okně';
+  await ctrl.reconnect(true);
+  eq('#767 not stored on the device: said in the backup, kept as a copy, joined', [unsentNow, joined(), kept.splice(0).length], [true, 'pG767r', 1]);
+  // The joining given up for another opening that then came to nothing: joined all the same
+  await ctrl.leaveForSwitch();
+  const pause = pauseShareInfo('pG767r');
+  const given = ctrl.reconnect(true);
+  await wait(30);
+  await ctrl.leaveForSwitch();
+  pause.open();
+  await given;
+  await ctrl.reconnect(true);
+  eq('#767 the joining given up for an opening that failed: joined again', joined(), 'pG767r');
+  // Saved as an own file while it waits, or while it is being joined: the colleague's never takes its place
+  for (const running of [false, true]) {
+    await show('pG767r');
+    await switchTo(projectB());
+    ctrl.restoredShared('pG767r');
+    const p2 = running ? pauseShareInfo('pG767r') : null;
+    const run = running ? ctrl.reconnect(true) : null;
+    await wait(30);
+    fileLoc = 'local:/projekty/Moje/Moje.aidraft.json';
+    ctrl.setCopyOwner(null);
+    p2?.open();
+    await run;
+    await ctrl.reconnect(true);
+    await wait(50);
+    eq(`#767 saved as an own file${running ? ' while it is being joined' : ''}: stays`, [joined(), local.meta.title, ctrl.pendingShared, ctrl.shownGuestPid], [null, 'Projekt B', null, null]);
+    fileLoc = null;
+  }
+  await show('pG767r');
+  // Written and taken back: the same as the shared version, no copy
+  await show('pG767s');
+  await ctrl.leaveForSwitch();
+  local.meta.title = 'Jiné';
+  ctrl.restoredShared('pG767s');
+  local.meta.title = 'Sdílený film';
+  kept.length = 0;
+  await ctrl.reconnect(true);
+  eq('#767 the same as the shared version: joined without a copy', [joined(), kept.length], ['pG767s', 0]);
+  eq('#767 nothing of the shared version is shown while the copy is being saved', [keptShown.length > 0, keptShown.some((n) => n > 0)], [true, false]);
+  // The sharing of the one shown ended before it was joined, nothing of it on this device: it stays, said, never tried again
+  await cacheShare('pG767g2', 'editor');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767g2');
+  failStart('pG767g2', new SharedGoneError());
+  alerts.length = 0;
+  await ctrl.reconnect(true);
+  await till(() => alerts.length > 0);
+  eq('#767 its sharing ended: it stays, said what to do, not joined any more', [local.meta.title, alerts.length, alerts[0]?.includes('Projekt zůstává otevřený'), ctrl.shownGuestPid, joined()], ['Projekt B', 1, true, null, null]);
+  ftGate.delete('pG767g2');
+  await show('pG767r');
+  // Left on purpose
+  await ctrl.leave();
+  await ctrl.reconnect(true);
+  eq('#767 disconnected on purpose: not joined again', [joined(), ctrl.shownGuestPid], [null, null]);
+  // No access to the one shown: said what to do, not tried again
+  await deleteDocs('y:u1:pG767r');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  failStart('pG767r', new NoAccessError());
+  alerts.length = 0;
+  await ctrl.reconnect(true);
+  eq('#767 no access to the one shown: said, Uložit jako, not joined any more', [alerts.length, alerts[0]?.includes('Uložit jako'), ctrl.shownGuestPid, ctrl.pendingShared], [1, true, null, null]);
+  ftGate.delete('pG767r');
+  // Another account
+  await switchTo(projectB());
+  ctrl.restoredShared('pG767r');
+  cu.setUser({ uid: 'u9', name: 'Cizí', email: '', photo: null });
+  await ctrl.reconnect();
+  eq('#767 another account: never joined under it', [joined(), ctrl.shownGuestPid, ctrl.pendingShared], [null, null, null]);
+  cu.setUser({ uid: 'u1', name: 'Eva', email: '', photo: null });
+  await switchTo(projectB());
+  delete h.keepGuestCopy;
+  connectivity.report(false);
   fileLoc = locBefore;
 }
 
