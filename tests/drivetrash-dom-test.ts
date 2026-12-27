@@ -13,7 +13,7 @@ const { ProjectStore } = await import('../src/store');
 const { newProject, normalizeProject } = await import('../src/types');
 const D = await import('../src/cloud/drive');
 const T = await import('../src/cloud/drivetrash');
-const { RESTORE_WHY, RESTORED_MSG, sentToTrashMsg, SentToTrash, TrashBar, trashShort, trashText } = await import('../src/trashbar');
+const { RESTORE_WHY, RESTORED_MSG, sentToTrashMsg, SentToTrash, trashAsk, TrashBar, trashFileOnly, trashProject, trashShort, trashText } = await import('../src/trashbar');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -359,8 +359,8 @@ for (const [name, set, state] of [
 {
   const { file, dir, id } = fresh();
   file.trashed = true;
-  await D.renameDriveProject(id, dir.id, 'Nový');
-  eq('renamed in the trash: known from its answer', [T.trashState(id), file.name], [OWN, 'Nový.aidraft.json']);
+  await D.renameDriveProject(id, 'Nový');
+  eq('renamed in the trash: known from its answer', [T.trashState(id), file.name, dir.name], [OWN, 'Nový.aidraft.json', 'Nový']);
   const b = fresh();
   b.file.trashed = true;
   eq('versions: the own project in the trash is still the account’s', [await D.driveProjectOwnership(b.id), T.trashState(b.id)], ['own', OWN]);
@@ -521,6 +521,242 @@ for (const how of ['this window asked', 'another window told it'] as const) {
   closedSent.length = 0;
 }
 
+// ------------------------------------------------------------------ 5b. whose the folder is (#737, D-262)
+const project = (id: string, parent: string, more: object = {}) => drive.add({ id, name: `${id}.aidraft.json`, parents: [parent], appProperties: { aidraft: 'project' }, content: content(id), ...more });
+/** Into the trash as main.ts does it: what is asked, then done. */
+const bin = async (id: string) => {
+  const folder = await D.driveTrashFolder(id);
+  drive.log.length = 0;
+  return [!!folder, await D.trashDriveProject(id, folder)];
+};
+type Case = ReturnType<typeof fresh>;
+const FILE_ONLY: [string, (x: Case) => void][] = [
+  ['an older project right in a second AIDraft, with others', (x) => {
+    drive.add({ id: `second${n}`, name: 'AIDraft', mimeType: FOLDER, parents: ['root'] });
+    x.file.parents = [`second${n}`];
+    project(`next${n}`, `second${n}`);
+  }],
+  ['moved into the folder of another project', (x) => {
+    drive.add({ id: `film2${n}`, name: 'Druhý', mimeType: FOLDER, parents: [`root${n}`], appProperties: { aidraft: 'projectFolder' } });
+    x.file.parents = [`film2${n}`];
+    project(`next${n}`, `film2${n}`);
+  }],
+  ['another project came into its folder', (x) => void project(`next${n}`, x.dir.id)],
+  ['… one known by its mark only', (x) => void project(`next${n}`, x.dir.id, { name: 'Přejmenovaný na webu' })],
+  ['… one without a mark, known by its name', (x) => void project(`next${n}`, x.dir.id, { appProperties: {} })],
+  ['… one in the trash already', (x) => void project(`next${n}`, x.dir.id, { trashed: true })],
+  ['… one with its own folder', (x) => {
+    drive.add({ id: `sub${n}`, name: 'Druhý', mimeType: FOLDER, parents: [x.dir.id], appProperties: { aidraft: 'projectFolder' } });
+    project(`next${n}`, `sub${n}`);
+  }],
+  ['a folder this app doesn’t see', (x) => void (x.file.parents = [`unseen${n}`])],
+  ['another owner’s file in the account’s folder', (x) => void (x.file.ownedByMe = false)],
+  ['another owner’s folder', (x) => void (x.dir.ownedByMe = false)],
+  ['a folder without the mark', (x) => void (x.dir.appProperties = {})],
+];
+for (const [name, set] of FILE_ONLY) {
+  const x = fresh();
+  set(x);
+  const folders = () => [...drive.files.values()].filter((f) => f.mimeType === FOLDER).map((f) => [f.id, f.name, f.trashed]);
+  const others = () => [...drive.files.values()].filter((f) => f.id !== x.id && f.mimeType !== FOLDER).map((f) => [f.id, f.name, f.trashed]);
+  const was = [folders(), others()];
+  drive.log.length = 0;
+  await D.renameDriveProject(x.id, 'Nový');
+  eq(`${name}: only the file is renamed`, [x.file.name, patches(), folders(), others()], ['Nový.aidraft.json', [x.id], ...was]);
+  if (!x.file.ownedByMe) {
+    eq('… and is not to go to the trash: only its owner may', [await D.driveTrashFolder(x.id).catch((e: unknown) => (e as Error).message.includes('jen jeho vlastník')), patches()], [true, [x.id]]);
+    continue;
+  }
+  const did = await bin(x.id);
+  eq('… only the file goes to the trash, known as such', [did, x.file.trashed, patches(), folders(), others(), T.trashState(x.id)], [[false, false], true, [x.id], ...was, OWN]);
+  drive.log.length = 0;
+  eq('… and comes back', [await D.restoreDriveProject(x.id), x.file.trashed, patches(), folders(), others()], ['ok', false, [x.id], ...was]);
+}
+{
+  const x = fresh();
+  drive.add({ id: `txt${n}`, name: 'Poznámky.txt', parents: [x.dir.id] });
+  drive.log.length = 0;
+  await D.renameDriveProject(x.id, 'Nový');
+  eq('its own folder: renamed with it', [x.file.name, x.dir.name, patches()], ['Nový.aidraft.json', 'Nový', [x.id, x.dir.id]]);
+  const did = await bin(x.id);
+  eq('… goes to the trash as before', [did, x.dir.trashed, x.file.trashed, patches(), T.trashState(x.id)], [[true, true], true, false, [x.dir.id], DIR]);
+  eq('… and comes back', [await D.restoreDriveProject(x.id), drive.inTrash(x.file)], ['ok', false]);
+}
+{
+  // The folder in the trash holds another project too: not taken out for this one
+  const x = fresh();
+  project(`next${n}`, x.dir.id);
+  x.dir.trashed = true;
+  drive.log.length = 0;
+  eq('a folder with another project in the trash: not touched', [await D.restoreDriveProject(x.id), patches(), x.dir.trashed], ['above', [], true]);
+  // Another project came there while the question was up; and the other way round
+  const y = fresh();
+  const asked = await D.driveTrashFolder(y.id);
+  project(`next${n}`, y.dir.id);
+  eq('another project came there before the answer: only the file', [asked, await D.trashDriveProject(y.id, asked), y.dir.trashed, y.file.trashed], [y.dir.id, false, false, true]);
+  const z = fresh();
+  eq('asked about the file only: the folder stays', [await D.trashDriveProject(z.id, null), z.dir.trashed, z.file.trashed], [false, false, true]);
+  // Moved into another folder of its own meanwhile: not the one asked about
+  const w = fresh();
+  const first = await D.driveTrashFolder(w.id);
+  drive.add({ id: `other${n}`, name: 'Jiná', mimeType: FOLDER, parents: [`root${n}`], appProperties: { aidraft: 'projectFolder' } });
+  w.file.parents = [`other${n}`];
+  eq('moved into another folder before the answer: only the file', [await D.trashDriveProject(w.id, first), w.file.trashed, w.dir.trashed, drive.files.get(`other${n}`)!.trashed], [false, true, false, false]);
+  const v = fresh();
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' ? new Response('{"files":[]}') : undefined);
+  eq('a folder that doesn’t list the project: not its own', await D.driveTrashFolder(v.id), null);
+  drive.intercept = null;
+}
+for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'notFound']] as const) {
+  // Drive refuses the folder
+  const x = fresh();
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.dir.id}`) ? new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status }) : undefined);
+  await D.renameDriveProject(x.id, 'Nový');
+  eq(`the folder refused (${status}): renamed without an error`, [x.file.name, x.dir.name], ['Nový.aidraft.json', 'Film']);
+  eq('… the file goes to the trash', [await D.trashDriveProject(x.id, x.dir.id), x.file.trashed, x.dir.trashed, T.trashState(x.id)], [false, true, false, OWN]);
+  drive.intercept = null;
+}
+{
+  // … or even to look at it
+  const x = fresh();
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname.endsWith(`/${x.dir.id}`) ? new Response(JSON.stringify({ error: { message: 'no', errors: [{ reason: 'insufficientFilePermissions' }] } }), { status: 403 }) : undefined);
+  eq('a folder that may not be looked at: only the file', [await bin(x.id), x.file.trashed, x.dir.trashed], [[false, false], true, false]);
+  eq('… and the file comes back', [await D.restoreDriveProject(x.id), x.file.trashed], ['ok', false]);
+  drive.intercept = null;
+}
+{
+  // A failure that passes: nothing half done, said
+  const x = fresh();
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.dir.id}`) ? new Response('{}', { status: 503 }) : undefined);
+  await D.renameDriveProject(x.id, 'Nový');
+  eq('Drive failed at the folder: the project is renamed all the same', [x.file.name, x.dir.name], ['Nový.aidraft.json', 'Film']);
+  eq('Drive failed at the folder: the trash fails, the file is left', [await D.trashDriveProject(x.id, x.dir.id).then(() => 'ok', () => 'failed'), x.file.trashed, T.trashState(x.id)], ['failed', false, null]);
+  drive.intercept = (m, u) => (m === 'PATCH' && u.pathname.endsWith(`/${x.id}`) ? new Response('{}', { status: 503 }) : undefined);
+  eq('the file not renamed: failed, the folder keeps its name', [await D.renameDriveProject(x.id, 'Nový').then(() => 'ok', () => 'failed'), x.dir.name], ['failed', 'Film']);
+  // Too many files to see them all: not taken for its own
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' ? new Response(JSON.stringify({ nextPageToken: 'x', files: [{ id: x.id, name: x.file.name, mimeType: x.file.mimeType, appProperties: x.file.appProperties }] })) : undefined);
+  eq('a folder with more than is listed: only the file', await D.driveTrashFolder(x.id), null);
+  drive.intercept = null;
+  drive.files.delete(x.id);
+  eq('deleted meanwhile: said before anything is asked', await D.driveTrashFolder(x.id).catch((e: unknown) => e instanceof D.DriveGone), true);
+}
+{
+  const [both, file] = [trashAsk('Film', true), trashAsk('Film', false)];
+  eq('what is asked is what happens', [/i se složkou a vším, co v ní je\?/.test(both), /^Přesunout soubor projektu „Film“/.test(file), /Složka, ve které leží, zůstane/.test(file), /složkou\?/.test(file), trashFileOnly('Film').includes('jen soubor projektu „Film“')], [true, true, true, false, true]);
+}
+
+{
+  // The whole way from Projekty
+  const asks: string[] = [];
+  const says: string[] = [];
+  let openNow = false;
+  let answer: (() => Promise<boolean> | boolean) = () => true;
+  const go = (id: string) =>
+    trashProject(id, 'Film', {
+      folder: () => D.driveTrashFolder(id),
+      trash: (folder, may) => D.trashDriveProject(id, folder, may),
+      ask: async (t) => (asks.push(t), answer()),
+      isOpen: () => openNow,
+      account: () => (localStorage.getItem('aidraft.google.tokens') ?? '').includes('u2') ? 'u2' : 'u1',
+      say: (t) => void says.push(t),
+      errText: (e) => (e instanceof Error ? e.message : String(e)),
+      timedOut: (e) => e instanceof D.DriveTimeout,
+      mayBeDone: D.mayBeDone,
+    });
+  const out = () => [asks.splice(0), says.splice(0)];
+  const x = fresh();
+  answer = () => false;
+  eq('Projekty: cancelled – nothing is sent', [await go(x.id), patches(), out()], [false, [], [[trashAsk('Film', true)], []]]);
+  answer = () => true;
+  const twice = await Promise.all([go(x.id), go(x.id)]);
+  eq('… pressed twice: asked once, the folder goes', [twice, patches(), x.dir.trashed, out()], [[true, false], [x.dir.id], true, [[trashAsk('Film', true)], []]]);
+  const y = fresh();
+  project(`next${n}`, y.dir.id);
+  eq('… with another project in the folder: asked about the file, the file goes', [await go(y.id), patches(), out()], [true, [y.id], [[trashAsk('Film', false)], []]]);
+  const z = fresh();
+  answer = () => (project(`next${n}`, z.dir.id), true);
+  eq('… another project came there while it was asked: only the file, said', [await go(z.id), patches(), out()], [true, [z.id], [[trashAsk('Film', true)], [trashFileOnly('Film')]]]);
+  const w = fresh();
+  answer = () => (openNow = true);
+  const opened = [await go(w.id), patches(), asks.length, says.splice(0).join().includes('je teď otevřený')];
+  asks.length = 0;
+  eq('… opened while it was asked: left alone, said', [opened, await go(w.id), asks.length], [[false, [], 1, true], false, 0]);
+  // … and while Drive is asked for the last time, after the answer
+  openNow = false;
+  answer = () => {
+    drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && (openNow = true), undefined);
+    return true;
+  };
+  eq('… opened after the answer: left alone, said', [await go(w.id), patches(), says.splice(0).join().includes('je teď otevřený')], [false, [], true]);
+  openNow = false;
+  drive.intercept = null;
+  // … another account just then
+  answer = () => {
+    drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && signIn('u2'), undefined);
+    return true;
+  };
+  eq('… another account after the answer: nothing is sent', [await go(w.id), patches(), says.splice(0).join().includes('změnil účet')], [false, [], true]);
+  signIn('u1');
+  drive.intercept = (m, u) => (m === 'GET' && u.pathname === '/drive/v3/files' && signIn('u2'), undefined);
+  drive.log.length = 0;
+  await D.renameDriveProject(w.id, 'Nový');
+  eq('renamed, another account before the folder: the folder is left', [patches(), w.dir.name], [[w.id], 'Film']);
+  signIn('u1');
+  // Drive doesn't answer in time: what is known is said
+  answer = () => true;
+  drive.intercept = (m) => (m === 'PATCH' ? new Promise<Response>(() => undefined) : undefined);
+  eq('… no answer to the move: it may be there', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  drive.intercept = (m) => {
+    if (m !== 'PATCH') return undefined;
+    w.dir.trashed = true;
+    throw new TypeError('Failed to fetch');
+  };
+  eq('… the connection lost after it was sent: the same', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  w.dir.trashed = false;
+  const no = (reason: string) => new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status: 403 });
+  drive.intercept = (m) => (m === 'PATCH' ? no('rateLimitExceeded') : undefined);
+  eq('… refused: said so, nothing about the trash', [await go(w.id), says.splice(0).join().startsWith('Projekt se nepodařilo přesunout do koše.')], [false, true]);
+  drive.intercept = (m) => (m === 'PATCH' ? new Response('{}', { status: 503 }) : undefined);
+  eq('… Drive failed after it was sent: it may be there', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  // The sign-in ran out while it was asked: nothing was sent, and that is what is said
+  drive.intercept = null;
+  w.dir.appProperties = {};
+  drive.log.length = 0;
+  answer = () => (localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'old', exp: Date.now() - 1000, uid: 'u1' })), true);
+  const signedOut = await go(w.id);
+  const told = says.splice(0).join();
+  eq('… the sign-in ran out: nothing sent, to sign in again', [signedOut, patches(), told.includes('znovu přihlásit'), told.includes('být může')], [false, [], true, false]);
+  signIn('u1');
+  answer = () => true;
+  w.dir.appProperties = { aidraft: 'projectFolder' };
+  // The folder refused while the project was opened: its file isn't sent there either
+  drive.intercept = (m) => (m === 'PATCH' ? ((openNow = true), no('insufficientFilePermissions')) : undefined);
+  drive.log.length = 0;
+  eq('… opened while the folder was being moved: the file is left', [await go(w.id), patches(), says.splice(0).join().includes('je teď otevřený')], [false, [w.dir.id], true]);
+  openNow = false;
+  // A project being opened counts as open
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const opens = store.openDrive(w.id, '', undefined, () => {}, undefined, async () => (await held, false)).catch(() => undefined);
+  for (let i = 0; i < 200 && !store.isOpening(`drive:${w.id}`); i++) await wait(5);
+  const during = store.isOpening(`drive:${w.id}`);
+  release();
+  await opens;
+  eq('a project being opened is known', [during, store.isOpening(`drive:${w.id}`)], [true, false]);
+  drive.intercept = () => new Promise<Response>(() => undefined);
+  eq('… no answer before the question: it stayed', [await go(w.id), says.splice(0).join().includes('zůstal, kde byl')], [false, true]);
+  drive.intercept = null;
+  drive.log.length = 0;
+  answer = () => (signIn('u2'), true);
+  says.length = 0;
+  eq('… another account signed in meanwhile: nothing is sent', [await go(w.id), patches(), says.splice(0).join().includes('změnil účet')], [false, [], true]);
+  signIn('u1');
+  asks.length = 0;
+  drive.files.delete(w.id);
+  answer = () => true;
+  eq('… it fails: said why, nothing asked', [await go(w.id), asks.length, says.join().startsWith('Projekt se nepodařilo přesunout do koše.\n')], [false, 0, true]);
+}
+
 // ------------------------------------------------------------------ 6. how the app uses it
 {
   const m = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
@@ -528,6 +764,7 @@ for (const how of ['this window asked', 'another window told it'] as const) {
   eq('main.ts: drawn when the title is, when it changes and with another account', [/trashBar\?\.render\(\);[^\n]*\n {2}cloud\.titleCheck\(\)/.test(m), m.includes('onTrashChange(() => trashBar?.render());'), m.includes('onAccountChange(() => trashBar?.render());')], [true, true, true]);
   eq('main.ts: „Uložit jako…“ on the web makes a project on Drive (a download would leave this one in the trash)', m.includes("saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),"), true);
   eq('main.ts: what went to the trash waits for a shown project', [/function sprintSayPending\(\) \{[^}]*sentToTrash\.show\(\);/.test(m), m.includes("covered: () => sprintStarting || document.body.classList.contains('hub-open'),")], [true, true]);
+  eq('main.ts: Projekty use it with the real Drive', m.includes('folder: () => driveTrashFolder(f.id),') && m.includes('trash: (folder, may) => trashDriveProject(f.id, folder, may),') && m.includes('isOpen: () => store.locKey === loc || store.isOpening(loc),'), true);
   eq('main.ts: Projekty wait for the end of the other windows', /backups: \(\) => \{\n[^\n]*\n {4}void backups\.watchWindows\(\(\) => hub\.backupsChanged\(\)\);\n {4}return backups\.list\(\);/.test(m) && m.includes("began: () => projectLocks.news('backup'),"), true);
 }
 await db.delete();
