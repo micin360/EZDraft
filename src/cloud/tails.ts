@@ -18,9 +18,11 @@ export interface Tail {
   mine?: number[];
   /** Some of it is not in the queue: only such a one is taken over by a running window. Not told (an earlier version's) = it may be. */
   unqueued?: boolean;
+  /** Only what the copy lacks: the whole was too big, and may not have got into the database (`putTail`). */
+  part?: boolean;
 }
 /** What is kept beside its state. */
-const infoOf = ({ bases, client, mine, unqueued }: Tail) => ({ bases, client, mine, unqueued });
+const infoOf = ({ bases, client, mine, unqueued, part }: Tail) => ({ bases, client, mine, unqueued, part });
 
 export const prefixOf = (uid: string, pid: string) => `ytail:${uid}:${pid}:`;
 export const tailKey = (uid: string, pid: string, win: string) => prefixOf(uid, pid) + win;
@@ -50,7 +52,7 @@ if (typeof window !== 'undefined') {
  */
 export function putTail(t: Tail, less?: Uint8Array): boolean {
   const sure = keepSure(t);
-  const part = !sure && !!less && keepSure({ ...t, state: less });
+  const part = !sure && !!less && keepSure({ ...t, state: less, part: true });
   const there = sure || putDocNow({ key: t.key, state: t.state, info: infoOf(t), updatedAt: t.at }) || part;
   try {
     if (there) bus?.post(t.key);

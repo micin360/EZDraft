@@ -359,7 +359,7 @@ for (const how of ['said', 'came back'] as const) {
   localStorage.setItem('aidraft.' + tailKey('u1', pid, 'bad'), JSON.stringify({ state: btoa('nesmysl'), bases: [], at: 1 }));
   news(pid);
   await wait(2_200);
-  eq('it goes on from what isn\'t here yet: stays, nothing broken', [text(b), b.incomplete, await queued(pid), left(pid).length, await waits(b)], ['Petr jde.', false, 0, 2, 2]);
+  eq('it goes on from what isn\'t here yet: stays, nothing broken', [text(b), b.incomplete, await queued(pid), left(pid).length, await waits(b)], ['Petr jde.', false, 0, 2, 1]);
   await b.start();
   eq('… taken over once it is here, an unreadable one never', [await until(() => text(b) === 'Petr jde. Jana spí.'), await until(() => left(pid).length === 1)], [true, true]);
   eq('… sent', await until(() => server.shows.blocks[1].text === 'Petr jde. Jana spí.'), true);
@@ -487,6 +487,70 @@ for (const how of ['said', 'came back'] as const) {
   news(pid);
   eq('too big with what only the queue lacks: the last word is surely kept, and all is taken over', [sure, await until(() => text(b) === 'Petr jde. Slovo.' && notes(b) === big), await until(async () => !left(pid).length && !(await getDoc(tailKey('u1', pid, own(a)))))], [[true], true, true]);
   await b.stop();
+}
+{
+  // … the database never got the whole: what the copy lacks alone is not taken for all of it, it waits.
+  const pid = 'p788g';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  const big = ' ' + 'y'.repeat(260_000);
+  busy(() => write(a, (p) => (p.schedule.days[0].notes = big)));
+  await a.persistNow();
+  Y.applyUpdate(a.engine.doc, server.edits((p) => (p.schedule.days[0].title = 'Jana')), REMOTE_ORIGIN);
+  a.storeNow();
+  cut(a);
+  const key = tailKey('u1', pid, own(a));
+  await until(async () => !!(await getDoc(key)));
+  await db.docs.delete(key);
+  news(pid);
+  await wait(2_200);
+  eq('only a part of it there: stays and waits', [left(pid).length, await waits(b), notes(b)], [1, 1, '']);
+  await b.stop();
+  const c = await opened(pid, server);
+  eq('… opened again: all is there', notes(c), big);
+  await c.start();
+  eq('… and sent', await until(() => server.shows.schedule.days[0].notes === big), true);
+  await c.stop();
+}
+{
+  // Loaded again and closed before it was connected: the copy has it, the queue still doesn't.
+  const pid = 'p788l';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  busy(() => {
+    write(a, more(' Konec.'));
+    a.storeNow();
+    cut(a);
+  });
+  const again = await opened(pid, server);
+  await until(() => !left(pid).length);
+  again.storeNow();
+  cut(again);
+  eq('loaded again, closed before it was connected: left again', [left(pid).length, await waits(b)], [1, 1]);
+  news(pid);
+  eq('… taken over', [await until(() => server.shows.blocks[1].text === 'Petr jde. Konec.'), await until(() => !left(pid).length)], [true, true]);
+  // Refused by the queue, connected then: all of it was sent, nothing is left any more. Left the project instead: it is.
+  const [c, d] = [await opened(pid, server), await opened(pid, server)];
+  for (const [s, t] of [[c, ' Dva.'], [d, ' Tři.']] as const) {
+    syncQueue.enqueueAll = () => Promise.resolve(false);
+    write(s, more(t));
+    await until(() => (s as unknown as { unqueued: number }).unqueued === 1);
+    syncQueue.enqueueAll = real;
+  }
+  await c.start();
+  await until(async () => (await queued(pid)) === 0);
+  await c.persistNow();
+  c.storeNow();
+  eq('refused, then connected: nothing is left', left(pid).length, 0);
+  await d.stop();
+  eq('refused, the project left: beside the copy for the other window', left(pid).length, 1);
+  news(pid);
+  eq('… which sends it', await until(() => server.shows.blocks[1].text.includes('Tři.') && !left(pid).length), true);
+  await Promise.all([b.stop(), c.stop()]);
 }
 {
   // Only switched to: all is in the queue, the other window does nothing.
