@@ -4588,11 +4588,11 @@ async function cmdRename() {
 
 async function renameProject(name: string) {
   const old = store.name;
-  const shown = sameProjectStill();
-  const still = holdsHere((t) => showNotice(t, 0));
+  const here = holdsHere((t) => showNotice(t, 0));
   try {
+    const still = sameProjectStill();
     await store.flush();
-    if (!still()) return;
+    if (!here()) return;
     const fromKey = versionProj();
     try {
       await store.rename(name);
@@ -4602,21 +4602,20 @@ async function renameProject(name: string) {
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
         return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
       }
-      if (!still()) return;
+      if (!here()) return;
       await store.rename(name);
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
-    const same = shown();
-    if (same && toKey) {
+    if (still() && toKey) {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
     // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, same ? toKey : null);
+    moveConsent(fromKey, still() ? toKey : null);
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (!same) return;
+    if (!still()) return;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
     void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
