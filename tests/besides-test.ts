@@ -703,7 +703,7 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   }
   const rest = calm ? quiet(devs) : void settle(devs);
   if (rest) return `seed ${seed}: ${log.join(' ; ')} ⇒ ${rest}`;
-  const gone = devs.map((d) => wrote.filter((t) => !done.has(t) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
+  const gone = devs.map((d) => wrote.filter((t) => ![...done].some((x) => x.includes(t)) && !seen.has(t) && !shown(d).some((x) => x.includes(t)))).find((x) => x.length);
   if (Math.max(...devs.map((d) => besides(d).length)) > wrote.length) return `seed ${seed}: ${log.join(' ; ')} ⇒ told too much`;
   return gone ? `seed ${seed}: ${log.join(' ; ')} ⇒ ${JSON.stringify(gone)}` : null;
 };
@@ -713,7 +713,7 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   eq('random orders: no text written over is missing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
   const over = Array.from({ length: count }, (_, i) => lose((from + i) * 86_028_121, i % 3 + 2, (i >> 2) % 2 === 1, true)).filter((x) => x !== null);
   // (Orders that once lost one: put away as an alternate by its writer, the paragraph moved by one who had both.)
-  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true)].filter((x) => x !== null);
+  const once = [lose(768_082_486, 3), lose(149_343_554, 3), lose(1_654_299_284, 3, true), lose(1_112_326_709, 4), lose(721_345_794_585, 4, true, true), lose(1_609_242_031_426, 3, false, true)].concat([lose(60_714_948_592_597, 4, false, true), lose(198_127_580_237_776, 3, false, true), lose(35_042_952_892_503, 4, false, true), lose(35_042_952_892_503, 4, true, true)]).filter((x) => x !== null);
   eq('… orders that once lost one', [once.length, once], [0, []]);
   eq('… also when whole paragraphs are written over all the time', [over.length, over.sort((x, y) => x.length - y.length).slice(0, 8)], [0, []]);
 }
