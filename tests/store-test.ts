@@ -4233,7 +4233,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       return u.name;
     });
     const second = K.store.createLocalDetached(q, ROOT, K.shown).then((u) => u.name);
-    steps.push(String(K.store.placing), String(await K.store.placed()));
+    steps.push(String(K.store.placing));
+    const ended = await K.store.placed();
+    steps.push(String(ended));
     eq(`#765: who asked for it goes on before the window closes; two at once get two folders${how}`, [steps, [await after, await second].sort()], [['true', 'went on', 'true'], [q, `${q} (2)`]]);
     let endFirst!: () => void;
     const firstBad = K.store.place(async () => {
