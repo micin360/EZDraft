@@ -1134,3 +1134,8 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 - **Pravopis** si pamatuje výsledek po odstavcích. Znovu vyhodnotí změněné, všechny jen při změně známých slov (jméno postavy, Bible, naučené slovo) nebo jazyka.
 - **Panel scén** nechává řádky, které ukazují totéž. Skrytý se nekreslí a doplní se, když se ukáže: kód, který panel zobrazí, musí zavolat `sidebar.shown()`.
 **Beze změny:** pořadí kroků v `refresh` i 200 ms čekání, odeslání změny kolegovi, záloha, automatické uložení, Zpět / Znovu, revizní značky a zámek stran. **Formát:** ne.
+
+**D-253 – Horní lišta se řídí skutečným místem, ne šířkou okna; popisky pracovišť jen když se vejdou** · 2026-12-27 · platí (issue #712, rozhodl koordinátor za vlastníka; **upřesňuje D-081 a D-250**)
+**Dřív** se popisky pracovišť skrývaly podle pevné šířky okna 1440 px. Nástroje vpravo přitom potřebovaly víc místa, než na ně zbylo, a ležely přes poslední pracoviště (1441 až asi 1700 px, se sdílením i pod 1440 px).
+**Teď** se bere největší podoba, která se vejde: popisky u všech pracovišť, jen u otevřeného, samé ikony (i „Projekty“), a když se nevejdou ani ikony, mají pracoviště vlastní řádek jako na telefonu. Ikona bez popisku má dál nápovědu i název pro čtečku a pořadí Tab je stejné. Nástroje vpravo mají vždy celé své místo.
+**Klid:** rozhoduje jen šířka lišty, nástroje vpravo a názvy pracovišť. Název projektu, stav uložení a „⚠ Neodesláno“ mají pevně vyhrazené místo a zkracují se v něm: nejdřív text o sdílení, potom stav uložení, název naposled. Ve sdíleném projektu je napořád místo pro tři kolegy, takže příchod kolegy nic neposune. Při psaní se neměří nic. Pravidla pro „⚠ Neodesláno“ z D-250 platí dál. **Formát:** ne.
