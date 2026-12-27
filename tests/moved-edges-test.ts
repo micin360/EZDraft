@@ -379,7 +379,8 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     });
     if (how === 'moved then') x.edit(move(3));
     if (how === 'put away') x.edit(stash);
-    const records = open(x).length;
+    // (A record deleted here only: the other one told of its own merge, the scene moved or not.)
+    const records = open(x).length + (act === 'decided, record deleted' ? 1 : 0);
     const name = `${k} merged by each, ${act}, ${how}${third ? ', three' : ''}`;
     a.get(all(x));
     if (third) y.get(all(x));
