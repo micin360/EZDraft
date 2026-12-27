@@ -67,7 +67,7 @@ const spell = new SpellCheck({
   panel,
   project: () => project,
   lang: () => lang,
-  setLang() {},
+  setLang: (l) => void (lang = l),
   readOnly: () => false,
   caret: () => null,
   viewport: () => viewport,
@@ -76,7 +76,7 @@ const spell = new SpellCheck({
   restoreCaret() {},
   say() {},
   storage: () => localStorage,
-  historyKey: () => false,
+  historyKey: (e) => e.key === 'z',
 });
 const B = (id: string, text: string): Block => ({ id, type: 'action', text });
 const underlined = () => (highlights.get('spell')?.ranges ?? []).map((r) => r.toString());
@@ -192,6 +192,28 @@ wrong.add('chibwe');
 spell.replace('chibwe');
 await answer();
 eq('#724 replaced by a wrong word, nothing written: the panel is at it', [current(), status()], [['chibwe'], 'Chyba 1 z 1']);
+// Another language, the check switched off, Zpět from the panel: over as well.
+for (const [name, word, end] of [
+  ['another language', 'chibwf', () => {
+    const pick = panel.querySelector<HTMLSelectElement>('.sp-lang select')!;
+    pick.value = 'en';
+    pick.dispatchEvent(new Event('change', { bubbles: true }));
+  }],
+  ['switched off and on', 'chibwg', () => (spell.setEnabled(false), spell.setEnabled(true))],
+  ['Zpět from the panel', 'chibwh', () => void panel.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))],
+] as [string, string, () => void][]) {
+  await fresh('chiba');
+  wrong.add(word);
+  spell.replace(word);
+  end();
+  pageCentre.length = 0;
+  await settle();
+  await answer();
+  await checkAgain();
+  await answer();
+  eq(`#724 ${name} before the answer: underlined, the panel goes nowhere`, [underlined(), current(), pageCentre], [[word], [], []]);
+  lang = 'cs';
+}
 // F7 in the script before the words are known asks the panel to go.
 await fresh('ryba');
 editor.load([B('a', 'Je tu treti v textu.'), B('b', 'Jde domů.')]);

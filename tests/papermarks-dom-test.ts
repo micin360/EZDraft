@@ -46,7 +46,7 @@ const main = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
 eq('app: every layer is put into the box, none into the wrap around it', [main.split("paperWrap: $('#paper-box')").length - 1, main.includes("paperWrap: $('#paper-wrap')")], [5, false]);
 const drawn = /const paper = paperMarks\([^]*?\n\);/.exec(main)?.[0] ?? '';
 eq('app: all of them are drawn again together, after the notes of the dual dialogue', ['editor.measureNotes()', 'scriptNotes.layout()', 'revisions.paintAsterisks()', 'citeMarks.refresh()', 'altsView.refresh()', 'cloud.layout()'].map((x, i, l) => drawn.includes(x) && (!i || drawn.indexOf(x) > drawn.indexOf(l[0]))), Array(6).fill(true));
-eq('app: … another zoom, another workspace, another window size', ['setZoom', 'showView'].map((f) => (new RegExp(`function ${f}\\([^]*?\\n}\\n`).exec(main)?.[0] ?? '').includes('paper.soon()')).concat(/window\.addEventListener\('resize'[^]*?\n\}\);/.exec(main)?.[0].includes('paper.soon()') ?? false), [true, true, true]);
+eq('app: … another zoom, another workspace, another window size', ['setZoom', 'showView'].map((f) => (new RegExp(`function ${f}\\([^]*?\\n}\\n`).exec(main)?.[0] ?? '').includes('paper.soon()')).concat(main.includes('layoutTimer = window.setTimeout(() => paper.soon(), 120);')), [true, true, true]);
 const kw = readProjectFile('src/styles/focus.css');
 eq('„Jen piš dál“ hides the layers of all the marks', ['.sn-flags', '.cite-marks', '.alt-marks', '.rev-layer', '.peer-layer'].every((x) => (/\.script\.kw ~ :is\(([^)]*)\)/.exec(kw)?.[1] ?? '').includes(x)), true);
 
@@ -68,6 +68,7 @@ const line = (id: string | undefined) => (id === 'b' ? row : 96);
 for (const el of root.querySelectorAll<HTMLElement>('.el')) el.getBoundingClientRect = () => rect(144, line(el.dataset.id), 576, 16);
 editor.rangeFor = ((id: string) => ({ collapsed: false, getClientRects: () => [rect(144, line(id), 90, 16)] })) as never;
 let tall = 1056;
+for (const el of [box, root]) Object.defineProperty(el, 'currentCSSZoom', { get: () => at.zoom });
 Object.defineProperty(box, 'offsetParent', { get: () => (at.shown ? wrap : null) });
 Object.defineProperty(box, 'offsetHeight', { get: () => (at.shown ? tall : 0) });
 Object.defineProperty(root, 'offsetWidth', { get: () => 816 });
@@ -111,6 +112,8 @@ frame();
 eq('… and drawn there they are the same', places(), first);
 for (const zoom of [1.5, 0.75]) {
   at = { ...at, zoom };
+  wrap.style.setProperty('--zoom', String(zoom));
+  box.style.setProperty('--zoom', String(zoom)); // (inherited in a browser)
   paper.soon();
   frame();
   eq(`${zoom * 100} %: the same places in the paper`, places(), first);
