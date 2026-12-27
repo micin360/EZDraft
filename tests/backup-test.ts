@@ -1512,7 +1512,7 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   await y.b.start({ abandoned: false });
   const ids = async (w: typeof x) => (await w.b.list()).map((i) => i.id).sort();
   eq('#706 (a window that can’t tell: all of them listed)', await ids(y), ['else1', 'loc1', 'sent1', 'wait1']);
-  eq('#706 (chosen by the user just now: listed as it is)', (await x.b.list(false)).map((i) => i.id).sort(), ['else1', 'loc1', 'sent1', 'wait1']);
+  eq('#706 (chosen by the user just now: listed as it is)', (await x.b.list(false)).map((i) => [i.id, i.unsaved]).sort(), [['else1', true], ['loc1', true], ['sent1', true], ['wait1', true]]);
   eq('#706 the changes reached the file: the card goes', await ids(x), ['else1', 'loc1', 'wait1']);
   eq('#706 … chosen just before that: still known (whether its file is open somewhere)', (await x.b.list(false)).map((i) => i.id).includes('sent1'), true);
   eq('#706 … in every other window too', [await ids(y), news], [['else1', 'loc1', 'wait1'], 1]);

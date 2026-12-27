@@ -1183,6 +1183,7 @@ let accountNow = false;
   eq('#706 sent by another window: the status is right within a few seconds', [await until(() => a.now().pending === 0, 4_000), a.now().lastError], [true, null]);
   eq('#706 … read once for more of its news, nothing sent again', [a.reads() - r0, tries - t0], [1, 0]);
   const r1 = a.reads();
+  (a.q as unknown as { recountedAt: number }).recountedAt = -Infinity; // (otherwise the gap after the last one hides it)
   a.q.recount();
   await wait(1_300);
   eq('#706 nothing said to be waiting: the queue is not read at all', a.reads() - r1, 0);
