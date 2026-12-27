@@ -2919,8 +2919,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           // (No version went with the paragraph, yet something is there: brought while a text to come was awaited, or typed anew
           // after a clearing. What it was made from is not known.)
           if (v.now && now && !e.v[k] && !common.put) common.value = null;
-          // Not changed by the other one – neither before the move nor since; or nothing is there.
-          if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k) && !!e.v[k]) : now === common.value)) {
+          // Not changed by the other one – neither before the move nor since; or nothing is there. (In the stash nothing says
+          // whether it was: with the last common text not known here, only a text that holds all of that one takes its place.)
+          if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k) && !!e.v[k] && v.now.includes(now)) : now === common.value)) {
             put(v.now);
             continue;
           }

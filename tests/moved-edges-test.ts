@@ -135,6 +135,19 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     const said = JSON.stringify([open(a), a.p.stash]);
     eq(n(`… ${how}: all of it is told`), ['Dnes', 'venku', 'ff0000', '0000ff'].filter((w) => !said.includes(w)), []);
   }
+  // Put away and written there; another one wrote on where the scene was; a third one hears of both writings of that one at once.
+  {
+    const [a, x, c] = devices(ids);
+    a.edit(syn('Dnes Ráno je tma'));
+    x.get(all(a));
+    x.read();
+    a.edit(syn('Dnes Ráno je tma venku'));
+    x.edit(stash);
+    x.edit((p) => void ((p.stash!.paras[0] as unknown as Block).synopsis = 'Zítra Dnes Ráno je tma'));
+    c.get(all(a));
+    ends(n('written in the stash and twice where it was'), a, x, c);
+    eq(n('… no word of it is missing'), missing(c, 'synopsis', ['Dnes', 'venku', 'Zítra']), []);
+  }
   // Put away and the first synopsis written there, another one's where the scene was.
   {
     const [, x, y] = devices(ids, (b) => void delete b.synopsis);
