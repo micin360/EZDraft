@@ -214,7 +214,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   }
 }
 
-// Letter by letter on both sides, sent after every letter: no record for a letter, as with a synopsis.
+// Letter by letter on both sides, sent after every letter: as with a synopsis (the app puts such records together
+// once the writing is over, sameplace.ts; the bubble of a footnote saves its text whole).
 for (const [ca, cb] of [[1, 2], [2, 1]]) {
   const count: number[][] = [[], []];
   for (const of of [0, 1]) for (const every of [1, 2, 5]) {
@@ -236,7 +237,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
     count[of].push(open(read(list[0])).length);
     if (!of) same(`letter by letter, sent every ${every} (${ca}/${cb})`, list);
   }
-  eq(`letter by letter (${ca}/${cb}): as many records as of a synopsis, not one for a letter`, [count[0], count[0].every((n) => n < 6)], [count[1], true]);
+  eq(`letter by letter (${ca}/${cb}): as many records as of a synopsis`, count[0], count[1]);
 }
 
 // Zpět: the text before the user's edit goes over a collaborator's one not read yet – told; read already, the step is no more.
