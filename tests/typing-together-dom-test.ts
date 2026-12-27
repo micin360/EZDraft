@@ -74,6 +74,21 @@ class Clock {
   }
 }
 
+const TR = { on: false, log: [] as string[] };
+const dump = () => {
+  const had: Record<string, string> = {};
+  let keys = '';
+  for (const l of TR.log) {
+    const [, t, d, k, x] = /^T (\d+) dev(\d+) (\w+) (.*)$/.exec(l)!;
+    if (k === 'key') keys += `${d}${x} `;
+    else if (had[d] !== x) {
+      had[d] = x;
+      if (keys) console.log(`FAIL T    keys ${keys}`);
+      keys = '';
+      console.log(`FAIL T ${t} dev${d} ${x.replaceAll('Kavárna má dva vchody', 'KMV').replaceAll('Do sálu se chodí dvorem.', 'DSD')}`);
+    }
+  }
+};
 class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
@@ -157,6 +172,7 @@ class Device {
     this.writing = { place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now };
   }
   key(ch: string) {
+    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} key ${ch}`);
     this.at(this.field.place);
     const t = this.text;
     // („<" = the wrong letter of this device taken back, wherever it is now: the nearest one before the caret.)
@@ -199,6 +215,10 @@ class Device {
     this.read();
   }
   read() {
+    this.read0();
+    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} read ${JSON.stringify(this.text)} REC ${JSON.stringify(this.open.map((c) => [c.kept, c.other]))}`);
+  }
+  read0() {
     const next = this.e.read(this.p);
     this.together.before();
     const was = this.p.research ? this.text : undefined;
@@ -353,6 +373,8 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [2, 3, 1]] as const) {
 for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [3, 2, 1], [2, 1, 3], [2, 3, 1]] as const) {
   for (const title of [false, true]) {
     // … one of them right where the user writes, the other one elsewhere – or with an earlier text of the first one.
+    TR.on = title && ids[0] === 1 && ids[1] === 3;
+    TR.log = [];
     const { clock, a, b, more } = pair([ids[0], ids[1]], 3000);
     const c = more(ids[2]);
     write(clock, a, A, 40);
@@ -374,6 +396,9 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [3, 1, 2], [3, 2, 1], [2, 1, 3], [2, 3,
         a.read();
       });
     clock.run();
+    dump();
+    TR.on = false;
+    TR.log = [];
     eq(`three people, one at the same place, klienti ${ids.join('/')}${title ? ', an earlier text beside another change' : ''}: all of all is there`, [b.text === a.text, c.text === a.text, [A.trim(), 'i malé okno', ...(title ? [] : ['zadním'])].filter((w) => !texts(a).some((t) => t.includes(w))), a.open.length > 0, b.open.length === a.open.length, title ? a.p.research!.notes[0].title : ''], [true, true, [], true, true, title ? 'Kavárna U Jelena' : '']);
   }
 }
@@ -497,6 +522,8 @@ for (const f of FIELDS) {
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
+    TR.on = from === 1800369152;
+    TR.log = [];
     const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], k % 4 ? 60 + rnd(900) : 3000 + rnd(7000), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {
       let at = rnd(1500);
@@ -519,6 +546,7 @@ for (const f of FIELDS) {
     const ends = (i: number, w: string) => all.includes(` ${w.slice(0, i)}`) && (new RegExp(`${w.slice(i)}(?![\\p{L}])`, 'u').test(all) || (w.length - i > 1 && all.includes(w.slice(i))));
     const words = `${A}${B}`.split(' ').filter((w) => w.length > 2 && !all.includes(w) && ![...w].some((_, i) => i > 0 && ends(i, w)));
     if (words.length || a.text !== b.text || a.open.length !== b.open.length || a.markers + b.markers) lost.push(`${from}: ${JSON.stringify([words, a.text === b.text, a.open.length, b.open.length, a.markers, a.text])}`);
+    if (words.length) dump();
     most = Math.max(most, a.open.length);
     records += a.open.length;
   }
