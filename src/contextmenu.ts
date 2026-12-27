@@ -133,9 +133,10 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   opts.opener?.setAttribute('aria-expanded', 'true');
   if (!listening) {
     listening = true;
+    // At once: a click right after may come before any timer (#781). (The opening event is past the document already.)
+    document.addEventListener('pointerdown', onOutside, true);
     // Register after the opening event has finished propagating.
     setTimeout(() => {
-      document.addEventListener('pointerdown', onOutside, true);
       document.addEventListener('scroll', onScroll, true);
       window.addEventListener('keydown', onKey, true);
       window.addEventListener('resize', onResize);
