@@ -693,7 +693,7 @@ for (const ids of [[1, 2], [2, 1]] as const) {
   }
 }
 
-/ ---- Rozpočet: the rate of one item, digit by digit
+// ---- Rozpočet: the rate of one item, digit by digit
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {
     for (const [what, second, third] of [['at once', 100, 900], ['within a second', 500, 1600], ['one after the other', 3000, 9000]] as const) {

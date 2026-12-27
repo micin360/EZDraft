@@ -436,7 +436,7 @@ for (const [base, own, there, rec] of [
   eq('… with a record: the parted one is the last text, no other record', x.open(), [['Vázne spolu práce všude', 'Vázne stroj']]);
 }
 
-/ ------------------------------------------------------------------ a record told besides (#703, D-249)
+// ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();
   const [short, gone] = [text(' a'), text(' a okno do dvora')];
