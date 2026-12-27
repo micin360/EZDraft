@@ -1504,9 +1504,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * The last version of a value both the new one `id` and the paragraph where it went have: `put` = versions put there
-   * already. `value` null = not known; undefined = nothing is known about how they were made.
+   * already, `now` = the value there. `value` null = not known; undefined = nothing is known about how they were made.
    */
-  const commonValue = (s: Shot, e: Entry, key: Key, id: string, put: (id: string) => boolean): { value: string | null; free: boolean } | undefined => {
+  const commonValue = (s: Shot, e: Entry, key: Key, id: string, now: string, put: (id: string) => boolean): { value: string | null; free: boolean } | undefined => {
     const v = s.v[key];
     if (!v?.by || e.u) return undefined;
     const its = inIts(v, e, key);
@@ -1518,7 +1518,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (known.includes(e.v[key] ?? '') && !known.some(put)) known = [e.v[key]!];
     // (One held by another of them is no last one.)
     if (known.length > 1) known = known.filter((x) => !known.some((y) => y !== x && heldBy(v, y)?.has(x)));
-    return known.length === 1 ? { value: valueAt(v, known[0]), free: known[0] === e.v[key] } : { value: null, free: false };
+    if (known.length === 1) return { value: valueAt(v, known[0]), free: known[0] === e.v[key] };
+    // (Merged on both sides already: the new one goes on from the very text that stands there.)
+    return { value: known.some((x) => valueAt(v, x) === now) ? now : null, free: false };
   };
   /** The conflict record that tells the version `v` of a value (whatever became of it since), as `watchOverwrites` writes them. */
   const toldAt = (x: Had, v: Pick<News, 'id' | 'now'>): Record<string, unknown> | null => {
@@ -2894,7 +2896,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         };
         // (An earlier version of the same edit, put there by another device: what this one goes on from.)
         const isPutIn = (id: string) => ((x) => !!x && (typeof x.at === 'string' ? goesOn(x.at) : valueAt(s.v[k]!, id) === now))(mark(id));
-        const common = v.now ? commonValue(s, e, k, v.id, isPutIn) : { value: s.v[k]!.ch.some(([c, , to]) => isPutIn(`${c}:${to}`)) ? now : v.base, free: v.free };
+        const common = v.now ? commonValue(s, e, k, v.id, now, isPutIn) : { value: s.v[k]!.ch.some(([c, , to]) => isPutIn(`${c}:${to}`)) ? now : v.base, free: v.free };
         if (common) {
           if (common.value === v.now) continue;
           // Not changed by the other one – neither before the move nor since; or nothing is there.
