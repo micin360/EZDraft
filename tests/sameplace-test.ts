@@ -330,13 +330,13 @@ for (const turned of [false, true]) {
   x.type(text(' a za barem'));
   x.s.before();
   const two = [
-    { id: 'mc-aaa', state: 'open', kind: 'value', place: PLACE, kept: text(' a za barem'), other: text(' i okno'), at: '2026-01-05T08:00:00Z' },
-    { id: 'mc-bbb', state: 'open', kind: 'value', place: PLACE, kept: text(' i okno'), other: text(' a za barem'), at: '2026-01-05T08:00:00Z' },
+    { id: 'x-aaa', state: 'open', kind: 'value', place: PLACE, kept: text(' a za barem'), other: text(' i okno'), at: '2026-01-05T08:00:00Z' },
+    { id: 'x-bbb', state: 'open', kind: 'value', place: PLACE, kept: text(' i okno'), other: text(' a za barem'), at: '2026-01-05T08:00:00Z' },
   ];
-  x.p.mergeConflicts = (turned ? two.reverse() : two) as never;
+  x.p.mergeConflicts = (turned ? two.reverse() : two) as Project['mergeConflicts'];
   x.s.look();
   x.rest();
-  eq(`the same two texts in two records${turned ? ', the other way round' : ''}: the first one by its id stays`, x.p.mergeConflicts!.filter((c) => c.state === 'open').map((c) => c.id), ['mc-aaa']);
+  eq(`the same two texts in two records${turned ? ', the other way round' : ''}: the first one by its id stays`, x.p.mergeConflicts!.filter((c) => c.state === 'open').map((c) => c.id), ['x-aaa']);
 }
 // Changed otherwise than by typing (a step back) once it is over: another writing as well.
 for (const wait of [0, 6_000]) {
