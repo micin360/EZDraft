@@ -54,7 +54,7 @@ import { connectivity, isNetworkError } from './local/connectivity';
 import { putImageCopies } from './local/devicecopies';
 import { dropHistory, freeHistory, pushHistory, readHistory, sweepHistory, type Known as KnownVersion } from './local/drivehistory';
 import { comesWith, contains, contentId, MAX_ANC, covers, joinSeen, named, type Line, type Lineage, lineageOf, type Marks, nextN, overwritten, parseMarks, readLine, type Seen, type Slot, writeMarks, writerId } from './local/drivelineage';
-import { placeTaken, readMoves, sameLine, writeMoves, type Move } from './local/moves';
+import { moveKey, placeTaken, readMoves, sameLine, writeMoves, type Move } from './local/moves';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
@@ -5228,39 +5228,53 @@ export class ProjectStore {
   async movedOff(from: Location & { kind: 'local' }, at = 0): Promise<{ loc: Location & { kind: 'local' }; name: string; own: boolean } | null> {
     const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
     const { join, dirname } = await import('@tauri-apps/api/path');
-    let loc = from;
     let own = true;
-    const revs: Project['rev'][] = [];
-    // (Renamed more than once.)
-    for (let i = 0; i < 20; i++) {
+    // Renamed more than once: the places in turn, each with what is known of the project (`revs`).
+    const ways: { loc: typeof from; revs: Project['rev'][] }[] = [{ loc: from, revs: [] }];
+    const seen = new Set<string>();
+    for (let way = ways[0], i = 0; way; way = ways[++i]) {
+      const { loc } = way;
       const list = await readMoves(loc);
-      const to = list.find((m) => !m.until || at < m.until);
-      if (!to) return null;
-      if (loc === from) own = !to.until;
-      // Its folder was renamed too, or only the file.
-      const needs = localLockKey(to.dir, '') !== localLockKey(loc.dir, '') ? await dirname(loc.dir) : loc.dir;
-      revs.push(to.rev);
-      try {
-        if (!to.until && (await exists(await join(loc.dir, loc.file)))) {
-          await writeMoves(loc, list.slice(0, -1)); // never renamed, or back again
-          return null;
+      // (Later on the way the time of the backup says nothing: whichever of them leads to this project.)
+      const next = way === ways[0] ? list.filter((m) => !m.until || at < m.until).slice(0, 1) : list;
+      for (const to of next) {
+        // Its folder was renamed too, or only the file.
+        const needs = localLockKey(to.dir, '') !== localLockKey(loc.dir, '') ? await dirname(loc.dir) : loc.dir;
+        const revs = [...way.revs, to.rev];
+        const ours = (p: Project) => revs.every((rev) => sameLine(p, rev));
+        try {
+          if (way === ways[0]) {
+            own = !to.until;
+            const path = await join(loc.dir, loc.file);
+            if (own && (await exists(path))) {
+              const there = tryParse(await readTextFile(path));
+              if (!there || ours(there)) {
+                await writeMoves(loc, list.slice(0, -1)); // never renamed, or back again
+                return null;
+              }
+              own = false; // another project was put there (not by this app)
+            }
+          }
+          // Its folder may have been renamed and the file in it not yet.
+          for (const file of [to.file, loc.file]) {
+            const path = await join(to.dir, file);
+            if (!(await exists(path))) continue;
+            const there = normalizeProject(JSON.parse(await readTextFile(path)));
+            if (!ours(there)) continue; // another project came there: it went on
+            const now: Location = { kind: 'local', dir: to.dir, file };
+            // The owner's sync prints didn't get there with it (F6b).
+            const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
+            if (own && (await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, there.share?.pid).catch(() => undefined);
+            return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file), own };
+          }
+        } catch (e) {
+          if (isForbidden(e)) throw new FileForbidden(needs);
+          continue; // not known
         }
-        // Its folder may have been renamed and the file in it not yet.
-        for (const file of [to.file, loc.file]) {
-          const path = await join(to.dir, file);
-          if (!(await exists(path))) continue;
-          const there = normalizeProject(JSON.parse(await readTextFile(path)));
-          if (!revs.every((rev) => sameLine(there, rev))) continue; // another project came there: it went on
-          const now: Location = { kind: 'local', dir: to.dir, file };
-          // The owner's sync prints didn't get there with it (F6b).
-          const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
-          if (own && (await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, there.share?.pid).catch(() => undefined);
-          return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file), own };
-        }
-        loc = { kind: 'local', dir: to.dir, file: to.file };
-      } catch (e) {
-        if (isForbidden(e)) throw new FileForbidden(needs);
-        return null; // not known: opened as before
+        const on = { kind: 'local' as const, dir: to.dir, file: to.file };
+        if (seen.has(moveKey(on))) continue;
+        seen.add(moveKey(on));
+        ways.push({ loc: on, revs });
       }
     }
     return null;

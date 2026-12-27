@@ -4384,6 +4384,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await R.store.createLocal('Cesta2', ROOT);
     const way = { kind: 'local' as const, dir: `${ROOT}/Cesta`, file: 'Cesta.aidraft.json' };
     eq('#765: … another one in the middle of the way: it goes on to the right one', (await store.movedOff(way, 5))?.name, 'Cesta3');
+    // Put at the old place by another program: not this project
+    writeFile(pathOf('Cesta'), JSON.stringify({ ...projectNamed('Cesta', 'Zvenku.'), rev: { version: 3, updatedAt: 3, id: 'zvenkuzven.3', anc: {} } }));
+    const outside = await store.movedOff(way, 5);
+    eq('#765: another file put at the old place outside the app: still the renamed one, nothing of the place goes with it', [outside?.name, outside?.own], ['Cesta3', false]);
+    // Through a place another project was renamed from before
+    const [Y, Z] = [win('KY'), win('KZ')];
+    for (const [w, title] of [[Y, 'Uzel'], [Z, 'Zacatek']] as const) {
+      writeFile(pathOf(title), JSON.stringify(projectNamed(title, title)));
+      await openIn(w, pathOf(title));
+      type(w, 'Dál.');
+      await w.store.save();
+    }
+    await Y.store.rename('Uzel stary');
+    await Z.store.rename('Uzel');
+    await Z.store.rename('Konec');
+    eq('#765: through a place another project was renamed from before', (await store.movedOff({ kind: 'local', dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' }, 5))?.name, 'Konec');
     // Opened again where it was before the end: the note is void, a copy at the new place is not taken for it
     await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Cesta3`, 'Cesta3.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'x', rev: V.shown.rev }]), updatedAt: 1 });
     await openIn(win('KU'), pathOf('Cesta3'));
