@@ -4451,6 +4451,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       setDirty(false);
       // The window's backup says where the project is from this step on: closed right away, the next start would open
       // the file it was saved away from (#731: one in the Drive trash).
+      if (store.locKey) writer.showingSample = false; // the sample saved is a project as any other
       writer.changed();
       writer.writeNow();
       scheduleAutosave();

@@ -67,6 +67,8 @@ async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise
   try {
     const r = await ask();
     noteTrash(uid, id, r, at, sent);
+    // Still there with a folder: by now it may be „AIDraft“ itself.
+    if (r.trashed && r.explicitlyTrashed === false) rootPromise = null;
     return r;
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) noteTrash(uid, id, null, at);
@@ -444,7 +446,8 @@ onTrashChange(() => {
 
 /** The "AIDraft" folder in My Drive (created on first use). */
 export function rootFolderId(): Promise<string> {
-  rootPromise ??= (async () => {
+  if (rootPromise) return rootPromise;
+  const mine: Promise<string> = (async () => {
     const found = await gfetch(
       `${API}/files?q=${q(`mimeType='${FOLDER_MIME}' and name='AIDraft' and trashed=false and 'root' in parents`)}&fields=files(id)&spaces=drive`,
       {},
@@ -453,10 +456,10 @@ export function rootFolderId(): Promise<string> {
     if (found.files.length) return found.files[0].id;
     return createFolder('AIDraft', null, {});
   })().catch((e) => {
-    rootPromise = null;
+    if (rootPromise === mine) rootPromise = null;
     throw e;
   });
-  return rootPromise;
+  return (rootPromise = mine);
 }
 
 async function createFolder(name: string, parent: string | null, appProperties: Record<string, string>, id?: string): Promise<string> {

@@ -45,12 +45,14 @@ async function until(cond: () => unknown, ms = 5000) {
 const drive = new Map<string, string>();
 /** In the Drive trash (#731): opening is refused, saves go on. */
 const trash = new Set<string>();
+/** Runs while a new file is being made on Drive. */
+let creating: (() => Promise<void>) | null = null;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.length),
   read: async (id) => drive.get(id)!,
   upload: async () => ({ version: '1' }),
   copy: async () => undefined,
-  create: async (name, content) => (drive.set(`new-${name}`, content), { file: { id: `new-${name}`, version: '1' }, folderId: 'dir', name }),
+  create: async (name, content) => (await creating?.(), drive.set(`new-${name}`, content), { file: { id: `new-${name}`, version: '1' }, folderId: 'dir', name }),
   open: async (id) => trash.has(id) ? Promise.reject(new DriveGone()) : ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const proj = (title: string, ...lines: string[]): Project => {
@@ -337,8 +339,45 @@ const device = async () => ({ ls: {} as Record<string, string>, docs: (await db.
     for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
     await db.sync_queue.clear();
   }
+  // What is typed while the new file is being made: not in it yet, so not „saved“ – asked about, backed up, saved next
+  const A = open('K5');
+  await A.onDrive('k5', proj('Při nahrávání', 'původní'));
+  creating = async () => {
+    creating = null;
+    A.type('během nahrávání');
+  };
+  await A.store.saveAsDrive();
+  const pending = A.store.pending;
+  A.writer.changed();
+  A.writer.writeNow();
+  const raw = rawOf(A);
+  await A.store.flush();
+  const id = A.store.locKey!.slice('drive:'.length);
+  const sent = (await queued(id)).map((i) => texts(JSON.parse(i.payload as string)));
+  eq('typed while the new file is being made: still to be saved, the backup says so, then in the new file', [pending, raw?.pending, texts(raw?.project), sent], [true, true, ['původní', 'během nahrávání'], [['původní', 'během nahrávání']]]);
+  A.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('K5');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
+  // The sample written into and saved: backed up as any other project
+  const S = open('K6');
+  await S.backups.start({ abandoned: false });
+  S.w.shown = proj('Ukázka', 'ukázka');
+  S.writer.showingSample = true;
+  S.type('moje');
+  S.writer.writeNow();
+  await S.store.saveAsDrive();
+  S.w.dirty = false; // from here as cmdSaveAs does
+  S.writer.showingSample = false;
+  S.writer.changed();
+  const wrote = S.writer.writeNow();
+  eq('the sample saved: its backup says the new file at once', [wrote, (rawOf(S)?.loc as { kind?: string })?.kind, S.store.pending], [true, 'drive', false]);
+  S.store.set({ kind: 'memory' }, 'konec');
+  hub.crash('K6');
+  for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+  await db.sync_queue.clear();
   const m = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
-  eq('main.ts: the backup says the new place at once after „Uložit jako…“', /if \(saved\) \{\n\s*setDirty\(false\);\n(?:\s*\/\/[^\n]*\n)*\s*writer\.changed\(\);\n\s*writer\.writeNow\(\);/.test(m), true);
+  eq('main.ts: the backup says the new place at once after „Uložit jako…“', /if \(saved\) \{\n\s*setDirty\(false\);\n(?:\s*\/\/[^\n]*\n)*\s*if \(store\.locKey\) writer\.showingSample = false;[^\n]*\n\s*writer\.changed\(\);\n\s*writer\.writeNow\(\);/.test(m), true);
 }
 {
   // No room in localStorage nor in the database: asked

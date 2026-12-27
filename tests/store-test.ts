@@ -7185,6 +7185,16 @@ eq('no network request was made', network, 0);
   open = JSON.parse(stamped('Uložit jako.', 3)) as Project;
   await store.createLocal('LvNovy');
   eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [APP_LEVEL, APP_LEVEL]);
+  eq('#731 … nothing typed meanwhile: nothing left to save', store.pending, false);
+  // Typed while the new file is being written: saved into it next (#731)
+  let typed = 0;
+  await store.createLocal('PsaniPriUkladani', undefined, () => {
+    open = { ...open, blocks: [...open.blocks, { id: `psani${++typed}`, type: 'action', text: `Během zápisu ${typed}.` }] };
+    return true;
+  });
+  const late = store.pending;
+  await store.flush();
+  eq('#731 typed while a new file is being written: still to be saved, then in it', [typed > 0, late, (JSON.parse(files.get(pathOf('PsaniPriUkladani'))!) as Project).blocks.some((x) => x.text === `Během zápisu ${typed}.`)], [true, true, true]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   off();
 }
