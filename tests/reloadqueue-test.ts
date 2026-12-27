@@ -436,8 +436,9 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     writes.push(a[2].length);
     return all.apply(this, a);
   } as typeof all;
-  const waiting = () => (syncQueue as unknown as { status: { pending: number } }).status.pending;
-  await syncQueue.refreshCount();
+  const counts = syncQueue as unknown as { status: { pending: number }; refreshCount(): Promise<void> };
+  const waiting = () => counts.status.pending;
+  await counts.refreshCount();
   const before = waiting();
   const type = (t: string) => write(s, (p) => (p.blocks[1].text += t));
   for (const t of 'abcdef') type(t);
