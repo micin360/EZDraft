@@ -105,6 +105,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { anotherProject, sameProjectStill } from './projectturn';
+import { unlockPages, unlockScenes, type UnlockHost } from './unlock';
 import { keepGuestCopy } from './local/guestcopy';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
@@ -753,10 +754,9 @@ function lockPagesNow() {
 /** Unlocks the pages after a confirmation (#345). */
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
-  if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
-  if (isReadOnly()) return refusedLate(); // meanwhile
-  revStepRun([], () => delete state.project.pageLock);
+  await unlockPages(unlockHost, (f) => revStepRun([], f));
 }
+const unlockHost: UnlockHost = { project: () => state.project, readOnly: () => isReadOnly(), say: (t) => showNotice(t, 0), refusedLate: () => refusedLate() };
 
 const MARK_REVISED_KEY = 'Ctrl+Shift+U';
 const revisionsView = new RevisionsView({
@@ -3506,10 +3506,7 @@ async function toggleSceneLock() {
   if (refused()) return;
   const lock = state.project.sceneLock;
   if (lock.locked) {
-    const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
-    if (!ok) return;
-    if (isReadOnly()) return refusedLate(); // meanwhile (#575)
-    state.project.sceneLock = { locked: false, numbers: {} };
+    if (!(await unlockScenes(unlockHost))) return;
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
   }
