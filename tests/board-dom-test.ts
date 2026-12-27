@@ -139,25 +139,34 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   update();
   eq('nothing changed: the same cards stay', cards()[0] === first, true);
   const send = (t: EventTarget, type: string, x: number) => t.dispatchEvent(new PointerEv(type, { bubbles: true, cancelable: true, clientX: x, clientY: 45, button: 0 }));
-  const drag = async (i: number, to: number) => {
+  /** All in the grid: the cards, their „+“ slots and the row breaks. */
+  const all = () => [...grid.children].map((e) => `${e.className}${(e as HTMLElement).dataset.index ?? ''}`).join('|');
+  const drag = async (i: number, to: number, esc = false) => {
     send(cards()[i].querySelector('.drag-handle')!, 'pointerdown', i * 100 + 45);
     send(window, 'pointermove', i * 100 + 55);
     send(window, 'pointermove', to);
     const during = cards()[1];
     b.update(list, lines);
     const kept = cards()[1] === during;
+    if (esc) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     send(window, 'pointerup', to);
     await new Promise((r) => setTimeout(r, 400));
     return kept;
   };
   const order = shown();
+  const grown = all();
   const kept = await drag(0, 260);
-  eq('a move the app refused: the card is back at once, during the drag nothing is drawn', [moves.length, kept, shown()], [1, true, order]);
-  const before = cards()[0];
-  await drag(0, 45);
-  const same = cards()[0] === before;
+  eq('a move the app refused: the card is back at once, during the drag nothing is drawn', [moves.length, kept, shown(), all() === grown], [1, true, order, true]);
+  await drag(1, 260, true);
+  eq('Esc while dragging: the card and the „+“ slots as they were', [moves.length, shown(), all() === grown], [1, order, true]);
+  // A colleague's change during the drag waits for its end.
+  const newer = list.map((s, i) => (i === 3 ? { ...s, heading: 'INT. MÍSTO 9 - DEN' } : s));
+  const mine = list;
+  list = newer;
+  const waited = await drag(0, 260);
+  eq('… a change that came meanwhile: only then', [waited, shown().endsWith('MÍSTO 9')], [true, true]);
+  list = mine;
   update();
-  eq('dragged and brought back: drawn again with the next change of anything', [moves.length, same, cards()[0] === before, shown()], [1, true, false, order]);
   // The name of a line typed: in all that says it, and nothing is drawn again.
   const name = () => h.querySelector<HTMLInputElement>('.board-legend input')!;
   const said = (sel: string) => h.querySelector(`${sel}[data-plot="${lines[0].id}"]`)!.getAttribute('aria-label');

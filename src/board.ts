@@ -90,6 +90,7 @@ export class Board {
       // During a drag: after it, with what came meanwhile (#575).
       if (this.cols !== before && this.scenes.length && !(isSorting(this.grid) && this.waiting)) {
         const n = this.newest();
+        this.stale = true; // (also when it has to wait for a composition)
         this.render(n.scenes, n.plot);
       }
       // Border-box: the centring padding changes the content box, not the space available.
@@ -188,14 +189,13 @@ export class Board {
       layout: 'grid',
       scroller: host,
       onStart: () => void (this.stale = true),
-      onDrop: (from, to) => {
-        this.moveTo(from, to);
-        if (this.stale && !this.waiting) this.render(this.scenes, this.plot); // refused: the card goes back
-      },
+      onDrop: (from, to) => this.moveTo(from, to),
       onEnd: () => {
         const w = this.waiting;
         this.waiting = null;
         if (w) this.update(w.scenes, w.plot);
+        // Refused or brought back: the card where it was, with the „+“ slots around it.
+        else if (this.stale) this.render(this.scenes, this.plot);
       },
       onPress: (pos, x, y) => this.openMenu(pos, x, y),
     });
