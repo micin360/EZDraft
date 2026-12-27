@@ -1303,14 +1303,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
           const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
           if (now === opposite && merge) continue;
-          // (A merge that shows another text of the two it merged: this one is not written on in it.)
-          // (… or an earlier form of the other text, in a version that only knows of this one.)
-          if (writtenOn(x, now) === null && (merge || (now !== opposite && (writtenOn(now, opposite) !== null || writtenOn(opposite, now) !== null)))) continue;
+          // (An earlier form of it, in a version that got it from its writer before the later one.)
+          if (laterForm(where, fieldAt(p), { text: x, v: hk ? kv : ov }, { text: now, v: t.id })) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
           const theirs = fieldOf(where, value, fieldAt(p)) === opposite;
-          (globalThis as any).GG?.('serie', doc.clientID, JSON.stringify([id, t.id, curId, x, now, opposite, merge]));
           found.push({ c: { kind: 'value', place: p, kept: theirs ? opposite : now, other: theirs ? now : opposite }, of: theirs ? [ver, t.id] : [t.id, ver], old: id });
           break;
         }
@@ -1359,13 +1357,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           continue;
         }
         const id = out.gone.has(own) ? conflictId([own, 'again']) : recordId(own, versions);
-        (globalThis as any).GG?.('found', doc.clientID, JSON.stringify([id, c.kept, c.other, of, versions, old, !!b, goneMap.has(id), recs.has(id)]));
         if (goneMap.has(id)) {
           if (old) out.gone.delete(old);
           continue;
         }
         const n = among({ c, of: versions }, id, told, out.gone);
-        (globalThis as any).GG?.('among', doc.clientID, JSON.stringify(n));
         for (const x of n.gone) {
           if (!told.delete(x) || recs.has(x)) out.gone.add(x);
           out.records.delete(x);
@@ -1725,7 +1721,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         d.map.delete(d.key);
         if (ver && list !== undefined) anc.keep([{ id: `p${ver}`, k: 'parts', v: list }]);
       }
-      (globalThis as any).GG?.('withdraw', doc.clientID, JSON.stringify([...s.gone, '+', ...s.records.keys()]));
       withdraw(s.gone);
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
