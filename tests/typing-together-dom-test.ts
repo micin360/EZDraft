@@ -524,9 +524,21 @@ for (const [base, mine, theirs, both] of [
   ['u okna malý stůl', 'u okna malý stůl a u dveří malý stůl', 'u okna malý', null],
   ['[[Malý dům]]', '[[Malý dům]] [[Velký dům]]', '[[Malý domek]]', '[[Malý domek]] [[Velký dům]]'],
   ['malý stůl', 'malý stůl velký stůl', 'malý stůl s lampou', null],
+  ['První.\n\nDruhý.', 'První. Dovětek\n\nDruhý.', 'První.\nN\nDruhý.', 'První. Dovětek\nN\nDruhý.'],
+  ['První.\n\nDruhý.', 'První. Dovětek\n\nDruhý.', 'První. Kousek\n\nDruhý.', null],
 ] as const) {
   const [x, y] = [mergeTyped(base, mine, theirs), mergeTyped(base, theirs, mine)];
   eq(`„${base}“, „${mine}“ and „${theirs}“`, [x.text, x.other, y.text, y.other], both ? [both, undefined, both, undefined] : [mine, theirs, theirs, mine]);
+}
+eq('a link is one piece all the same', mergeTyped('[[Dům a zahrada]]', '[[Dům a a zahrada]]', '[[Dům a velká zahrada]]', true), { text: '[[Dům a a zahrada]]', other: '[[Dům a velká zahrada]]' });
+// … on an empty line between two paragraphs, letter by letter
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 700, NOTES, 'První odstavec.\n\nDruhý odstavec.');
+  [a.caret, b.caret] = [15, 16];
+  write(clock, a, A, 170);
+  write(clock, b, B.trim(), 210, 90);
+  clock.run();
+  eq(`an empty line between two paragraphs, klienti ${ids.join('/')}: both texts are there, nothing to decide`, [a.text, b.text === a.text, a.open.length, b.open.length], [`První odstavec.${A}\n${B.trim()}\nDruhý odstavec.`, true, 0, 0]);
 }
 // … in a title too, sent over the other's edit not read yet
 for (const ids of [[1, 2], [2, 1]] as const) {

@@ -33,7 +33,7 @@
  */
 import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
-import { fieldText, mergeItem, otherFormat, otherNotes, isMarkPlace, isTextPlace, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
+import { fieldText, mergeItem, otherFormat, otherNotes, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
 import { aroundDifference, conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
 import { lettersApart, mergeTyped, writtenOn } from '../local/mergetext';
 import { shiftMany, type Span } from '../textmarks';

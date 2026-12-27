@@ -1079,6 +1079,12 @@ function beside(base: string, mine: string, theirs: string): string | null {
     return { ...d, t: to.slice(d.p, d.newEnd) };
   });
   if (l.oldEnd > l.p || r.oldEnd > r.p) return null;
+  // (Inside a citation or a link: that is one piece, changed by both.)
+  const inside = (at: number) => wholePieces(base).some(([a, b]) => at > a && at < b);
+  if (inside(l.p) || inside(r.p)) return null;
+  // On two lines: „N" on the empty line between two paragraphs, a word at the end of the first one.
+  const [x0, y0] = l.p < r.p ? [l, r] : [r, l];
+  if (base.slice(x0.p, y0.p).includes('\n')) return base.slice(0, x0.p) + x0.t + base.slice(x0.p, y0.p) + y0.t + base.slice(y0.p);
   const texts = new Set<string>();
   for (const [x, y] of [[l, r], [r, l]]) {
     if (!/^\s*\S+\s*$/.test(x.t)) continue;
@@ -1100,7 +1106,7 @@ export function mergeTyped(base: string, mine: string, theirs: string, marks = f
   if (mine === base) return { text: theirs };
   const r = marks ? withWholeMarks(() => mergeShort(base, mine, theirs)) : mergeShort(base, mine, theirs);
   if (!r.conflict) return { text: r.text };
-  const both = beside(base, mine, theirs);
+  const both = marks ? withWholeMarks(() => beside(base, mine, theirs)) : beside(base, mine, theirs);
   return both === null ? { text: r.text, other: r.conflict.other } : { text: both };
 }
 

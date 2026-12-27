@@ -191,8 +191,6 @@ const kindAt = (p: ConflictPlace): FieldKind | undefined => {
 };
 /** Whether the place holds a text merged by words (`other` = when its kind isn't known). */
 export const isTextPlace = (p: ConflictPlace, other: boolean): boolean => ((k) => (k ? k === 'long' || k === 'short' : other))(kindAt(p));
-/** … one where citations and links are whole pieces. */
-export const isMarkPlace = (p: ConflictPlace): boolean => MARK_FIELDS.has(`${p.col}.${p.field}`);
 
 /** Max new conflict records per merge (D-062); the rest is one summary record. */
 export const CONFLICT_RECORD_LIMIT = 200;

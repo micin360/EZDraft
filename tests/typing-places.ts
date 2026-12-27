@@ -231,7 +231,8 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     else if (places.every((x) => Math.abs(x - i) > 1)) places.push(i);
   }
   const end = [...base];
-  const words = [...WORDS];
+  // (`together`: none that is a part of the text there is – „okno“ would be found in „okna“.)
+  const words = WORDS.filter((w) => !together || !['okno', 'schody'].includes(w));
   /** What the two at the same place write. */
   const both: string[] = [];
   // (Now and then a short one that the text has next to it already.)
@@ -243,7 +244,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     const how = meets ? 'write' : n && !together && rnd(2) ? pick(KINDS)[0] : kind;
     const own = base[i];
     const [x, y] = [` ${word()} ${word()}`, ` ${word()}`];
-    if (meets) both.push(...`${x}${y}`.trim().split(' '));
+    if (meets) both.push(own, ...`${x}${y}`.trim().split(' '));
     let keys: string;
     if (how === 'write') [keys, end[i]] = [x + y, own + x + y];
     else if (how === 'typo') [keys, end[i]] = [[...(x + y)].map((c) => (c !== ' ' && rnd(6) === 0 ? 'xq<<' : '') + c).join(''), own + x + y];
@@ -273,7 +274,8 @@ const run = (seed0: number, people: number, kind: Kind, together = false) => {
     lost = all.flatMap((d) => {
       const texts = [placeValue(d.p, field.place) ?? '', ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
       // (One's word may be cut by the other's, or taken out of the text half written: its two parts are there then.)
-      const parts = (w: string) => [...w].some((_, i) => i > 0 && texts.includes(w.slice(0, i)) && texts.includes(w.slice(i)) && Math.max(i, w.length - i) > 2);
+      const list = texts.split(/[^\p{L}]+/u);
+      const parts = (w: string) => [...w].some((_, i) => i > 0 && list.some((x) => x.startsWith(w.slice(0, i)) && !base.includes(x)) && list.some((x) => x.endsWith(w.slice(i)) && !base.includes(x)));
       return both.filter((w) => !texts.includes(w) && !parts(w));
     });
   }
