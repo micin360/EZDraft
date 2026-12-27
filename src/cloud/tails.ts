@@ -22,21 +22,20 @@ const LS = 'aidraft.';
 /** Longer (characters) only in the database: localStorage holds the windows' backups too. */
 export const TAIL_MAX = 300_000;
 
-/** Written in this very step; false = nowhere. */
-export function putTail(t: Tail): boolean {
-  let there = false;
+/** Written in this very step; false = nowhere, 'asked' = the database was only asked for it (it may fail yet). */
+export function putTail(t: Tail): 'there' | 'asked' | false {
   try {
     // (An older one stays until this one is there: the newest is read.)
     if (t.state.length * 1.34 < TAIL_MAX) {
       let s = '';
       for (let i = 0; i < t.state.length; i += 8192) s += String.fromCharCode(...t.state.subarray(i, i + 8192));
       localStorage.setItem(LS + t.key, JSON.stringify({ state: btoa(s), bases: t.bases, at: t.at, client: t.client }));
-      there = true;
+      return 'there';
     }
   } catch {
     /* no room */
   }
-  return there || putDocNow({ key: t.key, state: t.state, info: { bases: t.bases, client: t.client }, updatedAt: t.at });
+  return putDocNow({ key: t.key, state: t.state, info: { bases: t.bases, client: t.client }, updatedAt: t.at }) && 'asked';
 }
 
 function stored(prefix: string): string[] {

@@ -31,8 +31,10 @@ const { BackupWriter, OpenAttempts, ProjectOpener, UNJOINED, unjoinedCopyNote } 
 const { WindowBackups } = await import('../src/local/backup');
 const { bigBackups } = await import('../src/local/bigbackup');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
-const { forgetTails } = await import('../src/cloud/tails');
+const { forgetTails, readTails } = await import('../src/cloud/tails');
 const { keepGuestCopy } = await import('../src/local/guestcopy');
+const { unsavedQuestion, WindowClosing } = await import('../src/closing');
+const { syncQueue } = await import('../src/local/syncqueue');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -192,7 +194,7 @@ function open(id: string, session: FakeStorage) {
     cloud.noteLoaded(newProject());
     await wait(0);
   };
-  return { w, cloud, priv, writer, opener, signIn, type, restore, end, joined: () => (priv.loaded ? (priv.info?.pid ?? null) : null) };
+  return { w, cloud, priv, store, backups, writer, opener, signIn, type, restore, end, joined: () => (priv.loaded ? (priv.info?.pid ?? null) : null) };
 }
 type Win = ReturnType<typeof open>;
 
@@ -406,11 +408,340 @@ for (const big of [false, true]) {
   eq('the same content: one copy', [twice, (await copies('pOnce')).length], [[true, true], 1]);
 }
 
+// #787: the desktop window with a colleague's project closes: asked only when something would be lost
+{
+  type Closed = [closed: boolean, asked: string[]];
+  /** The cross, as main.ts wires it. */
+  const cross = async (W: Win, answer = false): Promise<Closed> => {
+    const asked: string[] = [];
+    let kept = false;
+    const c = new WindowClosing(
+      {
+        signingOut: () => false,
+        unsent: () => [],
+        ask: async (m) => (asked.push(m), answer),
+        leaveBible: async () => true,
+        finish: () => W.cloud.sendNow(),
+        placed: () => W.store.placed(),
+        save: async () => !W.store.pending || W.store.saveCurrent(),
+        unsaved: () => unsavedQuestion({ dirty: () => W.w.dirty, shared: () => W.cloud.guestAtClose(W.w.typed), backup: () => W.writer.settle() }),
+        busy: () => W.store.placing || W.store.pending || W.cloud.guestWaits(W.w.typed, () => !W.w.dirty || W.writer.settled),
+        backup: () => W.writer.settle(),
+        closing: () => W.backups.closing(),
+        refused() {},
+      },
+      { cover: 60_000, ask: 60_000 },
+    );
+    await c.request({ preventDefault: () => (kept = true) });
+    return [!kept, asked];
+  };
+  const KEPT = 'Zůstanou jen v záloze';
+  const LOST = 'zavřením okna ztratí';
+  const word = (W: Win, text: string) => {
+    W.type(text);
+    W.w.dirty = true;
+  };
+  const join = async (pid: string) => {
+    const tab = new FakeStorage();
+    await joinedOnce(pid, false, tab);
+    const W = open(`${pid}B`, tab);
+    W.signIn();
+    await W.restore();
+    await W.cloud.openCloud(pid);
+    await until(() => W.joined() === pid && (W.priv.session as unknown as { connected: boolean }).connected); // (what the server lacks is queued then)
+    return { W, tab };
+  };
+  /** The next window, joined: its text, the copies made. */
+  const next = async (W: Win, pid: string, tab: FakeStorage) => {
+    await W.end();
+    const N = open(`${pid}N`, tab);
+    N.signIn();
+    await N.restore();
+    await N.cloud.reconnect();
+    await until(() => N.joined() === pid);
+    const got = [texts(N.w.shown), await copies(pid)];
+    await N.end();
+    return got;
+  };
+  const { enqueueAll, enqueue } = syncQueue;
+  const queueBack = () => void Object.assign(syncQueue, { enqueueAll, enqueue });
+  const slowQueue = (ms: number) => {
+    syncQueue.enqueueAll = async function (this: typeof syncQueue, ...a: Parameters<typeof enqueueAll>) {
+      await wait(ms);
+      return enqueueAll.apply(this, a);
+    };
+  };
+  const fullQueue = () => void Object.assign(syncQueue, { enqueueAll: async () => false, enqueue: async () => false });
+  const copyFails = (W: Win) => void ((W.priv.session as unknown as { persist(): Promise<boolean> }).persist = async () => false);
+  const tailFails = (W: Win) => void ((W.priv.session as unknown as { storeNow(): void }).storeNow = () => undefined);
+  /** No room for the window's backup; the returned function makes some. */
+  const backupFails = (W: Win) => {
+    const b = W.backups as unknown as Record<string, unknown>;
+    Object.assign(b, { write: async () => 'quota', writeNow: () => ({ r: 'off' }) });
+    return () => void (delete b.write, delete b.writeNow);
+  };
+
+  for (const online of [true, false]) {
+    const pid = online ? 'pCloseOn' : 'pCloseOff';
+    const { W, tab } = await join(pid);
+    eq(`#787 ${online ? 'online' : 'offline'}: nothing written – closed, not asked`, await cross(W), [true, []]);
+    if (!online) connectivity.report(false);
+    slowQueue(40);
+    word(W, 'poslední slovo');
+    const early = W.cloud.guestStored;
+    const got = await cross(W);
+    eq(`#787 ${online ? 'online' : 'offline'}: closed right after the last key – the queue waited for, not asked`, [early, got, W.cloud.guestStored], [false, [true, []], true]);
+    queueBack();
+    eq('#787 … closed again later: not asked', await cross(W), [true, []]);
+    connectivity.report(true);
+    eq('#787 … the next window has the word once, no copy', await next(W, pid, tab), [['jejich', 'poslední slovo'], []]);
+  }
+  {
+    // Written on while the queue is waited for: that too
+    const { W } = await join('pCloseMore');
+    slowQueue(40);
+    word(W, 'první');
+    const closing = cross(W);
+    await wait(10);
+    word(W, 'druhé');
+    eq('#787 written on while it is waited for: waited for as well', [await closing, W.cloud.guestStored], [[true, []], true]);
+    queueBack();
+    await W.end();
+  }
+  // No room in the queue: the copy on the device has it, or what is written beside it – sent the next time
+  for (const copy of [true, false]) {
+    const pid = copy ? 'pCloseCopy' : 'pCloseTail';
+    const { W, tab } = await join(pid);
+    fullQueue();
+    if (copy) tailFails(W);
+    else copyFails(W);
+    word(W, 'nevešlo se');
+    eq(`#787 no room in the queue, ${copy ? 'the copy on the device has it' : 'nor in the copy, but beside it'}: not asked`, await cross(W), [true, []]);
+    // (Read before the session ends: a window that is closed ends nothing.)
+    const states = copy ? [(await getDoc(`y:u1:${pid}`))!.state!] : [server.get(pid)!, ...(await readTails('u1', pid)).map((x) => x.state)];
+    const E = new SyncEngine();
+    for (const s of states) Y.applyUpdate(E.doc, s);
+    eq('#787 … it is on the device then', texts(E.read(shared(false))), ['jejich', 'nevešlo se']);
+    queueBack();
+    eq('#787 … the next window has the word once, no copy, and sends it', [...(await next(W, pid, tab)), (await outbox(pid)) > 0 || sentTo.includes(pid)], [['jejich', 'nevešlo se'], [], true]);
+  }
+  {
+    // Beside the copy only asked of the database (no room in localStorage): not certain, asked
+    const { W } = await join('pCloseAsked');
+    fullQueue();
+    copyFails(W);
+    const set = localStorage.setItem;
+    localStorage.setItem = (k: string, v: string) => {
+      if (k.includes('ytail:')) throw new Error('plné');
+      set.call(localStorage, k, v);
+    };
+    word(W, 'snad');
+    const got = await cross(W);
+    localStorage.setItem = set;
+    eq('#787 the last words only asked of the database: not certain, asked', [got[0], got[1].length, got[1][0]?.includes(KEPT)], [false, 1, true]);
+    queueBack();
+    await W.end();
+  }
+  {
+    // Written on while the backup is being written, no room in the queue: once more
+    const { W } = await join('pCloseLate');
+    fullQueue();
+    copyFails(W);
+    word(W, 'dřív');
+    const settle = W.writer.settle.bind(W.writer);
+    let late = true;
+    W.writer.settle = async () => {
+      const r = await settle();
+      if (late) {
+        late = false;
+        W.type('pozdě');
+        W.w.typed = false;
+        await wait(5);
+      }
+      return r;
+    };
+    const got = await cross(W);
+    const E = new SyncEngine();
+    for (const s of [server.get('pCloseLate')!, ...(await readTails('u1', 'pCloseLate')).map((x) => x.state)]) Y.applyUpdate(E.doc, s);
+    eq('#787 written while the backup was being written: on the device too', [got, texts(E.read(shared(false)))], [[true, []], ['jejich', 'dřív', 'pozdě']]);
+    queueBack();
+    await W.end();
+  }
+  // A colleague keeps writing while the window closes, no room in the queue: the own words are on the device all the same
+  for (const copy of [true, false]) {
+    const { W } = await join(copy ? 'pCloseBusyCopy' : 'pCloseBusyTail');
+    fullQueue();
+    word(W, 'moje');
+    if (copy) {
+      await W.cloud.guestAtClose(true);
+      tailFails(W);
+    }
+    copyFails(W);
+    const doc = (W.priv.session as unknown as { engine: { doc: Y.Doc } }).engine.doc;
+    const colleague = new Y.Doc();
+    const writes = () => {
+      colleague.getMap('zkouška').set('n', colleague.getMap('zkouška').size + Math.random());
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(colleague), 'colleague');
+    };
+    if (copy) writes();
+    const settle = W.writer.settle.bind(W.writer);
+    W.writer.settle = async () => (writes(), settle());
+    eq(`#787 a colleague keeps writing, the own words are ${copy ? 'in the copy' : 'beside it'}: not asked`, await cross(W), [true, []]);
+    queueBack();
+    await W.end();
+  }
+  {
+    // Left on purpose, closed before the backup is written again: it says so, the next window doesn't join it by itself
+    const { W, tab } = await join('pCloseLeft');
+    word(W, 'před odpojením');
+    await W.cloud.guestAtClose(true);
+    await W.writer.write();
+    const before = W.writer.settled;
+    await W.cloud.leave();
+    const got = await cross(W);
+    await W.end();
+    const N = open('LeftN', tab);
+    N.signIn();
+    await N.restore();
+    eq('#787 disconnected and closed at once: not asked, stays disconnected, shown as it was', [before, got, N.priv.pendingShared ?? null, N.cloud.shownGuestPid ?? null, texts(N.w.shown)], [true, [true, []], null, null, ['jejich', 'před odpojením']]);
+    await N.end();
+  }
+  {
+    // … nowhere of these: only the window's backup, or nothing
+    const { W, tab } = await join('pCloseFull');
+    fullQueue();
+    copyFails(W);
+    tailFails(W);
+    word(W, 'nikam');
+    const [closed, asked] = await cross(W);
+    eq('#787 no room for it but in the backup: asked, says so', [closed, asked.length, asked[0]?.includes(KEPT)], [false, 1, true]);
+    const [shut, once] = await cross(W, true);
+    eq('#787 … agreed: closed, asked once', [shut, once.length], [true, 1]);
+    const room = backupFails(W);
+    word(W, 'ani tam');
+    const lost = await cross(W);
+    eq('#787 … nor in the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
+    room();
+    await W.writer.settle();
+    queueBack();
+    eq('#787 … the words are in a copy, never sent, as said', await next(W, 'pCloseFull', tab), [['jejich'], [['jejich', 'nikam', 'ani tam']]]);
+  }
+  {
+    // Nothing is sent from here any more
+    const { W } = await join('pCloseSafe');
+    word(W, 'odeslané');
+    await W.cloud.guestAtClose(false);
+    const c = W.cloud as unknown as Record<string, unknown>;
+    c.remoteApplyFailed = true;
+    eq('#787 a colleague’s change could not be shown, the own words went before it: not asked', await cross(W), [true, []]);
+    c.remoteApplyFailed = false;
+    c.docTooNew = true;
+    eq('#787 a newer app writes the project, nothing unsent: not asked', await cross(W), [true, []]);
+    c.newerKeepOwn = true;
+    let kept = () => {};
+    c.newerKeeping = new Promise<void>((r) => (kept = r)).then(() => void (c.newerKeepOwn = false));
+    const waiting = cross(W);
+    await wait(10);
+    kept();
+    eq('#787 … what was not sent is being saved as a copy: waited for, not asked', await waiting, [true, []]);
+    c.newerKeepOwn = c.newerCopyFailed = true;
+    const got = await cross(W);
+    eq('#787 … it has no copy: asked', [got[0], got[1].length, got[1][0]?.includes(KEPT)], [false, 1, true]);
+    c.docTooNew = c.newerKeepOwn = c.newerCopyFailed = false;
+    await W.end();
+  }
+  // The session ends (to be joined again) with words that have no room: just before the closing, or while it waits
+  for (const when of ['before', 'meanwhile'] as const) {
+    const { W } = await join(when === 'before' ? 'pCloseEnds' : 'pCloseEnded');
+    fullQueue();
+    syncQueue.enqueueAll = async () => (await wait(40), false);
+    copyFails(W);
+    tailFails(W);
+    if (when === 'before') backupFails(W);
+    word(W, 'konec relace');
+    if (when === 'before') {
+      void W.cloud.leaveForSwitch();
+      const got = await cross(W);
+      eq('#787 a session just left: what it could not store is known first', [got[0], got[1][0]?.includes(LOST)], [false, true]);
+    } else {
+      const closing = cross(W);
+      await wait(10);
+      void W.cloud.leaveForSwitch();
+      eq('#787 the session ends while it is waited for: decided as not joined, the backup has it', await closing, [true, []]);
+    }
+    queueBack();
+    await W.end();
+  }
+  {
+    // What a further round waits for
+    const { W } = await join('pCloseWaits');
+    slowQueue(30);
+    const idle = W.cloud.guestWaits(false, () => false);
+    word(W, 'na cestě');
+    const under = [W.cloud.guestWaits(false, () => true), W.cloud.guestWaits(true, () => true)];
+    await W.cloud.guestAtClose(false);
+    const after = W.cloud.guestWaits(false, () => false);
+    queueBack();
+    await W.cloud.leaveForSwitch();
+    const same = W.cloud.guestWaits(false, () => false);
+    W.w.shown = { ...W.w.shown, blocks: [...W.w.shown.blocks, { id: 'po', type: 'action', text: 'po odchodu' } as Block] };
+    eq('#787 waits: edits on their way; not joined – changed and not in the backup', [idle, under, after, same, W.cloud.guestWaits(false, () => false), W.cloud.guestWaits(false, () => true)], [false, [true, true], false, false, true, false]);
+    await W.end();
+  }
+  {
+    // Shown, not joined (#767): the window's backup carries what was written
+    const pid = 'pCloseApart';
+    const tab = new FakeStorage();
+    await joinedOnce(pid, false, tab);
+    const W = open('ApartB', tab);
+    W.signIn();
+    await W.restore();
+    W.w.dirty = true;
+    const room = backupFails(W);
+    eq('#787 not joined, nothing written: never asked', await cross(W), [true, []]);
+    word(W, 'bez připojení');
+    const lost = await cross(W);
+    eq('#787 not joined, no room for the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
+    room();
+    eq('#787 not joined, the backup has it: not asked', await cross(W), [true, []]);
+    eq('#787 … it is in a copy once the project is joined', await next(W, pid, tab), [['jejich'], [['jejich', 'bez připojení']]]);
+  }
+  {
+    // Never to be joined again (no access, the sharing ended): the window's backup has it
+    const { W, tab } = await join('pCloseNever');
+    word(W, 'zbylo tu');
+    await W.cloud.leave();
+    eq('#787 not to be joined any more, the backup has it: not asked', await cross(W), [true, []]);
+    const room = backupFails(W);
+    word(W, 'a tohle');
+    const got = await cross(W);
+    eq('#787 … no room for the backup: asked, says it will be lost', [got[0], got[1].length, got[1][0]?.includes(LOST)], [false, 1, true]);
+    room();
+    await W.writer.settle();
+    await W.end();
+    const N = open('NeverN', tab);
+    N.signIn();
+    await N.restore();
+    eq('#787 … the next window shows it', texts(N.w.shown), ['jejich', 'zbylo tu', 'a tohle']);
+    await N.end();
+  }
+  {
+    // An own project saved nowhere: as before
+    const W = open('CloseOwn', new FakeStorage());
+    W.signIn();
+    eq('#787 an own project, unchanged: not asked', await cross(W), [true, []]);
+    W.w.dirty = true;
+    eq('#787 an own project saved nowhere: its question', await cross(W), [false, ['Projekt není uložený. Opravdu chcete okno zavřít?']]);
+    await W.end();
+  }
+}
+
 // main.ts wires it the same way
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const fn = (from: string) => main.slice(main.indexOf(from), main.indexOf('\n}', main.indexOf(from)));
   const rename = fn('async function cmdRename()') + fn('async function renameNow(');
+  eq('main.ts: renamed in a window read-only meanwhile – said (#787)', /if \(!still\(\)\) return showNotice\(OTHER_PROJECT, 0\);[^\n]*\n[^\n]*renameShared\(\);[^\n]*\n  if \(isReadOnly\(\)\) return showNotice\(NOW_READONLY, 0\);\n  await renameProject\(name\);/.test(fn('async function cmdRename()')), true);
   eq('main.ts: the backup, the copy and the project’s turn', [
     main.includes('unsent: () => cloud.guestUnsent(state.localEdit),'),
     /keepGuestCopy: async \(uid, pid\) => \{[\s\S]{0,300}keepGuestCopy\(uid, pid, title, p\)[\s\S]{0,60}copiedTell = unjoinedCopyNote\(title\);/.test(main),

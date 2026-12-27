@@ -235,6 +235,25 @@ export async function placedBefore(store: { readonly placing: boolean; placed():
   return r.done || (await chooseAction('Odhlásit se?', NOT_PLACED, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', signal)) === 'out';
 }
 
+/** Where the changes made in a colleague's project shown are when the window closes (controller.ts `guestAtClose`). */
+export type SharedAtClose = 'stored' | 'unstored' | 'apart';
+
+const NOT_SAVED = 'Projekt není uložený. Opravdu chcete okno zavřít?';
+const SHARED_KEPT = 'Poslední změny v projektu kolegy se nepodařilo připravit k odeslání. Zůstanou jen v záloze v tomto zařízení a kolegové je nedostanou. Po spuštění vám je aplikace ukáže, nebo je najdete na stránce Projekty.\n\nPřesto okno zavřít?';
+const SHARED_LOST = 'Poslední změny v projektu kolegy se nepodařilo uložit do tohoto zařízení. Úložiště je možná plné nebo nedostupné. Co kolegové ještě nemají, se zavřením okna ztratí. Projekt si můžete uložit přes Soubor → Uložit jako.\n\nPřesto okno zavřít?';
+
+/**
+ * What to ask before the window closes, by where the work is (#787): a colleague's project has no file, its changes
+ * are in the device's queue. Null = nothing would be lost.
+ */
+export async function unsavedQuestion(h: { dirty(): boolean; shared(): Promise<SharedAtClose | null>; backup(): Promise<boolean> }): Promise<string | null> {
+  const at = await h.shared().catch(() => 'unstored' as const); // (waited for also when nothing is „unsaved“)
+  if (!h.dirty() || at === 'stored') return null;
+  if (at === null) return NOT_SAVED;
+  const kept = await h.backup().catch(() => false);
+  return !kept ? SHARED_LOST : at === 'apart' ? null : SHARED_KEPT;
+}
+
 export interface ClosingHost {
   /** „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225). */
   signingOut(): boolean;
@@ -249,8 +268,8 @@ export interface ClosingHost {
   placed(): Promise<boolean>;
   /** The current content is saved, not only a save already running (#114); false = it could not be. */
   save(): Promise<boolean>;
-  /** The project is saved nowhere. */
-  unsaved(): boolean;
+  /** What would be lost with the window, as a question (`unsavedQuestion`); null = nothing. */
+  unsaved(): Promise<string | null>;
   /** Something is on its way to a new place, or changed since it was saved. */
   busy(): boolean;
   /** The window's backup knows how it ended: nothing to offer after a start when everything is saved (#765). Ends by itself. */
@@ -324,7 +343,7 @@ export class WindowClosing {
     };
     // Again when something was changed or begun meanwhile.
     for (let i = 0; i < 3; i++) {
-      const work = (async () => ({ placed: await h.placed(), saved: await h.save() }))();
+      const work = (async () => ({ placed: await h.placed(), saved: await h.save(), question: await h.unsaved() }))();
       const text = 'Projekt se ještě ukládá. Když okno zavřete hned, uložení se nemusí dokončit.';
       const r = await waitFor(work, { title: 'Projekt se ještě ukládá', text, go: 'Zavřít bez čekání', stay: 'Nechat okno otevřené' }, this.times.ask, { hurry: (now) => (this.hurry = () => cover.on && now()) }).finally(() => (this.hurry = null));
       if (r === 'stay') return false;
@@ -332,9 +351,9 @@ export class WindowClosing {
       else {
         if (!r.done.placed && !(await mayGo(`${NOT_PLACED} Přesto okno zavřít?`))) return false;
         if (!r.done.saved && !(await mayGo('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) return false;
+        // One of more windows (D-161): only this window closes (the app with its last one).
+        if (r.done.question && !(await mayGo(r.done.question))) return false;
       }
-      // One of more windows (D-161): only this window closes (the app with its last one).
-      if (h.unsaved() && !(await mayGo('Projekt není uložený. Opravdu chcete okno zavřít?'))) return false;
       await h.backup().catch(() => undefined); // (never a reason the window can't be closed)
       await new Promise((r) => setTimeout(r)); // (what follows a save goes on)
       if (agreed || !h.busy()) return true;
