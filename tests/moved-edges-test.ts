@@ -43,6 +43,8 @@ const unstash = (at: number) => (p: Project) => {
   p.blocks.splice(at, 0, x as unknown as Block);
   p.stash = { items: [], paras: [] } as never;
 };
+/** The version of the synopsis in `d`. */
+const version = (d: App) => ((it) => `${it.id.client}:${it.id.clock + it.length - 1}`)(d.e.doc.getArray<Y.Map<unknown>>('blocks').toArray().find((y) => y.get('id') === 's1')!._map.get('synopsis')!);
 const open = (d: App) => (d.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
 /** The scene's field in the script or in the stash, and everything the records say of it. */
 const field = (d: App, k: 'synopsis' | 'color') => (scene(d.p) ?? (d.p.stash?.paras as unknown as Block[] | undefined)?.find((x) => x.id === 's1'))?.[k] ?? '';
@@ -340,11 +342,10 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     const was = field(x, 'synopsis');
     const back = was === 'Ráno je zima' ? 'Ráno je světlo' : 'Ráno je zima';
     const m = a.e.doc.getArray<Y.Map<unknown>>('blocks').toArray().find((y) => y.get('id') === 's1')!;
-    const ver = () => ((it) => `${it.id.client}:${it.id.clock + it.length - 1}`)(m._map.get('synopsis')!);
-    const seen = ver();
+    const seen = version(a);
     a.e.doc.transact(() => {
       m.set('synopsis', back);
-      a.e.doc.getMap('mv').set(`${ver()}>${seen}`, 'm');
+      a.e.doc.getMap('mv').set(`${version(a)}>${seen}`, 'm');
     }, LOCAL_ORIGIN);
     a.p = clone(a.e.read(base()));
     const before = open(x).length;
@@ -389,16 +390,15 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
   {
     const [a, x] = devices(ids);
     const one = a.edit(syn('Ráno je zima'));
+    const other = version(a);
     a.get(x.edit(syn('Ráno je světlo')));
     a.read();
     const m = x.e.doc.getArray<Y.Map<unknown>>('blocks').toArray().find((y) => y.get('id') === 's1')!;
-    const ver = () => ((it) => `${it.id.client}:${it.id.clock + it.length - 1}`)(m._map.get('synopsis')!);
-    const own = ver();
+    const own = version(x);
     x.get(one);
-    const other = [...x.e.doc.store.clients.keys()].length ? `${ids[0]}:${lastOf(a, 'synopsis', ids[0])}` : '';
     x.e.doc.transact(() => {
       m.set('synopsis', 'Ráno je světlo');
-      for (const v of [own, other]) x.e.doc.getMap('mv').set(`${ver()}>${v}`, 'm');
+      for (const v of [own, other]) x.e.doc.getMap('mv').set(`${version(x)}>${v}`, 'm');
     }, LOCAL_ORIGIN);
     x.p = clone(x.e.read(base()));
     x.edit((p) => void (p.mergeConflicts = []));
