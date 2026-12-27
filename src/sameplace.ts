@@ -299,6 +299,9 @@ export class SamePlace {
         if (this.open(w).some((x) => x.id !== c.id && ((has(c.kept!, x.kept!) && has(c.other!, x.other!)) || (has(c.kept!, x.other!) && has(c.other!, x.kept!))))) put('', '', c);
       }
     if (!changed) return;
+    // (Taken out here: nobody else did it.)
+    const open = new Set((p.mergeConflicts ?? []).flatMap((c) => (c.state === 'open' ? [c.id] : [])));
+    for (const x of [w, ...w.rounds]) for (const id of [...x.ids]) if (!open.has(id)) x.ids.delete(id);
     w.tidied++;
     this.host.changed();
   }
@@ -310,9 +313,8 @@ export class SamePlace {
     if (now === undefined || !w.had || this.host.readOnly?.()) return;
     w.done = undefined;
     if (now !== w.shown && w.texts.length) this.mine(w, now); // (changed here since: a step back)
-    const tidied = w.tidied;
     this.tidy(w, now);
-    if (w.tidied === tidied) w.done = this.host.now();
+    w.done = this.host.now();
     const recs = this.open(w);
     if (!recs.length) return; // (all of it is in the place)
     const c = recs.find((x) => x.kept === now || x.other === now) ?? recs[recs.length - 1];
@@ -323,7 +325,7 @@ export class SamePlace {
     const had = this.said.get(key);
     const ago = had ? this.host.now() - had.at : 0;
     if (had && (had.text === text ? !w.fresh || ago < RECENT_MS : !w.fresh && ago > LATE_MS)) return;
-    (globalThis as any).__T?.(() => `SAY ${text} ids=${[...w.ids]}`);
+    (globalThis as any).__T?.(() => `SAY @${this.host.now()} v=${JSON.stringify(now)} ${text} ids=${[...w.ids]}`);
     w.fresh = false;
     this.said.set(key, { at: this.host.now(), text });
     this.host.say(text);
