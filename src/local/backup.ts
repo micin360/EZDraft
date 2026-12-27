@@ -78,6 +78,8 @@ const newerRow = (rows: readonly string[], id: string, named: string): string | 
 /** A row stored for this whole backup after it was written (each write drops the rows before it). */
 const laterRow = (rows: readonly string[], id: string, d: BackupData): string | null =>
   rows.filter((r) => rowSlot(r) === id && rowAt(r) > (d.at ?? Infinity)).sort((a, b) => rowAt(b) - rowAt(a))[0] ?? null;
+/** The row asked for when a backup was marked `cut` (its time is that moment's): never one asked for before. */
+const lastAsked = (rows: readonly string[], named: readonly unknown[], id: string, d: BackupData): string | null => laterRow(rows.filter((r) => !named.includes(r)), id, { ...d, at: (d.at ?? Infinity) - 1 });
 /** The row a stored backup names (`big` is always written first). */
 const rowOf = (raw: string | null): string | null => /^\{"big":"(wbak:[a-z0-9]+-[a-z0-9]+-[a-z0-9]+)"/.exec(raw?.slice(0, 100) ?? '')?.[1] ?? null;
 
@@ -211,6 +213,8 @@ export interface BackupData {
   patch?: Change;
   /** Instead of `pending` (1 = true): there was no room to say more – the last changes may be only in a row not named here (#759). */
   cut?: 0 | 1;
+  /** `patch` is of an earlier moment: without the rows in `next` the last changes are missing (#759). */
+  behind?: 1;
   /** The project's title, for a backup without `project`. */
   title?: string;
   /** A colleague's project (#720): the last changes weren't in the device's queue of edits yet – only here. */
@@ -391,19 +395,21 @@ export function describe(id: string, d: BackupData): BackupInfo {
     locKey,
     fileName,
     // Without content there is no work in it, whatever it was then.
-    unsaved: hasContent(d) && ((!locKey && !!d.dirty) || !!d.pending),
+    unsaved: mayHave(d) && ((!locKey && !!d.dirty) || !!d.pending),
     guest: typeof d.guestPid === 'string' && !!d.guestPid,
     // A file's backup is never a colleague's project.
     owner: locKey ? null : typeof d.owner === 'string' && d.owner ? d.owner : typeof d.guestPid === 'string' && d.guestPid ? '' : null,
     elsewhere: false,
     here: false,
     recent: false,
-    ...(hasContent(d) ? {} : { place: true as const }),
+    ...(mayHave(d) ? {} : { place: true as const }),
   };
 }
 
 /** The backup holds the project's content (itself or in its row), not only where it is. */
 const hasContent = (d: BackupData): boolean => !!d.project || typeof d.big === 'string';
+/** … or a row asked for in the window's last step may have it (#759). */
+const mayHave = (d: BackupData): boolean => hasContent(d) || !!d.next?.length || d.cut !== undefined;
 
 const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
 
@@ -417,7 +423,7 @@ export const sameProject = (a: string | null, b: string | null): boolean => !!a 
 export const projectKeyOf = (d: BackupData): string | null => locKeyOf(d.loc) ?? (typeof d.guestPid === 'string' && d.guestPid ? `shared:${d.guestPid}` : null);
 
 /** It has changes of this project that may be nowhere else: not saved into its file / not in the queue of edits yet (#739). */
-const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent || !!d.next?.length : !!d.pending) && sameProject(projectKeyOf(d), key);
+const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent || !!d.next?.length || d.cut !== undefined : !!d.pending) && sameProject(projectKeyOf(d), key);
 
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
@@ -445,7 +451,7 @@ export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
  * before its edits were in the outbox, or while its content was being stored (#720): that is only there.
  */
 export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
-  if (d.unsent || d.next) return false;
+  if (d.unsent || d.next || d.cut !== undefined) return false;
   // The old single key: a window without locks may still write it.
   return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
 }
@@ -488,6 +494,8 @@ export class WindowBackups {
   private spare: { key: string; place: BackupData; title: string; content: string; snap: unknown } | null = null;
   /** No room for one of this project. */
   private noSpare: string | null = null;
+  /** One being stored, of this project. */
+  private sparing: { whose: string; done: Promise<void> } | null = null;
   /** The row a read content came from, as it was there. */
   private readonly source = new WeakMap<BackupData, { row: string; project: unknown }>();
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
@@ -588,14 +596,14 @@ export class WindowBackups {
     }
     const before = await this.own(id, base);
     // (With what changed since beside it, it is the newest one: `own` says when it isn't.)
-    return before.project && !d.patch ? this.asOlder(before) : before;
+    return before.project && (!d.patch || d.behind) ? this.asOlder(before) : before;
   }
 
   /** There was no room to say what was asked for (#759): the row stored since, if it got there; else it is known to be older. */
   private async cutOff(id: string, d: BackupData): Promise<BackupData> {
     try {
       const named = [d.big, d.from, ...(d.next ?? [])];
-      const later = laterRow(((await this.o.big?.keys()) ?? []).filter((r) => !named.includes(r)), id, d);
+      const later = lastAsked((await this.o.big?.keys()) ?? [], named, id, d);
       const r = later ? await this.o.big!.get(later) : null;
       const own = r && this.stored(id, later!, r);
       if (own) return own;
@@ -615,7 +623,7 @@ export class WindowBackups {
 
   /** The content of a row (null: the backup's own) with what changed since; only of the very row the changes are of. */
   private patched(d: BackupData, project: unknown, row: string | null): BackupData {
-    const { patch, from: _from, ...rest } = d;
+    const { patch, from: _from, behind: _behind, ...rest } = d;
     let out: BackupData = { ...rest, project };
     try {
       if (patch) out.project = applyChange(project, patch);
@@ -701,7 +709,7 @@ export class WindowBackups {
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
         for (const r of rowsOf(raw)) named.add(r);
         const cut = raw && /,"cut":[01][,}]/.test(raw) ? parseBackup(raw) : null;
-        const unnamed = cut?.cut !== undefined ? laterRow(rows.filter((r) => !rowsOf(raw).includes(r)), idOf(k!), cut) : null;
+        const unnamed = cut?.cut !== undefined ? lastAsked(rows, rowsOf(raw), idOf(k!), cut) : null;
         if (unnamed) named.add(unnamed);
         const row = rowOf(raw);
         if (!row) {
@@ -1088,16 +1096,33 @@ export class WindowBackups {
   }
 
   /** Changes of this project are missing (#759): kept until it is seen (`text` null) – the page may be loaded again before. */
-  untold(locKey: string, text: string | null) {
-    const { [locKey]: had, ...rest } = this.map<string>(UNTOLD_KEY);
-    if (text === null && had === undefined) return;
-    const all = [...Object.entries(rest), ...(text === null ? [] : [[locKey, text]])].slice(-UNTOLD_MAX);
-    if (all.length) this.put(UNTOLD_KEY, JSON.stringify(Object.fromEntries(all)));
+  untold(place: string, text: string | null) {
+    const { [place]: had, ...rest } = this.map<string>(UNTOLD_KEY);
+    // No room there: at least this tab remembers it.
+    const tab = (v: string) => {
+      try {
+        if (v || this.o.session?.getItem(UNTOLD_KEY)) this.o.session?.setItem(UNTOLD_KEY, v);
+      } catch {
+        /* unavailable */
+      }
+    };
+    if (text !== null) return tab(this.put(UNTOLD_KEY, JSON.stringify(Object.fromEntries([...Object.entries(rest), [place, text]].slice(-UNTOLD_MAX)))) ? '' : JSON.stringify([place, text]));
+    if (this.tabUntold(place) !== null) tab('');
+    if (had === undefined) return;
+    if (Object.keys(rest).length) this.put(UNTOLD_KEY, JSON.stringify(rest));
     else this.remove(UNTOLD_KEY);
   }
-  stillUntold(locKey: string): string | null {
-    const t = this.map<unknown>(UNTOLD_KEY)[locKey];
-    return typeof t === 'string' ? t : null;
+  private tabUntold(place: string): string | null {
+    try {
+      const t = JSON.parse(this.o.session?.getItem(UNTOLD_KEY) || 'null') as unknown;
+      return Array.isArray(t) && t[0] === place && typeof t[1] === 'string' ? t[1] : null;
+    } catch {
+      return null;
+    }
+  }
+  stillUntold(place: string): string | null {
+    const t = this.map<unknown>(UNTOLD_KEY)[place];
+    return typeof t === 'string' ? t : this.tabUntold(place);
   }
 
   /**
@@ -1481,7 +1506,7 @@ export class WindowBackups {
 
   /** Queued backup work done (tests). */
   settled(): Promise<void> {
-    return this.chain.then(() => undefined);
+    return this.chain.then(() => this.sparing?.done);
   }
 
   /**
@@ -1499,7 +1524,11 @@ export class WindowBackups {
       const spare = this.spare;
       this.spare = null;
       // Not a part of this write: who asked for it doesn't wait.
-      if (r === 'ok' && spare) this.chain = this.chain.then(() => this.putSpare(spare, () => epoch === this.epoch)).catch(() => undefined);
+      if (r === 'ok' && spare && this.sparing?.whose !== whose(spare.place)) {
+        const now = { whose: whose(spare.place), done: this.putSpare(spare, () => epoch === this.epoch).catch(() => undefined) };
+        this.sparing = now;
+        void now.done.then(() => void (this.sparing === now && (this.sparing = null)));
+      }
       return r;
     });
     this.chain = run.catch(() => undefined);
@@ -1553,8 +1582,11 @@ export class WindowBackups {
         if (!rowsOf(cur).includes(put!.key)) this.dropRow(put!.key);
         return false;
       }
-      this.last = plain;
-      this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
+      // (The window may be in another backup by now.)
+      if (key === (this.supported && this.slot ? slotKey(this.slot) : LEGACY_KEY)) {
+        this.last = plain;
+        this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
+      }
       for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
       return true;
     };
@@ -1574,8 +1606,8 @@ export class WindowBackups {
     const same = !!had && whose(had) === whose(data);
     // Not even its name fits: said in fewer characters than there were that something is missing.
     const short = () => {
-      const at = same && this.o.sudden ? before!.lastIndexOf(',"pending":') : -1;
-      const now = at < 0 ? null : before!.slice(0, at) + before!.slice(at).replace(/^,"pending":(true|false)/, `,"cut":${place.pending ? 1 : 0}`);
+      const at = same && this.o.sudden ? before!.lastIndexOf(',"at":') : -1;
+      const now = at < 0 ? null : before!.slice(0, at) + before!.slice(at).replace(/^,"at":\d+,"(pending|cut)":(true|false|[01])/, `,"at":${place.at},"cut":${place.pending ? 1 : 0}`);
       return now !== before && now !== null && this.put(key, now) ? now : null;
     };
     if (!put) {
@@ -1590,10 +1622,10 @@ export class WindowBackups {
     let now = plain;
     if (work) {
       const { next: _n, cut: _c, ...kept } = had;
-      now = JSON.stringify({ ...kept, next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
+      now = JSON.stringify({ ...kept, ...(kept.patch ? { behind: 1 } : {}), next: [put.key, ...nextOf(before)].slice(0, NEXT_MAX) });
     } else if (this.o.sudden && locKeyOf(place.loc)) {
       // Only its place is sure: a row that doesn't get there is told as missing, never passed over.
-      now = JSON.stringify({ big: null, ...(sure ? { from: sure.row } : {}), title, ...place, ...next });
+      now = JSON.stringify({ big: null, ...(sure ? { from: sure.row } : {}), title, ...place, next: [put.key, ...(same ? nextOf(before) : [])].slice(0, NEXT_MAX) });
     }
     if (!this.put(key, now)) {
       const cut = short();
@@ -1623,7 +1655,8 @@ export class WindowBackups {
   /** A saved project's content in a row of its own, named beside its place (#759): the changes made from now on are told from it. */
   private async putSpare(s: NonNullable<WindowBackups['spare']>, still: () => boolean) {
     const cur = this.get(s.key);
-    if (!still() || cur === null || cur !== this.last || !this.o.big) return;
+    const own = parseBackup(cur);
+    if (!still() || cur !== this.last || !this.o.big || own?.big !== null || whose(own) !== whose(s.place)) return;
     const row = await this.o.big.put(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(s.key)}-`, s.content, { ...s.place, title: s.title }, this.clock(), true).catch(() => null);
     if (!row) return void (this.noSpare = whose(s.place));
     const now = this.get(s.key);
@@ -1631,7 +1664,10 @@ export class WindowBackups {
     // (Something was written meanwhile: it has a row of its own.)
     if (d?.big !== null || d.next || d.cut !== undefined || whose(d) !== whose(s.place)) return this.dropRow(row);
     const { big: _big, from: _from, ...rest } = d;
-    if (!this.replace(s.key, JSON.stringify({ big: null, from: row, ...rest }))) return this.dropRow(row);
+    if (!this.replace(s.key, JSON.stringify({ big: null, from: row, ...rest }))) {
+      this.noSpare = whose(s.place);
+      return this.dropRow(row);
+    }
     this.sure = { row, whose: whose(s.place), snap: s.snap };
   }
 
@@ -1740,7 +1776,7 @@ export class WindowBackups {
       const now = parseBackup(this.get(key));
       // Its content isn't kept: an older state of this project stays; another, saved project's backup goes.
       if (loc) {
-        if (!now || !hasContent(now)) putPlace();
+        if (!now || !mayHave(now)) putPlace();
       } else if (saved(now)) {
         this.forget(key);
         this.last = null;
@@ -1774,7 +1810,7 @@ export class WindowBackups {
    * (its start has not decided about it yet).
    */
   speaks(key: string, own = false): boolean {
-    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":['] : ['"pending":true', '"cut":1'];
+    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":[', '"cut":'] : ['"pending":true', '"cut":1'];
     const has = (id: string, raw: string | null) => {
       if (!raw || (!own && id === this.slot) || !flags.some((f) => raw.includes(f))) return false; // (parsed only when it may be one)
       const d = parseBackup(raw);

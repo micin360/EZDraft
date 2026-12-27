@@ -3704,7 +3704,7 @@ function sayUnjoined() {
 }
 function showRestoredNote() {
   if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup, !!restoredNote.stay);
-  if (restoredNote && store.locKey) backups.untold(store.locKey, null);
+  if (restoredNote) backups.untold(opener.placeKey, null);
   restoredNote = null;
 }
 
@@ -3755,7 +3755,7 @@ async function downloadBackup(id: string): Promise<Prepared | string> {
 /** A backup's project as a file (read right away: a download from the message bar happens in the click – a big one's content is read first). */
 function backupFile(id: string): Prepared | string | Promise<Prepared | string> {
   const data = backups.read(id);
-  if (typeof data?.big === 'string' || data?.next) return backups.readFull(id).then((d) => fileOfBackup(id, d));
+  if (typeof data?.big === 'string' || data?.next || data?.cut !== undefined) return backups.readFull(id).then((d) => fileOfBackup(id, d));
   return fileOfBackup(id, data);
 }
 function fileOfBackup(id: string, data: BackupData | null): Prepared | string {

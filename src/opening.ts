@@ -1018,16 +1018,29 @@ export class ProjectOpener {
     try {
       const res = await this.restoreStart(before, start);
       // Said once the Projects page is left; the page loaded again before that says it then (#759).
-      const loc = res.r === true ? this.h.store.locKey : null;
-      if (loc && res.note && res.stay) this.h.backups.untold?.(loc, res.note);
-      else if (loc && !res.note) {
-        const note = this.h.backups.stillUntold?.(loc) ?? null;
-        if (note) Object.assign(res, { note, stay: true });
+      if (res.r === true && res.tell === undefined && res.unjoined === undefined) {
+        const had = res.stay ? null : (this.h.backups.stillUntold?.(this.placeKey) ?? null);
+        if (had) Object.assign(res, { note: res.note ? `${had} ${res.note}` : had, stay: true });
+        else if (res.note && res.stay) this.h.backups.untold?.(this.placeKey, res.note);
       }
       return this.startNow?.go ? { ...res, go: true } : res;
     } finally {
       this.setStarting(null);
     }
+  }
+
+  /** What a message about the project shown is kept under until it is seen (#759). */
+  get placeKey(): string {
+    return JSON.stringify([this.h.store.locKey ?? this.h.writer.id, currentAccount()]);
+  }
+
+  /** `bringBack`, or what the start had to say about this project and nobody has seen. */
+  private async openedNote(content: string, still: () => boolean): Promise<OpenedNote | null> {
+    const n = await this.bringBack(content, still);
+    const text = still() ? (this.h.backups.stillUntold?.(this.placeKey) ?? null) : null;
+    if (text === null) return n;
+    this.h.backups.untold?.(this.placeKey, null);
+    return n ? { ...n, text: `${text} ${n.text}`, stay: true } : { text, stay: true };
   }
 
   private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; unjoined?: string }> {
@@ -1624,7 +1637,7 @@ export class ProjectOpener {
             },
       );
       if (!o.still()) return;
-      const note = await this.bringBack(shown, o.still);
+      const note = await this.openedNote(shown, o.still);
       if (!o.still()) return;
       this.h.afterOpen();
       if (note) this.h.opened?.(note);
@@ -1836,7 +1849,7 @@ export class ProjectOpener {
     }
     if (!o.still()) throw new StaleOpen();
     o.done = true;
-    const note = c.kind === 'project' ? await this.bringBack(f.content, o.still) : null;
+    const note = c.kind === 'project' ? await this.openedNote(f.content, o.still) : null;
     if (!o.still()) throw new StaleOpen();
     this.h.afterOpen();
     if (note) this.h.opened?.(note);
@@ -1878,7 +1891,7 @@ export class ProjectOpener {
       }
       if (!o.still()) return null;
       // The window that edited it may have ended with changes in its backup only (#739).
-      const note = await this.bringBack(shown, o.still);
+      const note = await this.openedNote(shown, o.still);
       if (!o.still()) return null;
       this.h.afterOpen();
       if (note) this.h.opened?.(note);

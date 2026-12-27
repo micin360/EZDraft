@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
+import { cpuMs } from './cputime';
 import type { Transport } from '../src/cloud/transport';
 import type { BackupData, BigStore } from '../src/local/backup';
 import type { DriveIO } from '../src/store';
@@ -1703,12 +1704,12 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const BIG = 'x'.repeat(5.4 * 1024 * 1024);
   const real = bigBackups();
   /** Rows asked for in the last step: finished only by `finish`, dropped when the page ends. */
-  const page = (o: { slow?: boolean; full?: () => boolean } = {}) => {
+  const page = (o: { slow?: boolean } = {}) => {
     const asked: { row: { key: string; content: string; info: unknown }; done: (ok: boolean) => void }[] = [];
     let over = false;
     const big: BigStore = {
       ...real,
-      put: async (p, c, i, n, s) => (over || o.full?.() ? null : o.slow ? new Promise(() => undefined) : real.put(p, c, i, n, s)),
+      put: async (p, c, i, n, s) => (over ? null : o.slow ? new Promise(() => undefined) : real.put(p, c, i, n, s)),
       putNow: (p, c, i) => {
         const key = `${p}${Math.random().toString(36).slice(2, 10)}`;
         return { key, stored: new Promise((done) => asked.push({ row: { key, content: c, info: i }, done })) };
@@ -1868,7 +1869,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       // Loaded again before anybody could see it (the Projects page is shown first): said then; seen: no more
       const M = open(`${id}m`, { sudden: true, session });
       const again = (await M.opener.restoreLast()).note;
-      M.backups.untold(`drive:${file}`, null);
+      M.backups.untold(M.opener.placeKey, null);
       M.writer.cancel();
       M.store.set({ kind: 'memory' }, 'konec');
       hub.crash(`${id}m`);
@@ -1905,6 +1906,194 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     N.writer.cancel();
     N.store.set({ kind: 'memory' }, 'konec');
     hub.crash('ZE2');
+  }
+
+  /** The next window over what the device holds now. */
+  const next = async (id: string, session?: FakeStorage) => {
+    const N = open(id, { sudden: true, ...(session ? { session } : {}) });
+    const r = await N.opener.restoreLast();
+    return { N, r };
+  };
+  const over = async (N: Win, id: string) => {
+    N.writer.cancel();
+    await N.backups.settled();
+    N.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(id);
+  };
+  const used = () => Object.entries(ls.snapshot()).reduce((s, [k, v]) => s + k.length + v.length, 0);
+  /** Without a sure row (just opened). */
+  const bare = async (id: string, file: string) => {
+    const x = await begin(id, file);
+    const b = x.W.backups as unknown as { sure: unknown };
+    b.sure = null;
+    return x;
+  };
+
+  {
+    // No sure row yet and the asked one got there: work to be offered, never cleared as a saved project's backup
+    await wipe();
+    const { W, P } = await bare('ZK', 'zk');
+    const id = W.backups.id!;
+    W.type('SLOVO');
+    W.leave();
+    await db.docs.put({ ...P.asked[0].row, updatedAt: Date.now() });
+    await kill(W, P, 'ZK');
+    const other = JSON.parse(drive.get('zk')!) as Project;
+    drive.set('zk', JSON.stringify({ ...other, blocks: [...other.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: { ...other.rev!, version: other.rev!.version + 1, updatedAt: Date.now() + 5, id: 'jinyjinyji.1', anc: { ...other.rev!.anc, jinyjinyji: 1 } } }));
+    await db.docs.where('key').startsWith('drive').delete();
+    const { N, r } = await next('ZK2');
+    await N.writer.write();
+    await N.backups.cleanup();
+    const list = await N.backups.list();
+    eq('#759 only a row asked for: offered as unsaved work, kept', [!!r.kept, list.map((b) => [b.id, b.unsaved, b.place]), texts((await N.backups.readFull(id))?.project).at(-1)], [true, [[id, true, undefined]], 'SLOVO']);
+    await over(N, 'ZK2');
+
+    // Hidden, shown again, another word and closed: the first row got there, the second not
+    await wipe();
+    const B = await bare('ZL', 'zl');
+    B.W.type('první');
+    B.W.hide();
+    B.W.type('druhé');
+    B.W.leave();
+    await db.docs.put({ ...B.P.asked[0].row, updatedAt: Date.now() });
+    await kill(B.W, B.P, 'ZL');
+    const L = await next('ZL2', B.session);
+    eq('#759 two asked for, only the first got there: it is used, said to lack the last changes', [texts(L.N.w.shown).at(-1), /nestihly uložit celé/.test(L.r.note ?? ''), L.r.stay], ['první', true, true]);
+    await over(L.N, 'ZL2');
+  }
+  {
+    // Changes that fit, then ones that don't: the former are not the last state
+    await wipe();
+    const { W, P, session } = await begin('ZM', 'zm');
+    W.type('první');
+    W.hide();
+    ls.limit = used() + 300;
+    W.type('m'.repeat(5000));
+    W.leave();
+    const raw = rawOf(W)!;
+    await kill(W, P, 'ZM');
+    ls.limit = null;
+    const { N, r } = await next('ZM2', session);
+    eq('#759 the later changes don’t fit: the earlier ones, said to lack the last', [!!raw.patch, raw.next?.length, texts(N.w.shown).at(-1), /nestihly uložit celé/.test(r.note ?? ''), r.stay], [true, 2, 'první', true, true]);
+    await over(N, 'ZM2');
+  }
+  {
+    // Not a character of room, twice: only the row of the last moment is the last state
+    await wipe();
+    const { W, P, session } = await begin('ZN', 'zn');
+    ls.limit = used();
+    W.type('n'.repeat(3000));
+    W.hide();
+    await wait(5);
+    W.type('o'.repeat(3000));
+    W.leave();
+    await db.docs.put({ ...P.asked[0].row, updatedAt: Date.now() });
+    await kill(W, P, 'ZN');
+    // … and there is still no room when it is opened: it is said also when the page is loaded again before it was seen
+    const { N, r } = await next('ZN2', session);
+    const text = r.note;
+    N.writer.cancel();
+    await N.writer.write();
+    await over(N, 'ZN2');
+    const again = await next('ZN3', session);
+    // Opened by its card instead of „Pokračovat“
+    await again.N.opener.openDrive({ id: 'zn', name: 'zn.aidraft.json' });
+    const notes = again.N.w.notes.map((n) => [n.text === text, n.stay]);
+    await over(again.N, 'ZN3');
+    ls.limit = null;
+    const last = await next('ZN4', session);
+    eq('#759 an earlier row is never taken for the last one; said until it is seen, by the card too', [/Záloha změn, které se před ukončením ještě neuložily, chybí/.test(text ?? ''), again.r.note === text, notes, last.r.note], [true, true, [[true, true]], null]);
+    await over(last.N, 'ZN4');
+  }
+  {
+    // Unsaved work in a row, another word, closed; a project without a file; without Web Locks
+    await wipe();
+    const { W, P, session } = await begin('ZO', 'zo');
+    W.type('zapsané');
+    await W.writer.write();
+    W.type('navíc');
+    const ask = W.leave();
+    const raw = rawOf(W)!;
+    await kill(W, P, 'ZO');
+    const { N } = await next('ZO2', session);
+    eq('#759 told from the row of the last usual write', [ask, !!raw.patch, texts(N.w.shown).slice(-2)], [false, true, ['zapsané', 'navíc']]);
+    await over(N, 'ZO2');
+    for (const noLocks of [false, true]) {
+      await wipe();
+      const id = `ZP${noLocks}`;
+      const Q = page();
+      const tab = new FakeStorage();
+      const F = open(id, { big: Q.big, sudden: true, session: tab, noLocks });
+      await F.backups.start({ abandoned: false });
+      F.writer.projectLoaded();
+      F.w.shown = proj('Bez souboru', 'původní', BIG);
+      F.type('první');
+      await F.writer.write();
+      F.type('druhé');
+      F.leave();
+      await kill(F, Q, id);
+      const R = open(`${id}n`, { sudden: true, session: tab, noLocks });
+      const r = await R.opener.restoreLast();
+      eq(`#759 a project without a file${noLocks ? ', without Web Locks' : ''}`, [r.r, texts(R.w.shown)], [true, [...BEFORE, 'první', 'druhé']]);
+      await over(R, `${id}n`);
+    }
+  }
+  {
+    // The ending page hears that its row was dropped: the backup goes on saying what is missing
+    await wipe();
+    const { W, P } = await bare('ZQ', 'zq');
+    W.type('SLOVO');
+    W.leave();
+    const raw = ls.getItem(slotKey(W.backups.id!));
+    P.end();
+    await wait(5);
+    eq('#759 the row was dropped: the backup doesn’t go back to „saved“', [ls.getItem(slotKey(W.backups.id!)) === raw, W.backups.speaks('drive:zq', true)], [true, true]);
+    await kill(W, P, 'ZQ');
+    // What the row took over is what the next changes are told from: a paragraph put before another one, then that one changed
+    await wipe();
+    const x = await begin('ZR', 'zr');
+    x.W.type('konec');
+    const [first, ...others] = x.W.w.shown.blocks;
+    x.W.w.shown = { ...x.W.w.shown, blocks: [first, { id: 'novy', type: 'action', text: 'vložený' } as Block, ...others] };
+    x.W.hide();
+    x.W.w.shown.blocks[1].text = 'vložený a změněný';
+    await x.P.finish();
+    x.W.type('poslední');
+    x.W.leave();
+    await kill(x.W, x.P, 'ZR');
+    const { N } = await next('ZR2', x.session);
+    eq('#759 the next changes are told from what the row holds', texts(N.w.shown), ['původní', 'vložený a změněný', 'velký', 'konec', 'poslední']);
+    await over(N, 'ZR2');
+    // No sweep takes the spare row; a database without room is asked once
+    await wipe();
+    const y = await begin('ZS', 'zs');
+    const late = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: hub.client('ZS3'), newId: () => 'zs3', big: real, now: () => Date.now() + 3 * 3600_000 });
+    await (late as unknown as { sweep(): Promise<void> }).sweep();
+    eq('#759 the spare row is never swept away', (await rows()).includes(rawOf(y.W)!.from!), true);
+    await kill(y.W, y.P, 'ZS');
+    await wipe();
+    let asks = 0;
+    const T = open('ZT', { big: { ...real, put: async (_p, _c, _i, _n, spare) => (spare && asks++, null) }, sudden: true });
+    await T.onDrive('zt', proj('Velký zt', 'původní', BIG));
+    for (let i = 0; i < 3; i++) {
+      await T.writer.write();
+      await T.backups.settled();
+    }
+    eq('#759 no room for a spare row: asked for once', asks, 1);
+    await over(T, 'ZT');
+    // A closing of 8 MB: not longer than reading the project as text three times
+    await wipe();
+    const z = await begin('ZU', 'zu');
+    z.W.w.shown = { ...z.W.w.shown, blocks: [...z.W.w.shown.blocks, ...Array.from({ length: 5000 }, (_, i) => ({ id: `m${i}`, type: 'action', text: `odstavec ${i} `.repeat(10) }) as Block)] };
+    z.W.type('tolik');
+    await z.W.writer.write();
+    z.W.type('SLOVO');
+    const t0 = cpuMs();
+    z.W.leave();
+    const took = cpuMs() - t0;
+    console.log(`     (closing: ${Math.round(took)} ms)`);
+    eq('#759 closing a big project is quick', took < 1500, true);
+    await kill(z.W, z.P, 'ZU');
   }
 
   // The changes belong to one row only
@@ -2007,7 +2196,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = src.slice(src.indexOf('installLastWords(window, document, {'));
   const has = (s: string) => at.slice(0, 1600).includes(s);
-  eq('#759 main.ts: a browser may end the page at any time; what was missing is over once shown', [src.includes('  sudden: !isTauri() || mobileApp,'), src.includes('if (restoredNote && store.locKey) backups.untold(store.locKey, null);')], [true, true]);
+  eq('#759 main.ts: a browser may end the page at any time; what was missing is over once shown', [src.includes('  sudden: !isTauri() || mobileApp,'), src.includes('if (restoredNote) backups.untold(opener.placeKey, null);')], [true, true]);
   eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts()'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.isGuest && !cloud.guestStored'), src.includes(' || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
   eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);
