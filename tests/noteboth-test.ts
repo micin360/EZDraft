@@ -269,5 +269,6 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
   same('too long together', list);
 }
 
-console.log(fails ? `\n${fails} of ${checks} checks failed` : `\nall ${checks} checks passed`);
+console.log(`${checks} checks`);
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
