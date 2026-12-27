@@ -192,6 +192,8 @@ const ANC_MAX = 4_000;
 const ANC_CHARS = 8_000_000;
 const ANC_VALUE = 300_000;
 export const ANC_DAYS = 90;
+/** Versions gone when they came, over a deletion, remembered at most (#770). */
+const NEVER_MAX = 400;
 /** Versions of one item written over within this time of each other are one series of edits (typing). */
 const SERIES_MS = 60_000;
 /** How many times in a row the user's text goes back over the collaborator's without another letter typed. */
@@ -609,6 +611,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /** Versions of fields that came and were never shown here; the fields they came to since the last read. */
   const unseen = new Set<string>();
   const came = new Map<string, { type: Y.AbstractType<unknown>; key: string }>();
+  /** Those whose item is back with a later version: known no more once it is settled (`g` of `Ancestors`). */
+  const back = new Set<string>();
   const renewed = new Set<string>();
   let marks: Record<Mark, Map<string, Set<string>>> = { g: new Map(), b: new Map(), a: new Map() };
   /** Versions merges wrote on this device in this session (their marks are written over). */
@@ -1957,6 +1961,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       withdraw(s.gone);
       for (const d of s.parts) restoreParts(d);
+      // (Also after a crash the parts come back once: the user may have deleted one since.)
+      for (const id of back) anc.dropAt(`g${id}`);
+      back.clear();
       writeRecords(s.records);
       const cuts = paras.tellCuts(s.writes.length + s.deletes.length + s.gone.size > 0);
       return script || cuts || s.writes.length + s.deletes.length + s.records.size + s.gone.size > 0;
@@ -2194,10 +2201,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const overDeletion = (where: Where, it: Y.Item, tr: Y.Transaction): { passed: ReadonlySet<string>; dead: string } | null => {
     const passed = new Set<string>();
     for (let x: Y.Item | null = it; x?.deleted; x = x.left) {
+      // (There until this very transaction: one of the versions to merge, #770.)
+      if (x.id.clock < (tr.beforeState.get(x.id.client) ?? 0) && Y.isDeleted(tr.deleteSet, x.id)) return null;
       // (Several versions of one writer may be joined to one, also the one deleted with those written over it: one by one.)
       for (let c = x.id.clock + x.length - 1; c >= x.id.clock; c--) {
         const id = `${x.id.client}:${c}`;
-        if (isCleared(where, id)) return passed.size && !Y.isDeleted(tr.deleteSet, Y.createID(x.id.client, c)) && ![...passed].some((v) => knewDeletion(`${where.col}/${where.item}`, v, id)) ? { passed, dead: id } : null;
+        if (isCleared(where, id)) return passed.size && ![...passed].some((v) => knewDeletion(`${where.col}/${where.item}`, v, id)) ? { passed, dead: id } : null;
         if (!unseen.has(id) && anc.keptAt(`g${id}`) === undefined) return null;
         passed.add(id);
       }
@@ -2300,7 +2309,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           for (const it of added) for (let c = it.id.clock; c < it.id.clock + it.length; c++) unseen.add(`${it.id.client}:${c}`);
           came.set(k, { type, key });
           // (Known after a restart too, #770.)
-          if (cur.deleted && where.json && TOLD.has(where.col)) for (const id of overDeletion(where, cur, tr)?.passed ?? []) if (anc.keptAt(`g${id}`) === undefined) anc.keepAt(`g${id}`, 1);
+          if (cur.deleted && where.json && TOLD.has(where.col)) for (const id of overDeletion(where, cur, tr)?.passed ?? []) if (anc.keptAt(`g${id}`) === undefined && anc.kept('g').length < NEVER_MAX) anc.keepAt(`g${id}`, 1);
         }
         // The version shown before: the last one older than this transaction, if it was shown then.
         let prev: Y.Item | null = null;
@@ -2321,7 +2330,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const under = prev?.deleted && !cur.deleted && where.json && TOLD.has(where.col) ? overDeletion(where, prev, tr) : null;
         if (under) {
           prev = null;
-          left = [];
+          left = left.filter((id) => !isCleared(where, id));
+          for (const id of under.passed) back.add(id);
         }
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;

@@ -272,5 +272,28 @@ for (const ids of IDS)
     eq(`${n}: it ends`, converge(a, b), true);
     eq(`${n}: the text is there, the link not`, [a, b].map(({ p }) => [card.of(p)?.text, p.beatBoard.canvas.links?.l1 ?? null]), Array(2).fill(['Ráno je tma venku', null]));
   }
+// Deleted here; one edit that knew the text here comes, not read yet, then another one written over it unseen: both merged.
+for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
+  const card = ITEMS[0];
+  const [a, b, c] = ids.map((id) => new App(id));
+  a.e.seed(a.p);
+  a.read();
+  for (const x of [b, c]) {
+    x.get(all(a));
+    x.p = clone(x.e.read(base()));
+  }
+  const type = (v: string) => (p: Project) => void (card.of(p)!.text = v);
+  a.get(b.edit(type('Ráno je tma dole')));
+  a.read();
+  const hers = a.edit(type('Ráno prší je tma dole'));
+  const his = c.edit(type('Dnes Ráno je tma'));
+  b.edit(card.del);
+  b.read();
+  b.get(hers);
+  b.get(his);
+  b.read();
+  const text = `${String(card.of(b.p)?.text)} ${JSON.stringify(b.p.mergeConflicts ?? [])}`;
+  eq(`clients ${ids.join('/')}, deleted, two edits unread: both there`, ['prší', 'Dnes'].filter((w) => !text.includes(w)), []);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
