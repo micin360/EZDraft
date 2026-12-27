@@ -107,46 +107,47 @@ function toRange(f: FocusReturn, doc: Document): boolean {
   return true;
 }
 
-/**
- * Back to a field a window or a panel took the focus from a longer time ago (#763). `focus()` alone puts the caret of an
- * editing host at the start of its text – unless the selection is still (or again) somewhere in it: that one stays.
- */
-export function returnFocus(f: FocusReturn | null, doc: Document = document): boolean {
-  if (!f?.el.isConnected) return false;
-  f.el.focus({ preventScroll: true });
-  if (doc.activeElement !== f.el) return false;
-  if (textField(f.el) || !f.el.isContentEditable) return true;
+/** The selection is somewhere in `f`'s field (focusing it then keeps it, in a browser too). */
+const selectedIn = (f: FocusReturn, doc: Document): boolean => {
   const sel = doc.getSelection();
-  const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
-  if (r && f.el.contains(r.startContainer)) {
-    const before = doc.createRange();
-    before.selectNodeContents(f.el);
-    before.setEnd(r.startContainer, r.startOffset);
-    if (!r.collapsed || before.toString()) return true;
-  }
-  // Drawn again meanwhile: the host knows better.
-  const drawn = f.range?.startContainer !== f.node;
-  if (((drawn || !f.range) && carets.has(f.el)) || !toRange(f, doc)) carets.get(f.el)?.back();
-  return true;
+  return !!sel?.rangeCount && f.el.contains(sel.getRangeAt(0).startContainer);
+};
+
+/** The caret of an editing host back, noted or – its text drawn again meanwhile – as the host itself knows it. */
+function caretBack(f: FocusReturn, doc: Document): void {
+  const own = carets.get(f.el);
+  if (own && f.range?.startContainer !== f.node) own.back();
+  else if (!toRange(f, doc)) own?.back();
+}
+
+/**
+ * Back to a field a panel took the focus from a longer time ago (#763). `focus()` alone puts the caret of an editing host
+ * at the start of its text once the selection was elsewhere; one still (or again) in it stays – the user went there since.
+ */
+export function returnFocus(f: FocusReturn | null, doc: Document = document): void {
+  if (!f?.el.isConnected) return;
+  const lost = f.el.isContentEditable && !selectedIn(f, doc);
+  f.el.focus({ preventScroll: true });
+  if (lost && doc.activeElement === f.el) caretBack(f, doc);
 }
 
 let ended: (() => void) | null = null;
 /**
- * A command was chosen in a menu while `f` was written in (#763): when it opens a dialog, the caret goes back once that
- * is closed (the browser gives back the focus alone). Until the user presses or types something elsewhere.
+ * A command was chosen in a menu while `f` was written in (#763): when it opens a dialog, the browser gives back only the
+ * focus once that is closed – the caret goes back with it, before anything a command does then. Until the user presses or
+ * types something outside a dialog.
  */
 export function returnAfterDialog(f: FocusReturn, doc: Document = document): void {
   ended?.();
-  const open = () => !!doc.querySelector('dialog[open]');
-  const used = () => void (open() || ended?.());
-  // (Another field, or a dialog after the first one, has the focus: it stays there.)
-  const closed = (e: Event) => void (e.target instanceof HTMLDialogElement && !open() && doc.activeElement === f.el && returnFocus(f, doc));
-  doc.addEventListener('close', closed, true);
+  if (!f.el.isContentEditable) return;
+  const used = () => void (doc.querySelector('dialog[open]') || ended?.());
+  const focused = () => void (selectedIn(f, doc) || caretBack(f, doc));
+  f.el.addEventListener('focusin', focused);
   doc.addEventListener('pointerdown', used, true);
   doc.addEventListener('keydown', used, true);
   ended = () => {
     ended = null;
-    doc.removeEventListener('close', closed, true);
+    f.el.removeEventListener('focusin', focused);
     doc.removeEventListener('pointerdown', used, true);
     doc.removeEventListener('keydown', used, true);
   };

@@ -73,17 +73,20 @@ let toField = false;
 let press: { on: Node; field: FocusReturn | null } | null = null;
 /** The menu is used by a finger or a pen: a field given the focus back would open the keyboard on the screen (D-099). */
 let touch = false;
+/** The field an item's command was given the focus in: a second menu it opens goes back there too. */
+let given: FocusReturn | null = null;
 const writing = (): FocusReturn | null => (writtenIn(document.activeElement) ? captureFocus(document, false) : null);
 const inMenu = (): boolean => stack.some((m) => m.contains(document.activeElement));
 if (typeof document !== 'undefined') {
   // (A button pressed by a key later on is not the one pressed by the mouse before.)
-  document.addEventListener?.('keydown', () => void (press = null), true);
+  document.addEventListener?.('keydown', () => void (press = given = null), true);
   document.addEventListener?.(
     'pointerdown',
     (e) => {
       const on = e.target as Node;
       touch = !!e.pointerType && e.pointerType !== 'mouse';
       // (Another menu's button pressed while one is open: the field before that one.)
+      given = null;
       press = { on, field: inMenu() ? wrote : document.activeElement?.contains(on) ? null : writing() };
     },
     true,
@@ -108,10 +111,11 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   // The focused element before this menu (if one is open, the one before that menu).
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
-  const field = (inMenu() ? wrote : writing()) ?? pressed;
+  const chained = given?.el === document.activeElement ? given : null;
+  const field = pressed ?? chained;
   close('api');
   wrote = field;
-  toField = !!opts.opener && opts.returnFocus === undefined && !opts.restore;
+  toField = !!field && opts.returnFocus === undefined && !opts.restore;
   returnTo =
     opts.returnFocus === false
       ? null
@@ -232,6 +236,7 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
         // Focus back first, so an action that moves the focus itself (inspector, dialog) wins.
         const field = close('item');
         // (A dialog it opens gives the focus back to the field when closed, the caret goes with it.)
+        given = field;
         if (field) returnAfterDialog(field);
         it.action?.();
       });

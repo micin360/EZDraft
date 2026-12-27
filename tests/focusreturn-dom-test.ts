@@ -2,7 +2,7 @@
 // text (an editing host) got its caret at its start after the palette – typing went there. The app's modules are
 // imported after the DOM is installed.
 import './dom-setup';
-const { captureFocus, restoreFocus, typingTarget, releaseFocus } = await import('../src/focusreturn');
+const { captureFocus, restoreFocus, typingTarget, releaseFocus, keepsCaret } = await import('../src/focusreturn');
 const { readProjectFile } = await import('./css-util');
 
 let fails = 0;
@@ -141,6 +141,20 @@ gone.remove();
 eq('the element gone: nothing focused, false', restoreFocus(x), false);
 palette.blur();
 eq('nothing focused (the page): nothing captured', captureFocus(), null);
+
+// A host that knows its caret, but takes no focus any more (under a dialog): nothing is put back, the caller goes on.
+const under = document.createElement('div');
+under.contentEditable = 'true';
+under.tabIndex = 0;
+document.body.append(under);
+let backs = 0;
+keepsCaret(under, { seen: () => {}, back: () => void backs++ });
+under.focus();
+const u = captureFocus(document, false);
+palette.focus();
+under.focus = () => {};
+eq('no focus taken: false, its selection left alone', [restoreFocus(u), backs, document.activeElement === palette], [false, 0, true]);
+palette.blur();
 
 const main = readProjectFile('src/main.ts');
 eq('main.ts: the palette keeps the focused element with its caret (the script as before)', [/paletteReturn = \{ range: inScript \? sel!\.getRangeAt\(0\)\.cloneRange\(\) : null, el: captureFocus\(\) \};/.test(main), /if \(range && scriptOnScreen\(layoutOf\(state\.view, state\.split\)\)\) \{\s*releaseFocus\(\);\s*editor\.restoreSelection\(range\);\s*\} else restoreFocus\(el\);/.test(main)], [true, true]);

@@ -67,12 +67,11 @@ const write = () => {
 };
 const PLACE = ['script', 'a1', 5, 9];
 
-// As a browser does: the caret of an editing host focused by a script is at its start when the selection was elsewhere.
+// As a browser does: the caret of an editing host focused by a script is at its start when the selection is elsewhere.
 const focus = root.focus.bind(root);
 root.focus = (o?: FocusOptions) => {
-  const was = document.activeElement !== root;
   focus(o);
-  if (was) put(text('s1'), 0);
+  if (!root.contains(document.getSelection()!.getRangeAt(0).startContainer)) put(text('s1'), 0);
 };
 
 const ran: unknown[] = [];
@@ -81,6 +80,7 @@ const items: MenuItem[] = [
   { label: 'Uložit jako', submenu: [{ label: 'Soubor', action: () => ran.push(['soubor', ...at()]) }] },
   { label: 'Jinam', action: () => note.focus() },
   { label: 'Okno', action: () => openDialog() },
+  { label: 'Druhá nabídka', action: () => void Promise.resolve().then(() => showContextMenu(0, 0, [{ label: 'Šablona' }])) },
 ];
 const wire = (b: HTMLElement, opts: MenuOptions = {}) => b.addEventListener('click', () => showContextMenu(0, 0, items, { opener: b, ...opts }));
 wire(file);
@@ -113,6 +113,7 @@ function openDialog() {
   const input = add('input', 'name', dlg);
   dlg.showModal();
   input.focus();
+  put(input, 0); // (the selection goes with the focus)
 }
 /** Closed: the browser focuses what had the focus before, `close` comes after it. */
 const closeDialog = (back: HTMLElement | null = root) => {
@@ -161,6 +162,17 @@ write();
 await mouse(file);
 await mouse(item('Jinam'));
 eq('a command that puts the focus elsewhere wins', at()[0], 'note');
+write();
+await mouse(file);
+await mouse(item('Druhá nabídka'));
+eq('a command that opens another menu: the focus in it', document.activeElement === item('Šablona'), true);
+key('Escape');
+eq('… Esc: the script', at(), PLACE);
+write();
+file.click();
+await settle();
+key('Escape');
+eq('the button activated without a press (a screen reader): the button', at(), ['file']);
 check.focus();
 await mouse(file);
 key('Escape');
@@ -234,10 +246,10 @@ write();
 await mouse(file);
 await mouse(item('Okno'));
 root.focus();
-put(text('d1'), 2);
+put(text('s1'), 0);
 dlg!.close();
 dlg!.remove();
-eq('its command put the caret elsewhere in the script: it stays there', at(), ['script', 'd1', 2, 2]);
+eq('its command put the caret elsewhere in the script: it stays there', at(), ['script', 's1', 0, 0]);
 write();
 await mouse(file);
 await mouse(item('Uložit'));
@@ -268,6 +280,12 @@ eq('the chat opened: the focus in it', chat.el.contains(document.activeElement),
 put(document.body, 0);
 chat.close();
 eq('the chat closed: the selection back in the script', at(), PLACE);
+write();
+chat.open();
+root.focus();
+put(text('s1'), 0);
+chat.close();
+eq('the start of the script clicked while the chat was open: it stays there', at(), ['script', 's1', 0, 0]);
 
 // … and Konflikty sloučení, an item of „Soubor“.
 const side = add('aside', 'conflicts');

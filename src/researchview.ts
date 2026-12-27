@@ -1419,7 +1419,8 @@ export class ResearchView {
           const ro = this.host.readOnly();
           const x = noteById(this.host.project(), n.id) ?? n; // as it is now
           const items: MenuItem[] = [
-            { label: 'Otevřít', action: () => (this.show(n.id), this.render()) },
+            // (The row as after a click – a field written in would hand its caret to the same field of this note, #763.)
+            { label: 'Otevřít', action: () => (b.focus(), this.show(n.id), this.render()) },
             { label: 'Otevřít vedle', hint: RESEARCH_KEYS.beside, action: () => this.openBeside(n.id) },
           ];
           if (x.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: x.title, text: x.text, kind: x.kind, fm: x.fm }) });
