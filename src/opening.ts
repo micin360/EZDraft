@@ -1228,14 +1228,14 @@ export class ProjectOpener {
     const old = data.loc as Location | undefined;
     // The app ended while the project was being renamed (#765): its file is under the new name.
     if (old?.kind === 'local' && typeof old.dir === 'string' && typeof old.file === 'string' && isTauri()) {
-      const find = () => this.h.store.movedOff(old);
+      const find = () => this.h.store.movedOff(old, data.at);
       const now = await find().catch(async (e) => {
         const ok = e instanceof FileForbidden && (await this.h.access?.folder?.(e.path, { auto, why: 'šel najít projekt, který se před ukončením přejmenovával' }));
         return ok ? find().catch(() => null) : null;
       });
       if (now) {
-        this.h.moved?.(locKeyOf(old)!, locKeyOf(now.loc)!);
-        Object.assign(data, now);
+        if (now.own) this.h.moved?.(locKeyOf(old)!, locKeyOf(now.loc)!);
+        Object.assign(data, { loc: now.loc, name: now.name });
       }
     }
     const l = data.loc as Location | undefined;

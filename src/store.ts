@@ -1702,6 +1702,13 @@ export class StaleOpen extends Error {
 /** The note about a rename under way, by the file's old place – however the system writes its path (`\\\\?\\` too). */
 const moveKey = (loc: Location & { kind: 'local' }) => `move:${localLockKey(loc.dir, loc.file)}`;
 
+/** A file is at this place now: whatever was renamed from here is known only to the backups made before (#765). */
+const placeTaken = async (dir: string, file: string) => {
+  const key = moveKey({ kind: 'local', dir, file });
+  const row = await getDoc(key);
+  if (row && !row.version) await putDoc({ ...row, version: String(Date.now()) });
+};
+
 /** The folder of a new project was there already: the next name. */
 class FolderTaken extends Error {}
 
@@ -3566,7 +3573,7 @@ export class ProjectStore {
         if (version === null) throw new FolderTaken();
         this.bases.set(lk, { content: text, version });
         await putDoc({ key, content: text, version });
-        await deleteDocs(moveKey({ kind: 'local', dir, file })); // another project was renamed from here (#765)
+        await placeTaken(dir, file);
         return text;
       }
       let toWrite = p;
@@ -4585,7 +4592,7 @@ export class ProjectStore {
       // The base known before (#127): read before it is replaced.
       const prev = tryParse(content) ? await getDoc(`base:local:${dir}/${file}`).catch(() => undefined) : undefined;
       if (tryParse(content)) await putDoc({ key: `base:local:${dir}/${file}`, content, version });
-      await deleteDocs(moveKey({ kind: 'local', dir, file })); // whatever was renamed from here, this is another file (#765)
+      await placeTaken(dir, file);
       return { content, version, older: olderSince(prev?.content, content) };
     };
     // Read under the file's short lock (#52: never in the middle of another window's write or rename);
@@ -5151,8 +5158,9 @@ export class ProjectStore {
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
     const taken = isProjectFolder ? `Složka „${name}“ už existuje.` : `Soubor „${newFile}“ už existuje.`;
     // The app may end in the middle: the next start finds the project where it went (#765).
-    // (Which project it is says what the file holds – the open one may be further, a save having failed.)
-    const rev = tryParse(this.bases.get(`local:${loc.dir}/${loc.file}`)?.content ?? oldBase?.content ?? '')?.rev;
+    // (Which project it is says the file itself – the open one may be further, a save having failed, or behind.)
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    const rev = tryParse(await readTextFile(await join(loc.dir, loc.file)).catch(() => ''))?.rev;
     disk.noted = true;
     await putDoc({ key: moveKey(loc), content: JSON.stringify({ dir: newDir, file: newFile, name, rev }), version: '' });
     let done = false;
@@ -5221,26 +5229,30 @@ export class ProjectStore {
 
   /**
    * The project's file is not where its backup says (the app ended in the middle of a rename, #765): where it is now.
-   * Only the very project that was renamed, never another one of the same name. The note about a rename stays – more
-   * backups may name the old place – until a file is found there. Throws FileForbidden when the folder can't be read yet.
+   * Only the very project that was renamed, never another one of the same name; `at` = when the backup was made (one
+   * made after another file came to the old place means that one). The note about a rename stays, more backups may name
+   * the old place. `own`: what the device keeps by the old place is this project's. Throws FileForbidden when the folder can't be read yet.
    */
-  async movedOff(from: Location & { kind: 'local' }): Promise<{ loc: Location & { kind: 'local' }; name: string } | null> {
+  async movedOff(from: Location & { kind: 'local' }, at = 0): Promise<{ loc: Location & { kind: 'local' }; name: string; own: boolean } | null> {
     const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
     const { join, dirname } = await import('@tauri-apps/api/path');
     let loc = from;
+    let own = true;
     const revs: Project['rev'][] = [];
-    const is = (there: Project, rev: Project['rev']) => !rev || (!!there.rev && (there.rev.id || rev.id ? there.rev.id === rev.id || follows({ rev }, there) : there.rev.version >= rev.version));
+    const is = (there: Project, rev: Project['rev']) => !rev || (!!there.rev && (rev.id ? there.rev.id === rev.id || follows({ rev }, there) : there.rev.version >= rev.version));
     // (Renamed more than once.)
     for (let i = 0; i < 20; i++) {
       const row = await getDoc(moveKey(loc));
-      if (!row) return null;
+      const until = Number(row?.version) || 0;
+      if (!row || (until && at >= until)) return null;
+      if (loc === from) own = !until;
       let needs = loc.dir;
       try {
         const to = JSON.parse(row.content ?? '') as { dir: string; file: string; name: string; rev?: Project['rev'] };
         if (localLockKey(to.dir, '') !== localLockKey(loc.dir, '')) needs = await dirname(loc.dir);
         revs.push(to.rev);
-        if (await exists(await join(loc.dir, loc.file))) {
-          await deleteDocs(moveKey(loc));
+        if (!until && (await exists(await join(loc.dir, loc.file)))) {
+          await deleteDocs(moveKey(loc)); // never renamed, or back again
           return null;
         }
         // Its folder may have been renamed and the file in it not yet.
@@ -5252,8 +5264,8 @@ export class ProjectStore {
           const now: Location = { kind: 'local', dir: to.dir, file };
           // The owner's sync prints didn't get there with it (F6b).
           const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
-          if (await getDoc(`wrote:${was}`)) await movePrints(was, key, there.share?.pid).catch(() => undefined);
-          return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file) };
+          if (own && (await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, there.share?.pid).catch(() => undefined);
+          return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file), own };
         }
         loc = { kind: 'local', dir: to.dir, file: to.file };
       } catch (e) {

@@ -4355,9 +4355,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const L = win('KL');
     L.shown = projectNamed('Film', 'Nový.');
     await L.store.createLocal('Film', ROOT);
+    const film = { kind: 'local' as const, dir: `${ROOT}/Film`, file: 'Film.aidraft.json' };
+    const old = [(await store.movedOff(film, 5))?.name, await store.movedOff(film, Date.now() + 1)];
     files.delete(pathOf('Film'));
     dirs.delete(`${ROOT}/Film`);
-    eq('#765: another project made at the old place: the note is not its', await store.movedOff({ kind: 'local', dir: `${ROOT}/Film`, file: 'Film.aidraft.json' }), null);
+    eq('#765: another project made at the old place: a backup made before finds the renamed one, one made after never', [old, (await store.movedOff(film, 5))?.name, await store.movedOff(film, Date.now() + 1), (await store.movedOff(film, 5))?.own], [['Film stary', null], 'Film stary', null, false]);
     // Its last save failed: the file is older than the window, still the same project
     type(J, 'Uložené.');
     await J.store.save();
@@ -4371,6 +4373,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     for (let k = 0; k < 200 && files.has(pathOf('Film stary')); k++) await wait(5);
     await db.docs.put({ key: `wrote:local:${ROOT}/Film stary/Film stary.aidraft.json`, content: 'otisk', version: `local:${ROOT}/Film stary/Film stary.aidraft.json`, updatedAt: 1 });
     eq('#765: renamed after a save that failed: found, the sync print goes with it', [(await store.movedOff({ kind: 'local', dir: `${ROOT}/Film stary`, file: 'Film stary.aidraft.json' }))?.name, (await db.docs.get(`wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`))?.content], ['Film jinak', 'otisk']);
+    // … a newer print there stays
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`, content: 'novější', version: 'x', updatedAt: 1 });
+    await db.docs.put({ key: `wrote:local:${ROOT}/Film stary/Film stary.aidraft.json`, content: 'otisk', version: `local:${ROOT}/Film stary/Film stary.aidraft.json`, updatedAt: 1 });
+    await store.movedOff({ kind: 'local', dir: `${ROOT}/Film stary`, file: 'Film stary.aidraft.json' });
+    eq('#765: … a newer sync print there stays', (await db.docs.get(`wrote:local:${ROOT}/Film jinak/Film jinak.aidraft.json`))?.content, 'novější');
     // A failure inside what tells it by itself (a rename from the menu) is known
     const told = K.store.place(async () => {
       await wait(5);
