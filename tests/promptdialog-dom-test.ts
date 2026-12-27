@@ -100,7 +100,7 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
       await pa;
       return t;
     };
-    eq('#707 the subtitle in the preview', [await line({ title: 'Dům', subtitle: 'Příběh\nz hor', author: 'Eva Malá' }), await line({ title: 'Dům', subtitle: 'Drama' })], ['Titulní strana: Dům (podtitul: Příběh z hor) – Eva Malá', 'Titulní strana: Dům (podtitul: Drama)']);
+    eq('#707 the subtitle in the preview', [await line({ title: 'Dům', subtitle: 'Příběh\nz hor', author: 'Eva Malá' }), await line({ title: 'Dům', subtitle: 'Drama' }), await line({ title: 'Dům', subtitle: 'x'.repeat(2000) })], ['Titulní strana: Dům (podtitul: Příběh z hor) – Eva Malá', 'Titulní strana: Dům (podtitul: Drama)', `Titulní strana: Dům (podtitul: ${'x'.repeat(120)}…)`]);
   }
   {
     const t = cpuMs();

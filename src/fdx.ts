@@ -656,8 +656,10 @@ export interface TitleRow {
   space?: number;
 }
 
-/** A company above the title („Studio Alfa uvádí“). */
-const PRESENTS = /(?:^|\s)(?:uvádí|uvádějí|představuj[eí]|presents?)\s*[:.…]*$/iu;
+/** A line above the title: a company („Studio Alfa“, „Eva Malá uvádí“), the kind of work („Literární scénář“). What is under it is no subtitle. */
+const ABOVE_TITLE = /(?<!\p{L})(?:(?:uvádí|uvádějí|představuj[eí]|presents?)(?:\s+(?:film|snímek))?\s*[:.…]*$|(?:studio|studia|televize|pictures|productions?|produkce|entertainment|films|ve\s+spolupráci|v\s+koprodukci|in\s+association\s+with|film\s+by|(?:literární|technický|filmový|televizní)\s+scénář|scénář\s+k|celovečerní\s+film)(?!\p{L}))/iu;
+/** A title that goes on: a comma or a small word at the end of the line („Cesta do“, "The Lord of the"). */
+const GOES_ON = /(?:,|\s(?:a|i|o|u|v|ve|k|ke|s|se|z|ze|do|na|od|po|pro|při|pod|nad|bez|an|the|of|and|to|in|on|for|with|from))$/u;
 /** From here on a line of the title page has a space above it. */
 const SPACED = 1.6;
 /**
@@ -683,7 +685,10 @@ function subtitleAt(head: readonly TitleRow[], i: number, top: number, credit: n
   // Lines of the title right under each other, then a space; else other letters, or a page not spaced throughout.
   if (tight(0, i) || (caps(a) ? !caps(b) : tight(0, head.length))) return true;
   // Every line apart (Fade In, #707): under the title and above the credit, no nearer to the title than to the next line.
-  return !caps(a) && i > top && i < credit && !PRESENTS.test(a.text.slice(-40)) && line(after) && (after.space ?? 0) <= (b.space ?? 0) * 1.25;
+  if (caps(a) || i <= top || i >= credit || !line(after) || (after.space ?? 0) > (b.space ?? 0) * 1.25) return false;
+  if (ABOVE_TITLE.test(a.text.slice(-120)) || GOES_ON.test(a.text.slice(-120))) return false;
+  // Smaller letters only further below: the title ends there (its second line has the same ones).
+  return !head.slice(i + 1, credit + 1).some((l) => l.size && l.size <= (b.size ?? 0) * 0.8);
 }
 
 /** The rows with an empty one where the subtitle surely begins (an empty line tells it from the title, #627). */

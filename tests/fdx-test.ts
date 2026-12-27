@@ -662,6 +662,10 @@ const xmlOf = (nums: string[]) =>
   eq('#697 … in doubt one title', tp(row('Můj film') + row('Příběh z hor') + by)[0], 'Můj film Příběh z hor');
   const even = (...l: [string, number?][]) => { const m = read('', l.map(([t, size]) => row(t, 'SpaceBefore="12"', size)).join('')).meta; return [m.title, m.subtitle, m.credit, m.author, m.source]; };
   eq('#707 every line equally apart: the second one is the subtitle', even(['TR21-fade'], ['Podtitul zkoušky'], ['Scénář'], ['Jana Nováková'], ['Podle románu Hory']), ['TR21-fade', 'Podtitul zkoušky', 'Scénář', 'Jana Nováková', 'Podle románu Hory']);
+  // Fade In writes the space into .fdx as empty paragraphs.
+  const page = ['', '', 'TR21-fade', 'Podtitul zkoušky', 'Scénář', 'Jana Nováková', 'Podle románu Hory'];
+  eq('#707 … with an empty paragraph between every two', (() => { const m = read('', page.map((t) => row(t, 'SpaceBefore="0"')).join(row('', 'SpaceBefore="0"'))).meta; return [m.title, m.subtitle, m.credit, m.author, m.source]; })(), page.slice(2));
+  eq('#707 empty paragraphs and a heading above the title', tp(['', 'Scénář', 'Můj film', 'Příběh z hor', 'Napsala', 'Jana Nováková'].map((t) => row(t, 'SpaceBefore="12"')).join('')), ['Můj film', 'Příběh z hor', 'Jana Nováková']);
   eq('#707 smaller letters above a credit in those of the title', [even(['Můj film'], ['Příběh z hor', 9], ['written by'], ['Jana Nováková']), (() => { const m = read('', row('Můj film') + row('Příběh z hor', '', 9) + row('written by') + row('Jana Nováková')).meta; return [m.title, m.subtitle, m.credit, m.author, m.source]; })()], Array(2).fill(['Můj film', 'Příběh z hor', 'written by', 'Jana Nováková', undefined]));
   const authors = (...l: string[]) => { const m = read('', row('Dům') + row('') + row('Napsali') + l.map((t) => row(t)).join('')).meta; return [m.author, m.source ?? '']; };
   eq('#697 more authors, each on a line', [authors('Jan Novák', 'Eva Malá', 'JAN VAN DYK'), authors('Jan Novák', 'a', 'Eva Malá', 'Petr Kos'), authors('Jan Novák,', 'Eva Malá')], [['Jan Novák\nEva Malá\nJAN VAN DYK', ''], ['Jan Novák a Eva Malá\nPetr Kos', ''], ['Jan Novák,\nEva Malá', '']]);

@@ -14,6 +14,8 @@ import { clipText } from './shorttext';
 export const PREVIEW_ROWS = 400;
 /** Characters of one row's text shown. */
 const ROW_CHARS = 240;
+/** Characters of the subtitle shown (read with the dialog's name). */
+const SUB_CHARS = 120;
 /** Characters of a cue that tell one name from another. */
 const NAME_CHARS = 100;
 
@@ -147,7 +149,8 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
     const render = () => {
       file.textContent = `„${fileName}“ · ${FORMAT_LABELS[result.format]}${result.layout ? ' · rozpoznáno podle odsazení' : ''}`;
       const m = result.meta;
-      const sub = clipText(m.subtitle ?? '', 1000).replace(/\s+/g, ' ').trim();
+      const whole = clipText(m.subtitle ?? '', 1000).replace(/\s+/g, ' ').trim();
+      const sub = whole.length > SUB_CHARS ? `${clipText(whole, SUB_CHARS)}…` : whole;
       title.textContent = m.title ? `Titulní strana: ${m.title}${sub ? ` (podtitul: ${sub})` : ''}${m.author ? ` – ${authorLine(m.author)}` : ''}` : '';
       title.hidden = !m.title;
       summary.textContent = summaryText(result);
