@@ -1402,7 +1402,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           }
           if (where.col === 'bmark') {
             // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
-            const back = others.find((id) => renewed.has(id) && !isCleared(where, id));
+            const back = others.find((id) => renewed.has(id) && !isCleared(where, id) && !onlyMoved(where, id, r.others.get(id)));
             if (back) {
               out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
               continue;

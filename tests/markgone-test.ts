@@ -188,6 +188,33 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     eq(`${name}: taken back and deleted again before the move of its text comes: gone`, shown(all), everywhere(all, [OTHER]));
   }
   {
+    // Taken back by a merge on both devices at once, then deleted on purpose.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    const from = (d: Device) => Y.encodeStateAsUpdate(d.e.doc);
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(from(a));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    const [ua, ub] = [from(a), from(b)];
+    a.take(ub);
+    b.take(ua);
+    b.mark(null);
+    sync(all);
+    eq(`${name}: taken back by both devices, deleted again: gone`, shown(all), everywhere(all, [OTHER]));
+  }
+  {
+    // Its entity deleted (the mark goes with it) while the other one renames it: the edit wins, the mark comes back too.
+    const all = start(ids);
+    all[deletes].p.bible.entities = all[deletes].p.bible.entities.filter((x) => x.id !== 'e1');
+    all[deletes].mark(null);
+    all[moves].p.bible.entities.find((x) => x.id === 'e1')!.name = 'stará lampa';
+    all[moves].push();
+    sync(all);
+    eq(`${name}: gone with its entity, renamed by the other one: both are there`, all.map((d) => [d.p.bible.entities.length, d.marks.length]), all.map(() => [2, 2]));
+  }
+  {
     // Its entity deleted (the mark goes with it) and taken back.
     const all = start(ids);
     const bible = JSON.parse(JSON.stringify(all[deletes].p.bible)) as Project['bible'];
