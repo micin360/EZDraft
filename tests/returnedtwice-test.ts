@@ -644,6 +644,28 @@ for (const clients of permutations([1, 2, 3])) {
     eq(`the heading changed bit by bit, ${who} (${clients})`, [end, there[0] !== '', once, there.some((t) => t.includes(want))], ['', true, true, true]);
   }
 }
+// … the app started again by one of them (another client number) before its heading is changed
+for (const [one, two, again] of permutations([1, 2, 3])) {
+  for (const f of [(t: string) => t.replace('INT.', 'EXT.'), (t: string) => t.replace('DŮM', 'LES')]) {
+    const [a, b] = people([one, two], []);
+    a.p.blocks = ok(omitScene(a.p, a.p.blocks, 's1', 1, () => 'i1'));
+    a.push();
+    give(a, b);
+    for (const x of [a, b]) {
+      x.read();
+      x.p.blocks = ok(unomitScene(x.p, x.p.blocks, 's1', nid));
+      x.push();
+    }
+    const c = new Person(again);
+    give(b, c);
+    c.read();
+    c.write('s1', f);
+    const end = settle([a, c]);
+    const [want, start] = [f('INT. DŮM - NOC'), 'INT. DŮM - NOC'];
+    const there = [a.text('s1')!, ...records(a.p).map((r) => r[1])];
+    eq(`the app started again, then ${want} (${one},${two},${again})`, [end, [want, start].includes(there[0]), there.includes(want)], ['', true, true]);
+  }
+}
 // … a heading with a letter of „OMITTED“; written over whole since by both; shortened; an alternate with the same text
 for (const clients of [[1, 2], [2, 1]]) {
   const restored = (change?: (p: Person) => void) => {
