@@ -41,6 +41,32 @@ export function stamp(d: Date): string {
 
 const isTable = (b: PageTable | HTMLElement): b is PageTable => !(b instanceof HTMLElement);
 
+/**
+ * A page whose content is taller than the paper (#745: one row, a note or a header that alone doesn't fit) is let
+ * go on over the next sheets (`sr-tall`, schedulereport.css) – cut off, its end would be missing without a word.
+ * Then numbers the pages, such a one with all its sheets. The pages must be in the document (measured).
+ */
+export function finishPages(pages: readonly HTMLElement[]): void {
+  const sheets = pages.map((page) => {
+    const body = page.querySelector<HTMLElement>('.sr-body');
+    if (page.scrollHeight <= page.clientHeight + 1 && (!body || body.scrollHeight <= body.clientHeight + 1)) return 1;
+    const sheet = page.clientHeight;
+    page.classList.add('sr-tall');
+    page.style.minHeight = page.style.height;
+    page.style.height = 'auto';
+    // Every sheet has the page's margins (box-decoration-break).
+    const s = getComputedStyle(page);
+    const margins = (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingBottom) || 0);
+    return Math.max(2, Math.ceil((page.scrollHeight - margins) / Math.max(1, sheet - margins)));
+  });
+  const total = sheets.reduce((a, b) => a + b, 0);
+  let n = 1;
+  pages.forEach((page, i) => {
+    page.querySelector('.sr-pageno')!.textContent = `Strana ${sheets[i] > 1 ? `${n}–${n + sheets[i] - 1}` : n} z ${total}`;
+    n += sheets[i];
+  });
+}
+
 /** Lays the documents out on pages attached to `host` (must be in the document to be measured). */
 export function layoutPages(docs: PageDoc[], setup: PageSetup, host: HTMLElement): HTMLElement[] {
   const p = PAPER[setup.paper];
@@ -109,7 +135,7 @@ export function layoutPages(docs: PageDoc[], setup: PageSetup, host: HTMLElement
       }
     }
   }
-  pages.forEach((pg, i) => (pg.querySelector('.sr-pageno')!.textContent = `Strana ${i + 1} z ${pages.length}`));
+  finishPages(pages);
   return pages;
 }
 

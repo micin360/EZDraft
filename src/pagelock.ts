@@ -8,7 +8,7 @@
  * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
  * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
  */
-import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { MORE_TEXT, STANDARD_RULES, contdOn, textLines, lineWidth, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
 import { inPageRange, type PageRange } from './exportopts';
 import { textDiff } from './textdiff';
@@ -21,8 +21,8 @@ export function pageLetters(n: number): string {
   return s;
 }
 
-/** Whether element `i` is inside a dual dialogue (#350, D-170) – after its left cue: no page is anchored there. */
-const inPair = (pairs: readonly DualPair[], i: number) => pairs.some((d) => i > d.start && i < d.end);
+/** Whether the place `o` in element `i` is inside a dual dialogue (#350, D-170) – after the start of its left cue: no page is anchored there. */
+const inPair = (pairs: readonly DualPair[], i: number, o: number) => pairs.some((d) => (i > d.start || (i === d.start && o > 0)) && i < d.end);
 
 /**
  * The anchors of the pages of a pagination: where each page starts (page 1 = the first element). A page that
@@ -33,9 +33,9 @@ export function lockPages(blocks: Block[], pag: Pagination): PageLock | undefine
   const pairs = pag.duals ?? [];
   const at = new Map<number, PageAnchor>();
   at.set(1, { b: blocks[0].id, o: 0, p: 1 });
-  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page) && !inPair(pairs, i)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
+  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page) && !inPair(pairs, i, 0)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
   for (const [i, list] of pag.splits)
-    for (const s of list) if (blocks[i] && !at.has(s.page) && !inPair(pairs, i)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
+    for (const s of list) if (blocks[i] && !at.has(s.page) && !inPair(pairs, i, s.offset)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
   return { pages: [...at.values()].sort((a, b) => a.p - b.p) };
 }
 
@@ -146,13 +146,16 @@ interface Pos {
   p: number;
 }
 
-/** An offset inside a text snapped back to the start of a word (0 = the element's start). */
-function snap(text: string, o: number): number {
+/** An offset inside a text with `width` characters on a line, snapped back to the start of a word (0 = the element's start). */
+function snap(text: string, o: number, width: number): number {
   if (o <= 0) return 0;
   if (o >= text.length) return -1;
   let k = o;
   while (k > 0 && !/\s/.test(text[k - 1])) k--;
-  return k;
+  // (A word longer than a line is cut between lines anyway: a page may start inside it, #745.)
+  let end = o;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  return textLines(text.slice(k, end), width) > 1 ? o : k;
 }
 
 /**
@@ -160,15 +163,15 @@ function snap(text: string, o: number): number {
  * increasing run – a page moved elsewhere loses only its own anchor, not the pages after it); one whose
  * element is gone, past its end or inside a dual dialogue (the pair is never cut) is skipped.
  */
-export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
+export function resolveAnchors(blocks: Block[], lock: PageLock, rules: PageRules = STANDARD_RULES): Pos[] {
   const index = new Map(blocks.map((b, i) => [b.id, i]));
   const pairs = dualPairs(blocks);
   const all: Pos[] = [];
   for (const a of lock.pages) {
     const i = index.get(a.b);
-    if (i === undefined || inPair(pairs, i)) continue;
-    const o = snap(blocks[i].text, a.o);
-    if (o >= 0) all.push({ i, o, p: a.p });
+    if (i === undefined) continue;
+    const o = snap(blocks[i].text, a.o, lineWidth(blocks[i].type, rules));
+    if (o >= 0 && !inPair(pairs, i, o)) all.push({ i, o, p: a.p });
   }
   // Longest strictly increasing subsequence by (i, o), O(n log n): tails[k] = the index in `all` of the smallest
   // end of a run of length k + 1; prev = the run's link back.
@@ -221,13 +224,13 @@ function speechCue(blocks: Block[], i: number): string | null {
   return null;
 }
 
-/** Whether a page starting at `pos` continues a speech (its cue repeated with „(CONT'D)“, „(MORE)“ before). */
-function continues(blocks: Block[], pos: { i: number; o: number }): string | null {
+/** Whether a page (of `LPP` lines) starting at `pos` continues a speech (its cue repeated with „(CONT'D)“, „(MORE)“ before). */
+function continues(blocks: Block[], pos: { i: number; o: number }, LPP: number, rules: PageRules): string | null {
   const cue = speechCue(blocks, pos.i);
   if (cue === null) return null;
   // At the start of the speech's first element after the cue: not a continuation.
   if (pos.o === 0 && blocks[pos.i - 1]?.type === 'character') return null;
-  return contdCue(cue);
+  return contdOn(cue, lineWidth('character', rules), LPP);
 }
 
 /** The labels of a segment's pages: its own numbers first, the rest A-pages; fewer pages join the numbers. */
@@ -251,7 +254,7 @@ function segmentLabels(base: number, own: number, count: number, before: boolean
  * No anchor that fits = the plain pagination (numbered as it would be).
  */
 export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, lock: PageLock): Pagination {
-  const anchors = withText(blocks, resolveAnchors(blocks, lock));
+  const anchors = withText(blocks, resolveAnchors(blocks, lock, rules));
   if (!anchors.length || !blocks.length) return paginateLines(blocks, LPP, undefined, rules);
   // Segments: [start, end) positions; the first starts at the script's start.
   const starts: (Pos & { before?: boolean })[] = [];
@@ -277,7 +280,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
     // The segment's elements: [global index, offset of the piece in it, its text]; a cue / „(MORE)“ added.
     const parts: { gi: number; off: number }[] = [];
     const seg: Block[] = [];
-    const cont = k > 0 || s.i > 0 || s.o > 0 ? continues(blocks, s) : null;
+    const cont = k > 0 || s.i > 0 || s.o > 0 ? continues(blocks, s, LPP, rules) : null;
     if (cont) seg.push({ id: '~cue', type: 'character', text: cont }), parts.push({ gi: -1, off: 0 });
     for (let i = s.i; i <= endI && i < blocks.length; i++) {
       const from = i === s.i ? s.o : 0;
@@ -285,10 +288,18 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       if (end && i === end.i && end.o === 0) break;
       // A piece cut at the next page's anchor: without the spaces before it (they'd wrap to a line of their own).
       const text = blocks[i].text.slice(from, to);
-      seg.push({ ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text });
+      const b: Block = { ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text };
+      // An element broken over pages keeps no room for its footnotes, as when it is not locked (paginate.ts `flow`).
+      if (from > 0 || to < blocks[i].text.length) b.id = `${b.id}~`;
+      // A caption going on on the next page: the picture is on the page before (#745).
+      if (from > 0 && b.type === 'image') {
+        b.type = 'shot';
+        delete b.img;
+      }
+      seg.push(b);
       parts.push({ gi: i, off: from });
     }
-    if (end && continues(blocks, end)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });
+    if (end && continues(blocks, end, LPP, rules)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });
     const pag = seg.length ? paginateLines(seg, LPP, undefined, rules) : null;
     const count = pag ? pag.pageCount : 1;
     const first = pages + 1;

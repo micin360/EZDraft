@@ -11,6 +11,7 @@
 import { clipText } from './shorttext';
 import { pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { pageRules } from './paginate';
+import { finishPages } from './printpages';
 import { parseHeading, SceneInfo } from './scenes';
 import { BANNER_LABELS, bankScenes, daySummary, formatEighths, formatScreenTime, SceneFacts, sceneFacts, stripCodes, stripTone, StripTone } from './schedule';
 
@@ -424,11 +425,11 @@ export function renderReport(docs: ReportDoc[], opts: ScheduleReportOptions, pro
         tbody = startTable(sec, placed > 0);
         tbody.append(...carry, tr);
         placed += carry.length + 1;
-        // A single row taller than a page is clipped (rows are kept short, so this doesn't happen in practice).
+        // (A single row taller than a page goes on over the next sheets – finishPages.)
       }
     }
   }
-  pages.forEach((p, i) => (p.querySelector('.sr-pageno')!.textContent = `Strana ${i + 1} z ${pages.length}`));
+  finishPages(pages);
   return pages;
 }
 

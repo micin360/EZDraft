@@ -8,7 +8,7 @@ import { savedNow, savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
-import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, hfValuesOf, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
+import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, hasHeaderFooter, headerFooter, headerFooterEls, hfValuesOf, introPageEls, introPages, joinIntro, metaField, titlePageEls, type EditField, type MetaValues } from './titlepage';
 
 export type TitleTab = 'title' | 'intro' | 'hf';
 
@@ -498,8 +498,9 @@ export class TitlePageView {
     }
     let page: HTMLElement;
     if (this.tab === 'title') {
-      page = titlePageEl(meta, 'screenplay title-page');
-      this.caption.textContent = 'Náhled titulní strany';
+      const sheets = titlePageEls(meta, size, 'screenplay title-page');
+      page = sheets[0];
+      this.caption.textContent = `Náhled titulní strany${sheets.length > 1 ? ` – pokračuje na ${sheets.length} listech` : ''}`;
     } else if (this.tab === 'intro') {
       // The focused page's first sheet (a long page goes on over more sheets).
       const all = this.introValues();

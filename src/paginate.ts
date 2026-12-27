@@ -60,7 +60,10 @@ export const CONTD_RE = /\(\s*(?:cont['’]?d\.?|cont\.|continued|pokrač\.?|pok
 export interface PageRules {
   width: 60 | 61;
   anywhere: boolean;
-  /** A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); else kept whole. */
+  /**
+   * A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); else kept whole –
+   * unless it is taller than a page: that one always breaks (#745, D-261).
+   */
   splitDual?: boolean;
   /**
    * Footnotes (#359, D-177): the lines the footnotes of an element take at the bottom of its page, by element
@@ -101,6 +104,27 @@ export const FOOTNOTE_INDENT = 4;
 export function footnoteLines(text: string, rules: PageRules = STANDARD_RULES): number {
   // A placeholder word as wide as the number and its space (the wrap counts no leading spaces).
   return 1 + wrap('x'.repeat(FOOTNOTE_INDENT - 1) + ' ' + text.replace(/\s+/g, ' ').trim(), rules.width);
+}
+
+/**
+ * The footnotes of a page that fit in the `room` lines under its text (#745, D-261). When not all do, the longest go
+ * first – after the script, whole (`out`) – until the rest and a line saying so (`say`) fit; `low` = not even that
+ * line does: the page is full of text.
+ */
+export function fitFootnotes<T extends { n: number; text: string }>(notes: readonly T[], room: number, rules: PageRules = STANDARD_RULES): { left: T[]; out: T[]; say: string; low: boolean } {
+  const lines = (text: string) => footnoteLines(text, rules);
+  const sum = (l: readonly T[]) => l.reduce((n, f) => n + lines(f.text), 0);
+  const left = [...notes];
+  const out: T[] = [];
+  let say = '';
+  while (left.length && sum(left) + (say ? lines(say) : 0) > room) {
+    const longest = left.reduce((a, b) => (lines(b.text) > lines(a.text) ? b : a));
+    left.splice(left.indexOf(longest), 1);
+    out.push(longest);
+    out.sort((a, b) => a.n - b.n);
+    say = `Celé znění na konci: ${out.map((f) => f.n).join(', ')}`;
+  }
+  return { left, out, say, low: out.length > 0 && lines(say) > room };
 }
 
 /** The lines the footnotes of each element take at the bottom of its page (#359, D-177). */
@@ -311,6 +335,18 @@ export function contdCue(cue: string): string {
   return CONTD_RE.test(t) ? t : `${t} ${CONTD_TEXT}`.trim();
 }
 
+/**
+ * The cue repeated on a page of `LPP` lines (`width` characters a line): `contdCue`, unless it is so long that
+ * the speech would never get on (#745) – then one line of its beginning.
+ */
+export function contdOn(cue: string, width: number, LPP: number): string {
+  const full = contdCue(cue);
+  if (wrap(full, width) + 1 + MIN_SPLIT_LINES <= LPP) return full;
+  let k = Math.max(1, width - CONTD_TEXT.length - 2);
+  if (inPair(full, k)) k--;
+  return `${full.slice(0, k).trimEnd()}… ${CONTD_TEXT}`;
+}
+
 // ------------------------------------------------------------------ pagination
 
 export interface PageBreak {
@@ -440,7 +476,14 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
   const sides = dualSides(blocks, pairs);
   const pairAt = new Map(pairs.map((d) => [d.start, d]));
   const duals: DualPlace[] = [];
-  const h = heights ?? blockHeights(blocks, rules, sides);
+  let h = heights ?? blockHeights(blocks, rules, sides);
+  let ownHeights = !heights;
+  /** Another height of element `i` (never written into the caller's list). */
+  const setHeight = (i: number, lines: number) => {
+    if (!ownHeights) h = h.slice();
+    ownHeights = true;
+    h[i] = lines;
+  };
   /** An element with footnotes stays on one page with them (#359) – unless it is taller than a page. */
   const whole = (i: number) => !!rules.notes?.has(blocks[i].id) && h[i] <= LPP;
   /** Characters on a line of block `i` (in its column when it is in a dual dialogue). */
@@ -486,8 +529,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
 
   /**
    * Places block `i` (already on this page – `blockPage` set) from `from` on, broken across as many pages
-   * as it needs: at the end of a sentence (or any line), at least MIN_SPLIT_LINES lines on each page; a
-   * paragraph that can't break overflows as before.
+   * as it needs: at the end of a sentence (or any line), at least MIN_SPLIT_LINES lines on each page.
    */
   const flow = (i: number, from: number) => {
     let rest = linesFrom(i, from);
@@ -506,8 +548,47 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       from = sp.at;
       rest = linesFrom(i, from);
     }
-    used += rest;
-    // A paragraph that can't break simply overflows onto further pages.
+    if (used + rest <= LPP) used += rest;
+    else overflow(i, from);
+  };
+
+  /**
+   * The last resort (#745): block `i` from `from` on, which has no better place to break and doesn't fit on the
+   * rest of this page, goes on over the next pages line by line – the print cuts off whatever is below the
+   * paper's edge, so nothing may ever stay there.
+   */
+  const overflow = (i: number, from: number) => {
+    const b = blocks[i];
+    const w = widthOf(i);
+    // A picture's box never breaks: the lines after it are its caption's.
+    const box = b.type === 'image' && from === 0 ? imageBox(b.img).lines : 0;
+    // The footnotes of an element: as much room as its last page has (the rest is printed after the script).
+    const notes = from === 0 ? Math.max(0, h[i] - box - wrap(b.text, w)) : 0;
+    let head = box;
+    for (;;) {
+      const starts = lineStarts(b.text.slice(from), w);
+      const room = LPP - used - head;
+      // (A blank line at the very end is no page of its own.)
+      if (starts.length <= room || (room > 0 && from + starts[room] >= b.text.length)) {
+        used = Math.min(LPP, used + head + starts.length + notes);
+        return;
+      }
+      if (room < 1) {
+        if (from > 0 || used === 0) break; // a page too small even for a picture or one line
+        breaks.set(i, { page: page + 1, pad: Math.max(0, LPP - used) });
+        page++;
+        used = 0;
+        blockPage[i] = page;
+        blockLine[i] = 0;
+        continue;
+      }
+      from += starts[room];
+      addSplit(i, { offset: from, page: page + 1, pad: 0 });
+      page++;
+      used = 0;
+      head = 0;
+    }
+    used += head + wrap(b.text.slice(from), w);
     while (used > LPP) {
       used -= LPP;
       page++;
@@ -561,21 +642,17 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     blockPage[i] = page;
     blockLine[i] = used;
     if (SPLITS.has(t) && !whole(i)) flow(i, 0);
-    else {
-      used += h[i];
-      while (used > LPP) {
-        used -= LPP;
-        page++;
-      }
-    }
+    else if (used + h[i] <= LPP) used += h[i];
+    else overflow(i, 0);
   }
 
   /**
    * The latest place to break a speech ending at `end` from block `start` / offset `from` on when `room`
    * lines are left for it on this page (the cue and „(MORE)“ already taken off): `j` the block the next page
    * starts in, `at` the offset in it (0 = between blocks), `lines` the speech's lines left on this page.
+   * `hard` (#745): after any line of any of its elements – for what has no such place and is taller than a page.
    */
-  function speechBreak(end: number, room: number, start: number, from: number, anywhereNow: boolean): { j: number; at: number; lines: number } | null {
+  function speechBreak(end: number, room: number, start: number, from: number, anywhereNow: boolean, hard = false): { j: number; at: number; lines: number } | null {
     let best: { j: number; at: number; lines: number } | null = null;
     let before = 0;
     for (let j = start; j < end && before <= room; j++) {
@@ -590,27 +667,88 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         const sp = findSplit(blocks[j].text, j === start ? from : 0, widthOf(j), room - before, anywhereNow);
         if (sp) best = { j, at: sp.at, lines: before + sp.lines };
       }
+      if (hard) {
+        if (j > start && before > 0) best = { j, at: 0, lines: before };
+        const f = j === start ? from : 0;
+        const starts = lineStarts(blocks[j].text.slice(f), widthOf(j));
+        const k = Math.min(room - before, starts.length - 1);
+        if (k > 0 && f + starts[k] < blocks[j].text.length) best = { j, at: f + starts[k], lines: before + k };
+      }
       before += lj;
     }
     return best;
+  }
+
+  /** A cue that leaves no room for a line of its speech and „(MORE)“ under it is broken as well (#745). */
+  function longCue(lines: number): boolean {
+    return lines + 1 + MIN_SPLIT_LINES > LPP;
+  }
+  /** A page that starts in element `j` at `at` goes on with the speech of cue `c` (as pagelock.ts `continues`). */
+  function goesOn(c: number, j: number, at: number): boolean {
+    return j > c + 1 || (j === c + 1 && at > 0);
   }
 
   /**
    * A speech: the cue at `c` and the parentheticals / dialogue after it. Kept together when it fits; else
    * broken (#298) – between its blocks or inside a dialogue, never after the cue or a parenthetical, with
    * at least MIN_SPLIT_LINES lines of it on each page: „(MORE)“ at the bottom, „JMÉNO (CONT'D)“ on top of
-   * the next page. Returns the index after the speech.
+   * the next page. One that has no such place and doesn't fit on a page either breaks after any line (#745).
+   * Returns the index after the speech.
    */
   function speech(c: number): number {
     let end = c + 1;
     while (end < blocks.length && (blocks[end].type === 'parenthetical' || blocks[end].type === 'dialogue')) end++;
-    const contd = contdCue(blocks[c].text);
+    const contd = contdOn(blocks[c].text, lineWidth('character', rules), LPP);
     const contdLines = wrap(contd, lineWidth('character', rules));
-    const breakAt = (room: number, start: number, from: number, anywhereNow: boolean) => speechBreak(end, room, start, from, anywhereNow);
+    const breakAt = (room: number, start: number, from: number, anywhereNow: boolean, hard = false) => speechBreak(end, room, start, from, anywhereNow, hard);
 
     let j = c + 1;
     let from = 0;
     let cueLines = h[c];
+    let all = cueLines;
+    for (let k = j; k < end; k++) all += h[k];
+    /**
+     * The speech whole in `room` lines, its footnotes with what its text leaves (#745); false = nothing to gain by it.
+     * Only where there is no place to break it: the pages of a script that had one stay as they were.
+     */
+    const fitNotes = (room: number): boolean => {
+      if (!rules.notes) return false;
+      const text: number[] = [];
+      for (let k = c; k < end; k++) text.push(rules.notes.has(blocks[k].id) ? Math.min(h[k], wrap(blocks[k].text, widthOf(k))) : h[k]);
+      let left = room - text.reduce((a, b) => a + b, 0);
+      if (left < 0) return false;
+      let cut = false;
+      text.forEach((n, x) => {
+        const keep = Math.min(h[c + x] - n, left);
+        left -= keep;
+        if (n + keep < h[c + x]) cut = true;
+        setHeight(c + x, n + keep);
+      });
+      cueLines = h[c];
+      return cut;
+    };
+    if (all > LPP) {
+      // Footnotes that would not fit on a page even with their element alone take the room there is.
+      if (rules.notes) {
+        for (let k = j; k < end; k++) {
+          // (Under the cue, or under the repeated one, which has none; a line for „(MORE)“ but after the last element.)
+          const most = LPP - (k === c + 1 ? cueLines : contdLines) - (k < end - 1 ? 1 : 0);
+          if (!rules.notes.has(blocks[k].id) || h[k] <= most) continue;
+          const text = wrap(blocks[k].text, widthOf(k));
+          if (blocks[k].type !== 'dialogue' || text < MIN_SPLIT_LINES * 2) setHeight(k, Math.max(text, most));
+        }
+        // Those of the cue itself leave the speech its room – or some of it, when it doesn't fit on a page.
+        // (Under a heading – but not one so long that the cue has no room under it.)
+        const above = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
+        const heading = longCue(above + wrap(blocks[c].text, widthOf(c))) ? 0 : above;
+        if (longCue(cueLines + heading) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - heading - 1 - MIN_SPLIT_LINES)));
+        cueLines = h[c];
+      }
+      if (longCue(cueLines)) {
+        j = c;
+        cueLines = 0;
+      }
+    }
     let cont = false; // on a page the speech continues on („(CONT'D)“)
     const restLines = () => {
       let n = 0;
@@ -626,12 +764,14 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       let sp = breakAt(room, j, from, anywhere);
       // On top of a page the speech can't move on: it breaks between lines when no sentence ends fit.
       if (!sp && top && !anywhere) sp = breakAt(room, j, from, true);
+      if (!sp && top && !cont && j > c && fitNotes(LPP - used - sb)) continue;
+      if (!sp && top) sp = breakAt(room, j, from, true, true);
       if (!sp) {
-        if (!top && !cont) {
+        if (used > 0 && !cont) {
           breakBefore(c);
           continue;
         }
-        break; // can't break at all: it overflows
+        break; // no room for a line of it at all
       }
       used += sb;
       if (!cont) {
@@ -651,16 +791,17 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         blockLine[sp.j] = at;
       }
       used += cueLines + sp.lines;
-      addSplit(sp.j, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used - 1), more: true, contd });
+      const on = goesOn(c, sp.j, sp.at);
+      addSplit(sp.j, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used - (on ? 1 : 0)), ...(on ? { more: true as const, contd } : {}) });
       page++;
       used = 0;
+      cueLines = on ? contdLines : 0;
       if (sp.at === 0) {
         blockPage[sp.j] = page;
-        blockLine[sp.j] = contdLines;
+        blockLine[sp.j] = cueLines;
       }
       j = sp.j;
       from = sp.at;
-      cueLines = contdLines;
       cont = true;
     }
     // The (rest of the) speech on this page.
@@ -675,27 +816,40 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         blockPage[k] = page;
         blockLine[k] = used;
       }
-      used += k === j ? linesFrom(k, from) : h[k];
-    }
-    while (used > LPP) {
-      used -= LPP;
-      page++;
+      const start = k === j ? from : 0;
+      const lines = linesFrom(k, start);
+      if (used + lines <= LPP) used += lines;
+      else overflow(k, start);
     }
     return end;
   }
 
   /**
    * A dual dialogue (#350, D-170): the pair from its left cue `c` – the two speeches side by side, as tall as
-   * the taller column. Kept whole (moved on to the next page as a speech is; one taller than a page
-   * overflows); with the rule `splitDual` broken as a speech is, each column on its own at the same page
-   * break: „(MORE)“ under a column that goes on, its cue with „(CONT'D)“ on top of the next page. Returns the
-   * index after the pair.
+   * the taller column. Kept whole (moved on to the next page as a speech is); with the rule `splitDual` – and
+   * always when it is taller than a page (#745, D-261) – broken as a speech is, each column on its own at the
+   * same page break: „(MORE)“ under a column that goes on, its cue with „(CONT'D)“ on top of the next page.
+   * Returns the index after the pair.
    */
   function dualSpeech(c: number): number {
     const pr = pairAt.get(c)!;
+    const height = (from: number, to: number) => {
+      let n = 0;
+      for (let k = from; k < to; k++) n += h[k];
+      return n;
+    };
+    // The pair's footnotes are counted on its cues, the same lines on both: they alone never make it tall.
+    const cueText = [pr.start, pr.mid].map((cue) => Math.min(h[cue], wrap(blocks[cue].text, widthOf(cue))));
+    const notes = h[pr.start] - cueText[0];
+    const text = Math.max(height(pr.start, pr.mid) - notes, height(pr.mid, pr.end) - (h[pr.mid] - cueText[1]));
+    const tall = text > LPP;
+    const split = tall || !!rules.splitDual;
+    /** The footnotes take at most `room` lines. */
+    const cutNotes = (room: number) => [pr.start, pr.mid].forEach((cue, k) => setHeight(cue, cueText[k] + Math.min(notes, Math.max(0, room))));
     const column = (cue: number, end: number) => {
-      const contd = contdCue(blocks[cue].text);
-      return { cue, end, j: cue + 1, from: 0, cueLines: h[cue], contd, contdLines: wrap(contd, dualWidth('character')), started: false, done: false, next: -1, stat: { lines: 0, pads: 0, marks: 0 } };
+      const contd = contdOn(blocks[cue].text, dualWidth('character'), LPP);
+      const long = tall && longCue(wrap(blocks[cue].text, widthOf(cue)));
+      return { cue, end, j: long ? cue : cue + 1, from: 0, cueLines: long ? 0 : h[cue], contd, contdLines: wrap(contd, dualWidth('character')), started: false, done: false, next: -1, stat: { lines: 0, pads: 0, marks: 0 } };
     };
     const cols = [column(pr.start, pr.mid), column(pr.mid, pr.end)];
     type Col = (typeof cols)[number];
@@ -723,9 +877,13 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       }
       return at;
     };
-    /** Where each column breaks with `room` lines left (null = it fits whole); a column that can't = null. */
-    const plan = (room: number, anywhereNow: boolean) => {
-      const out = cols.map((x) => (x.done || rest(x) <= room ? null : speechBreak(x.end, room - x.cueLines - 1, x.j, x.from, anywhereNow)));
+    /**
+     * Where each column breaks with `room` lines left (null = it fits whole); a column that can't = null. `hard`:
+     * a column with no better place breaks after any line (#745).
+     */
+    const plan = (room: number, anywhereNow: boolean, hard = false) => {
+      const at = (x: Col, h?: boolean) => speechBreak(x.end, room - x.cueLines - 1, x.j, x.from, anywhereNow, h);
+      const out = cols.map((x) => (x.done || rest(x) <= room ? null : (at(x) ?? (hard ? at(x, true) : null))));
       return cols.some((x, k) => !out[k] && !x.done && rest(x) > room) ? null : out;
     };
     let cont = false;
@@ -735,14 +893,34 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       if (Math.max(rest(cols[0]), rest(cols[1])) <= room) break;
       // On top of the page – or under a heading that is: moving on would leave the heading alone.
       const top = used === 0 || (!cont && underTopHeading(c));
-      let sps = rules.splitDual ? plan(room, anywhere) : null;
-      if (!sps && rules.splitDual && top && !anywhere) sps = plan(room, true);
+      let sps = split ? plan(room, anywhere) : null;
+      if (!sps && split && top && !anywhere) sps = plan(room, true);
+      if (!sps && top && !cont && !tall && notes > 0 && text <= room) {
+        // Its text fits here, only the footnotes don't: they take the room there is.
+        cutNotes(room - text);
+        for (const x of cols) x.cueLines = h[x.cue];
+        break;
+      }
+      const some = Math.max(0, room - 1 - MIN_SPLIT_LINES - Math.max(...cueText));
+      if (!sps && top && !cont && tall && h[pr.start] - cueText[0] > some) {
+        // Those of a tall pair with no place to break leave some room for its text.
+        cutNotes(some);
+        for (const x of cols) if (x.j > x.cue) x.cueLines = h[x.cue];
+        continue;
+      }
+      if (!sps && split && top) sps = plan(room, true, true);
       if (!sps) {
-        if (!top && !cont) {
+        // (Also one that fits on a page but not under the heading on top of this one: whole on the next page.)
+        if (used > 0 && !cont) {
           breakBefore(c);
+          if (tall) {
+            // On the next page there is room for the footnotes again.
+            cutNotes(notes);
+            for (const x of cols) if (x.j > x.cue) x.cueLines = h[x.cue];
+          }
           continue;
         }
-        break; // can't break at all: it overflows
+        break; // no room for a line of it at all
       }
       used += sb;
       const base = used;
@@ -760,15 +938,16 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
           blockLine[sp.j] = at;
         }
         const lines = x.cueLines + sp.lines;
-        const pad = Math.max(0, LPP - base - lines - 1);
-        addSplit(sp.j, { offset: sp.at, page: page + 1, pad, more: true, contd: x.contd, ...(k === 1 && sps![0] ? { twin: true as const } : {}) });
-        x.stat.lines += lines + 1;
+        const on = goesOn(x.cue, sp.j, sp.at);
+        const pad = Math.max(0, LPP - base - lines - (on ? 1 : 0));
+        addSplit(sp.j, { offset: sp.at, page: page + 1, pad, ...(on ? { more: true as const, contd: x.contd } : {}), ...(k === 1 && sps![0] ? { twin: true as const } : {}) });
+        x.stat.lines += lines + (on ? 1 : 0);
         x.stat.pads += pad;
         x.stat.marks++;
         x.next = sp.at === 0 ? sp.j : -1;
         x.j = sp.j;
         x.from = sp.at;
-        x.cueLines = x.contdLines;
+        x.cueLines = on ? x.contdLines : 0;
       });
       page++;
       used = 0;
@@ -776,7 +955,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       for (const x of cols) {
         if (x.done || x.next < 0) continue;
         blockPage[x.next] = page;
-        blockLine[x.next] = x.contdLines;
+        blockLine[x.next] = x.cueLines;
       }
     }
     // The (rest of the) pair on this page.
@@ -794,6 +973,9 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       used -= LPP;
       page++;
     }
+    // The room of the pair's footnotes (on its cues) is not drawn in the columns: the editor would move the right
+    // one up by it.
+    for (const x of cols) x.stat.lines -= h[x.cue] - wrap(blocks[x.cue].text, widthOf(x.cue));
     duals.push({ ...pr, cols: [cols[0].stat, cols[1].stat] });
     return pr.end;
   }
