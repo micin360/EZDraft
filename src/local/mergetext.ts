@@ -29,7 +29,7 @@ interface Edge {
 }
 
 /** Edits base -> other as hunks (Myers diff on code points; very different texts = one hunk). */
-export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500, edge?: Edge): Hunk[] {
+export function hunks(a: readonly string[], b: readonly string[], side: 0 | 1, overSpace = true, maxD = 500, edge?: Edge): Hunk[] {
   let p = 0;
   while (p < a.length && p < b.length && a[p] === b[p]) p++;
   // (One list used up: its first token after the part may be the other's next one.)
@@ -96,7 +96,7 @@ export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, m
  * "kept" by one diff and replaced by the other (both equally short), splitting the same edit
  * differently on the two sides.
  */
-function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
+function joinOverSpace(a: readonly string[], hs: Hunk[]): Hunk[] {
   const out: Hunk[] = [];
   for (const h of hs) {
     const last = out[out.length - 1];
@@ -259,7 +259,7 @@ interface Kept {
   asked: { kind: 'check' | 'seen'; kept: string; other: string; answer: unknown }[];
   out: unknown;
 }
-const KEPT_MAX = 24;
+const KEPT_MAX = 32;
 const recent: Kept[] = [];
 type Answers = { check?: ConflictCheck; seen?: (kept: string, other: string) => boolean };
 
@@ -290,7 +290,7 @@ function remember<T>(name: string, texts: string[], fns: Answers | null, make: (
  * space that is already there) is moved as far right as it goes – so the same edit made on both
  * sides is always at the same place, whichever way each diff happened to align it.
  */
-function slideRight(a: string[], hs: Hunk[], edge?: Edge): Hunk[] {
+function slideRight(a: readonly string[], hs: Hunk[], edge?: Edge): Hunk[] {
   for (let i = 0; i < hs.length; i++) {
     const h = hs[i];
     const limit = i + 1 < hs.length ? hs[i + 1].s : a.length;
@@ -333,6 +333,8 @@ export function tokens(t: string): string[] {
   if (last < t.length) out.push(...(t.slice(last).match(WORDS) ?? []));
   return out;
 }
+/** `tokens` of a whole text, a long one split once for all the steps of its merge (#756). Never changed by who asks. */
+const split = (t: string): readonly string[] => (t.length < 500 ? tokens(t) : remember('tokens', [t], null, () => tokens(t)));
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
 /** How many texts were split into tokens and how long they were together, merges done on a part (the tests count the work, not the time). */
 export const work = { split: 0, chars: 0, parts: 0 };
@@ -389,7 +391,7 @@ const blank = (t: string): boolean => {
  * aligned first and punctuation / white space only between them (#32): a full stop or a space matched
  * on its own could pull a sentence apart and repeat what both sides typed.
  */
-export function matchMap(a: string[], b: string[], overSpace = true, edge?: Edge): Int32Array {
+export function matchMap(a: readonly string[], b: readonly string[], overSpace = true, edge?: Edge): Int32Array {
   const ai: number[] = [];
   const bi: number[] = [];
   a.forEach((t, i) => {
@@ -438,17 +440,18 @@ export function matchMap(a: string[], b: string[], overSpace = true, edge?: Edge
  * each) stays matched as a whole and words are aligned only between such sentences – an unchanged
  * sentence is never pulled apart to match its words with a neighbouring edited one.
  */
-function sentenceMatch(a: string[], b: string[], both: Set<string>, part?: Part): Int32Array {
+function sentenceMatch(a: readonly string[], b: readonly string[], both: Set<string>, part?: Part): Int32Array {
   const edge = part?.edge;
   const sa = sentencesOf(a);
   const sb = sentencesOf(b);
   // A sentence both sides typed the same (`both`, not in `a`) never takes words of `a` (#142): its words
   // matched there would pull a sentence the other side rewrote apart, and repeat them.
   if (sb.some((x) => both.has(x.key))) {
-    b = [...b];
-    for (const x of sb) if (both.has(x.key)) for (let k = x.s; k < x.e; k++) b[k] = '\u0002' + b[k];
+    const own = [...b];
+    for (const x of sb) if (both.has(x.key)) for (let k = x.s; k < x.e; k++) own[k] = '\u0002' + b[k];
+    b = own;
   }
-  const once = (ss: Seg[]) => {
+  const once = (ss: readonly Seg[]) => {
     const n = new Map<string, number>();
     for (const x of ss) n.set(x.key, (n.get(x.key) ?? 0) + 1);
     return n;
@@ -513,7 +516,14 @@ interface Seg {
 }
 
 /** The sentences of a token list with a word in them (and no marker); a line break ends one too. */
-function sentencesOf(t: string[]): Seg[] {
+const sentencesOf = (t: readonly string[]): readonly Seg[] => {
+  let out = foundSentences.get(t);
+  if (!out) foundSentences.set(t, (out = findSentences(t)));
+  return out;
+};
+const foundSentences = new WeakMap<readonly string[], readonly Seg[]>();
+
+function findSentences(t: readonly string[]): Seg[] {
   const out: Seg[] = [];
   let i = 0;
   while (i < t.length) {
@@ -543,7 +553,7 @@ function sentencesOf(t: string[]): Seg[] {
 }
 
 /** `matchMap` on all tokens alike (Myers diff). */
-function plainMatch(a: string[], b: string[], overSpace = true, edge?: Edge): Int32Array {
+function plainMatch(a: readonly string[], b: readonly string[], overSpace = true, edge?: Edge): Int32Array {
   const m = new Int32Array(a.length).fill(-1);
   let delta = 0;
   let i = 0;
@@ -711,12 +721,12 @@ function withMarkers(b: string, x: string, y: string): string {
 function pieces(base: string, local: string, remote: string, part?: Part): Piece[] {
   if (local === remote || remote === base) return [{ s: local }];
   if (local === base) return [{ s: remote }];
-  const B = tokens(base);
-  const L = tokens(local);
-  const R = tokens(remote);
+  const B = split(base);
+  const L = split(local);
+  const R = split(remote);
   // Sentences both sides typed the same (once in each, without a marker after it; nowhere in the base
   // text).
-  const keysOf = (t: string[]) => {
+  const keysOf = (t: readonly string[]) => {
     const n = new Map<string, number>();
     for (const x of sentencesOf(t)) n.set(x.key, (n.get(x.key) ?? 0) + (x.e < t.length && isMarker(t[x.e]) ? 2 : 1));
     return n;
@@ -859,7 +869,7 @@ const ABBR = new Set(
  * followed by white space or the end; a full stop after an abbreviation, a single letter or a number
  * ("3. května") does not end one. A line break always does.
  */
-function sentenceEnd(t: string[], i: number): number {
+function sentenceEnd(t: readonly string[], i: number): number {
   if (!END.test(t[i])) return -1;
   if (t[i] === '.') {
     const w = t[i - 1] ?? '';
@@ -1377,9 +1387,9 @@ function wordEdits(a: string, b: string): { gone: string; put: string }[] {
 function holds(base: string, l: string, r: string, part?: Part): boolean {
   if (l === r) return true;
   if (r === base) return false;
-  const tr = tokens(r);
-  const own = hunks(tr, tokens(base), 0, false, undefined, part?.edge);
-  const other = hunks(tr, tokens(l), 0, false, undefined, part?.edge);
+  const tr = split(r);
+  const own = hunks(tr, split(base), 0, false, undefined, part?.edge);
+  const other = hunks(tr, split(l), 0, false, undefined, part?.edge);
   const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !blank(t));
   // (A marker only added – a pure insertion – may sit right next to an edit: checked below.)
   const markerOnly = (h: Hunk) => h.s === h.e && h.t.some(isMarker) && h.t.every((t) => isMarker(t) || /^\s+$/.test(t));

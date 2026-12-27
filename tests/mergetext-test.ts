@@ -238,6 +238,13 @@ run('long texts', from, 40 * more, () => 150 + int(500));
   const linked = work(251, true);
   check('a field with links and citations: the same', linked[1] < 20_000, String(linked[1]));
 
+  // Written at both ends of it: all of it has to be taken, each version split only once.
+  const all = `${NOTE}${rest(252)} Jana sedí.`;
+  const start = now.work.chars;
+  const both = now.mergeMarked(all, all.replace('čeká.', 'čeká na Janu.'), all.replace('sedí.', 'sedí doma.'), () => 'report', { narrow: true });
+  eq('written at both ends of a long text: both kept', both, { text: all.replace('čeká.', 'čeká na Janu.').replace('Jana sedí.', 'Jana sedí doma.'), found: [] });
+  check('... each version split once', now.work.chars - start < all.length * 5, `${now.work.chars - start} of ${all.length}`);
+
   // A remembered result is not given when the caller now says something else about it.
   const args = ['Petr jde domů.', 'Petr běží domů.', 'Petr letí domů.'] as const;
   const a = now.mergeMarked(...args, () => 'report');
@@ -246,4 +253,5 @@ run('long texts', from, 40 * more, () => 150 + int(500));
   eq('... and reported again', now.mergeMarked(...args, () => 'report'), was.mergeMarked(...args, () => 'report'));
 }
 
-if (fails) throw new Error(`${fails} failed`);
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+if (fails) process.exit(1);
