@@ -5,7 +5,7 @@
  */
 
 /** The text of an element (a `<style>` too). True = it was written. */
-export function writeText(el: Element, text: string): boolean {
+export function showText(el: Element, text: string): boolean {
   if (el.textContent === text) return false;
   el.textContent = text;
   return true;

@@ -4,7 +4,7 @@ import { enableSortable, isSorting } from './sortable';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { revealMenu } from './navigate';
 import { isWorkspaceId } from './workspaces';
-import { writeText } from './domwrite';
+import { showText } from './domwrite';
 
 export interface SidebarEvents {
   select(id: string): void;
@@ -226,7 +226,7 @@ export class Sidebar {
       sel.replaceChildren(new Option('Všechny scény', ''), ...opts.map((o) => new Option(o.label, o.value)));
       sel.value = opts.some((o) => o.value === current) ? current : '';
     }
-    sel.hidden = !opts.length;
+    if (sel.hidden !== !opts.length) sel.hidden = !opts.length;
   }
 
   setActive(index: number) {
@@ -265,7 +265,7 @@ export class Sidebar {
           s.synopsis.toLocaleUpperCase('cs').includes(q)),
     );
     const filtered = this.visible.length !== this.scenes.length;
-    writeText(this.count, filtered ? `${this.visible.length} / ${this.scenes.length}` : String(this.scenes.length));
+    showText(this.count, filtered ? `${this.visible.length} / ${this.scenes.length}` : String(this.scenes.length));
 
     if (!this.scenes.length) {
       const li = document.createElement('li');
@@ -306,7 +306,8 @@ export class Sidebar {
       const beats = this.ev.beatsOf?.(s.id) ?? [];
       const key = JSON.stringify([s.id, s.index, s.label, s.heading, s.characters, s.synopsis, !!s.omitted, color, chips?.outerHTML, words, beats.map((x) => [x.id, x.title, x.line])]);
       const li = row(key, () => this.sceneRow(s, color, chips, words, beats));
-      li.classList.toggle('active', s.index === this.activeIndex);
+      const on = s.index === this.activeIndex;
+      if (li.classList.contains('active') !== on) li.classList.toggle('active', on);
       items.push(li);
       slot(s.index + 1, `Vložit novou scénu za scénu ${s.label}`);
     });

@@ -18,7 +18,7 @@ import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
-import { writeText } from './domwrite';
+import { showText } from './domwrite';
 import { clashed, composingIn, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
@@ -221,7 +221,7 @@ export class ScriptNotes {
   }
 
   private updateStyles(tags: NoteTag[]) {
-    writeText(
+    showText(
       this.styleEl,
       tags.map((t) => `::highlight(sn-${safe(t.id)}) { background-color: ${rgba(t.color, 0.3)}; }`).join('\n') +
         `\n::highlight(sn-active) { background-color: rgba(255, 196, 0, 0.6); }`,

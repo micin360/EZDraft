@@ -36,7 +36,7 @@ import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from '
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, clipText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
-import { writeText } from './domwrite';
+import { showText } from './domwrite';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
@@ -3161,10 +3161,10 @@ function updateTitle() {
   const name = projectName();
   const unsaved = state.dirty && store.loc.kind === 'memory' && !cloud.isGuest;
   void setWindowTitle(`${unsaved ? '• ' : ''}${name} – AIDraft`);
-  writeText($('#doc-name'), name + (unsaved ? ' •' : ''));
+  showText($('#doc-name'), name + (unsaved ? ' •' : ''));
   $('#doc-name').title = store.where;
   const st = $('#save-status');
-  writeText(st, cloud.isGuest ? '' : store.statusText());
+  showText(st, cloud.isGuest ? '' : store.statusText());
   st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
   st.hidden = !st.textContent;
   // „⚠ Neuloženo“ in the status bar: said once, until the project is saved (each retry fails the same, #598).
@@ -3366,10 +3366,10 @@ function refresh() {
   chatApp?.refresh();
 
   const words = scriptWords(blocks);
-  writeText($('#st-pages'), String(pag.pageCount));
+  showText($('#st-pages'), String(pag.pageCount));
   const target = state.project.pageLayout?.target;
   const tEl = $('#st-target');
-  writeText(tEl, statusTargetText(pag.pageCount, target));
+  showText(tEl, statusTargetText(pag.pageCount, target));
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
@@ -3377,12 +3377,12 @@ function refresh() {
   pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
-  writeText($('#st-words'), words.toLocaleString('cs-CZ'));
+  showText($('#st-words'), words.toLocaleString('cs-CZ'));
   sprintView.report(sprintNumbers(blocks, pag, words));
   chatApp?.measure(sprintNumbers(blocks, pag, words));
   tableRead.repaint();
-  writeText($('#st-scenes'), String(state.scenes.length));
-  writeText($('#st-time'), formatRuntime(state.minutes));
+  showText($('#st-scenes'), String(state.scenes.length));
+  showText($('#st-time'), formatRuntime(state.minutes));
   scriptNotes.refresh();
   findBar.refresh();
   scriptCheck.refresh();
@@ -3423,7 +3423,7 @@ let elButtons: ElementBar | null = null;
 let dualUi: DualView | null = null;
 
 function updateTypeIndicator(type: ElementType) {
-  writeText($('#st-type'), ELEMENT_LABELS[type]);
+  showText($('#st-type'), ELEMENT_LABELS[type]);
   elButtons?.setCurrent(type);
   dualUi?.update();
 }
@@ -3450,7 +3450,7 @@ function updateWorkspaceStatus() {
   requestAnimationFrame(() => {
     wsStatusQueued = false;
     const el = $('#st-workspace');
-    if (!el.hidden) writeText(el, state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes));
+    if (!el.hidden) showText(el, state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes));
   });
 }
 

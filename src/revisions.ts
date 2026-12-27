@@ -15,7 +15,7 @@ import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
 import { carryAnchors, shiftAnchors } from './pagelock';
 import { textDiff } from './textdiff';
-import { writeText } from './domwrite';
+import { showText } from './domwrite';
 
 // ------------------------------------------------------------------ pure logic
 
@@ -353,7 +353,7 @@ export class Revisions {
   paint() {
     const p = this.host.project();
     const rs = p.revisions;
-    writeText(
+    showText(
       this.styleEl,
       rs.list
         .map((r) => {
