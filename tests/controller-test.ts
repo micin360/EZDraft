@@ -3970,6 +3970,37 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(300);
     eq(`#761 refused, the open one ${what}: not joined over it`, [priv.session === null, ctrl.pendingShared, titleNow() === 'Změněno při připojování', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], [true, null, what === 'joining', what === 'disconnected' ? 0 : 1]);
   }
+  // … refused twice in a row: the first joining ending does not end what holds for the second; opened on purpose, it is opened
+  for (const purpose of [false, true]) {
+    await switchTo(projectB());
+    hs.mayReplace = async () => true;
+    await ctrl.openCloud('pG761b');
+    hs.mayReplace = async () => false;
+    alerts.length = 0;
+    await ctrl.leaveForSwitch();
+    const one = pauseShareInfo('pG761b');
+    await ctrl.openCloud('pG761d');
+    await wait(50);
+    const titleB = titleNow();
+    local.meta.title = 'Psáno mezi tím';
+    if (purpose) {
+      await ctrl.leaveForSwitch();
+      await ctrl.openCloud('pG761b');
+      one.open();
+    } else {
+      local.meta.title = titleB;
+      await ctrl.leaveForSwitch();
+      const two = pauseShareInfo('pG761b');
+      await ctrl.openCloud('pG761d');
+      await wait(50);
+      one.open();
+      await wait(50);
+      local.meta.title = 'Psáno mezi tím';
+      two.open();
+    }
+    await wait(300);
+    eq(`#761 joined again twice${purpose ? ', the second time on purpose' : ''}`, [priv.loaded, titleNow() === 'Psáno mezi tím', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], purpose ? [true, false, 0] : [false, true, 1]);
+  }
   // … loaded from its backup since (other content than when it was left): joined again
   await switchTo(projectB());
   hs.mayReplace = async () => true;

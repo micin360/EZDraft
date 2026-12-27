@@ -103,6 +103,7 @@ export class SceneBreakdown {
   /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
   projectChanged(same: boolean) {
     if (same) return void (this.newNames &&= { ...this.newNames, project: this.host.project() });
+    this.newNames = null;
     const field = this.panel.querySelector<HTMLInputElement>('.bd-add input');
     if (!field) return;
     field.blur(); // (written on in it, the name would go to a scene of the previous project)

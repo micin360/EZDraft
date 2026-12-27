@@ -424,7 +424,13 @@ for (const [name, said, open, end] of kinds) {
   bd.refresh();
   await settle();
   eq('the breakdown opened after another project was loaded is not drawn over the name', [name.isConnected, name.selectionStart], [true, 2]);
-  write(name, '');
+  write(name, 'Lampa');
+  bd.open(false);
+  await loaded(false);
+  await loaded(true);
+  eq('a name left in the closed breakdown does not come to the next project, also when that one is loaded again', unsent(), []);
+  bd.open(true);
+  write($<HTMLInputElement>('#bd .bd-add input'), '');
 
   // The real threads of a note and of a card: written on after the same project was loaded, sent into the one shown now
   notes.open(true);

@@ -432,7 +432,7 @@ export class CloudController {
 
   /** May the project `pid` replace what is shown? (Written while it was waited for, #761.) */
   private async mayShow(pid: string): Promise<boolean> {
-    if (this.rejoining === pid && this.shows(pid)) return !this.keepsChanged(pid);
+    if (this.rejoining?.pid === pid && this.shows(pid)) return !this.keepsChanged(pid);
     if (this.shows(pid) || !this.host.mayReplace) return true;
     // (Its sharing ended while asked: one question for both.)
     this.askingShown ??= this.host.mayReplace().finally(() => (this.askingShown = null));
@@ -446,14 +446,15 @@ export class CloudController {
   private leftPrint: { pid: string; print: string | null } | null = null;
   private stayWithOpen(refused: string) {
     const back = this.cameFrom !== refused ? this.cameFrom : null;
-    if (back) {
-      if (this.keepsChanged(back)) return;
-      this.pendingShared = this.rejoining = back;
-    }
-    void this.reconnect().finally(() => (this.rejoining = null));
+    if (back && this.keepsChanged(back)) return;
+    if (back) this.pendingShared = back;
+    const mine = (this.rejoining = back ? { pid: back } : null);
+    void this.reconnect().finally(() => {
+      if (this.rejoining === mine) this.rejoining = null; // (a later one goes on)
+    });
   }
   /** Joined again by itself after a refusal: what is written into it until then stays. */
-  private rejoining: string | null = null;
+  private rejoining: { pid: string } | null = null;
 
   /** Changed since it was left: it stays as it is, not joined – and that is said. */
   private keepsChanged(pid: string): boolean {
@@ -1499,6 +1500,7 @@ export class CloudController {
   async leaveForSwitch() {
     const pid = this.isGuest ? (this.info?.pid ?? null) : null;
     const { accountTurn } = this;
+    this.rejoining = null; // the user opens something now, maybe this very project
     await this.leave();
     if (pid && accountTurn === this.accountTurn) this.pendingShared = pid;
   }
