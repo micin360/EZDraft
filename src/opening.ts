@@ -13,13 +13,13 @@ import { NO_CLOUD } from './cloud/nocloud';
 import { deviceHas, heldNow, noteHeld } from './cloud/heldstate';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
-import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
+import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, locKeyOf, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
 import { follows } from './caps';
 import { sameContent } from './local/merge';
 import { BackupData, type BackupInfo, projectKeyOf, sameProject, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
-import { isForbidden, type AccessGate } from './local/access';
+import { FileForbidden, isForbidden, type AccessGate } from './local/access';
 import { inBrackets } from './neterror';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
@@ -124,7 +124,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon' | 'id'>>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error' | 'movePlaced'>>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -563,7 +563,6 @@ export class BackupWriter {
     }
     if (r !== 'ok') return false;
     this.written = mark;
-    if (id === this.id) await h.store.movePlaced?.(data.loc as Location);
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -850,7 +849,9 @@ export interface OpenerHost {
   addRecent(path: string, name: string): void;
   errMsg(e: unknown): string;
   /** Desktop: access to files outside the permitted folders, confirmed once per run (#115). */
-  access?: Pick<AccessGate, 'file'>;
+  access?: Pick<AccessGate, 'file'> & Partial<Pick<AccessGate, 'folder'>>;
+  /** The project was found under the new name of a rename that was cut off (#765): what is kept by its place goes with it. */
+  moved?(from: string, to: string): void;
   /**
    * A script import runs (read, previewed, opened – #536): no other project is opened meanwhile (its preview
    * would replace that one); said like a second import (#521).
@@ -1226,8 +1227,17 @@ export class ProjectOpener {
   private async backupAccess(data: BackupData, auto: boolean, still?: () => boolean): Promise<'ok' | 'denied' | 'none'> {
     const old = data.loc as Location | undefined;
     // The app ended while the project was being renamed (#765): its file is under the new name.
-    const now = old?.kind === 'local' && isTauri() ? await this.h.store.movedOff(old) : null;
-    if (now) Object.assign(data, now);
+    if (old?.kind === 'local' && typeof old.dir === 'string' && typeof old.file === 'string' && isTauri()) {
+      const find = () => this.h.store.movedOff(old);
+      const now = await find().catch(async (e) => {
+        const ok = e instanceof FileForbidden && (await this.h.access?.folder?.(e.path, { auto, why: 'šel najít projekt, který se před ukončením přejmenovával' }));
+        return ok ? find().catch(() => null) : null;
+      });
+      if (now) {
+        this.h.moved?.(locKeyOf(old)!, locKeyOf(now.loc)!);
+        Object.assign(data, now);
+      }
+    }
     const l = data.loc as Location | undefined;
     if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
     const { join } = await import('@tauri-apps/api/path');

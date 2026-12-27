@@ -5092,8 +5092,9 @@ export class ProjectStore {
       this.renaming = new Promise<void>((r) => (done = r));
       try {
         while (this.saving) await this.saving.catch(() => false);
-        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name)).catch(async (e) => {
-          if (!this.moves.has(locKeyOf(loc)!)) await deleteDocs(moveKey(loc)); // nothing moved
+        const disk = { moved: false };
+        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name, disk)).catch(async (e) => {
+          if (!disk.moved) await deleteDocs(moveKey(loc)); // nothing moved
           throw e instanceof IoBusy ? new Error('Projekt právě ukládá jiné okno – zkuste to znovu.') : e;
         });
       } finally {
@@ -5111,7 +5112,7 @@ export class ProjectStore {
   }
 
   /** The local part of a rename, under the old file's short lock (#52). */
-  private async renameLocal(loc: Location & { kind: 'local' }, name: string) {
+  private async renameLocal(loc: Location & { kind: 'local' }, name: string, disk: { moved: boolean }) {
     const { rename, exists } = await import('@tauri-apps/plugin-fs');
     const { join, dirname, basename } = await import('@tauri-apps/api/path');
     // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
@@ -5131,6 +5132,7 @@ export class ProjectStore {
     let at: Location & { kind: 'local' } = loc;
     const follow = (l: Location & { kind: 'local' }) => {
       at = l;
+      disk.moved = true;
       if (this.loc === loc) this.loc = l;
     };
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
@@ -5140,7 +5142,7 @@ export class ProjectStore {
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
     const taken = isProjectFolder ? `Složka „${name}“ už existuje.` : `Soubor „${newFile}“ už existuje.`;
     // The app may end in the middle: the next start finds the project where it went (#765).
-    await putDoc({ key: moveKey(loc), content: JSON.stringify({ dir: newDir, file: newFile, name }), version: '' });
+    await putDoc({ key: moveKey(loc), content: JSON.stringify({ dir: newDir, file: newFile, name, rev: this.host.project().rev }), version: '' });
     let done = false;
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
@@ -5193,7 +5195,6 @@ export class ProjectStore {
     // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
     await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
-    this.movedNote = moveKey(loc);
     await this.moveEditLock(nl);
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
@@ -5207,38 +5208,39 @@ export class ProjectStore {
   }
 
   /**
-   * The project's file is not where its backup says: a rename the app ended in the middle of (#765) – where it is now.
-   * The note about it holds until a backup says the new place (`movePlaced`), or the file is found at the old one.
+   * The project's file is not where its backup says (the app ended in the middle of a rename, #765): where it is now.
+   * Only the very project that was renamed, never another one of the same name. The note about a rename stays – more
+   * backups may name the old place – until a file is found there. Throws FileForbidden when the folder can't be read yet.
    */
-  async movedOff(loc: Location & { kind: 'local' }): Promise<{ loc: Location & { kind: 'local' }; name: string } | null> {
-    const row = await getDoc(moveKey(loc));
-    if (!row) return null;
-    try {
-      const { exists } = await import('@tauri-apps/plugin-fs');
-      const { join } = await import('@tauri-apps/api/path');
-      if (await exists(await join(loc.dir, loc.file))) {
-        await deleteDocs(moveKey(loc));
-        return null;
+  async movedOff(from: Location & { kind: 'local' }): Promise<{ loc: Location & { kind: 'local' }; name: string } | null> {
+    const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { join, dirname } = await import('@tauri-apps/api/path');
+    let loc = from;
+    // (Renamed more than once.)
+    for (let i = 0; i < 20; i++) {
+      const row = await getDoc(moveKey(loc));
+      if (!row) return null;
+      try {
+        if (await exists(await join(loc.dir, loc.file))) {
+          await deleteDocs(moveKey(loc));
+          return null;
+        }
+        const to = JSON.parse(row.content ?? '') as { dir: string; file: string; name: string; rev?: Project['rev'] };
+        // Its folder may have been renamed and the file in it not yet.
+        for (const file of [to.file, loc.file]) {
+          const path = await join(to.dir, file);
+          if (!(await exists(path))) continue;
+          const there = normalizeProject(JSON.parse(await readTextFile(path)));
+          if (to.rev && !(there.rev && (there.rev.id || to.rev.id ? there.rev.id === to.rev.id || follows({ rev: to.rev }, there) : there.rev.version >= to.rev.version))) return null;
+          return { loc: { kind: 'local', dir: to.dir, file }, name: file === to.file ? to.name : projectNameFromFile(file) };
+        }
+        loc = { kind: 'local', dir: to.dir, file: to.file };
+      } catch (e) {
+        if (isForbidden(e)) throw new FileForbidden(await dirname(loc.dir));
+        return null; // not known: opened as before
       }
-      const to = JSON.parse(row.content ?? '') as { dir: string; file: string; name: string };
-      // Its folder may have been renamed and the file in it not yet.
-      for (const file of [to.file, loc.file]) {
-        if (!(await exists(await join(to.dir, file)))) continue;
-        this.movedNote = moveKey(loc);
-        return { loc: { kind: 'local', dir: to.dir, file }, name: file === to.file ? to.name : projectNameFromFile(file) };
-      }
-    } catch {
-      /* not known: opened as before */
     }
     return null;
-  }
-  private movedNote: string | null = null;
-  /** The window's backup names this place now. */
-  async movePlaced(loc: Location): Promise<void> {
-    const key = this.movedNote;
-    if (!key || (loc.kind === 'local' && key === moveKey(loc))) return;
-    this.movedNote = null;
-    await deleteDocs(key);
   }
 
   /**

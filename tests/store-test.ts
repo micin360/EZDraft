@@ -37,6 +37,8 @@ const dialogs: string[] = [];
 /** The next matching write waits until released (test-only: another window runs meanwhile, #52). */
 /** Holds the next local rename (native command) until released. */
 let renameGate: { reached: () => void; release: Promise<void> } | null = null;
+/** The app may not look here (until the user confirms the folder). */
+let noAccess: string | null = null;
 /** The next rename happens (whole, or only the folder) and the app ends before it hears of it (#765). */
 let endsInRename: 'whole' | 'folder' | null = null;
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
@@ -219,6 +221,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         });
       }
       case 'plugin:fs|exists':
+        if (noAccess && p.startsWith(noAccess)) throw new Error(`forbidden path: ${p}, maybe it is not allowed on the scope for \`allow-exists\` permission in your capability file`);
         return files.has(p) || dirs.has(p);
       case 'plugin:fs|stat': {
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
@@ -4284,14 +4287,16 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await renamed;
     const noted = await note('Predtim');
     await w.settle();
-    eq('#765: renamed and closed: the backup names the new file, the note about the rename is gone', [before, kept.loc, kept.name, noted, await note('Predtim')], [{ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' }, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }, 'Potom', true, false]);
+    eq('#765: renamed and closed: the backup names the new file, another one naming the old place finds it too', [before, kept.loc, kept.name, noted, (await K.store.movedOff(before as never))?.loc], [{ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' }, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }, 'Potom', true, { kind: 'local', dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' }]);
     // A rename that fails leaves no note
     writeFile(pathOf('Obsazeno'), '{}');
     eq('#765: a rename that fails: where it was, no note', [await K.store.rename('Obsazeno').then(() => 'ok', () => 'failed'), K.store.name, await note('Potom')], ['failed', 'Potom', false]);
     // The app ended in the middle: a backup taken before it (small with content, saved; big as a place only; with changes)
-    const h = (opener as unknown as { h: { backups: unknown } }).h;
+    const h = (opener as unknown as { h: { backups: unknown; access?: unknown; moved?: unknown } }).h;
     const b0 = h.backups;
-    for (const [i, how] of (['whole', 'folder', 'whole', 'whole'] as const).entries()) {
+    const went: string[] = [];
+    h.moved = (a: string, b: string) => void went.push(a, b);
+    for (const [i, how] of (['whole', 'folder', 'whole', 'whole', 'whole'] as const).entries()) {
       const [from, to] = [`Pad${i}`, `Pad${i} novy`];
       const E = win(`KE${i}`);
       const text = JSON.stringify(projectNamed(from, 'Obsah.'));
@@ -4303,7 +4308,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       const data = { ...(i === 2 ? { missing: 'place' } : { project: JSON.parse(text) }), loc: { kind: 'local', dir: `${ROOT}/${from}`, file: `${from}.aidraft.json` }, name: from, dirty: false, pending: i === 3, guestPid: null, backupId: 'k', at: 1 };
       let adopted = 0;
       h.backups = { ...noBackups, list: async () => [{ id: 'k', at: 1, locKey: 'x' }], take: async () => ({ info: { at: 1, id: 'k', locKey: 'x' }, data, abandon() {}, adopt: () => void adopted++ }) };
+      // Outside the permitted folders after a new start: asked for the folder around it once
+      const wanted: string[] = [];
+      if (i === 4) {
+        noAccess = ROOT;
+        h.access = { file: async () => ({ kind: 'same' }), folder: async (d: string) => (wanted.push(d), (noAccess = null), true) };
+      }
+      went.length = 0;
       const r = await opener.restoreBackup('k');
+      noAccess = null;
+      delete h.access;
+      eq('#765: … what is kept by its place goes with it; access asked for only when missing', [went, wanted], [[`local:${ROOT}/${from}/${from}.aidraft.json`, `local:${ROOT}/${to}/${how === 'whole' ? to : from}.aidraft.json`], i === 4 ? [ROOT] : []]);
       const file = how === 'whole' ? to : from;
       eq(`#765: the app ended in the middle of a rename (${how}, ${i}): the project opens where it went`, [r.msg, r.opened?.detached ?? null, store.loc, store.name, open.blocks[1]?.text, adopted], [null, null, { kind: 'local', dir: `${ROOT}/${to}`, file: `${file}.aidraft.json` }, file, 'Obsah.', 1]);
     }
@@ -4312,6 +4327,20 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const at = { kind: 'local' as const, dir: `${ROOT}/Potom`, file: 'Potom.aidraft.json' };
     eq('#765: … before the rename: nothing moved, no note left; no note at all', [await store.movedOff(at), await note('Potom'), await store.movedOff({ ...at, file: 'x.json' })], [null, false, null]);
     h.backups = b0;
+    delete h.moved;
+    // Renamed twice; another project of that name in its place is never taken for it
+    await K.store.rename('Potretí');
+    const twice = await store.movedOff({ kind: 'local', dir: `${ROOT}/Predtim`, file: 'Predtim.aidraft.json' });
+    type(K, 'Uloženo.');
+    await K.store.save();
+    const saved = await store.movedOff(at);
+    await K.store.rename('Poctvrte');
+    const same = (await store.movedOff(at))?.name;
+    type(K, 'Uloženo potom.');
+    await K.store.save();
+    const later = (await store.movedOff(at))?.name;
+    writeFile(pathOf('Poctvrte'), JSON.stringify({ ...projectNamed('Poctvrte', 'Cizí.'), rev: { version: 9, updatedAt: 9, id: 'cizicizici.9', anc: {} } }));
+    eq('#765: renamed more than once, saved since; another project of that name: not it', [twice?.name, saved?.name, same, later, await store.movedOff(at)], ['Potretí', 'Potretí', 'Poctvrte', 'Poctvrte', null]);
     store.set({ kind: 'memory' }, 'Bez názvu');
   }
 

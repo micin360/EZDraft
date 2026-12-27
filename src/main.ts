@@ -3708,6 +3708,10 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
   beforeSwitch: (same) => beforeSwitch(same),
+  moved: (from, to) => {
+    carryVersions(from, to);
+    moveCheckIgnored(from, to);
+  },
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
