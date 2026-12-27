@@ -38,9 +38,13 @@ proto.close = function (v?: string) {
   } else (document.activeElement as HTMLElement | null)?.blur();
   setTimeout(() => this.dispatchEvent(new Event('close')), 0);
 };
-/** Esc: the browser closes the dialog itself, no code of the app runs until its `close`. */
+/** Esc: the browser asks (`cancel`; `asks` false = it may not be stopped) and closes the dialog itself – `close` comes only later. */
+const escNow = (asks = true) => {
+  const d = [...document.querySelectorAll<HTMLDialogElement>('dialog')].filter((x) => x.open).pop()!;
+  if (d.dispatchEvent(new Event('cancel', { cancelable: asks }))) proto.close.call(d);
+};
 const esc = async () => {
-  proto.close.call([...document.querySelectorAll<HTMLDialogElement>('dialog')].filter((d) => d.open).pop()!);
+  escNow();
   await settle(10);
 };
 const dlg = () => document.querySelector<HTMLDialogElement>('dialog[open]')!;
@@ -84,6 +88,34 @@ write(3, 9);
 name = promptText('Název', 'Název', '', 'Uložit');
 await esc();
 eq('Esc: the selection back', [at(), await name], [[TEXT, 3, 9], null]);
+write();
+name = promptText('Název', 'Název', '', 'Uložit');
+escNow();
+eq('… in the same step, a key pressed right after has its caret (#794)', [document.querySelector('dialog[open]'), at()], [null, [TEXT, 9, 9]]);
+ta.setSelectionRange(4, 4); // (written on before the browser tells of the closing)
+eq('… nothing chosen', await name, null);
+await settle(10);
+eq('… and the caret is not moved again', at(), [TEXT, 4, 4]);
+write();
+name = promptText('Název', 'Název', '', 'Uložit');
+escNow(false);
+await settle(10);
+eq('Esc that cannot be stopped: the caret back with `close`, as before', [at(), await name], [[TEXT, 9, 9], null]);
+write();
+name = promptText('Dole', 'Název', 'abc', 'Uložit');
+dlg().querySelector('input')!.setSelectionRange(1, 2);
+const below = dlg();
+void promptText('Nahoře', 'Název', '', 'Uložit');
+escNow();
+eq('Esc in a dialog over another one: back in the lower one at once', [below.open, document.activeElement === below.querySelector('input'), below.querySelector('input')!.selectionStart], [true, true, 1]);
+const files = document.createElement('input');
+below.append(files);
+files.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true }));
+eq('a file choice cancelled inside it does not close it', below.open, true);
+escNow();
+eq('… and that one closed: the caret', at(), [TEXT, 9, 9]);
+await name;
+await settle(10);
 write();
 let seen: unknown;
 void chooseAction('Otázka', 'Text', [{ value: 'a', label: 'Ano' }]).then((v) => (seen = [v, at()]));

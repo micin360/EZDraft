@@ -352,6 +352,7 @@ export function openModal(d: HTMLDialogElement): void {
   const over = () => {
     if (d.open) return;
     d.removeEventListener('close', over, true);
+    d.removeEventListener('cancel', esc);
     if (own) Object.defineProperty(d, 'close', own);
     else delete (d as Partial<HTMLDialogElement>).close;
     back();
@@ -362,7 +363,15 @@ export function openModal(d: HTMLDialogElement): void {
     else close.call(d, v);
     over();
   };
+  // Esc: closed here, in the same step. The browser would give the focus back at once and tell of it only later – a key
+  // pressed between had no caret to go to (#794).
+  const esc = (e: Event) => {
+    if (e.target !== d || e.defaultPrevented || !e.cancelable || !d.open) return;
+    e.preventDefault();
+    d.close();
+  };
   d.addEventListener('close', over, true);
+  d.addEventListener('cancel', esc);
   d.showModal();
 }
 

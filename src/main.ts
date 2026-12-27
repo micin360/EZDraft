@@ -276,15 +276,20 @@ const editor = new ScriptEditor($('#script'), {
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
   beforeStep: () => trackTyped(),
-  // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790).
+  // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790), and its
+  // revisions' marks (#793).
   textMoved: (move) => {
     let done = moveMarks(state.project, move);
-    marksMoved ||= done.changed;
+    const rev = revisions.moveText(move, !state.noRevision);
+    marksMoved ||= done.changed || rev.changed;
     return {
-      undo: (on) => void (marksMoved = done.back(state.project, on) || marksMoved),
+      undo: (on) => {
+        marksMoved = done.back(state.project, on) || marksMoved;
+        marksMoved = rev.undo(on) || marksMoved;
+      },
       redo: (on) => {
         done = moveMarks(state.project, move, on);
-        marksMoved ||= done.changed;
+        marksMoved = rev.redo(on) || done.changed || marksMoved;
       },
     };
   },
@@ -5362,6 +5367,8 @@ function showView(v: View) {
   // A season's file has no script, schedule or budget (#361): its board instead.
   if (!seasonShows(state.project, v)) v = 'beats';
   if (state.project.season) state.split = false;
+  // Before the script is hidden: „Jen piš dál“ ends with the caret's paragraph where it is (#794).
+  if (layoutOf(v, state.split) !== 'editor') focusView.leave();
   const from = state.view;
   state.view = v;
   const layout = layoutOf(v, state.split);
