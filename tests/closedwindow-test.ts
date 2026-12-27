@@ -747,6 +747,83 @@ for (const client of [3, 4294967290]) {
   window.setTimeout = slow;
   await b.stop();
 }
+{
+  // It goes on from an edit that is only in the queue; the closing window says so to the others itself.
+  const pid = 'p788q';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  write(a, more(' První.'));
+  await until(async () => (await queued(pid)) === 1);
+  await a.persistNow();
+  const keys: unknown[] = [];
+  bus.onmessage = (e) => void keys.push((e as MessageEvent).data);
+  busy(() => {
+    write(a, more(' Druhá.'));
+    a.storeNow();
+    cut(a);
+  });
+  const key = tailKey('u1', pid, own(a));
+  eq('the closing window tells the others', await until(() => keys.includes(key)), true);
+  bus.onmessage = null;
+  // The copy can't be written: it stays there until it can.
+  const { persist } = b as unknown as { persist(): Promise<boolean> };
+  Object.assign(b, { persist: async () => false });
+  news(pid);
+  eq('goes on from what only the queue has: shown whole', await until(() => text(b) === 'Petr jde. První. Druhá.'), true);
+  await wait(300);
+  eq('… the copy not written: stays', left(pid).length, 1);
+  Object.assign(b, { persist });
+  news(pid);
+  eq('… written: gone', await until(() => !left(pid).length), true);
+  await b.start();
+  eq('… sent once', await until(() => server.shows.blocks[1].text === 'Petr jde. První. Druhá.'), true);
+  await b.stop();
+}
+{
+  // Loaded, not connected, hidden twice: the copy took what lay there, it is left again.
+  const pid = 'p788h';
+  await copy(pid);
+  const server = new Server();
+  const a = await opened(pid, server);
+  busy(() => {
+    write(a, more(' Konec.'));
+    a.storeNow();
+    cut(a);
+  });
+  const b = await opened(pid, server);
+  await until(() => !left(pid).length);
+  const n: number[] = [];
+  b.storeNow();
+  n.push(left(pid).length);
+  await b.persistNow();
+  n.push(left(pid).length);
+  b.storeNow();
+  n.push(left(pid).length);
+  eq('hidden, written, hidden again: left again', n, [1, 0, 1]);
+  cut(b);
+}
+{
+  // In the copy from who knows which window; refused while connecting: tried again with it, too.
+  const pid = 'p788u';
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, seed);
+  const p = e.read(p0);
+  p.blocks[1].text += ' Dávno.';
+  e.pushBlocks(p.blocks);
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(e.doc), version: 'x', updatedAt: Date.now() } as never);
+  const server = new Server();
+  const b = await opened(pid, server);
+  const { setTimeout: slow } = window;
+  window.setTimeout = ((f: () => void, ms: number) => slow(f, ms === 30_000 ? 400 : ms)) as never;
+  const one = syncQueue.enqueue;
+  syncQueue.enqueue = () => Promise.resolve(false);
+  await b.start();
+  syncQueue.enqueue = one;
+  eq('of an unknown window, refused while connecting: sent, too', await until(() => server.shows.blocks[1].text === 'Petr jde. Dávno.'), true);
+  window.setTimeout = slow;
+  await b.stop();
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
