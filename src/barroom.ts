@@ -34,9 +34,9 @@ export function barLevel(s: BarSizes): BarLevel {
   return 'row';
 }
 
-/** A place for this many colleagues (32 px, overlapping by 6) is kept while the project is shared. */
+/** A place for this many colleagues (32 px, overlapping by 6; cloud.css) is kept while the project is shared. */
 const PEOPLE = 3;
-const peopleRoom = (n: number) => n * 26;
+const peopleRoom = (n: number) => 6 + n * 26;
 /** Beside a name in its button: padding, border and the gap after the icon (layout.css). */
 const BESIDE_NAME = 28;
 const GAP = 2;

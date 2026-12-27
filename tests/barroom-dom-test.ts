@@ -47,8 +47,9 @@ let measured = 0;
 const buttons = [...bar.querySelectorAll<HTMLElement>('.ws-switch .btn')];
 Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => barWidth });
 const wide = (el: Element, w: () => number) => (el.getBoundingClientRect = () => ({ width: w() }) as DOMRect);
-wide($('.bar-end'), () => endWidth + people * 26);
-wide($('#presence'), () => people * 26);
+const peopleWidth = () => (people ? 6 + people * 26 : 0);
+wide($('.bar-end'), () => endWidth + peopleWidth());
+wide($('#presence'), peopleWidth);
 for (const b of buttons) Object.defineProperty(b.querySelector('.ws-label')!, 'scrollWidth', { configurable: true, get: () => (measured++, 59) });
 const say = (id: string, text: string, hidden = false) => {
   const el = document.getElementById(id)!;
@@ -88,7 +89,7 @@ const frame = async () => {
   });
   people = 5;
   eq('shared: a place for three colleagues is kept, a colleague coming changes nothing', [alone.end > a.end, with3.every((d) => Math.abs(d) <= 4)], [true, true]);
-  eq('… more of them get what they need', measureBar(bar)!.end, endWidth + 5 * 26);
+  eq('… more of them get what they need', measureBar(bar)!.end, endWidth + 6 + 5 * 26);
   people = 0;
   $('#presence').hidden = true;
   say('cloud-status', '', true);
