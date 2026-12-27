@@ -119,7 +119,9 @@ export class SceneBreakdown {
     this.isOpen = v;
     this.host.showPanel(v);
     this.lastKey = '';
-    if (v) this.render();
+    if (!v) return;
+    this.dropSugg();
+    this.render();
   }
 
   toggle() {
@@ -136,6 +138,7 @@ export class SceneBreakdown {
     afterClick(() => this.pending && this.isOpen && this.draw(false));
   }
 
+  /** The scene drawn in the panel – by `open()` too: its first change is already of the same scene (#713). */
   private drawnScene = '';
 
   private writing(): boolean {
@@ -143,13 +146,18 @@ export class SceneBreakdown {
     return !!a && this.panel.contains(a) && a.matches('input:not([type="checkbox"]), select');
   }
 
+  /** Suggestions are for their project and scene: another one drops them (never marked elsewhere). */
+  private dropSugg() {
+    const scene = this.host.scenes()[this.host.currentScene()];
+    if (this.sugg && (this.sugg.project !== this.host.project() || (this.sugg.scope && this.sugg.scope !== scene?.id))) this.sugg = null;
+  }
+
   private draw(force: boolean) {
     this.pending = false;
     const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = p.bible;
-    // Suggestions are for their project and scene: another one drops them (never marked elsewhere).
-    if (this.sugg && (this.sugg.project !== p || (this.sugg.scope && this.sugg.scope !== scene?.id))) this.sugg = null;
+    this.dropSugg();
     const key = JSON.stringify([
       this.host.modeActive(),
       this.host.readOnly(),
@@ -182,8 +190,7 @@ export class SceneBreakdown {
       this.pending = true;
       return;
     }
-    const scroll = this.panel.querySelector('.bd-body')?.scrollTop ?? 0;
-    this.drawnScene = scene?.id ?? '';
+    const back = holdScroll(this.panel, '.bd-body', '.bd-section');
     // The focus back on the same button, or on the panel when it is gone.
     const a = document.activeElement;
     const all = () => [...this.panel.querySelectorAll<HTMLElement>('button, input')];
@@ -193,8 +200,7 @@ export class SceneBreakdown {
     const same = () => all().filter((x) => name(x) === name(a!));
     const at = inside ? same().indexOf(a) : -1;
     this.render();
-    const body = this.panel.querySelector('.bd-body');
-    if (body && scene0 === this.drawnScene) body.scrollTop = scroll;
+    if (scene0 === this.drawnScene) back();
     if (!inside) return;
     const to = same()[at];
     if (to) to.focus({ preventScroll: true });
@@ -238,6 +244,8 @@ export class SceneBreakdown {
       this.host.say(scope ? 'V této scéně nic dalšího k označení nenacházím.' : 'Ve scénáři nic dalšího k označení nenacházím.');
     } else this.sugg = { project, scope, list, on: list.map(suggestionChecked) };
     this.refresh(true);
+    // (Asked for: they are seen, whatever the panel was scrolled to.)
+    this.panel.querySelector('.bd-sugg')?.scrollIntoView({ block: 'nearest' });
   }
 
   private step(f: (p: Project) => boolean): boolean {
@@ -249,6 +257,7 @@ export class SceneBreakdown {
   private render(p = this.panel) {
     const ro = this.host.readOnly();
     const scene = this.host.scenes()[this.host.currentScene()];
+    if (p === this.panel) this.drawnScene = scene?.id ?? '';
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Rozpis scény'), h('span', 'spacer'));
     if (!ro) {
