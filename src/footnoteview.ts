@@ -162,6 +162,21 @@ export class FootnoteBubble {
     this.input.setSelectionRange(text.length, text.length);
   }
 
+  /**
+   * What is written goes into the script with the bubble left open (the tab is hidden, or the browser asks before closing
+   * it, #720). An emptied text waits for the closing: only that removes the footnote.
+   */
+  keep() {
+    const c = this.cur;
+    const text = this.input.value.replace(/\s+/g, ' ').trim();
+    if (!c || !text || text === c.text || this.input.readOnly || !this.markOf(c.id)) return;
+    this.write(c, text);
+    const now = this.host.editor.footnoteAt(this.markOf(c.id))?.text;
+    if (now === undefined) return;
+    c.text = now;
+    if (now !== text) this.input.value = now; // with a collaborator's words
+  }
+
   /** Closes the bubble; `save`: its text written (a new footnote left empty is removed). */
   close(save: boolean) {
     const c = this.cur;
@@ -183,16 +198,18 @@ export class FootnoteBubble {
       if (this.host.editor.removeFootnote(c.id, c.fresh) && c.fresh) this.host.editor.dropStep();
       return;
     }
-    if (text !== c.text) {
-      let m = savedOver(c.text, text, theirs, true);
-      if (m.value.length > FOOTNOTE_MAX) m = { value: text, other: theirs };
-      const place = { col: 'footnote', item: c.id, field: 'text' };
-      if (this.host.editor.setFootnote(c.id, m.value, c.fresh)) {
-        if (m.other !== undefined) clashed({ place, kept: m.value, other: m.other });
-        wrote(place, m.value, theirs);
-      }
-    }
+    if (text !== c.text) this.write(c, text);
     if (save) this.host.editor.focusFootnote(c.id);
+  }
+
+  private write(c: { id: string; text: string; fresh: boolean }, text: string) {
+    const theirs = this.host.editor.footnoteAt(this.markOf(c.id))?.text ?? c.text;
+    let m = savedOver(c.text, text, theirs, true);
+    if (m.value.length > FOOTNOTE_MAX) m = { value: text, other: theirs };
+    const place = { col: 'footnote', item: c.id, field: 'text' };
+    if (!this.host.editor.setFootnote(c.id, m.value, c.fresh)) return;
+    if (m.other !== undefined) clashed({ place, kept: m.value, other: m.other });
+    wrote(place, m.value, theirs);
   }
 
   private remove() {

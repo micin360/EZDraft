@@ -168,6 +168,10 @@ export interface BackupData {
   was?: string;
   /** The project's title, for a backup without `project`. */
   title?: string;
+  /** A colleague's project (#720): the last changes weren't in the device's queue of edits yet – only here. */
+  unsent?: boolean;
+  /** Read (never stored): the state before the last one – that one didn't get into the database (#720). */
+  older?: true;
   /** Read (never stored): there is no `project` – only its place is known / its row is gone / can't be read now. */
   missing?: 'place' | 'gone' | 'unread';
 }
@@ -493,7 +497,7 @@ export class WindowBackups {
       if (!r && typeof d.was === 'string' && d.was.startsWith(BIG_PREFIX)) r = await big.get((later = d.was));
       const project = r && parse(r.content);
       // Whose it is and where it belongs is what was stored with it, never what the older backup says (D-204).
-      const own = project && r?.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later } : null;
+      const own: BackupData | null = project && r?.info && typeof r.info === 'object' ? { ...(r.info as BackupData), project, big: later, ...(later === d.was ? { older: true as const } : {}) } : null;
       return own && !this.foreign(describe(id, own)) ? own : { ...d, missing: 'gone' };
     } catch {
       return { ...d, missing: 'unread' };
@@ -1129,6 +1133,7 @@ export class WindowBackups {
    */
   private leave() {
     const epoch = ++this.epoch;
+    this.parting++;
     this.chain = this.chain.then(async () => {
       // Another backup taken over meanwhile: this window continues in that one.
       if (epoch !== this.epoch) return;
@@ -1136,7 +1141,7 @@ export class WindowBackups {
       const id = this.slot;
       if (await this.fresh(epoch)) release?.();
       else if (id && epoch === this.epoch) this.failed = true;
-    });
+    }).finally(() => void this.parting--);
     this.leaving = Promise.all([this.leaving, this.chain.catch(() => undefined)]);
   }
 
@@ -1212,6 +1217,7 @@ export class WindowBackups {
    */
   keepAndLeave(content: BackupData | null | Promise<BackupData>): Promise<WriteResult> {
     const epoch = ++this.epoch;
+    this.parting++;
     const run = this.chain.then(async (): Promise<WriteResult> => {
       // Another backup taken over meanwhile: this window writes into that one now.
       const data = await content;
@@ -1231,7 +1237,7 @@ export class WindowBackups {
         void this.cleanup();
       } else if (id && epoch === this.epoch) this.failed = true;
       return r;
-    });
+    }).finally(() => void this.parting--);
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -1261,6 +1267,8 @@ export class WindowBackups {
 
   /** The writes asked for so far; `nowOrder`: the last one of `writeNow` – an older one never comes over it. */
   private order = 0;
+  /** The window is about to leave its backup as it is and continue in another one: nothing is written into it. */
+  private parting = 0;
   private nowOrder = 0;
 
   /**
@@ -1269,7 +1277,7 @@ export class WindowBackups {
    * says whether it got there. 'off' = can't be told without waiting (`write` is for that).
    */
   writeNow(data: BackupData): { r: 'ok' } | { r: 'off' } | { r: 'storing'; done: Promise<boolean> } {
-    if (!this.o.storage) return { r: 'off' };
+    if (!this.o.storage || this.parting) return { r: 'off' };
     let key = LEGACY_KEY;
     if (this.supported) {
       if (!this.slot) return { r: 'off' };
@@ -1296,10 +1304,27 @@ export class WindowBackups {
     const had = parseBackup(before);
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock());
     if (!put) return { r: 'off' };
-    // The row before stays until the new one is there; another project's is no state of this one.
-    const same = !!had && had.backupId === data.backupId;
+    // The last state surely stored stays named until the new one is there; another project's is no state of this one.
+    const loc = locKeyOf(data.loc);
+    const same = !!had && (had.backupId === data.backupId || (!!loc && locKeyOf(had.loc) === loc && had.uid === data.uid));
     const old = rowOf(before);
-    const stub = JSON.stringify({ big: put.key, ...(old && same ? { was: old } : {}), title, ...place });
+    const safe = same ? (had.was ?? old) : null;
+    const stub = JSON.stringify({ big: put.key, ...(safe ? { was: safe } : {}), title, ...place });
+    // Whole in localStorage with changes that are nowhere else: replaced only once the new state is stored.
+    if (same && had.project && (had.pending || had.dirty)) {
+      written();
+      return {
+        r: 'storing',
+        done: put.stored.then((ok) => {
+          if (ok && this.get(key) === before && this.put(key, JSON.stringify({ big: put.key, title, ...place }))) {
+            this.last = this.get(key);
+            return true;
+          }
+          this.dropRow(put.key);
+          return false;
+        }),
+      };
+    }
     if (!this.put(key, stub)) {
       void put.stored.then(() => this.dropRow(put.key));
       return { r: 'off' };
@@ -1309,9 +1334,11 @@ export class WindowBackups {
     const done = put.stored.then((ok) => {
       const mine = this.get(key) === stub;
       if (ok) {
-        if (mine && this.put(key, JSON.stringify({ big: put.key, title, ...place }))) this.last = this.get(key);
-        if (old) this.dropRow(old);
-        return mine;
+        // (Not named any more: a later state took over and keeps what it needs.)
+        if (!mine || !this.put(key, JSON.stringify({ big: put.key, title, ...place }))) return mine;
+        this.last = this.get(key);
+        for (const row of new Set([old, safe])) if (row) this.dropRow(row);
+        return true;
       }
       // Not there: the backup says again what it said before.
       if (mine && before !== null && this.put(key, before)) this.last = before;
@@ -1481,7 +1508,10 @@ export class WindowBackups {
       if (this.get(OPEN_PREFIX + info.id) === 'p') continue;
       const fileId = data.loc!.fileId as string;
       if (only !== undefined && fileId !== only) continue;
-      if (!(await inFile(uid, fileId, info.at, async () => (await this.full(info.id, data)).project).catch(() => false))) continue;
+      if (!(await inFile(uid, fileId, info.at, async () => {
+        const whole = await this.full(info.id, data);
+        return whole.older ? null : whole.project; // the last state is missing: never taken for sent
+      }).catch(() => false))) continue;
       const release = await this.hold(lockName.backup(info.id), { ifAvailable: true });
       if (!release) continue;
       const key = slotKey(info.id);

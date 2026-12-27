@@ -151,7 +151,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2474,6 +2474,7 @@ const store: ProjectStore = new ProjectStore({
   // Its unsent changes were discarded in another window (#78): what is shown stays, unsaved.
   droppedElsewhere: () => {
     state.dirty = true;
+    writer.changed();
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
@@ -2483,6 +2484,7 @@ const store: ProjectStore = new ProjectStore({
   // version goes to Drive (nothing of the other device is overwritten).
   mergeFailed: (fileId, differs) => {
     state.dirty = true;
+    writer.changed();
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
@@ -3084,6 +3086,7 @@ registerSettingsSection(zoteroSettingsSection());
 async function detachDamaged(fileId: string): Promise<boolean> {
   if (!(await store.detachDamaged(fileId))) return false;
   state.dirty = true;
+  writer.changed();
   updateTitle();
   scheduleAutosave();
   return true;
@@ -3106,7 +3109,7 @@ const mergeFailed = new MergeFailed({
       }
     }
   },
-  unsent: () => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent,
+  unsent: () => unsentTexts(),
   saveAs: () => cmdSaveAs('local'),
   reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
 });
@@ -3185,6 +3188,7 @@ function keepUnsaved(p: Project, title: string, replace: boolean) {
     showView(state.view);
   }
   state.dirty = store.loc.kind === 'memory';
+  writer.changed();
   updateTitle();
   scheduleAutosave();
 }
@@ -3193,6 +3197,9 @@ function projectName(): string {
   // A file name, a Drive name or a shared title: shown without invisible characters (D-120).
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
 }
+
+/** Written and not sent or added yet: a comment, a chat message, a new item of the breakdown, a new task. */
+const unsentTexts = (): boolean => unsentDraft() || !!chatApp?.chat.unsent || breakdown.unsent || !!workApp?.view.unsent;
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -3556,6 +3563,7 @@ const writer: BackupWriter = new BackupWriter({
   isGuest: () => cloud.isGuest,
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
+  unsent: () => cloud.isGuest && !cloud.guestStored,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: (what) => showUrgent(unkeptMessage(what), true),
   attempts,
@@ -3624,8 +3632,10 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
   if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig), true);
-  else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
-  else if (opened.ahead) showNotice(aheadNote(opened.data.name || ''), 0);
+  else if (opened.copied) showUrgent(copiedNote(opened.data.name || ''), true);
+  else if (opened.kept) showNotice(keptNote(opened.data.name || '') + (opened.older ? OLDER_NOTE : ''), 0);
+  else if (opened.ahead) showNotice(aheadNote(opened.data.name || '', opened.older), 0);
+  else if (opened.older) showUrgent(OLDER_NOTE.trim(), true);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' ? null : opened.data.guestPid;
@@ -6082,16 +6092,18 @@ if (!isTauri() || mobileApp) {
       if (state.localEdit) refresh();
       cloud.sendNow();
     },
-    closeDialogs: (all) => {
+    finishForms: (stay) => {
+      if (stay) return footnotes.keep();
       footnotes.close(true);
-      if (all) titleView.finish();
+      titleView.finish();
+      bibleView.finish();
     },
     atRisk: () => store.pending || state.dirty,
     // A colleague's project is also safe in the device's queue of edits.
     backup: () => writer.writeNow() || cloud.guestStored,
     save: () => store.saveNow(),
     // Also a project on Drive whose last save failed ("⚠ Neuloženo"). A colleague's project is in the device's queue.
-    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut,
+    unsaved: () => (state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty() || !!(store.pending && store.error) || cloud.signingOut || unsentTexts(),
   });
 }
 
@@ -6119,6 +6131,7 @@ if (isTauri()) {
         return;
       }
       // What is written in the title page's dialog or a footnote's bubble goes into the project first (#688).
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left (#720)
       footnotes.close(true);
       titleView.finish();
       // Finish the autosave before closing: the current content, not only a save already running (#114).

@@ -178,6 +178,17 @@ root.contentEditable = 'true';
   sel.removeAllRanges();
   sel.addRange(r);
   eq('N5 a selection ending at the start of the next element: at the end of the selected text', [ed.insertFootnote() !== null, notes().length, notes().some((x) => x.startsWith('a@9:'))], [true, 3, true]);
+  // The tab hidden, or its closing asked about (#720): the text goes in, the bubble stays.
+  bubble.open('e1', 'Text.', false);
+  input.value = 'Text dál.';
+  bubble.keep();
+  eq('N5b kept with the bubble open', [bubble.isOpen, notes().includes('a@3:Text dál.'), input.value], [true, true, 'Text dál.']);
+  input.value = '';
+  bubble.keep();
+  eq('N5c an emptied text waits for the closing', [bubble.isOpen, notes().includes('a@3:Text dál.')], [true, true]);
+  input.value = 'Text.';
+  bubble.close(true);
+  eq('N5d … and closing writes what came after', [bubble.isOpen, notes().includes('a@3:Text.')], [false, true]);
   // The footnote of an open bubble removed by someone else: the bubble closes.
   bubble.open('e1', 'Text.', false);
   ed.applyExternal([B('s', 'INT. DŮM - DEN', 'scene'), B('a', 'Petr sedí.')], true, []);

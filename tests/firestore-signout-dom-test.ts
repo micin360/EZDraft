@@ -298,7 +298,7 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
   // The app itself (main.ts can't run here): asks again after the Bible's question, the window isn't closed meanwhile.
   const main = readFileSync('src/main.ts', 'utf8');
   eq('main.ts: the account checked right after the Bible’s question', /if \(!\(await bibleView\.confirmLeave\(\)\) \|\| !\(await seen\(\)\)\) return false;/.test(main), true);
-  eq('main.ts: the window is not closed while signing out', [/'beforeunload', [\s\S]{0,250}\|\| cloud\.signingOut\) && !isTauri\(\)\) e\.preventDefault\(\);/.test(main), /onCloseRequested\(async \(e\) => \{[^{]*if \(cloud\.signingOut\) \{\s*e\.preventDefault\(\);/.test(main)], [true, true]);
+  eq('main.ts: the window is not closed while signing out', [/installLastWords\(window, document, \{[\s\S]{0,1200}unsaved: \(\) => [^\n]*\|\| cloud\.signingOut\b/.test(main), /onCloseRequested\(async \(e\) => \{[^{]*if \(cloud\.signingOut\) \{\s*e\.preventDefault\(\);/.test(main)], [true, true]);
   // A message stopped the window while it waited: Firebase stood still too.
   await begin(false);
   const q = signOut();

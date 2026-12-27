@@ -138,6 +138,8 @@ export interface BackupWriterHost {
   quotaFull(what: Unkept): void;
   attempts: Pick<OpenAttempts, 'midSwitch' | 'generation'>;
   timers?: { set(fn: () => void, ms: number): number; clear(id: number): void };
+  /** A colleague's project shown: changes made here aren't all in the device's queue of edits (#720). */
+  unsent?(): boolean;
   /** ms (tests). */
   now?(): number;
 }
@@ -216,6 +218,7 @@ export class BackupWriter {
 
   /** Own changes so far / those the device holds (a change is only what the user did here, never what was opened). */
   private changes = 0;
+  private loadedAt = 0;
   private stored = 0;
   /** The first change no write has taken yet, 0 = none; the timer of the limit; the last change. */
   private since = 0;
@@ -281,6 +284,7 @@ export class BackupWriter {
     };
     if (w.r === 'ok') {
       kept();
+      if (data.unsent) this.schedule(); // the tab stays: soon they are in the queue, and the backup says so
       return true;
     }
     this.storing = at;
@@ -321,6 +325,7 @@ export class BackupWriter {
       at: Date.now(),
       pending,
       ...(base ? { base } : {}),
+      ...(this.changes !== this.loadedAt && h.unsent?.() ? { unsent: true } : {}),
     };
     return { data, key: this.key(), pending };
   }
@@ -446,7 +451,7 @@ export class BackupWriter {
     this.taken = null;
     this.mayGo = false;
     this.untimed();
-    this.stored = this.changes;
+    this.stored = this.loadedAt = this.changes;
     this.storing = -1;
     this.id = newBackupId();
     this.showingSample = false;
@@ -536,15 +541,24 @@ export const contentMissing = (why: 'place' | 'gone' | 'unread'): string =>
   why === 'unread' ? 'Obsah zálohy teď nejde z úložiště tohoto zařízení přečíst. Zkuste to za chvíli znovu.' : 'Obsah zálohy v tomto zařízení už není.';
 
 /** The last changes from the backup went on into the project (#720). */
-export function aheadNote(title: string): string {
+export function aheadNote(title: string, older = false): string {
+  if (older) return `Poslední změny projektu „${title || 'Bez názvu'}“ se před zavřením nestihly uložit celé. Doplnil jsem, co je v záloze – zkontrolujte poslední úpravy.`;
   return `Poslední změny projektu „${title || 'Bez názvu'}“ se před zavřením nestihly uložit. Doplnil jsem je ze zálohy.`;
+}
+
+/** What is said beside it when the backup holds the state before the last one (#720). */
+export const OLDER_NOTE = ' Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.';
+
+/** A colleague's project whose last changes may not have got into the queue: its shared version is shown soon (#720). */
+export function copiedNote(title: string): string {
+  return `Poslední změny ve sdíleném projektu „${title || 'Bez názvu'}“ se před zavřením možná nestihly připravit k odeslání. Verzi s nimi najdete na stránce Projekty jako kopii.`;
 }
 
 /**
  * The backup goes on from exactly what the project holds (#720): made over this very save, or over one that comes from
  * it (its own save cut off by the closing). A shared project isn't: its shared copy has the changes, put in twice they could double.
  */
-function goesOn(file: Project, backup: Project): boolean {
+export function goesOn(file: Project, backup: Project): boolean {
   if (file.share || backup.share || !file.rev || !backup.rev) return false;
   if (file.rev.id || backup.rev.id) return file.rev.id === backup.rev.id || follows(file, backup);
   return file.rev.version === backup.rev.version && file.rev.updatedAt === backup.rev.updatedAt;
@@ -561,7 +575,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean; /** … and its last changes put into it from the backup (#720). */ ahead?: true; /** The backup lacks the very last changes (#720). */ older?: true; /** A colleague's project: kept as a copy too (#720). */ copied?: true };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -885,15 +899,17 @@ export class ProjectOpener {
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud)
         : taken.foreign ? detachedMessage('foreign', title)
-        : o.kept ? keptNote(title)
+        : o.copied ? copiedNote(title)
+        : o.kept ? keptNote(title) + (o.older ? OLDER_NOTE : '')
         : o.lost ? lostNote(title)
-        : o.ahead ? (taken.own ? null : aheadNote(title))
+        : o.ahead ? (taken.own && !o.older ? null : aheadNote(title, o.older))
+        : o.older ? (o.used ? restoreMessage(taken) + OLDER_NOTE : lostNote(title))
         : !taken.own && o.used ? restoreMessage(taken)
         : null;
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost) ? { r: o.r, note, stay: true } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied) ? { r: o.r, note, stay: true } : { r: o.r, note };
     } finally {
       off();
       release();
@@ -980,7 +996,8 @@ export class ProjectOpener {
     let lost = false;
     /** A Drive project's changes that only wait to be saved into it (#720). */
     let ahead: Project | null = null;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}) });
+    let copied = false;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}), ...(data.older ? { older: true } : {}), ...(copied ? { copied: true } : {}) });
     /**
      * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
      * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
@@ -1155,6 +1172,13 @@ export class ProjectOpener {
       // A backup another window may still write (#66): the same – a copy.
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
+      // A colleague's project is replaced by its shared version once joined: changes that may be in the backup only
+      // are kept as a copy of that account (#720). Never sent again – they could double.
+      if (data.unsent && owner && data.guestPid && !copy) {
+        const { share: _s, ...rest } = p;
+        copied = (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content: JSON.stringify(rest), guest: true })) !== null;
+        if (!o.still()) return res('stale');
+      }
       this.h.load(p);
       this.h.setCopyOwner?.(owner);
       if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
