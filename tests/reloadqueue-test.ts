@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { CollabSession, PERSIST_MAX_MS, windowRuns } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { deviceHas, reachOf, readHeld, toHeld } from '../src/cloud/heldstate';
-import { forgetTails, putTail, readTails, tailKey } from '../src/cloud/tails';
+import { dropTails, forgetTails, putTail, readTails, TAIL_MAX, tailKey } from '../src/cloud/tails';
 import type { Role } from '../src/cloud/firestore';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { syncQueue } from '../src/local/syncqueue';
@@ -614,6 +614,57 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     eq('two windows closed at once, the same field: one shown, the other told once', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Druhé okno', 'První okno'], 1]);
     await gone(a);
     await db.sync_queue.clear();
+  }
+  {
+    // The very first edit of a window, nothing else of it got anywhere; a collaborator wrote the same field meanwhile.
+    const pid = 'p742x';
+    await copy(pid);
+    await db.docs.put({ key: `anc:u1:${pid}:c77`, info: { id: 'c77', t: Date.now() }, updatedAt: Date.now() }); // (edited here before)
+    const server = new Server();
+    const { s } = await opened(pid, server);
+    only(s, (p) => (p.schedule.days[0].notes = 'Zavřené okno'));
+    s.storeNow();
+    await until(() => s.stored);
+    await wait(20);
+    cut(s);
+    await db.sync_queue.clear();
+    await db.docs.delete(`anc:u1:${pid}:c${s.engine.doc.clientID}`);
+    server.edits((p) => (p.schedule.days[0].notes = 'Kolegovo'));
+    const { s: a } = await opened(pid, server);
+    a.read(p0);
+    eq('the edits left at closing are this device\'s', (a as unknown as { ancestors: { isMine(k: string): boolean } }).ancestors.isMine(`${s.engine.doc.clientID}:0`), true);
+    await a.start();
+    a.read(p0);
+    eq('… a collaborator wrote the same: one shown, the other told once', [[day(a).notes, ...told(a).map((t) => t[1])].sort(), told(a).length], [['Kolegovo', 'Zavřené okno'], 1]);
+    await until(async () => (await queued(pid)) === 0);
+    // Another window took what was there; the first one, still running, has written more since.
+    const [one] = [{ key: tailKey('u1', pid, 'w'), state: seed, bases: [], at: 100 }];
+    putTail(one);
+    putTail({ ...one, at: 200 });
+    await dropTails([one]);
+    const newer = (await readTails('u1', pid)).map((t) => t.at);
+    // One too big for localStorage goes to the database, the older one stays until then.
+    putTail({ ...one, state: new Uint8Array(TAIL_MAX), at: 300 });
+    const older = JSON.parse(localStorage.getItem(`aidraft.${one.key}`)!).at;
+    await until(async () => !!(await getDoc(one.key)));
+    const both = (await readTails('u1', pid)).map((t) => t.at);
+    await dropTails([{ key: one.key, at: 299 }]);
+    const left = (await readTails('u1', pid)).map((t) => t.at);
+    await forgetTails('u1', pid);
+    eq('… only what was read is removed; the newest is read, an older one stays until it is there', [newer, older, both, left, (await readTails('u1', pid)).length], [[200], 200, [300], [300], 0]);
+    // The copy could not be written, nothing typed since: still left at closing.
+    await a.persistNow();
+    only(a, (p) => (p.blocks[1].text = 'Neuloženo.'));
+    await until(() => a.stored);
+    const refuse = () => {
+      throw new Error('plno');
+    };
+    db.docs.hook('updating', refuse);
+    const wrote = await a.persistNow();
+    db.docs.hook('updating').unsubscribe(refuse);
+    a.storeNow();
+    eq('… the copy could not be written: left at closing', [wrote, (await readTails('u1', pid)).length], [false, 1]);
+    await a.stop();
   }
   {
     // No copy yet (a project just joined): from what was left at closing alone; never another account's.

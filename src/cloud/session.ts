@@ -26,7 +26,7 @@ import { writes } from './writes';
 import { dropReplaced } from '../conflicts';
 import { writingNow } from '../writingplace';
 import { beyond, deletedIn, reachOf, readHeld, toHeld, type Held, type Reach } from './heldstate';
-import { dropTails, forgetTails, putTail, readTails, tailKey } from './tails';
+import { dropTails, forgetTails, putTail, readTails, tailKey, type Tail } from './tails';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -635,14 +635,14 @@ export class CollabSession {
     this.sent = sentOf(sent);
     // (Before the copy too: a window removes its one once the copy has it.)
     const tails = await readTails(this.uid, this.pid);
-    this.tails = tails.map((r) => r.key);
+    this.tails = tails.map(({ key, at }) => ({ key, at }));
     let row = await getDoc(copyKey(this.uid, this.pid));
     if (!row && ownsLegacy(this.uid)) {
       row = await getDoc(legacyCopyKey(this.pid));
       // Never "the same row": the account's copy is written for the first time (merged, see persist).
       if (row) row = { ...row, version: undefined };
     }
-    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, clientsOf(queued));
+    if (this.ancestors) this.ancestors.opened(!!row?.state || tails.length > 0, new Set([...clientsOf(queued), ...tails.flatMap((t) => t.client ?? [])]));
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {
@@ -661,6 +661,7 @@ export class CollabSession {
       this.persistedAt = row.updatedAt;
       this.sentDeletion = Number((sent?.info as { d?: unknown } | undefined)?.d ?? 0) > row.updatedAt;
       this.savedSv = Y.encodeStateVector(this.engine.doc);
+      this.savedAt = this.updates;
     }
     // What a window closed since hadn't written into the copy yet (#742). Going on from this very copy it is as if it had;
     // when another window wrote the copy meanwhile, what the two edited at once is found.
@@ -717,11 +718,12 @@ export class CollabSession {
   }
 
   /** Those read or written here: removed once the copy has them. */
-  private tails: string[] = [];
+  private tails: Pick<Tail, 'key' | 'at'>[] = [];
   /** What the stored copy has for sure (a state vector). */
   private savedSv: Uint8Array | undefined;
-  /** Updates of the document so far; at the last tail written. */
+  /** Updates of the document so far; at the last tail written, at the last write of the copy. */
   private updates = 0;
+  private savedAt = 0;
   private tailAt = -1;
 
   /**
@@ -729,12 +731,12 @@ export class CollabSession {
    * sent already, which are in it no more, and what collaborators wrote – is written beside it in this very step.
    */
   storeNow() {
-    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || !(this.persistBy || this.persisting)) return;
-    const key = tailKey(this.uid, this.pid, this.tagBase);
+    if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || this.savedAt === this.updates) return;
+    const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
-    if (!putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at: Date.now() })) return;
+    if (!putTail({ key, state: Y.encodeStateAsUpdate(this.engine.doc, this.savedSv), bases, at, client: this.engine.doc.clientID })) return;
     this.tailAt = this.updates;
-    if (!this.tails.includes(key)) this.tails.push(key);
+    this.tails = [...this.tails.filter((t) => t.key !== key), { key, at }];
   }
 
   /** By when the copy is to be written though edits keep coming; 0 = nothing waits. */
@@ -837,6 +839,7 @@ export class CollabSession {
     if (ok) {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
+      this.savedAt = at;
       // (One written meanwhile has more than the copy: it stays for the next write.)
       if (this.tails.length && this.tailAt <= at) await dropTails(this.tails.splice(0));
     }
