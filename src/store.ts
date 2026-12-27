@@ -436,7 +436,7 @@ export class DeviceFull extends Refused {
 const REFUSED_WRITE: Record<Exclude<DriveLasting, 'full'>, { message: string; short: string }> = {
   gone: {
     message:
-      'Soubor projektu na Google Disku nejde najít (byl smazán, nebo k němu tento účet nemá přístup) – nic se do něj neodeslalo. Změny zůstávají uložené v tomto zařízení. Pokud je soubor v koši na drive.google.com, obnovte ho; jinak projekt uložte jinam přes Soubor → Uložit jako.',
+      'Soubor projektu na Google Disku nejde najít (byl smazán, nebo k němu tento účet nemá přístup) – nic se do něj neodeslalo. Změny zůstávají uložené v tomto zařízení. Pokud je soubor v koši na drive.google.com, obnovte ho (cizí soubor obnoví jeho vlastník); jinak projekt uložte jinam přes Soubor → Uložit jako.',
     short: 'soubor na Google Disku nejde najít – změny čekají v zařízení',
   },
   denied: {

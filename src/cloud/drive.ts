@@ -13,6 +13,7 @@ import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 import { fromDrive } from '../neterror';
+import { noteTrash, TRASH_FIELDS, trashTurn, type RestoreResult, type TrashFields } from './drivetrash';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -59,9 +60,29 @@ export interface DriveState {
   rev?: string;
   props: Record<string, string>;
 }
-/** As driveFileVersion (one request, the same refusal above the cap), with the marks (D-230). */
+/** A request about a project's file: what its answer says about the trash is noted (#731) – never a request more. */
+async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise<T>, sent = false): Promise<T> {
+  const uid = currentAccount();
+  const at = trashTurn();
+  try {
+    const r = await ask();
+    noteTrash(uid, id, r, at, sent);
+    return r;
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) noteTrash(uid, id, null, at);
+    throw e;
+  }
+}
+
+/** As driveFileVersion (one request, the same refusal above the cap), with the marks (D-230) and the trash (#731). */
 export async function driveFileState(id: string): Promise<DriveState> {
-  const r = await gfetch(`${API}/files/${id}?fields=version,size,headRevisionId,appProperties`, {}, json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> }>);
+  const r = await notingTrash(id, () =>
+    gfetch(
+      `${API}/files/${id}?fields=version,size,headRevisionId,appProperties,${TRASH_FIELDS}`,
+      {},
+      json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> } & TrashFields>,
+    ),
+  );
   if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
   return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), props: r.appProperties ?? {} };
 }
@@ -802,24 +823,26 @@ export async function updateDriveProject(id: string, content: string, props?: Re
   const simple = () => {
     if (props) {
       const m = multipart(meta, content);
-      return gfetch(`${UPLOAD}/files/${id}?uploadType=multipart&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
+      return gfetch(`${UPLOAD}/files/${id}?uploadType=multipart&fields=${FIELDS},${TRASH_FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
     }
     return gfetch(
-      `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
+      `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS},${TRASH_FIELDS}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content },
       json<DriveFile>,
       uploadMs(n),
     );
   };
-  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', meta, content, simple, pos ? { pos, now: async () => drivePlace(await driveFileState(id)) } : undefined) : simple();
+  const upload = () =>
+    n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS},${TRASH_FIELDS}`, 'PATCH', meta, content, simple, pos ? { pos, now: async () => drivePlace(await driveFileState(id)) } : undefined) : simple();
+  return notingTrash(id, upload, true);
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {
-  let file: DriveFile & { trashed?: boolean; size?: string };
+  let file: DriveFile & TrashFields & { size?: string };
   let content: string;
   try {
     // Its size first (#192): a file above the cap is never downloaded.
-    file = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,size`, {}, json<DriveFile & { trashed?: boolean; size?: string }>);
+    file = await notingTrash(id, () => gfetch(`${API}/files/${id}?fields=${FIELDS},size,${TRASH_FIELDS}`, {}, json<DriveFile & TrashFields & { size?: string }>));
     if (file.trashed) throw new DriveGone();
     if (Number(file.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
     content = await gfetch(`${API}/files/${id}?alt=media`, {}, boundedText(DRIVE_READ_MAX), READ_MS, { idleMs: READ_IDLE_MS });
@@ -836,12 +859,79 @@ export async function renameDriveProject(fileId: string, folderId: string | null
   if (folderId) {
     await gfetch(`${API}/files/${folderId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newName }) }, nothing);
   }
-  await gfetch(`${API}/files/${fileId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newName + PROJECT_EXT }) }, nothing);
+  await notingTrash(fileId, () =>
+    gfetch(
+      `${API}/files/${fileId}?fields=id,${TRASH_FIELDS}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newName + PROJECT_EXT }) },
+      // (Renamed already: an answer that can't be read only says nothing about the trash.)
+      (r) => json<TrashFields>(r).catch(() => ({})),
+    ),
+  );
 }
 
 /** Moves the project (its folder, or the file for older projects) to the Drive trash. */
 export async function trashDriveProject(fileId: string, folderId: string | null) {
+  const uid = currentAccount();
+  const at = trashTurn();
   await gfetch(`${API}/files/${folderId ?? fileId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }, nothing);
+  // Open in a window: said there at once (only an owner may do this).
+  noteTrash(uid, fileId, { trashed: true, ownedByMe: true, explicitlyTrashed: !folderId }, at);
+}
+
+/** How often, and how long apart, a file whose folder was just taken out is looked at again (Drive takes a moment). */
+const RESTORE_LOOKS = 4;
+const RESTORE_WAIT_MS = 1_000;
+
+/**
+ * Takes the project's file out of the Drive trash (#731, D-260) – asked for by the user, the account's own file only.
+ * In the trash with its folder: the project's own folder is taken out (marked by this app, never one above it or
+ * another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there.
+ */
+export async function restoreDriveProject(id: string): Promise<RestoreResult> {
+  if (!isDriveId(id)) return 'gone';
+  type Item = TrashFields & { parents?: string[]; mimeType?: string; appProperties?: Record<string, string> };
+  const same = sameAccount();
+  const look = (x: string) =>
+    gfetch(`${API}/files/${encodeURIComponent(x)}?fields=parents,mimeType,appProperties,${TRASH_FIELDS}`, {}, json<Item>).catch((e: unknown) => {
+      if (e instanceof DriveError && e.status === 404) return null;
+      throw e;
+    });
+  const takeOut = async (x: string) => {
+    same();
+    await gfetch(`${API}/files/${encodeURIComponent(x)}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: false }) }, nothing);
+    same();
+  };
+  const sent = new Set<string>();
+  for (let i = 0; ; i++) {
+    const uid = currentAccount();
+    const at = trashTurn();
+    const f = await look(id);
+    same();
+    if (!f) {
+      noteTrash(uid, id, null, at);
+      return 'gone';
+    }
+    const parent = f.parents?.[0];
+    const dir = parent ? await look(parent) : null;
+    same();
+    if (!f.trashed && !dir?.trashed) {
+      noteTrash(uid, id, f, at);
+      return 'ok';
+    }
+    if (f.ownedByMe !== true) return 'other';
+    if (i >= RESTORE_LOOKS) return 'still';
+    if (f.trashed && f.explicitlyTrashed !== false && !sent.has(id)) {
+      sent.add(id);
+      await takeOut(id);
+    } else if (parent && dir?.trashed && !sent.has(parent)) {
+      const ours = dir.ownedByMe === true && dir.mimeType === FOLDER_MIME && dir.appProperties?.aidraft === 'projectFolder';
+      // A folder above it, someone else's, or the user's own: not this project's to touch.
+      if (!ours || dir.explicitlyTrashed === false) return 'above';
+      sent.add(parent);
+      await takeOut(parent);
+    } else if (f.trashed && f.explicitlyTrashed === false && !dir) return 'above'; // its folder can't be seen by this app
+    else await new Promise((r) => setTimeout(r, RESTORE_WAIT_MS * timeScale));
+  }
 }
 
 // ------------------------------------------------------------------ versions (#184, D-125)
@@ -873,11 +963,13 @@ export interface DriveVersionFile {
   shared?: boolean;
 }
 
-/** Whether the signed-in account owns the project file: 'gone' = deleted, trashed or not reachable (404). */
+/**
+ * Whether the signed-in account owns the project file: 'gone' = deleted or not reachable (404). One in the trash is
+ * still the account's (#731): its versions are in a folder of their own and stay after it.
+ */
 export async function driveProjectOwnership(fileId: string): Promise<'own' | 'other' | 'gone'> {
   try {
-    const f = await gfetch(`${API}/files/${encodeURIComponent(fileId)}?fields=ownedByMe,trashed`, {}, json<{ ownedByMe?: boolean; trashed?: boolean }>);
-    if (f.trashed) return 'gone';
+    const f = await notingTrash(fileId, () => gfetch(`${API}/files/${encodeURIComponent(fileId)}?fields=${TRASH_FIELDS}`, {}, json<TrashFields>));
     return f.ownedByMe ? 'own' : 'other';
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) return 'gone';

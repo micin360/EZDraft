@@ -25,6 +25,8 @@ export interface FakeFile {
   shared?: boolean;
   /** Drive gives no SHA-256 for it (Drive's own checksum missing). */
   noChecksum?: boolean;
+  /** The revision of its content (+1 with every content written). */
+  rev?: number;
 }
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -64,12 +66,15 @@ export class FakeDrive {
     return file;
   }
 
+  /** In the trash: itself, or with a folder above it (as Drive says `trashed`). */
+  inTrash = (f: FakeFile): boolean => f.trashed || f.parents.some((p) => !!this.files.get(p) && this.inTrash(this.files.get(p)!));
+
   size = (f: FakeFile) => (f.content === undefined ? 0 : new TextEncoder().encode(f.content).length);
   usage = () => this.otherUsage + [...this.files.values()].reduce((n, f) => n + this.size(f), 0);
   /** Files (not folders) marked with these appProperties. */
   marked = (marks: Record<string, string>, withTrashed = false) =>
-    [...this.files.values()].filter((f) => f.mimeType !== FOLDER && (withTrashed || !f.trashed) && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
-  folders = (marks: Record<string, string>) => [...this.files.values()].filter((f) => f.mimeType === FOLDER && !f.trashed && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
+    [...this.files.values()].filter((f) => f.mimeType !== FOLDER && (withTrashed || !this.inTrash(f)) && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
+  folders = (marks: Record<string, string>) => [...this.files.values()].filter((f) => f.mimeType === FOLDER && !this.inTrash(f) && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
 
   install() {
     globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -116,7 +121,9 @@ export class FakeDrive {
       size: folder ? undefined : (f.reportedSize ?? String(this.size(f))),
       shared: !!f.shared,
       sha256Checksum: folder || f.content === undefined || f.noChecksum ? undefined : createHash('sha256').update(f.content, 'utf8').digest('hex'),
-      trashed: f.trashed,
+      trashed: this.inTrash(f),
+      explicitlyTrashed: f.trashed,
+      headRevisionId: folder ? undefined : `rev${f.rev ?? 0}`,
       ownedByMe: f.ownedByMe,
       createdTime: new Date(this.epoch + f.created).toISOString(),
       modifiedTime: new Date(0).toISOString(),
@@ -153,7 +160,7 @@ export class FakeDrive {
     const marks = [...q.matchAll(/appProperties has \{ key='([^']*)' and value='([^']*)' \}/g)].map((m) => [m[1], m[2]] as const);
     return [...this.files.values()].filter((f) => {
       if (f.id === 'root') return false;
-      if (/trashed=false/.test(q) && f.trashed) return false;
+      if (/trashed=false/.test(q) && this.inTrash(f)) return false;
       if (/'me' in owners/.test(q) && !f.ownedByMe) return false;
       const mime = /mimeType (=|!=) '([^']*)'/.exec(q);
       if (mime && (mime[1] === '=') !== (f.mimeType === mime[2])) return false;
@@ -193,6 +200,26 @@ export class FakeDrive {
         return json(this.pick(this.view(f), url.searchParams.get('fields'), false));
       }
       if (method === 'DELETE') return err(400, 'forbiddenInTest', 'DELETE is never sent');
+    }
+    // A project's content written over (its marks with it, D-230) – also into the trash, as the real Drive does (#731).
+    const over = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(p);
+    if (over && method === 'PATCH') {
+      const f = this.files.get(decodeURIComponent(over[1]));
+      if (!f) return err(404, 'notFound', `File not found: ${over[1]}.`);
+      let content = body;
+      if (url.searchParams.get('uploadType') === 'multipart') {
+        const b = /^--([^\r\n]+)\r\n/.exec(body)?.[1] ?? '';
+        const parts = body.split(`--${b}`).slice(1, 3).map((s) => s.replace(/^\r\nContent-Type:[^\r\n]*\r\n\r\n/, '').replace(/\r\n$/, ''));
+        for (const [k, v] of Object.entries((JSON.parse(parts[0]) as { appProperties?: Record<string, string | null> }).appProperties ?? {})) {
+          if (v === null) delete f.appProperties[k];
+          else f.appProperties[k] = v;
+        }
+        content = parts[1];
+      }
+      f.content = content;
+      f.version++;
+      f.rev = (f.rev ?? 0) + 1;
+      return json(this.pick(this.view(f), url.searchParams.get('fields'), false));
     }
     if (p === '/upload/drive/v3/files' && method === 'POST') {
       const type = url.searchParams.get('uploadType');

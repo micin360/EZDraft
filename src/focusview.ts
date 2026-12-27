@@ -31,6 +31,8 @@ export interface FocusHost {
 
 /** The statuses in the global bar whose errors are said while it is hidden (D-167: never lost unseen). */
 const STATUSES = ['save-status', 'sync-status'] as const;
+/** Bars above the page: another window's lock (D-071), the Drive trash (D-260). */
+const BANNERS = ['lock-banner', 'trash-banner'] as const;
 
 /** The side panels and the edge each shows at (D-088: ScriptNotes on the left, the others on the right). */
 const PANELS: readonly (readonly [string, Edge])[] = [
@@ -100,8 +102,10 @@ export class FocusView {
       if (el) statuses.observe(el, { attributes: true, attributeFilter: ['data-state', 'hidden'], childList: true, characterData: true, subtree: true });
     }
     // The bar of another window's lock (D-071) is above the page: the corner's buttons and panels stay below it.
-    const banner = document.getElementById('lock-banner');
-    if (banner) new MutationObserver(() => this.on && this.place()).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
+    for (const id of BANNERS) {
+      const banner = document.getElementById(id);
+      if (banner) new MutationObserver(() => this.on && this.place()).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
+    }
     registerCommands([
       { id: 'focus.toggle', label: 'Režim soustředění', group: 'Zobrazení', keys: FOCUS_KEY, keywords: 'focus bez rušení skrýt lišty panely zen', when: { views: ['editor'] }, enabled: () => this.host.inEditor(), run: () => this.toggle() },
       { id: 'focus.exit', label: 'Ukončit režim soustředění', group: 'Zobrazení', keys: 'Esc', keywords: 'focus', enabled: () => this.on, run: () => this.exit() },
@@ -234,10 +238,13 @@ export class FocusView {
     }
   }
 
-  /** The lock bar's height: the corner's buttons and the side panels start below it. */
+  /** The height of the bars above the page: the corner's buttons and the side panels start below them. */
   private place() {
-    const b = document.getElementById('lock-banner');
-    this.setVar('--focus-lb-h', b && !b.hidden ? b.getBoundingClientRect().height || 0 : 0);
+    const height = (id: string) => {
+      const b = document.getElementById(id);
+      return b && !b.hidden ? b.getBoundingClientRect().height || 0 : 0;
+    };
+    this.setVar('--focus-lb-h', BANNERS.reduce((n, id) => n + height(id), 0));
   }
 
   /**

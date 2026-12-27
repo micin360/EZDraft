@@ -21,7 +21,7 @@ EZDraft (v souborech a identifikátorech zatím „AIDraft“ – **název ani i
 | Datový model, validace (`normalizeProject` = jediná cesta validace) | `types.ts` |
 | Umístění projektu, autosave, lokální soubory, Drive soubory | `store.ts`, `fileio.ts`, `templates.ts` |
 | Offline data, fronta odesílání, slučování | `local/db.ts`, `local/syncqueue.ts`, `local/merge.ts`, `local/connectivity.ts` |
-| Cloud: přihlášení, Drive API, Firestore, spolupráce | `cloud/auth.ts`, `cloud/drive.ts`, `cloud/firestore.ts`, `cloud/firebase.ts`, `cloud/config.ts` |
+| Cloud: přihlášení, Drive API, Firestore, spolupráce | `cloud/auth.ts`, `cloud/drive.ts`, `cloud/drivetrash.ts` (soubor v koši Disku, D-260; pruh `trashbar.ts`), `cloud/firestore.ts`, `cloud/firebase.ts`, `cloud/config.ts` |
 | Živá spolupráce (Yjs) | `cloud/engine.ts` (SyncEngine), `cloud/session.ts` (CollabSession, outbox), `cloud/overwrites.ts` (souběžné úpravy položek), `cloud/controller.ts` (CloudController), `cloud/transport.ts`, `cloud/writes.ts` (zápisy na cestě, denní limit), `cloud/cursors.ts` |
 | Editor scénáře | `editor.ts`, `autocomplete.ts`, `paginate.ts`, `scenes.ts`, `revisions.ts`, `fountain.ts` |
 | Struktura příběhu | `beatboard.ts`, `story.ts`, `board.ts`, `sidebar.ts` |
