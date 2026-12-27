@@ -323,6 +323,15 @@ ed.applyExternal(ed.getBlocks().map((b, i) => (i ? b : { ...b, text: 'Petr vař�
 refresh();
 undo();
 eq('… written between two marks: each at its own words', [texts(), where(0), where(1)], [['Petr vaří. Tma. Jana spí. Petr odejde.'], 'a@0:Petr vaří.', 'a@26:Petr odejde.']);
+await load([B('a', 'Petr a Petr a Petr')]);
+mark('a', 'Petr', 1);
+select('a', 18);
+enter();
+refresh();
+ed.applyExternal(ed.getBlocks().map((b, i) => (i ? b : { ...b, text: 'Jana a ' + b.text + ' Konec.' })), true);
+for (const m of [p.notes[0], p.research!.cites[0], p.bible.marks![0]]) Object.assign(m, { start: 14, end: 18 });
+undo();
+eq('… in two places of a paragraph whose text did not move: its mark is not touched', where(), 'a@14:Petr');
 await load([B('a', 'Petr a '), B('b', 'Petr a Petr')]);
 mark('b', 'Petr', 0);
 select('b', 0);
@@ -413,6 +422,19 @@ eq('one moved elsewhere meanwhile (a colleague): it stays there', [p.notes[0].bl
   const [cite2, mark2] = [diffResearch(whole[0], researchEntries(p))!, diffBd(whole[1], bdEntries(p))!];
   redo();
   eq('… deleted before the split is made again, given back after it: with their text too', [applyResearchStep(p, cite2, 'undo'), applyBdStep(p, mark2, 'undo'), where()], [true, true, `${ids()[1]}@0:Petr odejde.`]);
+  // … also when the same words are in the paragraph it was in.
+  await load([B('a', 'Petr a Petr')]);
+  mark('a', 'Petr', 1);
+  select('a', 5);
+  enter();
+  refresh();
+  undo();
+  const both = [researchEntries(p), bdEntries(p)] as const;
+  p.research!.cites = [];
+  (p.bible as { marks?: unknown }).marks = undefined;
+  const [cite3, mark3] = [diffResearch(both[0], researchEntries(p))!, diffBd(both[1], bdEntries(p))!];
+  redo();
+  eq('… the same words in the paragraph before too', [applyResearchStep(p, cite3, 'undo'), applyBdStep(p, mark3, 'undo'), where()], [true, true, `${ids()[1]}@2:Petr`]);
   const c = { id: 'c', blockId: 'a', start: 0, end: 1, quote: 'x', ref: 'r' };
   eq('a step that moved the mark itself is not put over another move', stepOverMove(JSON.stringify(c), JSON.stringify({ ...c, blockId: 'b' }), JSON.stringify({ ...c, blockId: 'd' })), null);
 }

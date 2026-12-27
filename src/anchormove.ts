@@ -93,7 +93,7 @@ export type MoveBack = (p: Project, on?: Scripts) => boolean;
  * Zpět – what a collaborator wrote into the paragraphs since then is counted with.
  */
 export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: boolean; back: MoveBack } {
-  const log = new Map<string, { was: Place; now: Place }>();
+  const log = new Map<string, { was: Place; now: Place; stays: boolean }>();
   const text = (blocks: readonly Block[] | undefined, id: string) => blocks?.find((b) => b.id === id)?.text;
   /** A mark through the pieces, from the texts `a` to the texts `b`. */
   const through = (m: Place, a: ReadonlyMap<string, string>, pieces: readonly TextPiece[], b: ReadonlyMap<string, string>, s?: Scripts): Place | null => {
@@ -103,7 +103,10 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
   const changed = putMarks(p, (key, m) => {
     if (!move.was.has(m.blockId)) return null;
     const to = through(m, move.was, move.pieces, move.now, on);
-    log.set(key, { was: placeOf(m), now: to ?? placeOf(m) });
+    // (Whole in its paragraph: its text did not move, the mark is not touched – not when it is taken back either.)
+    const stays = to?.blockId === m.blockId && to.quote === m.quote;
+    log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays });
+    if (stays) return null;
     if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);
     return to;
   });
@@ -116,7 +119,7 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
       putMarks(q, (key, m) => {
         const l = log.get(key);
         if (!l) return move.now.has(m.blockId) ? through(m, move.now, back, move.was, s) : null;
-        return m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
+        return !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
       }),
   };
 }

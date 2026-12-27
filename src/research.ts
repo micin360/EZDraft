@@ -562,9 +562,7 @@ export function backInText(p: Project, value: string): string {
   const known = places.get(m.id);
   if (!known) return value;
   const holds = (x: Place) => p.blocks.some((b) => b.id === x.blockId && b.text.slice(x.start, x.end) === x.quote);
-  const block = p.blocks.find((b) => b.id === m.blockId);
-  if (block && anchorCite(block.text, m)) return value;
-  const now = known.find(holds);
+  const now = holds(m) ? null : known.find(holds);
   return now ? stableStringify({ ...m, ...placeOf(now) }) : value;
 }
 
