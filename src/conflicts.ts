@@ -1033,7 +1033,7 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
   if (c.kept && cur.repr.length > CONFLICT_LIMITS.value && c.kept.length < cur.repr.length && cur.repr.includes(c.kept))
     return { mine: mine0, other: other0, status: 'value', canUseOther: false, why: 'Text je delší, než se vejde do seznamu. Záznam ukazuje jen část, kde se verze liší – druhou verzi vložte do textu ručně.' };
   if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
-    const was = c.kept && !(cur.at.key === 'text' && cur.repr.includes(c.kept)) ? { was: c.kept } : {};
+    const was = c.kept && !(['text', 'heading', 'synopsis'].includes(cur.at.key) && cur.repr.includes(c.kept)) ? { was: c.kept } : {};
     return { mine: cur.repr, other, ...was, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
   }
   if (c.onDevice) {

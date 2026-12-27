@@ -49,6 +49,8 @@ const ALT_MS = 15_000;
 const WAIT_MS = DAY_MS;
 /** After this time another device tells what its writer's one has not. */
 const LATE_MS = 60_000;
+/** A text shorter than this is looked for as whole words only. */
+const SHORT = 12;
 /** Characters the marks speak of, read at most. */
 const COPIES = 200_000;
 /** Marks of letters taken away for somebody else (`w:<the paragraph's map>|cut|<client>|<clock>`, #703): kept at most. */
@@ -356,9 +358,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   let asked = true;
   let askAt = Infinity;
   /** Records of a paragraph's text withdrawn just now (since when), its edit put where the paragraph is (`tellLeft`). */
-  const unlisted = new Map<string, { raw: string; at: number }>();
+  const unlisted = new Map<string, { raw: string; at: number; /** The record that tells it, and whether it was with the paragraph, when looked at last. */ told?: string; there?: boolean }>();
+  /** Something was merged, here or by another device, since that was looked at. */
+  let merged = false;
+  /** When something here waits no longer, though nothing comes (`nextLook`); Infinity = nothing waits. */
+  let due = Infinity;
   const learn = (key: string) => {
     asked = true;
+    if (key.startsWith('w:')) merged = true;
     if (key.startsWith('w:') && key.includes(CUT)) return;
     if (key.startsWith('w:')) {
       marked = true;
@@ -398,6 +405,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     read = true;
     for (const key of pd().keys()) learn(key);
   };
+  doc.getMap(MERGED_MAP).observe(() => void (merged = true));
   pd().observe((ev) => {
     if (read) for (const key of ev.keysChanged) learn(key);
   });
@@ -1636,32 +1644,55 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /**
    * A record withdrawn because its edit went where the paragraph is now – but the text is not there: the one who wrote
    * it over had it cut from there as well (#728). Told besides, unless it is with the paragraph or in the list. Looked at
-   * for a while: what another device merged at the same time may take it from there yet.
+   * for a while: what another device merged at the same time may take it from there yet. Once there and gone with nothing
+   * merged since, somebody wrote it over who saw it.
    */
   const tellLeft = (): boolean => {
     let wrote = false;
-    for (const [was, { raw, at: since }] of [...unlisted]) {
-      if (Math.abs(Date.now() - since) > LATE_MS) unlisted.delete(was); // (looked at once more)
-      const r = obj(raw);
+    const byMerge = merged;
+    merged = false;
+    if (!unlisted.size) return false;
+    const blocks = new Map(engine.blocks.toArray().flatMap((m): [string, Y.Map<unknown>][] => (m instanceof Y.Map ? [[str(m.get('id')), m as Y.Map<unknown>]] : [])).reverse());
+    const values = (col: string) => [...doc.getMap<string>(col).entries()].map(([id, raw]) => ({ id, x: obj(raw) }));
+    const [alts, stash] = [values('alt'), values('stash')];
+    /** Not the letters of a short one in another word („Ne“ in „Nevím“). */
+    const holds = (all: unknown, text: string): boolean => {
+      const t = wellFormed(str(all));
+      const letter = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+      for (let i = t.indexOf(text); i >= 0; i = t.indexOf(text, i + 1)) if (text.length >= SHORT || !((letter(text[0]) && letter(t[i - 1])) || (letter(text[text.length - 1]) && letter(t[i + text.length])))) return true;
+      return false;
+    };
+    const conflicts = doc.getMap<string>('conflicts');
+    for (const [was, had] of [...unlisted]) {
+      unlisted.delete(was);
+      const r = obj(had.raw);
       const at = r?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
       const [item, text] = [str(at?.item), wellFormed(str(r?.other))];
-      if (!text.trim() || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk')) continue;
-      const block = engine.blocks.toArray().find((m) => m instanceof Y.Map && m.get('id') === item) as Y.Map<unknown> | undefined;
-      const stashed = obj(doc.getMap<string>('sblk').get(item));
-      const now = block ? String(block.get('text') ?? '') : stashed ? wellFormed(str(stashed.text)) : null;
-      const alts = [...doc.getMap<string>('alt').values()].map(obj).filter((a) => a?.b === item).map((a) => a!.text);
-      const heading = [...doc.getMap<string>('stash').values()].map(obj).find((x) => x?.omit === item)?.heading;
-      const told = [...doc.getMap<string>('conflicts').entries()].some(([id, raw]) => {
-        const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
-        return !!x && (x.other === text || ((x.place as { item?: unknown } | undefined)?.item === item && str(x.other).includes(text)));
-      });
-      if (told || [now, stashed?.text, heading, ...alts].some((t) => wellFormed(str(t)).includes(text))) continue;
-      unlisted.delete(was);
       const id = besides(conflictId(['left', was]));
-      if (doc.getMap('conflicts').has(id) || doc.getMap('cgone').has(id)) continue;
-      // (A long one, or of a paragraph that is no more: as it was told.)
-      const fits = now !== null && Math.max(now.length, text.length) <= CONFLICT_LIMITS.value;
-      engine.addRecords(new Map([[id, fits ? conflictRecord({ kind: 'value', place: { col: block ? 'blocks' : 'sblk', item, field: 'text' }, kept: now, other: text }, new Date().toISOString())[1] : raw]]));
+      if (!text.trim() || at?.field !== 'text' || (at.col !== 'blocks' && at.col !== 'sblk') || conflicts.has(id) || doc.getMap('cgone').has(id)) continue;
+      // (In the list meanwhile, and the user is done with it.)
+      if (had.told && (doc.getMap('cres').has(had.told) || (doc.getMap('cgone').has(had.told) && !doc.getMap(MERGED_MAP).has(`x:${had.told}`)))) continue;
+      const stashed = obj(doc.getMap<string>('sblk').get(item));
+      const out = stash.find((y) => y.x?.omit === item);
+      const of = alts.filter((y) => y.x?.b === item);
+      const now = blocks.has(item) ? String(blocks.get(item)!.get('text') ?? '') : null;
+      const places = new Set([item, out?.id, ...of.map((y) => y.id)]);
+      const told = [...conflicts.entries()].find(([id, raw]) => {
+        const x = doc.getMap('cres').has(id) || doc.getMap('cgone').has(id) ? null : obj(raw);
+        return !!x && places.has(str((x.place as { item?: unknown } | undefined)?.item)) && holds(x.other, text);
+      })?.[0];
+      const there = [now, stashed?.text, out?.x!.heading, ...of.map((y) => y.x!.text)].some((t) => holds(t, text));
+      if (told || there) {
+        // (Its time over: this was the last look.)
+        if (Math.abs(Date.now() - had.at) <= LATE_MS) unlisted.set(was, { ...had, told: told ?? had.told, there });
+        continue;
+      }
+      if (had.there && !byMerge) continue;
+      // (Where the text is now: the heading of a scene left out is in the stash. A long one – also a part of it – or one of
+      // a paragraph that is no more: as it was told, to be copied.)
+      const [col, to, field, kept] = out ? ['stash', out.id, 'heading', wellFormed(str(out.x!.heading))] : now !== null ? ['blocks', item, 'text', now] : ['sblk', item, 'text', stashed && wellFormed(str(stashed.text))];
+      const fits = typeof kept === 'string' && Math.max(kept.length, text.length) <= CONFLICT_LIMITS.value && !/ \(část \d+ z \d+\)$/.test(str(r!.kept));
+      engine.addRecords(new Map([[id, fits ? conflictRecord({ kind: 'value', place: { col: str(col), item: str(to), field: str(field) }, kept, other: text }, new Date().toISOString())[1] : had.raw]]));
       wrote = true;
     }
     return wrote;
@@ -2234,6 +2265,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = unseenText(doc, key);
       if (x?.text && !isOwn(x.client) && Date.now() - since <= LATE_MS) {
         marked = true;
+        due = Math.min(due, since + LATE_MS + 1);
         continue;
       }
       unseenTexts.delete(key);
@@ -2251,6 +2283,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Inside a transaction of the engine; true = something written. */
   const settle = (): boolean => {
     const wrote = settleAll();
+    if (wrote) merged = true;
     return withdraw() || wrote;
   };
   const settleAll = (deep = 0): boolean => {
@@ -2258,8 +2291,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       looked = true;
       deleted.keys().forEach(learnOwn);
     }
-    if (!marked) return false;
+    if (!marked && Date.now() < due) return false;
     marked = false;
+    due = Infinity;
     let wrote = false;
     readAll();
     // The same characters put in by two devices: those of the lowest client stay.
@@ -2379,7 +2413,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (after.length) return end();
       // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
       const [waiting, k] = [doc.store.pendingStructs !== null, evicted(s.m)];
-      if (waiting && Date.now() - s.at < WAIT_MS) return wrote;
+      if (waiting && Date.now() - s.at < WAIT_MS) {
+        due = Math.min(due, s.at + WAIT_MS);
+        return wrote;
+      }
       const gone: Entry = { i: s.id, d: 0, r: [], h: '', k: k ?? {}, v: {}, u: true, ...(thrown ? { a: 2 as const } : {}) };
       if ((!waiting && !k) || !has(s, gone)) return end();
       list.push(gone);
@@ -2434,6 +2471,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     const wait = () => {
       marked = true;
+      due = Math.min(due, s.at + LATE_MS + 1);
       return wrote;
     };
     // Moved by one who had not seen the alternate taken in here (#619): taken in there – or it lost there to another one.
@@ -2841,6 +2879,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       if ((e.a === 1 || left) && home && Date.now() - s.at < ALT_MS) {
         marked = true; // (the alternate comes right after the text)
+        due = Math.min(due, s.at + ALT_MS);
         return wrote;
       }
     }
@@ -2910,5 +2949,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     return wrote;
   };
-  return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  /**
+   * When what waits here for a while is to be looked at (by the next read), though nobody writes anything (#703): a text
+   * another device may still tell, a place still to come. Infinity = nothing waits.
+   */
+  const nextLook = () => Math.min(due, askAt);
+  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }

@@ -353,6 +353,7 @@ export class CollabSession {
   private stopped = false;
   private scheduled = false;
   private persistTimer = 0;
+  private lookTimer = 0;
   private me: Omit<PresenceInfo, 'cursor' | 'view'>;
   private cursor: Cursor | null = null;
   private view = 'editor';
@@ -842,7 +843,22 @@ export class CollabSession {
   }
 
   read(base: Project): Project {
-    return this.engine.read(base);
+    const from = Date.now();
+    const p = this.engine.read(base);
+    this.lookLater(from);
+    return p;
+  }
+
+  /**
+   * A text another device may still tell waits only for a while (`nextLook`): one more read when its time is over, as if
+   * something had come – nobody may be writing any more (#703). Only for a time that was still to come at this read
+   * (`from`): it had its say about the others, so nothing is ever read round and round.
+   */
+  private lookLater(from: number) {
+    clearTimeout(this.lookTimer);
+    const at = this.engine.concurrent?.paras.nextLook() ?? Infinity;
+    if (this.stopped || !this.canWrite || this.engine.noWrites || at <= from || at === Infinity) return;
+    this.lookTimer = window.setTimeout(() => this.scheduleRemote(), Math.max(0, at - Date.now()));
   }
 
   /** The shared content now, without any effect on what is pushed next (see SyncEngine.peek). */
@@ -907,6 +923,7 @@ export class CollabSession {
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.persistTimer);
+    clearTimeout(this.lookTimer);
     try {
       if (this.pid) await this.persist();
     } finally {

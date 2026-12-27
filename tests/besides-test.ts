@@ -189,6 +189,37 @@ const settle = (devs: readonly Dev[]) => {
   }
 };
 /**
+ * Everything to everybody, then nobody writes: each device reads once more only when something it waits with is due
+ * (`nextLook`, as a session does). What a read long after that would still change – null = nothing.
+ */
+const quiet = (devs: readonly Dev[]): string | null => {
+  const round = () => {
+    for (let i = 0; i < 4; i++) {
+      for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
+      for (const x of devs) x.read();
+    }
+  };
+  const next = (d: Dev) => d.e.concurrent!.paras.nextLook();
+  const state = () => JSON.stringify(devs.map((d) => [view(d), besides(d).map((c) => [c.id, c.place, c.kept, c.other]).sort()]));
+  round();
+  let looks = 0;
+  for (; looks < 12; looks++) {
+    const at = Math.min(...devs.map(next));
+    if (at === Infinity) break;
+    if (at < clock) return `due in the past: ${at - clock}`;
+    clock = at;
+    for (const d of devs) if (next(d) <= clock) d.read();
+    for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
+    for (const d of devs) d.read();
+  }
+  if (looks === 12) return 'no rest';
+  const [was, sv] = [state(), JSON.stringify(devs.map((d) => [...Y.encodeStateVector(d.e.doc)]))];
+  clock += 2 * 86_400_000;
+  for (const d of devs) d.read();
+  if (sv !== JSON.stringify(devs.map((d) => [...Y.encodeStateVector(d.e.doc)]))) return `written only by a read long after\n       had ${was}\n       has ${state()}`;
+  return was === state() ? null : 'read otherwise long after';
+};
+/**
  * All that is there but the records told besides: records and saved alternates by what they say. Names made of the
  * document's clocks (an alternate given back, a paragraph moved) are left out, as is which of two equal ones stayed (its time).
  */
@@ -207,7 +238,7 @@ const everywhere = ({ p }: Dev) => [...p.blocks.map((b) => b.text), ...(p.stash?
 const TYPED = [' ne', 'ne', 'Eva', ' ', ' ', ',', ' a', '.', 'jde ', 'e'];
 let told = 0;
 /** One order of steps, run by both at once: the first step after which they are not the same. */
-const run = (seed: number, people: 3 | 4 = 4): string | null => {
+const run = (seed: number, people: 3 | 4 = 4, begin = seed % 4, calm = false): string | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   clock = 1_800_000_000_000;
@@ -235,10 +266,9 @@ const run = (seed: number, people: 3 | 4 = 4): string | null => {
     return same();
   };
   let bad = same();
-  // Every other one begins as #703 does: one deletes and takes it back, another one reads the deletion only, a third
-  // one puts the paragraph away.
-  if (people === 3 || seed % 4 === 0) {
-    // … or as #728: two write the paragraph over at once, a third one puts it away.
+  // How it begins (`begin`): 1, 3 as #703 does – one deletes and takes it back, another one reads the deletion only, a
+  // third one puts the paragraph away; 0 as #728 – two write the paragraph over at once, a third one puts it away.
+  if (begin === 0) {
     const [a, b, c] = all.map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
     bad ??= both(`${a} p = "Eva spí."`, (w) => w[a].text('Eva spí.'));
     bad ??= both(`${b} p = "Jan volá."`, (w) => w[b].text('Jan volá.'));
@@ -246,8 +276,8 @@ const run = (seed: number, people: 3 | 4 = 4): string | null => {
     if (one < 0.8) bad ??= both(`${a} ⇒ ${c}`, (w) => take(w[a], w[c]));
     if (two < 0.8) bad ??= both(`${b} ⇒ ${a}`, (w) => take(w[b], w[a]));
     bad ??= both(`${c} ${how < 0.6 ? 'alternate of' : 'stashes'} p`, (w) => (how < 0.6 ? w[c].alt('p', 'x1') : w[c].stash('p')));
-  } else if (seed % 2 && !bad) {
-    const [a, b, c, d] = [0, 1, 2, 3].map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
+  } else if (begin % 2 && !bad) {
+    const [a, b, c, d = c] = all.map((i) => [R(), i]).sort((x, y) => x[0] - y[0]).map(([, i]) => i);
     const [from, to] = R() < 0.4 ? [0, 20] : [int(10), 10 + int(11)];
     const [t, at, how] = [TYPED[int(TYPED.length)], int(20), R()];
     bad = both(`${a} p ${from}-${to} = ""`, (w) => w[a].text(texts.p.slice(0, from) + texts.p.slice(to)));
@@ -261,7 +291,7 @@ const run = (seed: number, people: 3 | 4 = 4): string | null => {
     bad ??= both(`${b} ${how < 0.4 ? 'stashes' : how < 0.8 ? 'alternate of' : 'splits'} p`, (w) => (how < 0.4 ? w[b].stash('p') : how < 0.8 ? w[b].alt('p', 'x1') : w[b].split(at || 1, 'p', 'n0')));
     if (R() < 0.7) bad ??= both(`${b} ⇒ ${c}`, (w) => take(w[b], w[c]));
   }
-  const steps = seed % 2 || people === 3 ? int(8) : 8 + int(10);
+  const steps = begin % 2 || people === 3 ? int(8) : 8 + int(10);
   for (let i = 0; i < steps && !bad; i++) {
     const n = int(people);
     const w = worlds[0][n];
@@ -302,6 +332,7 @@ const run = (seed: number, people: 3 | 4 = 4): string | null => {
     } else if (op < 0.98) bad = both(`${n} leaves the scene out`, (d) => d[n].omit(as));
     else bad = both('a minute and a half', () => void (clock += 90_000));
   }
+  if (calm && !bad) return ((x) => x && `seed ${seed}: ${log.join(' ; ')}\n       ${x}`)(quiet(worlds[0]));
   // One of them is gone for a while, then all are there.
   const away = int(people + 1);
   const here = all.filter((i) => i !== away);
@@ -312,10 +343,17 @@ const run = (seed: number, people: 3 | 4 = 4): string | null => {
 };
 {
   const [from, count] = [1, 700];
-  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 7919, i % 4 === 3 ? 3 : 4)).filter((x) => x !== null);
+  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 7919, i % 4 === 3 ? 3 : 4, (i >> 2) % 4)).filter((x) => x !== null);
   eq('random orders: nothing but records more', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 2)], [0, []]);
   eq('some of them have a record besides', told > count / 50, true);
   console.log(`NOTE ${told} of ${count} orders with a record besides`);
+}
+// Nobody writes any more (#703): all that waits is done with when its time is over, not by the next one who writes; and
+// then there is rest – no device's record makes another one write again.
+{
+  const [from, count] = [1, 400];
+  const bad = Array.from({ length: count }, (_, i) => run((from + i) * 6353, i % 4 === 3 ? 3 : 4, (i >> 2) % 4, true)).filter((x) => x !== null);
+  eq('random orders, then nobody writes: a read long after changes nothing', [bad.length, bad.sort((x, y) => x.length - y.length).slice(0, 3)], [0, []]);
 }
 
 // ---------------------------------------------------------------- what the readings found
