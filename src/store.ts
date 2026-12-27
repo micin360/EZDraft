@@ -5259,8 +5259,8 @@ export class ProjectStore {
           for (const file of [to.file, loc.file]) {
             const path = await join(to.dir, file);
             if (!(await exists(path))) continue;
-            const there = normalizeProject(JSON.parse(await readTextFile(path)));
-            if (!ours(there)) continue; // another project came there: it went on
+            const there = tryParse(await readTextFile(path));
+            if (!there || !ours(there)) continue; // another project came there: it went on
             const now: Location = { kind: 'local', dir: to.dir, file };
             // The owner's sync prints didn't get there with it (F6b).
             const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
@@ -5269,11 +5269,12 @@ export class ProjectStore {
           }
         } catch (e) {
           if (isForbidden(e)) throw new FileForbidden(needs);
-          continue; // not known
+          // Not readable: maybe it went on.
         }
         const on = { kind: 'local' as const, dir: to.dir, file: to.file };
-        if (seen.has(moveKey(on))) continue;
-        seen.add(moveKey(on));
+        const key = JSON.stringify([moveKey(on), [...new Set(revs.map((r) => r?.id ?? ''))].sort()]);
+        if (seen.has(key) || ways.length > 100) continue;
+        seen.add(key);
         ways.push({ loc: on, revs });
       }
     }

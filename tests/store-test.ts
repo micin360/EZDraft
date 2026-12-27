@@ -4389,8 +4389,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const outside = await store.movedOff(way, 5);
     eq('#765: another file put at the old place outside the app: still the renamed one, nothing of the place goes with it', [outside?.name, outside?.own], ['Cesta3', false]);
     // Through a place another project was renamed from before
-    const [Y, Z] = [win('KY'), win('KZ')];
-    for (const [w, title] of [[Y, 'Uzel'], [Z, 'Zacatek']] as const) {
+    const [X, Y, Z] = [win('KX'), win('KY'), win('KZ')];
+    for (const [w, title] of [[Y, 'Uzel'], [Z, 'Zacatek'], [X, 'Vlak']] as const) {
       writeFile(pathOf(title), JSON.stringify(projectNamed(title, title)));
       await openIn(w, pathOf(title));
       type(w, 'Dál.');
@@ -4400,6 +4400,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await Z.store.rename('Uzel');
     await Z.store.rename('Konec');
     eq('#765: through a place another project was renamed from before', (await store.movedOff({ kind: 'local', dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' }, 5))?.name, 'Konec');
+    // … and a longer part of the way in common; an unreadable file in the middle
+    await X.store.rename('Trat');
+    await X.store.rename('Most');
+    await X.store.rename('Depo');
+    await Z.store.rename('Trat');
+    await Z.store.rename('Most');
+    await Z.store.rename('Cil');
+    writeFile(pathOf('Uzel'), 'nečitelné');
+    const start = { kind: 'local' as const, dir: `${ROOT}/Zacatek`, file: 'Zacatek.aidraft.json' };
+    const vlak = { kind: 'local' as const, dir: `${ROOT}/Vlak`, file: 'Vlak.aidraft.json' };
+    eq('#765: … two projects by the same places, an unreadable file on the way', [(await store.movedOff(start, 5))?.name, (await store.movedOff(vlak, 5))?.name], ['Cil', 'Depo']);
     // Opened again where it was before the end: the note is void, a copy at the new place is not taken for it
     await db.docs.put({ key: `move:${localLockKey(`${ROOT}/Cesta3`, 'Cesta3.aidraft.json')}`, content: JSON.stringify([{ dir: `${ROOT}/Pad0 novy`, file: 'Pad0 novy.aidraft.json', name: 'x', rev: V.shown.rev }]), updatedAt: 1 });
     await openIn(win('KU'), pathOf('Cesta3'));

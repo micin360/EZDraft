@@ -1230,7 +1230,7 @@ export class ProjectOpener {
     if (old?.kind === 'local' && typeof old.dir === 'string' && typeof old.file === 'string' && isTauri()) {
       const find = () => this.h.store.movedOff(old, data.at);
       const now = await find().catch(async (e) => {
-        const ok = e instanceof FileForbidden && (await this.h.access?.folder?.(e.path, { auto, why: 'šel najít projekt, který se před ukončením přejmenovával' }));
+        const ok = e instanceof FileForbidden && (await this.h.access?.folder?.(e.path, { auto, why: 'šel najít projekt, který se před ukončením přejmenovával' }).catch(() => false));
         return ok ? find().catch(() => null) : null;
       });
       if (now) {
