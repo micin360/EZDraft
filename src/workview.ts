@@ -159,6 +159,15 @@ export class WorkView {
     document.body.append(d);
   }
 
+  /** A project was opened: a new task being written goes with the previous one (stays when it is the `same` one again). */
+  projectChanged(same: boolean) {
+    if (same) return;
+    this.newText = '';
+    this.shown = '';
+    const field = this.body.querySelector<HTMLInputElement>('input[data-key="new-task"]');
+    if (field) field.value = '';
+  }
+
   /** Opens the dialog on its tasks (or its statuses). */
   open(tab: 'tasks' | 'statuses' = 'tasks') {
     this.tab = tab;
