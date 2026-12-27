@@ -112,6 +112,7 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
   const chained = given?.el === document.activeElement ? given : null;
+  given = null;
   const field = pressed ?? chained;
   close('api');
   wrote = field;
