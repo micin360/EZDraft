@@ -659,9 +659,13 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
   }
 
   /** A cue that leaves no room for a line of its speech and „(MORE)“ under it is broken as well (#745). */
-  const longCue = (lines: number) => lines + 1 + MIN_SPLIT_LINES > LPP;
+  function longCue(lines: number): boolean {
+    return lines + 1 + MIN_SPLIT_LINES > LPP;
+  }
   /** A page that starts in element `j` at `at` goes on with the speech of cue `c` (as pagelock.ts `continues`). */
-  const goesOn = (c: number, j: number, at: number) => j > c + 1 || (j === c + 1 && at > 0);
+  function goesOn(c: number, j: number, at: number): boolean {
+    return j > c + 1 || (j === c + 1 && at > 0);
+  }
 
   /**
    * A speech: the cue at `c` and the parentheticals / dialogue after it. Kept together when it fits; else
