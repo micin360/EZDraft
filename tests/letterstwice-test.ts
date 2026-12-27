@@ -1,6 +1,6 @@
 // Two or three people split, delete, write over the same paragraph at once and take it back: what comes out today
 // (#686, D-238). A letter may end up twice – it is seen, it can be deleted –, but none may be missing, all devices have
-// the same and nothing is told as a conflict. Fixes that put the two together were given up: each lost letters in one of
+// the same and nothing is told as a conflict but a text cut (#703). Fixes that put the two together were given up: each lost letters in one of
 // the orders below ("never lost"). Any change of the merging has to keep these.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
@@ -101,11 +101,9 @@ interface Case {
   steps: (a: Dev, b: Dev, c: Dev) => void;
   /** The letters nobody wants away. */
   want: string;
-  /** Of them today, in some order of the devices and of reading: twice; missing (a known loss, to be fixed). */
+  /** Of them today, in some order of the devices and of reading: twice; only in the conflicts, whole. */
   twice?: string;
-  missing?: string;
-  /** Of the missing ones today: a record in the conflicts (none = never). */
-  told?: 'sometimes' | 'always';
+  told?: string;
   /** Letters that are there besides: deleted ones back again, the alternate taken. Nothing else may be. */
   extra?: string;
   /** Stay whole. */
@@ -150,10 +148,10 @@ const CASES: Case[] = [
   { name: 'split × taken back, read there, then deleted whole', start: 'abcdefghijklmnopqr', want: 'efghijklmnopqr', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.drop('p'); } },
   { name: 'split × taken back, read there, then written over (that takes the part split off along)', start: 'abcdefghijklmnopqr', want: 'xyz', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.text('p', 'xyz'); } },
   { name: 'written over and taken back × taken back, its going still on the way', start: 'abcdefghijklmnopqr', want: 'abcdefghijklmnopqr', steps: (a, b) => { b.text('p', 'abcdefghijklm'); b.undo(); const was = Y.encodeStateAsUpdate(b.e.doc); a.text('p', 'XYZ'); take(a, b); a.undo(); Y.applyUpdate(a.e.doc, was, REMOTE_ORIGIN); a.read(); } },
-  // ---- Lost today: nobody wants it away. (Fixed one day: `missing` and `told` go.)
-  { name: 'taken back, a third one has read of the deletion only × put into the stash', start: 'abcd', want: 'abcd', missing: 'cd', told: 'sometimes', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
-  { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', missing: 'cd', told: 'sometimes', extra: 'UVW', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
-  { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', missing: 'bcd', extra: 'xyz', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
+  // ---- Cut by a third one who did not know that it was back (#703, D-249): there, or whole in the conflicts.
+  { name: 'taken back, a third one has read of the deletion only × put into the stash', start: 'abcd', want: 'abcd', told: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
+  { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', told: 'cd', extra: 'UVW', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
+  { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', told: 'bcd', extra: 'xyz', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
   // ---- Taken away by its own writer: missing by right.
   { name: 'taken back by its own writer × written over and taken back', start: 'abcd', want: 'abcd', steps: (a, b) => { a.text('p', 'axbcd'); take(a, b); b.text('p', 'uvw'); a.undo(); b.undo(); } },
   // ---- In another order.
@@ -165,7 +163,7 @@ const letters = (s: string) => [...once(s)].sort().join('');
 /** All that is the same everywhere in the end: the script, the stash, the alternates, the records. */
 const shown = (d: Dev) => JSON.stringify([d.p.blocks.map((b) => [b.id, b.type, b.text]), d.p.stash?.items ?? [], (d.p.stash?.paras ?? []).map((x) => [x.id, x.s, x.type, x.text]), (d.p.alts ?? []).map((x) => [x.id, x.b, x.type, x.text]), (d.p.mergeConflicts ?? []).map((x) => [x.id, x.state, x.kept, x.other]).sort()]);
 for (const k of CASES) for (const marks of [true, false]) {
-  let [twice, missing, extra, mixed, told, silent] = ['', '', '', false, false, false];
+  let [twice, missing, extra, mixed] = ['', '', '', false];
   const bad: unknown[] = [];
   const want = once(k.want);
   for (const ids of marks ? [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]] : [[1, 2, 3], [3, 1, 2]]) for (const order of ['all', 'pairs', 'back', 'unread']) {
@@ -216,10 +214,10 @@ for (const k of CASES) for (const marks of [true, false]) {
       if (n < 0) gone += c;
     }
     missing += gone;
-    if ([...gone].some((c) => !k.missing?.includes(c))) bad.push([one, `${gone} is missing`, got]);
+    if ([...gone].some((c) => !k.told?.includes(c))) bad.push([one, `${gone} is missing`, got]);
     const records = (a.p.mergeConflicts ?? []).filter((x) => x.state === 'open');
     if (!gone && records.length) bad.push([one, 'a record of nothing lost', records]);
-    if (gone) [...gone].every((c) => records.some((x) => x.other?.includes(c))) ? (told = true) : (silent = true);
+    if (gone && (!records.some((x) => x.other?.includes(gone)))) bad.push([one, 'not told whole', records]);
     extra += [...text].filter((c) => !want.includes(c)).join('');
     if (k.words?.some((x) => !text.includes(x))) bad.push([one, 'a word broken', got]);
     // (Each list by itself: the script, the stash and the alternates have no order among them. A letter twice may stand
@@ -234,8 +232,7 @@ for (const k of CASES) for (const marks of [true, false]) {
   }
   const n = `${k.name}${marks ? '' : ', without the formatting'}`;
   eq(`${n}: nothing lost, the same everywhere`, bad.slice(0, 2), []);
-  eq(`${n}: today twice, missing, besides`, [letters(twice), letters(missing), letters(extra)], [letters(k.twice ?? ''), letters(k.missing ?? ''), letters(k.extra ?? '')]);
-  if (k.missing) eq(`${n}: today with a record, without one`, [told, silent], [k.told !== undefined, k.told !== 'always']);
+  eq(`${n}: today twice, only told, besides`, [letters(twice), letters(missing), letters(extra)], [letters(k.twice ?? ''), letters(k.told ?? ''), letters(k.extra ?? '')]);
   if (marks || !k.mixed) eq(`${n}: today in another order in some of them`, mixed, !!k.mixed);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
