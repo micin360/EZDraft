@@ -10,6 +10,7 @@
  * a field the previous / next field, Alt+Enter the paragraph in the Editor, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z (Ctrl+Y)
  * Zpět / Znovu – in the fields too (the workspace's history, not the field's).
  */
+import { holdsHere } from './askdelete';
 import { sameProjectStill } from './projectturn';
 import { announce, describeDialog } from './announce';
 import { ELEMENT_LABELS, TRANSLATION_TEXT_MAX, trId, type Block, type Project } from './types';
@@ -331,8 +332,9 @@ export class TranslationView {
     const l = this.language;
     const count = langIds(this.host.project(), l).length;
     if (!count) return this.host.say(`Projekt nemá překlad do jazyka ${langLabel(l)}.`);
+    const here = holdsHere((t) => this.host.say(t), () => this.host.readOnly());
     const ok = await ask(`Smazat celý překlad do jazyka ${langLabel(l)} (${count} ${count === 1 ? 'odstavec' : count < 5 ? 'odstavce' : 'odstavců'})? Originál scénáře se nemění. Vrátíte ho jedním Zpět.`, { ok: 'Smazat překlad', cancel: 'Zrušit' }).catch(() => false);
-    if (!ok || this.host.readOnly()) return;
+    if (!ok || !here()) return;
     this.history.seal();
     let n = 0;
     // The records as they are now (a collaborator's added meanwhile too – Zpět brings back every one deleted).

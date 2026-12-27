@@ -8,7 +8,7 @@
  * only its own file; the other file is only read.
  */
 import { announce } from './announce';
-import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { errText, FS_MISSING } from './local/access';
 import { damagedFileText } from './neterror';
 import { getDoc, putDoc } from './local/db';
@@ -412,6 +412,8 @@ export class SeasonView {
   private async makeAll(todo: ReturnType<typeof columnsToMake>, near: string) {
     const made: Project[] = [];
     const failed: string[] = [];
+    /** The window went to another project before all were made. */
+    let left = false;
     try {
       const snapshot = JSON.parse(JSON.stringify(this.host.project())) as Project;
       const sid = snapshot.season!.id;
@@ -427,6 +429,15 @@ export class SeasonView {
           failed.push(`„${c.act.name || `Epizoda ${c.index + 1}`}“: ${known.error}`);
           continue;
         }
+        // Another project, or read-only, while it was read or asked about (#775): no file.
+        if (this.host.locKey() !== near) {
+          left = true;
+          break;
+        }
+        if (this.host.refused()) {
+          failed.push(NOW_READONLY);
+          break;
+        }
         const ep = makeEpisode(snapshot, c.act.id);
         if (!ep) continue;
         this.sayHere(`Vytvářím „${ep.meta.title}“…`);
@@ -438,7 +449,10 @@ export class SeasonView {
           made.push(ep);
         } else failed.push(`„${ep.meta.title}“: ${res.error}`);
         // The window went elsewhere meanwhile: no more files (those made stay, found again from their season).
-        if (this.host.locKey() !== near) break;
+        if (this.host.locKey() !== near) {
+          left = c !== todo[todo.length - 1];
+          break;
+        }
       }
     } finally {
       this.busy = false;
@@ -451,7 +465,8 @@ export class SeasonView {
       this.host.apply(next);
     }
     const msg = [
-      made.length ? `${plural(made.length, 'Vytvořen', 'Vytvořeny', 'Vytvořeno')} ${made.length} ${plural(made.length, 'scénář epizody', 'scénáře epizod', 'scénářů epizod')} vedle souboru série – otevřete je tady nebo z úvodní stránky.` : '',
+      made.length ? `${plural(made.length, 'Vytvořen', 'Vytvořeny', 'Vytvořeno')} ${made.length} ${plural(made.length, 'scénář epizody', 'scénáře epizod', 'scénářů epizod')} vedle souboru série – otevřete je ${this.host.locKey() === near ? 'tady nebo ' : ''}z úvodní stránky.` : '',
+      left ? (made.length ? 'Další se nevytvořily: mezitím se otevřel jiný projekt.' : OTHER_PROJECT) : '',
       failed.length ? `Nepodařilo se: ${failed.join('; ')}` : '',
     ].filter(Boolean).join(' ');
     this.updateChip();
@@ -466,7 +481,8 @@ export class SeasonView {
     if (!s) return;
     const key = await episodePlace(s.id, eid);
     if (!key) {
-      if (await this.host.confirm('Kde je scénář této epizody, toto zařízení neví (vznikl jinde, nebo se přesunul). Vybrat jeho soubor?', 'Vybrat…')) await this.findEpisode(eid, { beat });
+      const here = this.holds();
+      if ((await this.host.confirm('Kde je scénář této epizody, toto zařízení neví (vznikl jinde, nebo se přesunul). Vybrat jeho soubor?', 'Vybrat…')) && here()) await this.findEpisode(eid, { beat });
       return;
     }
     await this.openAt(key, beat);
@@ -477,11 +493,15 @@ export class SeasonView {
     if (!e) return;
     const key = await seasonPlace(e.sid);
     if (!key) {
-      if (await this.host.confirm('Kde je soubor série, toto zařízení neví. Vybrat ho?', 'Vybrat…')) await this.findSeason({ beat });
+      const here = this.holds();
+      if ((await this.host.confirm('Kde je soubor série, toto zařízení neví. Vybrat ho?', 'Vybrat…')) && here()) await this.findSeason({ beat });
       return;
     }
     await this.openAt(key, beat);
   }
+
+  /** Taken when the user begins: whether the answer or the file still holds for the open project (#775). */
+  private holds = () => holdsHere((t) => this.report(t));
 
   private async openAt(key: string, beat: string | null) {
     if (this.el.open) this.el.close();
@@ -500,8 +520,9 @@ export class SeasonView {
   async findEpisode(eid: string, then?: { beat: string | null }): Promise<void> {
     const s = this.host.project().season;
     if (!s) return;
+    const here = this.holds();
     const f = await this.host.pickFile();
-    if (!f) return;
+    if (!f || !here()) return;
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(f.content));
@@ -520,8 +541,9 @@ export class SeasonView {
   async findSeason(then?: { beat: string | null }): Promise<void> {
     const e = this.host.project().episode;
     if (!e) return;
+    const here = this.holds();
     const f = await this.host.pickFile();
-    if (!f) return;
+    if (!f || !here()) return;
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(f.content));

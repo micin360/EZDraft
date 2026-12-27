@@ -37,7 +37,7 @@ import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
-import { askDelete, goesOn, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { askDelete, goesOn, holdsHere, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { sameProjectStill } from './projectturn';
 import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
@@ -679,6 +679,9 @@ export class BeatBoard {
   }
 
   /** Short message at the bottom of the Beat Board (no dialog). */
+  /** Taken before a question or a choice of a file: whether its answer still holds (#775). */
+  private holds = () => holdsHere((t) => this.showNotice(t), () => this.readOnly);
+
   private showNotice(text: string, undo?: () => void) {
     clearTimeout(this.noticeTimer);
     this.notice.textContent = text;
@@ -3423,9 +3426,10 @@ export class BeatBoard {
       const acts = h('div', 'bb-actions');
       const pick = btn('btn small-btn', b.image ? 'Změnit obrázek' : '+ Obrázek');
       pick.addEventListener('click', async () => {
+        const here = this.holds();
         try {
           const [src] = await pickImages(900, false);
-          if (!src || this.readOnly) return;
+          if (!src || !here()) return;
           if (!this.beat(beatId)) return this.showNotice('Kartičku mezitím někdo smazal – obrázek se nevložil.');
           this.record();
           live((x) => (x.image = src));
@@ -3669,11 +3673,12 @@ export class BeatBoard {
     if (this.canvasLock) return this.lockedAttempt();
     const cards = coverage(this.data, this.ctx.scenes).cards;
     if (!cards.length) return;
+    const here = this.holds();
     this.asking = true;
     try {
       const n = cards.length;
       const ok = await ask(`Vložit do scénáře ${n} ${n === 1 ? 'novou scénu' : n <= 4 ? 'nové scény' : 'nových scén'} se synopsí z kartiček?\n\nScény se vloží podle pořadí kartiček; vrátit je můžete pomocí Zpět v editoru.`, { ok: 'Vložit', cancel: 'Zrušit' });
-      if (!ok || this.readOnly) return;
+      if (!ok || !here()) return;
     } finally {
       this.asking = false;
     }
@@ -3703,10 +3708,11 @@ export class BeatBoard {
     if (this.canvasLock) return this.lockedAttempt();
     const n = coverage(this.data, this.ctx.scenes).scenes.length;
     if (!n) return;
+    const here = this.holds();
     this.asking = true;
     try {
       const ok = await ask(`Vytvořit ${n} ${n === 1 ? 'kartičku' : n <= 4 ? 'kartičky' : 'kartiček'} pro scény, které zatím žádnou kartičku nemají?\n\nKartičky se seřadí na časové ose podle scénáře; vrátit je můžete pomocí Zpět v Beat Boardu.`, { ok: 'Vytvořit', cancel: 'Zrušit' });
-      if (!ok || this.readOnly) return;
+      if (!ok || !here()) return;
     } finally {
       this.asking = false;
     }

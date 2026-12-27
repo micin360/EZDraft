@@ -7,6 +7,7 @@ import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
 import { composingIn, fieldPlace, followProject, movedCaret } from './livefield';
+import { arrange } from './sameparts';
 
 /** Board layout: 5 cards + 6 "+" slots per row. */
 const MAX_COLS = 5;
@@ -65,6 +66,11 @@ export class Board {
 
   /** What the shown cards and legend say (see `update`); kept current while the user types in them. */
   private shownSig = '';
+  /**
+   * The page may differ from what `shownSig` says: a card dragged that the app may have refused to move, a line's
+   * name typed that it refused. The next update draws, whatever came (#773).
+   */
+  private stale = false;
   /** The scene of the script's caret (see `follow`). */
   private current: string | null = null;
 
@@ -85,6 +91,7 @@ export class Board {
       // During a drag: after it, with what came meanwhile (#575).
       if (this.cols !== before && this.scenes.length && !(isSorting(this.grid) && this.waiting)) {
         const n = this.newest();
+        this.stale = true; // (also when it has to wait for a composition)
         this.render(n.scenes, n.plot);
       }
       // Border-box: the centring padding changes the content box, not the space available.
@@ -182,11 +189,14 @@ export class Board {
       ignore: 'textarea, input, .chip, .card-ins, .reorder-h button',
       layout: 'grid',
       scroller: host,
+      onStart: () => void (this.stale = true),
       onDrop: (from, to) => this.moveTo(from, to),
       onEnd: () => {
         const w = this.waiting;
         this.waiting = null;
         if (w) this.update(w.scenes, w.plot);
+        // Refused or brought back: the card where it was, with the „+“ slots around it.
+        else if (this.stale) this.render(this.scenes, this.plot);
       },
       onPress: (pos, x, y) => this.openMenu(pos, x, y),
     });
@@ -316,10 +326,13 @@ export class Board {
    * A synopsis or a line name being edited keeps the focus and the caret across the re-render.
    */
   update(scenes: SceneInfo[], plot: PlotLine[]) {
-    if (boardSig(scenes, plot) === this.shownSig) {
+    if (boardSig(scenes, plot) === this.shownSig && (!this.stale || isSorting(this.grid))) {
       this.scenes = scenes;
       this.plot = plot;
       this.waiting = null; // a change that came during a drag was taken back
+      // Another paper size: another width of the cards, with it maybe another number of them in a row.
+      const cols = this.cols;
+      if (!isSorting(this.grid) && !composingIn(this.host) && this.updateLayout() !== cols) this.render(scenes, plot);
       return;
     }
     const a = document.activeElement;
@@ -355,6 +368,18 @@ export class Board {
     this.restoreFocus(keep);
   }
 
+  /** A line's name as typed in the legend, in all that says it too – the board isn't drawn again for it. */
+  private nameLine(id: string, name: string) {
+    const line = `[data-plot="${CSS.escape(id)}"]`;
+    const say = (el: Element, label: string) => el.setAttribute('aria-label', label);
+    for (const c of this.grid.querySelectorAll<HTMLElement>(`.chip${line}`)) {
+      say(c, name);
+      c.title = name;
+    }
+    for (const b of this.legend.querySelectorAll(`.swatch${line}`)) say(b, `Barva linky ${name || 'bez názvu'}`);
+    for (const b of this.legend.querySelectorAll(`.legend-del${line}`)) say(b, `Smazat linku ${name || 'bez názvu'}`);
+  }
+
   /** What the project has now: also what waits to be drawn. */
   private newest(): { scenes: SceneInfo[]; plot: PlotLine[] } {
     return this.waiting ?? { scenes: this.scenes, plot: this.plot };
@@ -374,6 +399,8 @@ export class Board {
   private focusKey(): BoardFocus | null {
     const a = document.activeElement as HTMLElement | null;
     if (!a || a === document.body || !this.host.contains(a)) return null;
+    // The card itself (shown from elsewhere: navigate.ts showFound).
+    if (a.classList.contains('card')) return { scene: this.scenes[Number(a.dataset.index)]?.id, sel: '' };
     const plot = a.dataset.plot ? `[data-plot="${CSS.escape(a.dataset.plot)}"]` : '';
     const cls = [...a.classList].find((c) => ['chip', 'left', 'right', 'card-title', 'synopsis', 'drag-handle', 'swatch', 'legend-del', 'legend-add', 'card-add'].includes(c));
     if (!cls && !(a instanceof HTMLInputElement)) return null;
@@ -386,14 +413,21 @@ export class Board {
   }
 
   private restoreFocus(k: BoardFocus | null) {
-    if (!k) return;
+    // Still on the board: what has it stayed in the page.
+    if (!k || (document.activeElement !== document.body && this.host.contains(document.activeElement))) return;
     let scope: ParentNode = this.host;
     if (k.scene) {
       const i = this.scenes.find((s) => s.id === k.scene)?.index;
       const card = i === undefined ? null : this.grid.querySelector<HTMLElement>(`.card[data-index="${i}"]`);
       if (!card) return;
+      if (!k.sel) {
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+        return;
+      }
       scope = card;
     }
+    if (!k.sel) return;
     const el = scope.querySelector<HTMLElement>(k.sel);
     if (!el || el === document.activeElement) return;
     el.focus({ preventScroll: true });
@@ -402,6 +436,7 @@ export class Board {
 
   private renderAll(scenes: SceneInfo[], plot: PlotLine[]) {
     this.shownSig = boardSig(scenes, plot);
+    this.stale = false;
     this.scenes = scenes;
     this.plot = plot;
     const cols = this.updateLayout();
@@ -422,6 +457,8 @@ export class Board {
         input.addEventListener('input', () => {
           this.ev.renamePlotLine(p.id, input.value);
           if (!this.ev.readOnly?.()) for (const list of [this.plot, this.waiting?.plot ?? []]) for (const x of list) if (x.id === p.id) x.name = input.value;
+          if (!this.ev.readOnly?.()) this.nameLine(p.id, input.value);
+          else this.stale = true;
           this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
         });
         followProject(fieldPlace(input, 'f', 'plotLines', `plotLines[${p.id}].name`), () => this.newest().plot.find((x) => x.id === p.id)?.name);
@@ -460,6 +497,8 @@ export class Board {
       const card = document.createElement('article');
       card.className = 'card' + (s.omitted ? ' omitted' : '');
       card.dataset.index = String(s.index);
+      card.dataset.scene = s.id;
+      if (s.id === this.current) markCard(card, true);
       const color = plot.find((p) => p.id === s.color)?.color;
       if (color) card.style.setProperty('--c', color);
 
@@ -530,8 +569,8 @@ export class Board {
         items.push(br);
       }
     });
-    this.grid.replaceChildren(...items);
-    this.markCurrent();
+    // A card that says the same stays (D-257): a scene moved is two new cards, not the hundreds of a long script (#773).
+    arrange(this.grid, items, ':not(*)');
   }
 
   /**
@@ -549,11 +588,8 @@ export class Board {
     let found: HTMLElement | null = null;
     for (const card of Array.from(this.grid.querySelectorAll<HTMLElement>('.card'))) {
       const on = !!this.current && this.scenes[Number(card.dataset.index)]?.id === this.current;
-      card.classList.toggle('card-current', on);
-      if (on) {
-        card.setAttribute('aria-current', 'true');
-        found = card;
-      } else card.removeAttribute('aria-current');
+      markCard(card, on);
+      if (on) found = card;
     }
     return found;
   }
@@ -566,6 +602,13 @@ function btn(cls: string, text: string, label: string): HTMLButtonElement {
   b.textContent = text;
   b.setAttribute('aria-label', label);
   return b;
+}
+
+/** The card of the scene of the script's caret. */
+function markCard(card: HTMLElement, on: boolean) {
+  card.classList.toggle('card-current', on);
+  if (on) card.setAttribute('aria-current', 'true');
+  else card.removeAttribute('aria-current');
 }
 
 /** Insert slot between cards; `end` places it on the right edge of the last card. */

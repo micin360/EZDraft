@@ -9,6 +9,7 @@
  * never as HTML. A change of the field goes through its own `input` event, so the field's owner records
  * Zpět / Znovu and saves it as any typing.
  */
+import { holdsHere } from './askdelete';
 import { pickSource } from './citeview';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { refById, researchOf } from './research';
@@ -232,9 +233,10 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
   const edit = (c: TextCite, raw: string) => {
     const p = host.project();
     if (!researchOf(p).refs.length) return host.say('Rešerše nemá žádné zdroje – přidejte je v pracovišti Rešerše (Alt+9).');
+    const here = holdsHere(host.say, host.readOnly);
     pickSource(p, { edit: true, ref: c.ref, locator: c.locator }, (got) => {
       f.focus();
-      if (!got) return;
+      if (!got || !here()) return;
       const now = findNow(c, raw);
       const r = refById(host.project(), got.ref);
       const mark = r && citeMark(host.project(), r, got.locator);
@@ -256,9 +258,10 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const e = f.selectionEnd ?? s;
     const before = f.value;
     closeSug();
+    const here = holdsHere(host.say, host.readOnly);
     pickSource(p, { quote: before.slice(s, e) }, (got) => {
       f.focus();
-      if (!got) return;
+      if (!got || !here()) return;
       const r = refById(host.project(), got.ref);
       const mark = r && citeMark(host.project(), r, got.locator);
       if (r && !mark) return host.say(ODD_ID);

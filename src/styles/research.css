@@ -398,7 +398,7 @@
 }
 
 /* Citations in the script: the cited text underlined (no DOM change inside the editor), marks in the right margin. */
-::highlight(cite) {
+:is(.has-hl, .has-hl *)::highlight(cite) {
   text-decoration: underline dotted;
   text-decoration-color: var(--accent);
   text-decoration-thickness: 2px;

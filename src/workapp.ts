@@ -3,6 +3,7 @@
  * history, the Beat Board, the scene panel, the dialog „Úkoly a stavy“ and the Hub's memory of the script's
  * status. main.ts gives what it owns (the project, the editor's history, refresh); everything else is here.
  */
+import { holdsHere } from './askdelete';
 import type { LostEdit } from './goneedit';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import type { StepSide } from './editor';
@@ -61,9 +62,11 @@ export class WorkApp {
       work: () => workOf(host.project()),
       me: () => this.me(),
       people: () => knownPeople(host.project(), this.me(), [host.peers()]),
-      askName: (title) => {
+      askName: async (title) => {
         who = authorSlot();
-        return host.prompt(title, 'Jméno', '', 'Použít');
+        const here = holdsHere((t) => host.notice(t)); // (read-only is said by `edit`)
+        const name = await host.prompt(title, 'Jméno', '', 'Použít');
+        return name && here() ? name : null;
       },
       setMyName: (n) => {
         if (!getAuthor() && who !== authorSlot()) return host.notice('Mezitím se přihlásil jiný účet – zadejte jeho jméno.');

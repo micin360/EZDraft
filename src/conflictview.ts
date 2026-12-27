@@ -4,6 +4,7 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
+import { OTHER_PROJECT } from './askdelete';
 import { announce } from './announce';
 import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, isOverwritten, markerRange, OVERWRITTEN_WHERE, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { shownVersion } from './conflictwords';
@@ -45,6 +46,8 @@ export interface ConflictPanelHost {
   showPanel(open: boolean): void;
   /** Number of open records changed (status bar). */
   count(open: number): void;
+  /** A message the user sees (the panel's own words are for screen readers). */
+  notice?(text: string): void;
   readOnly(): boolean;
   /** Copies and image versions kept on this device (#115, #35); none = not available. */
   device?: DevicePanelHost;
@@ -112,6 +115,12 @@ export class ConflictPanel {
 
   constructor(private host: ConflictPanelHost) {
     this.build();
+  }
+
+  /** Another project was opened while a question was open (#775). */
+  private left() {
+    if (this.host.notice) this.host.notice(OTHER_PROJECT);
+    else this.say(OTHER_PROJECT);
   }
 
   /** The panel's result for screen readers (#598). */
@@ -206,7 +215,7 @@ export class ConflictPanel {
         : `Označit ${n} ${plural(n, 'konflikt', 'konflikty', 'konfliktů')} jako ${plural(n, 'vyřešený', 'vyřešené', 'vyřešené')}?\n\nJde o konflikty, jejichž značka už v textu není, místo v projektu chybí nebo jde o záznam o kopii. Text se nezmění.`;
     const gen = this.generation;
     if (!(await this.host.confirm(msg, action === 'keep' ? `Ponechat moje (${n})` : `Označit (${n})`))) return;
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return this.left();
     const r = this.host.bulk(ids, action);
     this.say(r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`);
     this.refresh();
@@ -219,7 +228,7 @@ export class ConflictPanel {
     const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně druhých verzí uložených v seznamu. Text projektu se nezmění. Kopie a obrázky uložené v tomto zařízení zůstanou – smazat je můžete zvlášť.`;
     const gen = this.generation;
     if (!(await this.host.confirm(msg, n === 1 ? 'Smazat' : `Smazat (${n})`))) return;
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return this.left();
     this.commitPending();
     const index = ids.length === 1 ? this.indexOf(ids[0]) : 0;
     this.pending = { ids, timer: 0, index };
@@ -456,7 +465,7 @@ export class ConflictPanel {
             b.disabled = true;
             const gen = this.generation;
             const why = await this.host.device.useOther(c.id, devOther);
-            if (gen !== this.generation) return;
+            if (gen !== this.generation) return this.left();
             this.say(why ?? 'Použita druhá verze obrázku. Původní obrázek zůstal uložený v tomto zařízení.');
             this.devFor = null;
             this.refresh();
@@ -597,7 +606,8 @@ export class ConflictPanel {
           const gen = this.generation;
           const index = this.indexOf(c.id);
           const ok = await this.host.confirm(`Zahodit uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Zahodit');
-          if (!ok || gen !== this.generation) return;
+          if (!ok) return;
+          if (gen !== this.generation) return this.left();
           const r = await host.remove(d.key, d.updatedAt);
           // The list is rebuilt (this row goes away): told through the panel's live region, the focus kept in place.
           this.say(r === 'deleted' ? `Uložený obrázek zahozen, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r]);

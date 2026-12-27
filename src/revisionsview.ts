@@ -6,6 +6,8 @@
 import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
+import { holdsHere } from './askdelete';
+import { notify } from './fileio';
 import { typingTarget } from './focusreturn';
 import { afterClick, leavingField } from './leftbehind';
 import { clashed, fieldPlace, followProject, syncActive } from './livefield';
@@ -291,7 +293,8 @@ export class RevisionsView {
     clear.disabled = ro || !rs.list.length;
     clear.dataset.key = 'clear';
     clear.addEventListener('click', async () => {
-      if (await rev.confirmClear()) this.change(() => rev.clearAll());
+      const here = holdsHere(notify, () => this.host.readOnly());
+      if ((await rev.confirmClear()) && here()) this.change(() => rev.clearAll());
     });
     actions.append(clear, h('span', 'spacer'), lock);
     form.append(actions);
