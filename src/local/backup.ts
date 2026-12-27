@@ -368,6 +368,18 @@ const hasContent = (d: BackupData): boolean => !!d.project || typeof d.big === '
 
 const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
 
+/** A location key with a local path however it is written (letter case, separators – as its locks are). */
+const fileKey = (k: string): string => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
+
+/** `a` and `b` (keys of `projectKeyOf`) are the same project. */
+export const sameProject = (a: string | null, b: string | null): boolean => !!a && !!b && fileKey(a) === fileKey(b);
+
+/** Whose backup it is (#739): its file (`local:…` / `drive:…`), a colleague's shared project (`shared:<pid>`), else null. */
+export const projectKeyOf = (d: BackupData): string | null => locKeyOf(d.loc) ?? (typeof d.guestPid === 'string' && d.guestPid ? `shared:${d.guestPid}` : null);
+
+/** It has changes of this project that may be nowhere else: not saved into its file / not in the queue of edits yet (#739). */
+const waitsFor = (d: BackupData, key: string): boolean => (key.startsWith('shared:') ? !!d.unsent || !!d.next?.length : !!d.pending) && sameProject(projectKeyOf(d), key);
+
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
   return a.length === b.length && a.every((x, i) => INFO_KEYS.every((k) => x[k] === b[i][k]));
@@ -1552,9 +1564,57 @@ export class WindowBackups {
     if (!this.supported) return null;
     const { open, ok } = await this.openFiles(this.all());
     if (!ok) return null;
-    const same = (k: string) => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
-    const want = same(locKey);
-    return [...open].some((k) => same(k) === want);
+    return [...open].some((k) => sameProject(k, locKey));
+  }
+
+  /**
+   * Another backup on the device says it has unsaved changes of this project (`projectKeyOf`, #739). Told at once from
+   * what is stored: a project without one is opened with nothing asked and nothing waited for. `own`: this window's too
+   * (its start has not decided about it yet).
+   */
+  speaks(key: string, own = false): boolean {
+    const flags = key.startsWith('shared:') ? ['"unsent":true', '"next":['] : ['"pending":true'];
+    const has = (id: string, raw: string | null) => {
+      if (!raw || (!own && id === this.slot) || !flags.some((f) => raw.includes(f))) return false; // (parsed only when it may be one)
+      const d = parseBackup(raw);
+      return !!d && waitsFor(d, key);
+    };
+    return has(LEGACY_ID, this.get(LEGACY_KEY)) || Object.entries(this.marked(SLOT_PREFIX)).some(([id, raw]) => has(id, raw));
+  }
+
+  /**
+   * The newest abandoned backup with unsaved changes of the project just opened (#739), under its lock (`adopt` /
+   * `abandon` it): never a running window's, never two windows the same one. The older ones stay on the start page –
+   * also when the newest was taken by another window meanwhile. `mine`: may this account have it. `look`: only read, not
+   * taken – the window can't put anything into the project, it never stands in the way of the one that can.
+   */
+  async waiting(key: string, mine: (d: BackupData) => boolean, look = false): Promise<Taken | null> {
+    if (!this.supported || !this.speaks(key)) return null;
+    await this.leaving;
+    // Its changes reached the file after its window was gone (#706): not told as missing in it.
+    if (key.startsWith('drive:')) await this.noteSent(key.slice('drive:'.length));
+    const ok = (d: BackupData, i: BackupInfo) => waitsFor(d, key) && mine(d) && !this.foreign(i) && !this.beyond(i);
+    const found = (await this.abandoned()).filter((x) => ok(x.data, x.info) && !x.info.recent).sort((a, b) => b.info.at - a.info.at);
+    if (look) {
+      for (const { info, data: d } of found) {
+        const data = await this.full(info.id, d);
+        // (A colleague's: whether anything was left unsent may be told only by the row.)
+        if (key.startsWith('shared:') && !data.unsent && data.missing !== 'unread') continue;
+        return { info: describe(info.id, data), data, own: false, adopt: () => undefined, abandon: () => undefined };
+      }
+      return null;
+    }
+    const e = found[0];
+    let t: Taken | null = null;
+    // (Held for a moment: another window's Projects page learning that its window ended, #731.)
+    for (let i = 0; e && !t && i < 10; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      t = await this.take(e.info.id);
+    }
+    // (Its content may come from a row with a later time than the backup's own, #720: what is stored under the key tells.)
+    if (!e || !t || (ok(t.data, t.info) && this.get(slotKey(e.info.id)) === e.raw)) return t;
+    t.abandon(); // written meanwhile
+    return null;
   }
 
   /**
@@ -1689,7 +1749,9 @@ export class WindowBackups {
     const keep: Record<string, number> = {};
     for (const id of ids) {
       const d = ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
-      if (d && describe(id, d).at === m[id]) keep[id] = m[id];
+      const at = d ? describe(id, d).at : 0;
+      // (Told with the later time of a row its content comes from, #720.)
+      if (d && (at === m[id] || (!!d.next?.length && at < m[id]))) keep[id] = m[id];
     }
     if (Object.keys(keep).length === ids.length) return;
     if (Object.keys(keep).length) this.put(TOLD_KEY, JSON.stringify(keep));
