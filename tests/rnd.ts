@@ -7,7 +7,7 @@
  */
 export function rndFrom(seed: number): (n: number) => number {
   let s = seed;
-  return (n) => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  return (n) => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 16) % n;
 }
 
 /** Counts what a random test really tried: `even()` = every one of `n` kinds came, none far less often than another. */

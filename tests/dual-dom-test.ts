@@ -167,6 +167,18 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
     draw(12);
     eq(`#715 an action ${what} becomes (${who}) a note of the left column: measured without the page's marks`, [e3('n').dataset.dual, shift('c2', '--dual-up')], ['l', `calc(-1 * (${R} + 30px))`]);
   }
+  // The name of the right column becomes a note (the next one is dual too): its shift up goes. Two notes count together.
+  ed3.load([...speech(1, 'Ahoj.'), ...speech(2, 'Čau.', true), { id: 'n2', type: 'note', text: 'Pozn.' }, ...speech(3, 'Nazdar.', true)]);
+  await settle();
+  drawn(e3('n2'));
+  draw();
+  eq('#715 (setup) the name of the right column is moved up', e3('c2').dataset.dualUp, '');
+  const c2 = e3('c2');
+  c2.getBoundingClientRect = () => ({ height: 20 + (c2.dataset.dualUp !== undefined ? 1000 : 0) }) as DOMRect;
+  at3('c2');
+  ed3.setTypeAtCaret('note');
+  draw();
+  eq('#715 the name of the right column becomes a note: no shift, both notes measured', [c2.dataset.dualUp, shift('c3', '--dual-up').includes('+ 50px')], [undefined, true]);
   // An element that starts a page no more has no mark of it.
   const breaks = () => root3.querySelectorAll('[data-break]').length;
   ed3.load([{ id: 'x', type: 'action', text: Array(8).fill('X').join('\n') }, ...speech(1, 'Ahoj.'), { id: 'n', type: 'action', text: 'Ticho.' }]);

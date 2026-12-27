@@ -59,13 +59,14 @@ const panel = document.body.appendChild(document.createElement('div'));
 const viewport = document.body.appendChild(document.createElement('div'));
 viewport.getBoundingClientRect = () => ({ top: 0, bottom: 800, height: 800, left: 0, right: 800, width: 800 }) as DOMRect;
 const project = newProject([]);
+let lang: 'cs' | 'en' = 'cs';
 const editor = new ScriptEditor(root, { change: () => spell.refresh(), caret: () => {} });
 const spell = new SpellCheck({
   editor,
   script: root,
   panel,
   project: () => project,
-  lang: () => 'cs',
+  lang: () => lang,
   setLang() {},
   readOnly: () => false,
   caret: () => null,
@@ -124,6 +125,22 @@ spell.replace('chibva');
 await checkAgain();
 await answer();
 eq('replaced by a word not known yet: at it once the answer comes', [underlined(), current()], [['chibva'], ['chibva']]);
+
+// The answer comes when the check is off, or for another language: nothing is drawn.
+wrong.add('chibwa').add('chibqa');
+spell.replace('chibwa');
+spell.setEnabled(false);
+await answer();
+eq('switched off while the answer was on its way: nothing underlined', underlined(), []);
+spell.setEnabled(true);
+await answer();
+await checkAgain();
+eq('(setup) on again', underlined(), ['chibwa']);
+spell.replace('chibqa', spell.missAt({ index: 0, offset: 7 }));
+lang = 'en';
+const drawn = highlights.get('spell');
+await answer();
+eq('another language chosen meanwhile: the late answer draws nothing', highlights.get('spell') === drawn, true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -1,12 +1,12 @@
 // #715 (D-252): a push of the script looks closely only at the paragraphs that are not as at the last sync
 // (`asShadow`). The same random work of three devices – with and without that short cut – must send the very same
 // bytes and end with the same documents: texts, types, scenes' settings, dual dialogue, formatting, footnotes,
-// alternates, splits, moves and deletes, pushed also over a colleague's changes not read here yet.
+// alternates, pictures, splits, moves, deletes and what is brought back, pushed also over a colleague's changes not read here yet.
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { altsFor, promoteAlt } from '../src/alts';
-import { flatMarks, groupMarks, tidy, type Span } from '../src/textmarks';
+import { flatMarks, groupMarks, HL_COLORS, tidy, type Span } from '../src/textmarks';
 import { newProject, type Block, type ElementType, type Project } from '../src/types';
 import { rndFrom, tally } from './rnd';
 
@@ -42,10 +42,11 @@ const first = (): Project => {
       { id: `f${s}`, type: 'dialogue', text: 'To jsem já.' },
     ]).flat(),
   );
+  p.blocks.push({ id: 'i0', type: 'image', text: 'Mapa', img: { src: 'a'.repeat(64), w: 800, h: 600 } });
   p.alts = [{ id: 'v0', b: 'a0', type: 'action', text: 'Petr stojí u dveří.', at: 5, o: 0 }, { id: 'v1', b: 'a1', type: 'action', text: 'Nikdo tu není.', at: 5, o: 0 }];
   return p;
 };
-const KINDS = 14;
+const KINDS = 18;
 const tried = tally(KINDS);
 /** How often a paragraph was passed over by the short cut, and how often not. */
 const seen = { passed: 0, looked: 0 };
@@ -54,6 +55,8 @@ function work(seed: number, short: boolean) {
   const rnd = rndFrom(seed);
   clock = seed;
   let made = 0;
+  /** Paragraphs deleted here (Zpět brings one back under its id). */
+  const gone: Block[] = [];
   const sent: string[] = [];
   const devs = [1, 2, 3].map((client) => {
     const e = new SyncEngine();
@@ -112,7 +115,7 @@ function work(seed: number, short: boolean) {
     } else if (what === 8) {
       p.blocks.splice(i + 1, 0, { id: `k${seed}-${++made}`, type: b.type === 'scene' ? 'action' : b.type, text: b.text.slice(at) });
       b.text = b.text.slice(0, at);
-    } else if (what === 9 && p.blocks.length > 12) p.blocks.splice(i, 1);
+    } else if (what === 9 && p.blocks.length > 12) gone.push(...clone(p.blocks.splice(i, 1)));
     else if (what === 10) p.blocks.splice(rnd(p.blocks.length), 0, ...p.blocks.splice(i, 1));
     else if (what === 11) {
       const x = p.blocks.find((y) => y.id === `a${rnd(2)}`);
@@ -124,6 +127,22 @@ function work(seed: number, short: boolean) {
       push(d);
       get(devs[rnd(3)], d);
       read(d);
+    } else if (what === 14 && b.text) {
+      // Highlighted, or only its colour changed.
+      by.set(b.id, [{ s: 0, e: b.text.length, k: 'highlight', c: HL_COLORS[rnd(HL_COLORS.length)].id }]);
+      p.textMarks = flatMarks(by, p.blocks);
+    } else if (what === 15) {
+      // Only the text of a footnote.
+      const all = [...by].flatMap(([id, l]) => l.filter((x) => x.k === 'footnote').map((x) => [id, x] as const));
+      const [id, was] = all[rnd(all.length || 1)] ?? [];
+      if (id && was) by.set(id, by.get(id)!.map((x) => (x === was ? { ...x, n: { ...x.n!, text: `Jinak ${step}` } } : x)));
+      p.textMarks = flatMarks(by, p.blocks);
+    } else if (what === 16) {
+      const back = gone.splice(rnd(gone.length || 1), 1)[0];
+      if (back && !p.blocks.some((x) => x.id === back.id)) p.blocks.splice(at % p.blocks.length, 0, back);
+    } else if (what === 17) {
+      const x = p.blocks.find((y) => y.img);
+      if (x?.img) x.img = { ...x.img, size: ([25, 50, 75] as const)[rnd(3)] };
     }
     // (Formatting never beyond the text it stands on – as the editor keeps it.)
     const marks = groupMarks(p.textMarks);

@@ -198,6 +198,7 @@ const type = (el: HTMLElement, s: string) => {
   el('p9').dataset.id = 'p10';
   input();
   eq('repair: an id changed to one that is there', [new Set(now()).size === now().length, now().includes('p10')], [true, true]);
+  eq('repair: … read as it is on the page', now(), Array.from(root.children, (x) => (x as HTMLElement).dataset.id));
   // An unknown type.
   el('p1').dataset.type = 'nesmysl';
   input();
