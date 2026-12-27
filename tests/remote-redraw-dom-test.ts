@@ -467,7 +467,11 @@ const near = async (edit: () => void, refresh: () => void) => {
   let rows: { el: HTMLElement; at: number; h: number; vis: boolean }[] = [];
   let of = new Map<HTMLElement, (typeof rows)[number]>();
   const all = () => [...root.querySelectorAll<HTMLElement>('.tr-row')];
-  const real = (x: HTMLElement) => 37.5 + 20 * Math.ceil(((x.querySelector('.tr-src')!.textContent ?? '').length + x.querySelector('textarea')!.value.length * 2) / 40);
+  // (As in translation.css: one line has 45 px, less than the estimate.)
+  const EDGES = 13;
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '.tr-row { padding-top: 6px; padding-bottom: 6px; border-bottom-width: 1px; border-bottom-style: solid; }';
+  const real = (x: HTMLElement) => EDGES + 12.5 + 20 * Math.ceil(((x.querySelector('.tr-src')!.textContent ?? '').length + x.querySelector('textarea')!.value.length * 2) / 40);
   const css = (x: HTMLElement, n: string) => x.style.getPropertyValue(n);
   const measure = () => {
     let at = 0;
@@ -475,7 +479,7 @@ const near = async (edit: () => void, refresh: () => void) => {
       const vis = css(el, 'content-visibility') === 'visible';
       const now = vis || painted.has(el);
       if (vis) forced.add(el);
-      const h = now ? real(el) : Number(/[\d.]+(?=px)/.exec(css(el, 'contain-intrinsic-size'))?.[0] ?? 48);
+      const h = now ? real(el) : Number(/[\d.]+(?=px)/.exec(css(el, 'contain-intrinsic-size'))?.[0] ?? 48) + EDGES;
       at += h;
       return { el, at: at - h, h, vis };
     });
@@ -507,17 +511,23 @@ const near = async (edit: () => void, refresh: () => void) => {
   v.setVisible(true);
   eq('Překlad: opened, no row is laid out but by the browser', all().filter((x) => x.hasAttribute('style')).length, 0);
   const long = 'A long translation of it. '.repeat(12);
-  for (const [n, others] of [[5, [7]], [5, [2]], [10, [3, 14]], [60, [58]], [60, [63, 4]]] as const) {
-    top = 0;
+  /** Scrolled there as one does: all the rows above were seen. */
+  const goTo = (n: number, above: number) => {
+    for (top = 0; ; top += VIEW) {
+      paint();
+      if (rows[n - 1].at + VIEW < top || top > 400 * 60) break;
+    }
+    top = Math.max(0, rows[n - 1].at - above);
     paint();
-    measure();
-    top = n < 20 ? 0 : rows[n - 1].at - 200;
-    paint();
+  };
+  for (const [n, others] of [[5, [7]], [5, [2]], [10, [3, 14]], [60, [58]], [60, [63, 4]], [200, [205]]] as const) {
+    goTo(n < 20 ? 1 : n, 200);
     const ta = all()[n - 1].querySelector('textarea')!;
     ta.focus();
     type(ta, 'mine', 2);
     paint();
     const y0 = ta.getBoundingClientRect().top;
+    const top0 = top;
     const moved: number[] = [];
     forced.clear();
     for (let i = 0; i < 10; i++) {
@@ -526,10 +536,49 @@ const near = async (edit: () => void, refresh: () => void) => {
       moved.push(Math.round(ta.getBoundingClientRect().top - y0));
     }
     eq(`Překlad: paragraph ${n}, ten changes in ${others.join(' and ')}: the field stays in its place`, [moved.filter((x) => x), ...caret(ta)], [[], 'mine', 2, true]);
+    // (What is above it has the heights it had: the page is not scrolled at all.)
+    if (others.every((x) => x > n)) eq('… nothing above it changed: not scrolled', top, top0);
     eq('… only the rows around it are laid out', [forced.size > 0, forced.size <= 10 * 121, all().some((x) => css(x, 'content-visibility'))], [true, true, false]);
     ta.blur();
   }
+  // What holds the place is what is seen: no focus, the focus far off the screen, the first row seen gone.
+  const y = (id: string) => {
+    paint();
+    return Math.round(of.get(root.querySelector<HTMLElement>(`.tr-row[data-id="${id}"]`)!)!.at - top);
+  };
+  for (const [name, focus] of [['no focus', 0], ['the focus off the screen', 5]] as const) {
+    if (focus) all()[focus - 1].querySelector('textarea')!.focus();
+    goTo(200, -5);
+    const y0 = y('r200');
+    const moved: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await near(() => theirsOf(199, `${i % 2 ? 'x' : long} ${name} ${i}`), () => v.refresh());
+      moved.push(y('r200') - y0);
+    }
+    eq(`Překlad: ${name}, the row just above changes: the first one seen stays`, moved, [0, 0, 0, 0]);
+    goTo(200, -5);
+    const y1 = y('r201');
+    await near(() => {
+      theirsOf(199, `${long} joined`);
+      p.blocks = p.blocks.filter((b) => b.id !== 'r200');
+    }, () => v.refresh());
+    eq('… it is gone: the next one stays', y('r201') - y1, 0);
+    p.blocks.splice(199, 0, { id: 'r200', type: 'action', text: 'Odstavec 200.' });
+    await near(() => theirsOf(199, 'x'), () => v.refresh());
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+  // Two changes before the page is painted; a paragraph above deleted.
+  goTo(60, 200);
+  const ta = all()[59].querySelector('textarea')!;
+  ta.focus();
+  const y2 = y('r60');
+  await near(() => theirsOf(58, long), () => v.refresh());
+  await near(() => theirsOf(57, `${long} too`), () => v.refresh());
+  eq('Překlad: two changes before it is painted: the field stays', y('r60') - y2, 0);
+  await near(() => (p.blocks = p.blocks.filter((b) => b.id !== 'r57')), () => v.refresh());
+  eq('… a paragraph above it deleted', [y('r60') - y2, document.activeElement === ta], [0, true]);
   proto.getBoundingClientRect = was;
+  style.remove();
   root.remove();
 }
 
@@ -573,6 +622,16 @@ const near = async (edit: () => void, refresh: () => void) => {
   b.blur();
   await settle();
   eq('… drawn once it is left', panel.textContent!.includes('INT. KAVÁRNA'), true);
+  // The suggested marks of a scene are not shown when it is opened in another one.
+  p.blocks[1].text = 'Jana nastartuje auto a pije kávu.';
+  p.blocks[3].text = 'Prší na auto.';
+  v.refresh(true);
+  button(panel, 'Navrhnout značky ve scéně').click();
+  const offered = !!panel.querySelector('.bd-sugg');
+  v.open(false);
+  cur = 1;
+  v.open(true);
+  eq('… opened in another scene: no suggestions of the one before', [offered, !!panel.querySelector('.bd-sugg')], [true, false]);
   panel.remove();
 }
 
@@ -737,9 +796,26 @@ const near = async (edit: () => void, refresh: () => void) => {
   board.refreshExternal();
   await settle();
   const at = [...ins.querySelectorAll<HTMLButtonElement>('button')].findIndex((x, i) => !x.disabled && !without.includes(labels()[i]));
-  const b = ins.querySelectorAll<HTMLButtonElement>('button')[at];
-  b?.focus();
-  eq('(a linked card has a button of its own)', [at >= 0, document.activeElement === b], [true, true]);
+  eq('(a linked card has a button of its own)', at >= 0, true);
+  // Something added above the field being written in: it stays at its height.
+  const field = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+  const linked = labels().length;
+  delete beat.sceneId;
+  board.refreshExternal();
+  await settle();
+  field.focus();
+  const box = (at: number, height: number) => ({ top: at, bottom: at + height, height, left: 0, right: 10, width: 10 }) as DOMRect;
+  ins.getBoundingClientRect = () => box(0, 500);
+  const title = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+  title.getBoundingClientRect = () => box(100 + (labels().length === linked ? 40 : 0) - ins.scrollTop, 30);
+  title.focus();
+  beat.sceneId = 's1';
+  board.refreshExternal();
+  await settle();
+  eq('Nástěnka: a row added in the inspector: the field written in stays in its place', [labels().length === linked, title.isConnected, title.getBoundingClientRect().top], [true, true, 100]);
+  ins.scrollTop = 0;
+  ins.querySelectorAll<HTMLButtonElement>('button')[at].focus();
+  const b = document.activeElement as HTMLButtonElement;
   delete beat.sceneId;
   beat.title = 'K1 od kolegy';
   board.refreshExternal();

@@ -25,6 +25,7 @@ import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sh
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
+import { holdScroll } from './redraw';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -3103,7 +3104,9 @@ export class BeatBoard {
     const field = keptPart(a);
     if (field) syncActive(this.inspector);
     const live = this.insBody;
-    const scroll = live.scrollTop;
+    // What has the focus stays at its height, also when something is added above it (#713): the panel scrolls, or its
+    // body does (the sheet of a narrow window).
+    const back = [holdScroll(this.inspector, '', '.bb-row'), holdScroll(live, '', '.bb-row')];
     this.insBody = h('div', live.className);
     try {
       this.renderInspector();
@@ -3124,7 +3127,7 @@ export class BeatBoard {
     } finally {
       this.insBody = live;
     }
-    live.scrollTop = scroll;
+    for (const put of back) put();
   }
 
   private renderInspector() {

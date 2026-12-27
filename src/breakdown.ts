@@ -119,7 +119,9 @@ export class SceneBreakdown {
     this.isOpen = v;
     this.host.showPanel(v);
     this.lastKey = '';
-    if (v) this.render();
+    if (!v) return;
+    this.dropSugg();
+    this.render();
   }
 
   toggle() {
@@ -144,13 +146,18 @@ export class SceneBreakdown {
     return !!a && this.panel.contains(a) && a.matches('input:not([type="checkbox"]), select');
   }
 
+  /** Suggestions are for their project and scene: another one drops them (never marked elsewhere). */
+  private dropSugg() {
+    const scene = this.host.scenes()[this.host.currentScene()];
+    if (this.sugg && (this.sugg.project !== this.host.project() || (this.sugg.scope && this.sugg.scope !== scene?.id))) this.sugg = null;
+  }
+
   private draw(force: boolean) {
     this.pending = false;
     const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = p.bible;
-    // Suggestions are for their project and scene: another one drops them (never marked elsewhere).
-    if (this.sugg && (this.sugg.project !== p || (this.sugg.scope && this.sugg.scope !== scene?.id))) this.sugg = null;
+    this.dropSugg();
     const key = JSON.stringify([
       this.host.modeActive(),
       this.host.readOnly(),
@@ -183,7 +190,7 @@ export class SceneBreakdown {
       this.pending = true;
       return;
     }
-    const scroll = this.panel.querySelector('.bd-body')?.scrollTop ?? 0;
+    const back = holdScroll(this.panel, '.bd-body', '.bd-section');
     // The focus back on the same button, or on the panel when it is gone.
     const a = document.activeElement;
     const all = () => [...this.panel.querySelectorAll<HTMLElement>('button, input')];
@@ -193,8 +200,7 @@ export class SceneBreakdown {
     const same = () => all().filter((x) => name(x) === name(a!));
     const at = inside ? same().indexOf(a) : -1;
     this.render();
-    const body = this.panel.querySelector('.bd-body');
-    if (body && scene0 === this.drawnScene) body.scrollTop = scroll;
+    if (scene0 === this.drawnScene) back();
     if (!inside) return;
     const to = same()[at];
     if (to) to.focus({ preventScroll: true });
