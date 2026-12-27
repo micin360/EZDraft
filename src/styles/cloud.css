@@ -57,13 +57,18 @@
     display: none;
   }
 }
-/* A refused delivery (#706): its buttons are always whole. What gives way, in this order: the save state and the
-   sharing, the reason, the project name and the words „⚠ Neodesláno“; the workspaces show icons (narrow.css). */
+/* A refused delivery (#706): its buttons are always whole. The save state and the sharing (unless they say an error too)
+   are not shown meanwhile, the workspaces show icons (narrow.css). Then the reason gives way – it only gets the room that
+   is left –, the project name and the words „⚠ Neodesláno“. */
+.sync-refused #save-status:not([data-state='error']),
+.sync-refused #cloud-status:not([data-state='error']) {
+  display: none;
+}
 .sync-refused .bar-start > .btn {
   flex: none;
 }
 .sync-refused .doc-id {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
 .sync-refused .doc-id > * {
   flex: 0 1000000 auto;
@@ -72,11 +77,11 @@
   text-overflow: ellipsis;
 }
 .sync-refused .doc-id > .doc-name {
-  flex-shrink: 1;
+  flex-shrink: 4;
 }
 .sync-refused #sync-status:not([hidden]) {
   display: flex;
-  flex-shrink: 1;
+  flex: 1 1 auto;
   align-items: baseline;
   gap: 4px;
 }
@@ -91,13 +96,8 @@
   text-overflow: ellipsis;
 }
 .sync-refused #sync-status > .sync-why {
-  flex-shrink: 1000;
-}
-@media (max-width: 1440px) {
-  .sync-refused #save-status:not([data-state='error']),
-  .sync-refused #cloud-status {
-    display: none;
-  }
+  flex: 1 1 0;
+  width: 0;
 }
 .save-status .sync-fix:focus-visible {
   outline: 2px solid var(--focus-ring);

@@ -31,7 +31,7 @@ eq('refused: tried again by a button once there is room or the file is fixed', [
     return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at)).replace(/\s+/g, ' ').trim();
   };
   eq('#706 the parts of the status keep their size …', [rule('.sync-refused #sync-status > *'), rule('.sync-refused .bar-start > .btn')], ['flex: none;', 'flex: none;']);
-  eq('#706 … only the words and the reason are cut, the reason first', [rule('.sync-refused #sync-status > .sync-text,\n.sync-refused #sync-status > .sync-why'), rule('.sync-refused #sync-status > .sync-why')], ['flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;', 'flex-shrink: 1000;']);
+  eq('#706 … only the words and the reason are cut, the reason has only the room left', [rule('.sync-refused #sync-status > .sync-text,\n.sync-refused #sync-status > .sync-why'), rule('.sync-refused #sync-status > .sync-why')], ['flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;', 'flex: 1 1 0; width: 0;']);
   eq('#706 the workspaces show icons meanwhile', rule(".sync-refused .ws-switch .btn:not([aria-pressed='true'])"), 'padding: 0; min-width: var(--ctl-h);');
   const main = readProjectFile('src/main.ts');
   eq('#706 the bar is told, the words are a part of their own', [main.includes("$('#global-bar').classList.toggle('sync-refused', !!refused);"), main.includes("said.className = 'sync-text';")], [true, true]);
