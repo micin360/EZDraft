@@ -159,7 +159,7 @@ type Msg =
   | { t: 'taken'; key: string; req: string; v?: number; s?: boolean }
   | { t: 'moved'; key: string; req: string; to: MovedTo }
   | { t: 'dropped'; key: string; req: string }
-  /** Something the windows share has changed (#706): `key` = the kind of what the outbox sent, or 'backup'. */
+  /** Something the windows share has changed (#706): `key` = what the outbox sent (`<kind>:<its key>`), or 'backup'. */
   | { t: 'news'; key: string; req: string };
 
 const isMsg = (m: unknown): m is Msg => {
@@ -537,8 +537,10 @@ export class ProjectLocks {
       const r = await this.ask(key);
       if (!r.ok) return r;
     }
-    // Handed over (or free), but taken by a third window meanwhile: not "no answer" (never forced, #53).
-    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: TAKEN };
+    if (await this.acquire(key, this.times.acquireMs ?? 5000)) return { ok: true };
+    // Handed over (or free), but taken by a third window meanwhile: not "no answer" (never forced, #53). Nobody edits it
+    // and it still didn't come: a window only learning that it is free has it and doesn't run – that is no answer.
+    return { ok: false, why: (await this.holder(key)) === 'nobody' ? NO_ANSWER : TAKEN };
   }
 
   /**

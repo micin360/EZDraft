@@ -153,10 +153,10 @@ export class FakeLockHub {
 
 /**
  * The locks as a busy window sees them (#706): they are granted at once, the answer reaches the window only after `ms()`
- * (granted meanwhile for the others). Given up before it came: let go when it arrives, as browsers do.
+ * – or once the promise it returns is done – (granted meanwhile for the others); `query()` after `queryMs()`. Given up before it came: let go when it arrives, as browsers do.
  */
-export function lateAnswers(api: LockApi, ms: () => number): LockApi {
-  const wait = () => new Promise((r) => setTimeout(r, ms()));
+export function lateAnswers(api: LockApi, ms: () => number | Promise<void>, queryMs = ms): LockApi {
+  const wait = async (m: number | Promise<void> = ms()) => void (await (typeof m === 'number' ? new Promise((r) => setTimeout(r, m)) : m));
   return {
     request: (name, { signal, ...opts }, cb) =>
       new Promise((resolve, reject) => {
@@ -178,7 +178,7 @@ export function lateAnswers(api: LockApi, ms: () => number): LockApi {
       }),
     query: async () => {
       const q = await api.query();
-      await wait();
+      await wait(queryMs());
       return q;
     },
   };

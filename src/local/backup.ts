@@ -260,10 +260,10 @@ export interface BackupOptions {
    */
   noCloud?: boolean;
   /**
-   * A Drive project's content is in its file by what the device knows (#706): sent meanwhile by whichever window.
-   * Missing = never asked.
+   * A Drive project's content is in its file by what the device knows (#706): sent meanwhile by whichever window. `read`
+   * (a big one from the database) only when it has to be compared. Missing = never asked.
    */
-  inFile?: (uid: string, fileId: string, project: unknown, at: number) => Promise<boolean>;
+  inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>;
   /** The abandoned backups changed here (one taken over, discarded, its changes sent): the other windows' lists may be read again. */
   changed?: () => void;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
@@ -1384,18 +1384,22 @@ export class WindowBackups {
 
   /**
    * Drive projects whose changes reached their file after their window was gone (#706): their backups say so from now on, for
-   * every window. Only the mark changes, under the backup's lock, and only on what was judged.
+   * every window. Only the mark changes, under the backup's lock, and only on what was judged. `only`: that file's.
    */
-  private async noteSent(): Promise<void> {
+  async noteSent(only?: string): Promise<void> {
     const { inFile, account } = this.o;
     const uid = account?.();
-    if (!inFile || !uid) return;
+    if (!inFile || !uid || !this.supported) return;
+    // Told after every save: nothing is parsed when no other backup speaks of the file.
+    if (only !== undefined && !Object.entries(this.marked(SLOT_PREFIX)).some(([id, raw]) => id !== this.slot && raw.includes(JSON.stringify(only)))) return;
     let n = 0;
     for (const { info, raw, data } of await this.abandoned()) {
       if (info.kind !== 'drive' || !info.unsaved || info.id === LEGACY_ID || data.uid !== uid) continue;
+      // Waiting for its window to be restored (#369): that one takes it.
+      if (this.get(OPEN_PREFIX + info.id) === 'p') continue;
       const fileId = data.loc!.fileId as string;
-      const { project } = await this.full(info.id, data);
-      if (!project || !(await inFile(uid, fileId, project, info.at).catch(() => false))) continue;
+      if (only !== undefined && fileId !== only) continue;
+      if (!(await inFile(uid, fileId, info.at, async () => (await this.full(info.id, data)).project).catch(() => false))) continue;
       const release = await this.hold(lockName.backup(info.id), { ifAvailable: true });
       if (!release) continue;
       const key = slotKey(info.id);

@@ -7,7 +7,7 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, BackupInfo, describe, discardBlock, LEGACY_ID, LEGACY_KEY, LEGACY_RECENT_MS, parseBackup, recentLegacy, sameBackups, slotKey, supersededGuest, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, type BigStore, describe, discardBlock, LEGACY_ID, LEGACY_KEY, LEGACY_RECENT_MS, parseBackup, recentLegacy, sameBackups, slotKey, supersededGuest, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, project: unknown, at: number) => Promise<boolean>; changed?: () => void; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; inFile?: (uid: string, fileId: string, at: number, read: () => Promise<unknown>) => Promise<boolean>; changed?: () => void; big?: BigStore; keepAside?: (d: BackupData & { owner: string | null }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -54,7 +54,7 @@ function device(entries: Record<string, string> = {}) {
       ...(opts.account ? { account: opts.account } : {}),
       ...(opts.keepAside ? { keepAside: opts.keepAside } : {}),
       ...(opts.inFile ? { inFile: opts.inFile } : {}),
-      ...(opts.changed ? { changed: opts.changed } : {}),
+      ...(opts.changed ? { changed: opts.changed } : {}), ...(opts.big ? { big: opts.big } : {}),
     });
     return { b, session, name };
   };
@@ -1506,7 +1506,7 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const before = { ...Object.fromEntries(['sent1', 'wait1', 'else1', 'loc1'].map((id) => [id, d.ls.getItem(slotKey(id))])) };
   const asked: string[] = [];
   let news = 0;
-  const opts = { account: () => 'u1', changed: () => void news++, inFile: async (uid: string, fileId: string, p: unknown) => (asked.push(`${uid} ${fileId} ${(p as { meta: { title: string } }).meta.title}`), fileId === 'f1') };
+  const opts = { account: () => 'u1', changed: () => void news++, inFile: async (uid: string, fileId: string, _at: number, read: () => Promise<unknown>) => (asked.push(`${uid} ${fileId} ${((await read()) as { meta: { title: string } }).meta.title}`), fileId === 'f1') };
   const [x, y] = [d.win('x706', undefined, opts), d.win('y706', undefined, { ...opts, inFile: async () => false })];
   await x.b.start({ abandoned: false });
   await y.b.start({ abandoned: false });
@@ -1532,6 +1532,35 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   const v = d3.win('v706', undefined, { account: () => 'u1', inFile: async () => (judged++, true) });
   await v.b.start({ abandoned: false });
   eq('#706 a running window’s backup is its own', [await ids(v), judged], [[], 0]);
+
+  // Told of one file after its save: only that one's; one waiting for its window to be restored is left to it (#369)
+  const d5 = device({ ...at('one5', bk('Jedna', drive('f5'), unsent)), ...at('two5', bk('Dvě', drive('f6'), unsent)), 'aidraft.openWindow:one5': 'p' });
+  const asked5: string[] = [];
+  const u = d5.win('u706', undefined, { account: () => 'u1', inFile: async (_u, f) => (asked5.push(f), true) });
+  await u.b.start({ abandoned: false });
+  await u.b.noteSent('f7');
+  await u.b.noteSent('f5');
+  const waited = [...asked5];
+  d5.ls.removeItem('aidraft.openWindow:one5');
+  await u.b.noteSent('f5');
+  const pending = (id: string) => parseBackup(d5.ls.getItem(slotKey(id)))?.pending;
+  eq('#706 one file’s: only its backup, never one waiting for its window', [waited, asked5, pending('one5'), pending('two5')], [[], ['f5'], false, true]);
+
+  // A big one: its content is read from the database only when asked for, and its row stays named
+  const { project, ...place } = bk('Velký', drive('f8'), unsent);
+  const row = 'wbak:abc-big8-x1';
+  let reads = 0;
+  const big: BigStore = { put: async () => null, get: async () => (reads++, { content: JSON.stringify(project), info: null }), remove: async () => undefined, keys: async () => [row] };
+  const d6 = device({ [slotKey('big8')]: JSON.stringify({ big: row, title: 'Velký', ...place }) });
+  let yes = false;
+  const g = d6.win('g706', undefined, { account: () => 'u1', big, inFile: async (_u, _f, _a, read) => yes && !!(await read()) });
+  await g.b.start({ abandoned: false });
+  await g.b.noteSent();
+  const before8 = reads;
+  yes = true;
+  await g.b.noteSent();
+  const now8 = JSON.parse(d6.ls.getItem(slotKey('big8'))!) as BackupData;
+  eq('#706 a big one: read only when compared, its row stays', [before8, reads, now8.big, now8.pending], [0, 1, row, false]);
 
   // Taken over or discarded: the other windows are told
   let told = 0;

@@ -71,13 +71,14 @@
   flex: 1 1 auto;
 }
 .sync-refused .doc-id > * {
-  flex: 0 1000000 auto;
+  flex: 0 2 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .sync-refused .doc-id > .doc-name {
-  flex-shrink: 4;
+  max-width: 16ch;
+  flex-shrink: 8;
 }
 .sync-refused #sync-status:not([hidden]) {
   display: flex;

@@ -2908,12 +2908,14 @@ document.addEventListener('visibilitychange', () => {
 // What one window sent, or did with the backups after closed windows, the others say too (#706).
 projectLocks.setNews((what) => {
   if (what === 'backup') return hub.backupsChanged();
-  syncQueue.recount();
-  if (what === 'drive-save') hub.backupsChanged();
+  syncQueue.recount(what);
+  if (what.startsWith('drive-save:')) hub.backupsChanged();
 });
-syncQueue.onSent = (kind) => {
-  projectLocks.news(kind);
-  if (kind === 'drive-save') hub.backupsChanged();
+syncQueue.onSent = (kind, key) => {
+  projectLocks.news(`${kind}:${key}`);
+  if (kind !== 'drive-save') return;
+  // Judged now, whether or not the Projects page is shown: many saves later it could no longer be told.
+  void backups.noteSent(key).finally(() => hub.backupsChanged());
 };
 
 const hub = new ProjectsHub({

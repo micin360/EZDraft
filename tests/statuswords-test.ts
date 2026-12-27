@@ -39,7 +39,7 @@ eq('refused: tried again by a button once there is room or the file is fixed', [
 // What the windows tell each other (#706): sent -> the others count again and read the backups
 {
   const main = readProjectFile('src/main.ts');
-  eq('#706 main.ts: the news of the windows goes both ways', [/projectLocks\.setNews\(\(what\) => \{\n {2}if \(what === 'backup'\) return hub\.backupsChanged\(\);\n {2}syncQueue\.recount\(\);\n {2}if \(what === 'drive-save'\) hub\.backupsChanged\(\);/.test(main), /syncQueue\.onSent = \(kind\) => \{\n {2}projectLocks\.news\(kind\);/.test(main), main.includes("changed: () => projectLocks.news('backup'),"), main.includes('inFile: driveHas,'), main.split('syncQueue.recount();').length - 1], [true, true, true, true, 3]);
+  eq('#706 main.ts: the news of the windows goes both ways', [/projectLocks\.setNews\(\(what\) => \{\n {2}if \(what === 'backup'\) return hub\.backupsChanged\(\);\n {2}syncQueue\.recount\(what\);\n {2}if \(what\.startsWith\('drive-save:'\)\) hub\.backupsChanged\(\);/.test(main), /syncQueue\.onSent = \(kind, key\) => \{\n {2}projectLocks\.news\(`\$\{kind\}:\$\{key\}`\);\n {2}if \(kind !== 'drive-save'\) return;\n[^\n]*\n {2}void backups\.noteSent\(key\)\.finally\(\(\) => hub\.backupsChanged\(\)\);/.test(main), main.includes("changed: () => projectLocks.news('backup'),"), main.includes('inFile: driveHas,'), main.split('syncQueue.recount();').length - 1], [true, true, true, true, 2]);
 }
 
 // ---- 1. edits waiting

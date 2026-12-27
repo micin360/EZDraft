@@ -1176,7 +1176,10 @@ let accountNow = false;
   eq('#706 not sent: said', [a.now().pending, !!a.now().lastError], [1, true]);
   await db.sync_queue.clear(); // the other window sent it
   const [t0, r0] = [tries, a.reads()];
-  for (let i = 0; i < 5; i++) a.q.recount();
+  a.q.recount('drive-save:jiny');
+  await wait(1_200);
+  eq('#706 news of another target: nothing read', a.reads() - r0, 0);
+  for (let i = 0; i < 5; i++) a.q.recount('drive-save:d706');
   eq('#706 sent by another window: the status is right within a few seconds', [await until(() => a.now().pending === 0, 4_000), a.now().lastError], [true, null]);
   eq('#706 … read once for more of its news, nothing sent again', [a.reads() - r0, tries - t0], [1, 0]);
   const r1 = a.reads();
@@ -1226,8 +1229,8 @@ let accountNow = false;
   await c.q.flush();
   eq('#706 no connection: said', c.now().down, ['drive']);
   await db.sync_queue.clear();
-  c.q.recount();
-  eq('#706 … sent by another window: said no more', await until(() => c.now().down.length === 0 && c.now().pending === 0, 1_800), true);
+  await (c.q as unknown as { refreshCount(): Promise<void> }).refreshCount(); // what recount() does
+  eq('#706 … sent by another window: said no more', [c.now().down, c.now().pending], [[], 0]);
   connectivity.report(true);
 }
 

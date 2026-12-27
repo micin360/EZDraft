@@ -329,12 +329,30 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('LA8: taking over while its own request is on its way -> held, no "doesn’t answer"', [await l3.takeOver('kLA8'), await own], [{ ok: true }, true]);
 
   // Only watched by a read-only window (it takes the lock for a moment): never taken for an editor
-  const slowWatch = raw('la9');
+  let letGo!: () => void;
+  const gate = new Promise<void>((r) => (letGo = r));
+  const slowWatch = raw('la9', {}, lateAnswers(hub.client('la9'), () => gate, () => 0));
   slowWatch.watchFree('kLA9', () => undefined);
   await until('the watching window has it for a moment', () => hub.holder(lockName.edit('kLA9')) === 'la9');
   const l4 = raw('la10', {}, hub.client('la10'));
-  eq('LA9: another window only learns whether it is free -> not edited elsewhere, taken', [await l4.heldElsewhere('kLA9'), [...(await l4.editedElsewhere())].includes('kLA9'), await l4.acquire('kLA9', 50)], [false, false, true]);
+  const seen9 = [await l4.heldElsewhere('kLA9'), [...(await l4.editedElsewhere())].includes('kLA9')];
+  const got9 = l4.acquire('kLA9', 20);
+  await wait(60);
+  letGo();
+  eq('LA9: another window only learns whether it is free -> not edited elsewhere, taken once it lets go', [...seen9, await got9], [false, false, true]);
   slowWatch.stopWatch('kLA9');
+
+  // Its own lock granted, only the answer is late: the browser says this window holds it
+  const l5 = raw('la14', { lateMs: 5 }, lateAnswers(hub.client('la14'), () => LATE, () => 0));
+  eq('LA14: the answer about its own lock much later than the checks -> waited for', await l5.acquire('kLA14', 5), true);
+  // A window that watches and doesn't run has it: nobody edits, yet it never comes – it can be forced (#53)
+  const stuck = raw('la15', {}, lateAnswers(hub.client('la15'), () => new Promise<void>(() => undefined), () => 0));
+  stuck.watchFree('kLA15', () => undefined);
+  await until('the stuck window has it', () => hub.holder(lockName.edit('kLA15')) === 'la15');
+  const l6 = raw('la16', { lateMs: 1, acquireMs: 5, ackMs: 50 }, hub.client('la16'));
+  l6.setGenStore({ read: async () => null, write: async () => undefined }, () => undefined);
+  eq('LA15: a window that only watches doesn’t answer -> not taken, "doesn’t answer"', [await l6.acquire('kLA15', 5), await l6.takeOver('kLA15'), l6.holds('kLA15')], [false, { ok: false, why: NO_ANSWER }, false]);
+  eq('LA16: … and forced once the user confirms it', [await l6.forceTakeOver('kLA15'), l6.holds('kLA15')], [{ ok: true }, true]);
 
   // Nothing known: as before, never both. The browser answers nothing at all -> it ends, and a late answer is let go
   const dumb = raw('la11', { lateMs: 1 }, { request: () => new Promise(() => undefined), query: () => new Promise(() => undefined) });
@@ -1040,10 +1058,10 @@ onDrive('dA', proj('Začátek.'));
   const heard: string[] = [];
   n1.setNews((w) => void heard.push(`1 ${w}`));
   n2.setNews((w) => void heard.push(`2 ${w}`));
-  n1.news('drive-save');
+  n1.news('drive-save:f');
   await until('the news arrives', () => heard.length > 0);
   await wait(20);
-  eq('NW1: news reaches the other windows, not the one that tells it', heard, ['2 drive-save']);
+  eq('NW1: news reaches the other windows, not the one that tells it', heard, ['2 drive-save:f']);
 
   // Is a project's content in its Drive file? By what the device knows, nothing asked.
   onDrive('dNW', proj('Na Disku.'));
@@ -1052,10 +1070,10 @@ onDrive('dA', proj('Začátek.'));
   typeIn(w, 'Před pádem.');
   await w.store.save();
   const mine = JSON.parse(JSON.stringify(w.shown)) as Project;
-  eq('NW2: its save still waits -> not in the file', await driveHas('uT', 'dNW', mine, 1), false);
+  eq('NW2: its save still waits -> not in the file', await driveHas('uT', 'dNW', 1, async () => mine), false);
   eq('NW3: (delivered)', await deliver(w, 'dNW'), null);
   const other = { ...mine, blocks: [...mine.blocks, { id: 'x1', type: 'action', text: 'Jen v záloze.' }] };
-  eq('NW4: sent -> in the file; other content / another account / an unknown file -> not', [await driveHas('uT', 'dNW', mine, 1), await driveHas('uT', 'dNW', other, 2), await driveHas('uX', 'dNW', mine, 1), await driveHas('uT', 'dNW?', mine, 1)], [true, false, false, false]);
+  eq('NW4: sent -> in the file; other content / another account / an unknown file -> not', [await driveHas('uT', 'dNW', 1, async () => mine), await driveHas('uT', 'dNW', 2, async () => other), await driveHas('uX', 'dNW', 1, async () => mine), await driveHas('uT', 'dNW?', 1, async () => mine)], [true, false, false, false]);
   // Written on since: the version is one of those the file's was made from – or not (another line's, never said to be in it)
   const { pushHistory } = await import('../src/local/drivehistory');
   const { contentId } = await import('../src/local/drivelineage');
@@ -1063,14 +1081,29 @@ onDrive('dA', proj('Začátek.'));
   const [h1, h2, h3] = await Promise.all([c1, c2, c3].map(contentId));
   await db.transaction('rw', db.docs, () => pushHistory('uT', 'dNW5', [{ h: h1, seen: {}, anc: [], content: c1 }, { h: h3, seen: {}, anc: [], content: c3 }]));
   await db.docs.put({ key: 'base:drive:uT:dNW5', content: c2, version: '3', info: { h: h2, seen: {}, anc: [h1] }, updatedAt: 1 });
-  eq('NW5: a version the file’s was made from -> in it; another one kept here -> not', [await driveHas('uT', 'dNW5', mine, 1), await driveHas('uT', 'dNW5', JSON.parse(c3), 2)], [true, false]);
+  eq('NW5: a version the file’s was made from -> in it; another one kept here -> not', [await driveHas('uT', 'dNW5', 1, async () => mine), await driveHas('uT', 'dNW5', 2, async () => JSON.parse(c3))], [true, false]);
   // A "no" holds until another version comes
   await db.docs.put({ key: 'base:drive:uT:dNW5', content: c3, version: '4', info: { h: h3, seen: {}, anc: [h2, h1] }, updatedAt: 2 });
-  eq('NW6: asked again once the file’s version is another one', await driveHas('uT', 'dNW5', JSON.parse(c3), 2), true);
+  eq('NW6: asked again once the file’s version is another one', await driveHas('uT', 'dNW5', 2, async () => JSON.parse(c3)), true);
+  // The content put back as an earlier version was: that one is in the line, this change isn't sent
+  const at2 = (p: Project, version: number) => ({ ...p, rev: { ...(p.rev ?? { updatedAt: 1 }), version } }) as Project;
+  const [v1, v2] = [at2(mine, 1), at2(other as Project, 2)].map((p) => JSON.stringify(p));
+  const [k1, k2] = await Promise.all([v1, v2].map(contentId));
+  await db.transaction('rw', db.docs, () => pushHistory('uT', 'dNW8', [{ h: k1, seen: {}, anc: [], content: v1 }]));
+  await db.docs.put({ key: 'base:drive:uT:dNW8', content: v2, version: '2', info: { h: k2, seen: {}, anc: [k1] }, updatedAt: 1 });
+  eq('NW8: work put back as an earlier version -> not in the file; that version itself -> in it', [await driveHas('uT', 'dNW8', 1, async () => at2(mine, 2)), await driveHas('uT', 'dNW8', 2, async () => at2(mine, 1))], [false, true]);
+  // Known already: the content isn't even read. Something queued, or a newer app's project: never
+  let read = 0;
+  await driveHas('uT', 'dNW8', 1, async () => (read++, mine));
+  eq('NW9: compared already -> not read again', read, 0);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dNW8', payload: v2, timestamp: 1, attempts: 0, uid: 'uT' });
+  eq('NW10: something of the file waits -> not, whatever its content', await driveHas('uT', 'dNW8', 3, async () => at2(mine, 1)), false);
+  await db.sync_queue.where('key').equals('dNW8').delete();
+  eq('NW11: a newer app’s project -> not (what it holds isn’t known here)', await driveHas('uT', 'dNW8', 4, async () => ({ ...at2(mine, 1), rev: { updatedAt: 1, version: 1, lv: 999, rw: 999 } })), false);
   // A save not queued yet (the copy says so)
   const { valueHash } = await import('../src/conflicts');
   await db.docs.put({ key: 'cache:drive:uT:dNW5', content: c1, info: { unq: valueHash(c1) }, updatedAt: 3 });
-  eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', JSON.parse(c3), 3), false);
+  eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', 3, async () => JSON.parse(c3)), false);
 }
 
 // ==================================================================== NL: no Web Locks (as before)

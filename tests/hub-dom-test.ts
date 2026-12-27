@@ -1091,6 +1091,22 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await new Promise((r) => setTimeout(r, 700));
   await settle();
   eq('#706 told by another window: the card goes, read once', [shown, names(), reads], [['n1', 'n2'], ['n2'], 1]);
+  // Pressed, or the page being read just now: read afterwards, never lost
+  const h706 = hub as unknown as { pressed: boolean; loading: boolean };
+  list = [b706('n2'), b706('n3')];
+  for (const k of ['pressed', 'loading'] as const) {
+    reads = 0;
+    h706[k] = true;
+    hub.backupsChanged();
+    await new Promise((r) => setTimeout(r, 700));
+    const during = reads;
+    h706[k] = false;
+    await new Promise((r) => setTimeout(r, 700));
+    await settle();
+    eq(`#706 told while ${k}: read once it is over`, [during, reads], [0, 1]);
+  }
+  eq('#706 … and shown', names(), ['n2', 'n3']);
+  reads = 1;
   hub.hide();
   hub.backupsChanged();
   await new Promise((r) => setTimeout(r, 700));

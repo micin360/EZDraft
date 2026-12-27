@@ -32,6 +32,21 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+/* The narrowest one with the workspaces beside the tools: the active one is an icon too, above all on touch. */
+@media (min-width: 961px) and (max-width: 1100px) {
+  .sync-refused .ws-switch .btn[aria-pressed='true'] {
+    padding: 0;
+    min-width: var(--ctl-h);
+  }
+  .sync-refused .ws-switch .btn[aria-pressed='true'] .ws-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
 @media (max-width: 1100px) {
   .views.split {
     grid-template-columns: minmax(0, 1fr);

@@ -1196,32 +1196,42 @@ export async function driveAcc(fileId: string, uid: string, record = true): Prom
   return { uid, legacy: mine };
 }
 
-/** Backups found not to be in their file: `<uid>:<file>:<its time>` -> the version they were compared with. */
-const notInFile = new Map<string, string>();
+/** Backups found not to be in their file: `<uid>:<file>:<its time>` -> the versions they were compared with. */
+const notInFile = new Map<string, Set<string>>();
+/** After so many of them it is not looked for any more: what is written later is further and further from it. */
+const COMPARED_MAX = 15;
 
 /**
- * The project's content is in its Drive file by what this device knows (#706) – nothing is asked: nothing of the file waits
- * here, and it is the version last sent or read, or one of those that version was made from. `at`: of the backup it is
- * from (an answer "no" holds until another version comes).
+ * A project's content is in its Drive file by what this device knows (#706) – nothing is asked: nothing of the file waits
+ * here, and it is the version last sent or read, or one of those that version was made from – not an earlier one than the
+ * content comes from (`rev`: work put back as it was once is not that version). `at`: of the backup it is from.
  */
-export async function driveHas(uid: string, fileId: string, project: unknown, at: number): Promise<boolean> {
+export async function driveHas(uid: string, fileId: string, at: number, read: () => Promise<unknown>): Promise<boolean> {
   if (currentAccount() !== uid) return false;
   const queued = await db.sync_queue.where('key').equals(fileId).and((i) => i.kind === 'drive-save').count();
   if (queued || marked(await db.docs.get(driveCacheKey(uid, fileId)))) return false;
   const base = await versionOf(await db.docs.get(driveBaseKey(uid, fileId)));
+  if (!base) return false;
   const key = `${uid}:${fileId}:${at}`;
-  if (!base || notInFile.get(key) === base.h) return false;
-  const mine = parse(JSON.stringify(project));
-  const same = (c: string | null) => {
-    try {
-      return !!c && sameContent(mine, parse(c));
-    } catch {
-      return false; // unreadable
+  const not = notInFile.get(key) ?? new Set<string>();
+  if (not.size >= COMPARED_MAX) return false;
+  const versions = [asKnown(base), ...(await readHistory(uid, fileId)).filter((v) => base.anc.includes(v.h))].filter((v) => !not.has(v.h));
+  if (!versions.length) return false;
+  const project = await read();
+  const json = project ? JSON.stringify(project) : '';
+  // A newer app's: what this one doesn't know would not be seen.
+  if (!json || tooNewJson(json) || levelOf(stampOf(json)) > APP_LEVEL) return false;
+  const mine = parse(json);
+  for (const v of versions) {
+    const content = await v.content();
+    if (content === null) continue; // not read now
+    if (content && !tooNewJson(content) && readable(content)) {
+      const p = parse(content);
+      if (sameContent(mine, p) && (v.h === base.h || (p.rev?.version ?? 0) >= (mine.rev?.version ?? 0))) return true;
     }
-  };
-  if (same(base.content)) return true;
-  for (const v of await readHistory(uid, fileId)) if (base.anc.includes(v.h) && same(await v.content())) return true;
-  notInFile.set(key, base.h);
+    not.add(v.h);
+  }
+  notInFile.set(key, not);
   return false;
 }
 

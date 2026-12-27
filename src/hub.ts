@@ -2017,7 +2017,8 @@ export class ProjectsHub {
     if (this.newsTimer || !this.visible) return;
     this.newsTimer = window.setTimeout(() => {
       this.newsTimer = 0;
-      if (this.pressed) return this.backupsChanged(); // nothing moves under a press
+      // Nothing moves under a press; what is being read now may have been read before the news.
+      if (this.pressed || this.loading || this.refreshing || this.backupBusy) return this.backupsChanged();
       if (document.visibilityState !== 'hidden') void this.refreshBackups(); // (hidden: on coming back)
     }, 500);
   }
