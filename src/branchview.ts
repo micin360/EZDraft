@@ -471,6 +471,7 @@ export class BranchView {
     } catch (e) {
       return this.say(`Soubor větve se nepodařilo přečíst: ${errText(e)} Vyberte ho ručně (Vybrat soubor větve a sloučit…).`);
     }
+    if (!here()) return; // (the questions below are about the open project)
     let branch: Project;
     try {
       branch = normalizeProject(JSON.parse(content));

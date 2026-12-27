@@ -438,7 +438,8 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
 
   const { WorkApp } = await import('../src/workapp');
   const { assignItems } = await import('../src/workmenus');
-  const { sceneKey, setWorkMark, workOf } = await import('../src/work');
+  const { setWorkMark, workOf } = await import('../src/work');
+  const { sceneKey } = await import('../src/workdata');
   const { setAuthor } = await import('../src/identity');
   const LOCKED = 'Projekt je jen pro čtení – úkoly nejde měnit.';
   for (const item of ['Jiné jméno…', 'Já… (nastavit své jméno)'])

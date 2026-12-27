@@ -268,6 +268,12 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   whileAsked = () => panel.discardPending();
   await bulk();
   eq('#767 the panel’s question: done in the same project loaded again, not in another', [same, n()], [1, 1]);
+  const { OTHER_PROJECT } = await import('../src/askdelete');
+  const live = () => panelEl.textContent!.includes(OTHER_PROJECT);
+  const saidBulk = live();
+  (panel as unknown as { say(t: string): void }).say('');
+  await (panel as unknown as { askDelete(ids: string[]): Promise<void> }).askDelete(['mcNone']);
+  eq('#775 … and it is said; a deletion of records too', [saidBulk, live(), calls.some((c) => c.startsWith('bulk delete mcNone'))], [true, true, false]);
   whileAsked = null;
   confirmAnswer = answerWas;
   calls.length = 0;

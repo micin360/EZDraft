@@ -54,7 +54,7 @@ eq('another error stays as it is', [errText(new SyntaxError('Invalid regular exp
 for (const [content, want] of [['{"blocks":[', DAMAGED_FILE], ['{"x":1}', 'Vybraný soubor není projekt EZDraftu.']]) {
   const said: string[] = [];
   const host = { refused: () => false, pickFile: async () => ({ content, key: 'k' }), project: () => ({ season: { id: 's' }, episode: { sid: 's', eid: 'e' } }) };
-  const self = { host, busy: false, say: (t: string) => void said.push(t), report: (t: string) => void said.push(t) };
+  const self = { holds: () => () => true, host, busy: false, say: (t: string) => void said.push(t), report: (t: string) => void said.push(t) };
   await BranchView.prototype.mergeRecord.call(self as never, null);
   await SeasonView.prototype.findEpisode.call(self as never, 'e');
   await SeasonView.prototype.findSeason.call(self as never);

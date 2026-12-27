@@ -4,6 +4,7 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
+import { OTHER_PROJECT } from './askdelete';
 import { announce } from './announce';
 import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, isOverwritten, markerRange, OVERWRITTEN_WHERE, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { shownVersion } from './conflictwords';
@@ -205,7 +206,7 @@ export class ConflictPanel {
         : `Označit ${n} ${plural(n, 'konflikt', 'konflikty', 'konfliktů')} jako ${plural(n, 'vyřešený', 'vyřešené', 'vyřešené')}?\n\nJde o konflikty, jejichž značka už v textu není, místo v projektu chybí nebo jde o záznam o kopii. Text se nezmění.`;
     const gen = this.generation;
     if (!(await this.host.confirm(msg, action === 'keep' ? `Ponechat moje (${n})` : `Označit (${n})`))) return;
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return this.say(OTHER_PROJECT);
     const r = this.host.bulk(ids, action);
     this.say(r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`);
     this.refresh();
@@ -218,7 +219,7 @@ export class ConflictPanel {
     const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně druhých verzí uložených v seznamu. Text projektu se nezmění. Kopie a obrázky uložené v tomto zařízení zůstanou – smazat je můžete zvlášť.`;
     const gen = this.generation;
     if (!(await this.host.confirm(msg, n === 1 ? 'Smazat' : `Smazat (${n})`))) return;
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return this.say(OTHER_PROJECT);
     this.commitPending();
     const index = ids.length === 1 ? this.indexOf(ids[0]) : 0;
     this.pending = { ids, timer: 0, index };
@@ -596,7 +597,8 @@ export class ConflictPanel {
           const gen = this.generation;
           const index = this.indexOf(c.id);
           const ok = await this.host.confirm(`Zahodit uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Zahodit');
-          if (!ok || gen !== this.generation) return;
+          if (!ok) return;
+          if (gen !== this.generation) return this.say(OTHER_PROJECT);
           const r = await host.remove(d.key, d.updatedAt);
           // The list is rebuilt (this row goes away): told through the panel's live region, the focus kept in place.
           this.say(r === 'deleted' ? `Uložený obrázek zahozen, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r]);
