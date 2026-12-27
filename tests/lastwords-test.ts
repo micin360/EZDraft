@@ -1585,6 +1585,26 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       eq(`#739 … ${'owner' in x ? 'another account’s' : 'one whose changes are in the queue'}: nothing`, await T.opener.sharedWaiting('pK'), null);
       hub.crash(`P4${Object.keys(x)}`);
     }
+    // Restored by another tab, nothing left unsent: joined again, so no advice to save it elsewhere – unless that fails
+    const advice = 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
+    const start = async (id: string, account: string | null, x: object) => {
+      await clean();
+      put(x);
+      setCurrentAccount(account);
+      const T = open(id, account ? { account } : {});
+      const s = await T.opener.restoreLast();
+      const out = [s.r, texts(T.w.shown), T.w.joins, s.note, s.stay ?? false, s.tell ?? null, s.unjoined ?? null];
+      T.writer.cancel();
+      hub.crash(id);
+      setCurrentAccount('uT');
+      return out;
+    };
+    const both = ['jejich', 'moje'];
+    const old = 'Úplně poslední změny v záloze chybí, zkontrolujte poslední úpravy.';
+    eq('#739 a colleague’s project restored and joined again: nothing said, the advice only if joining fails', await start('QG1', 'uT', { unsent: false }), [true, both, 'pK', null, false, null, advice]);
+    eq('#739 … its very last changes missing: only that', await start('QG2', 'uT', { unsent: false, next: ['wbak:zzz-neni-abc'] }), [true, both, 'pK', old, true, old, advice]);
+    eq('#739 … nobody signed in to join it: the advice', await start('QG3', null, { unsent: false, owner: null }), [true, both, 'pK', advice, false, null, null]);
+    eq('#739 … a project saved nowhere: the advice', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, advice, false, null, null]);
   }
   await clean();
 }
@@ -1602,6 +1622,8 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
 {
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   eq('#739 main.ts: said after opening, a colleague’s once shown, the card of what the start opens', [src.includes('opened: (n) => sayOpened(n)'), /showNotice\(n\.text, 0, 0, undefined, n\.backup, !!n\.stay\)/.test(src), src.includes('opener.sharedWaiting(pid).then((n) => void (n && cloud.guestPidShown === pid && sayOpened(n)))'), src.includes('if (await opener.joinsStart(`shared:${pid}`)) return;')], [true, true, true, true]);
+  // Asked with every change of the connection; declared before the queue first calls it (its subscriber runs at once)
+  eq('#739 main.ts: a colleague’s project not joined after all gets the advice', [src.includes('if (!unjoined || cloud.active || cloud.connectingPid === unjoined.pid) return;'), src.includes('cloud.subscribe(() => sayUnjoined());'), src.includes('syncQueue.subscribe((s) => {\n  sayUnjoined();'), src.indexOf('let unjoined:') > 0 && src.indexOf('let unjoined:') < src.indexOf('syncQueue.subscribe((s) => {'), src.includes('  copiedTell = null;\n  unjoined = null;')], [true, true, true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

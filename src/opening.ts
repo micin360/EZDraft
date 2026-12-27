@@ -988,9 +988,10 @@ export class ProjectOpener {
   /**
    * Startup: reopen the last project of this window (a reload) or of a window that ended (D-073). The saved
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
-   * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242).
+   * `note`: what to tell once the Hub is left; `go`: the user chose to go on with the project meanwhile (D-242);
+   * `unjoined`: what to tell if the colleague's project can't be joined to its sharing.
    */
-  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; go?: true }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; unjoined?: string; go?: true }> {
     this.setStarting(FINDING);
     try {
       const res = await this.restoreStart(before, start);
@@ -1000,7 +1001,7 @@ export class ProjectOpener {
     }
   }
 
-  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string }> {
+  private async restoreStart(before: (() => Promise<void>) | undefined, start: BackupStart | Promise<BackupStart>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean; tell?: string; unjoined?: string }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -1076,12 +1077,16 @@ export class ProjectOpener {
       // Offered again on the Projects page, and at the next start (#656).
       if (o.r === false) this.h.backups.unopened?.(taken.info.id, true);
       const title = taken.data.name || taken.info.title;
+      // A colleague's project is joined to its sharing right away: saving it elsewhere is advised only when it isn't (#739).
+      const joins = !!taken.data.guestPid && !!currentAccount();
+      const unjoined = joins && o.r === true && o.used && !o.detached && !taken.foreign && !taken.own && o.copied === undefined ? { unjoined: restoreMessage(taken) } : {};
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud) + (o.older ? OLDER_NOTE : '')
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
+        : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);
       // Kept: told with its actions once shown (and then left for the Hub – #66).
@@ -1099,7 +1104,7 @@ export class ProjectOpener {
       }
       const tell = o.r === true && taken.data.guestPid && !taken.foreign ? sharedTell(o, title) : null;
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}) } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost || o.older || o.copied !== undefined) ? { r: o.r, note, stay: true, ...(tell ? { tell } : {}), ...unjoined } : { r: o.r, note, ...unjoined };
     } finally {
       off();
       release();

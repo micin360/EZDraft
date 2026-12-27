@@ -2895,8 +2895,11 @@ syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting(
 setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : wasSignedIn() ? lastAccount() : null));
 
 // Background sync status (outbox + connection) in the status bar.
+/** A colleague's project restored and being joined to its sharing: told only if that fails (#739) – its shared version clears it. */
+let unjoined: { pid: string; text: string } | null = null;
 const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
+  sayUnjoined();
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
   const refused = s.refused && !s.down.includes(s.refused.kind === 'yjs' ? 'firebase' : 'drive')
@@ -3691,6 +3694,12 @@ function scheduleAutosave() {
 let restoredNote: { text: string; backup?: Notice['backup']; stay?: boolean } | null = null;
 /** A colleague's project restored whose last changes are kept as a copy or missing: told until its shared version is shown (#720). */
 let copiedTell: string | null = null;
+function sayUnjoined() {
+  if (!unjoined || cloud.active || cloud.connectingPid === unjoined.pid) return;
+  restoredNote ??= { text: unjoined.text };
+  unjoined = null;
+  if (!hub.visible) showRestoredNote();
+}
 function showRestoredNote() {
   if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup, !!restoredNote.stay);
   restoredNote = null;
@@ -3783,6 +3792,7 @@ function loadProject(p: Project) {
   writer.projectLoaded();
   restoredNote = null;
   copiedTell = null;
+  unjoined = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   dropNotices();
   // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
@@ -4027,6 +4037,7 @@ window.setTimeout(() => {
   void pruneAll();
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
+cloud.subscribe(() => sayUnjoined());
 cloud.subscribe(() => settingsAccountChanged()); // also „nobody“ answered for a sign-in being restored (#606)
 onAccountChange(() => {
   noteAccount(); // each account its own name, sprints and settings of them (#606)
@@ -6290,11 +6301,12 @@ void (async () => {
     if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
-  const { r: restored, note, kept, stay, go, tell } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const { r: restored, note, kept, stay, go, tell, unjoined: alone } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
   if (restored === true && tell) copiedTell = tell;
+  if (restored === true && alone && cloud.pendingShared) unjoined = { pid: cloud.pendingShared, text: alone };
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
@@ -6307,7 +6319,7 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null });
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null || unjoined !== null });
   const end = endOfStart(next, { restored, showingSample: writer.showingSample, late: startLate, hubVisible: hub.visible });
   // Start page (not in the two-window collaboration test mode)
   if (end.show === 'hub') void hub.show(end.focus);
