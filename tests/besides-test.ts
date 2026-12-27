@@ -479,7 +479,8 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   c.stash('z');
   take(c, b);
   take(b, a);
-  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [[], 0]);
+  // (b, who has not heard that the alternate was thrown away, puts its own text there: that one comes back, D-199.)
+  eq('… thrown away long after: nothing told', [alts().every((x) => x.includes(TWO[1])), besides(a).length], [true, 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
@@ -520,7 +521,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   const name = ids.join('');
   // Decided by the user within the minute: never told once more.
   for (const [how, decide] of [['resolved', (p: Project, id: string) => resolveConflict(p, id, 'kept').ok], ['deleted', (p: Project, id: string) => resolveConflict(p, id, 'kept').ok && deleteConflicts(p, [id]).length > 0]] as const) {
-    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', TWO, (c) => c.alt('p', 'x1'));
+    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', ['Petr jde pomalu ven.', TWO[1]], (c) => c.alt('p', 'x1'));
     const list = besides(devs[1]);
     decided += list.length;
     const ok = list.every((r) => decide(devs[1].p, r.id));
@@ -531,9 +532,10 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
     round(devs);
     eq(`${name}: a record ${how} by the user is not told again`, [ok, devs.map((d) => besides(d).length)], [true, [0, 0, 0]]);
   }
+  // (An edit and a text written over: two new texts both stay, nothing is told of them, #750.)
   // Short ones: „Ano“ is not in „Anonym.“, nor is it told by a record of another paragraph.
   {
-    const devs = over(ids, { p: 'Petr jde ven.', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
+    const devs = over(ids, { p: 'no', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
       a.text('Ano', 'q');
       b.text('Kdo tam je?', 'q');
     });
@@ -544,13 +546,13 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   // A long one is told in parts: none of them is offered as the whole version.
   {
     const long = Array.from({ length: 3_000 }, (_, i) => `slovo${i}`).join(' ');
-    const devs = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', [long, TWO[1]], (c) => c.alt('p', 'x1'));
+    const devs = over(ids, { p: 'slovo0', z: 'Konec.' }, 'p', [long, TWO[1]], (c) => c.alt('p', 'x1'));
     const has = (d: Dev) => ['slovo7 ', ' slovo2999'].every((w) => shown(d).some((t) => t.includes(w)));
     eq(`${name}: a long text in parts, only to be copied`, [devs.map(has), devs.flatMap((d) => besides(d).filter((r) => String(r.other).length > 10_000 && viewConflict(d.p, r).canUseOther).length)], [[true, true, true], [0, 0, 0]]);
     parts += besides(devs[0]).length;
     // (The last part a few letters only, which are in the first one as well.)
     const tail = `${long.slice(0, 16_384)}ovo`;
-    const more = over(ids, { p: 'Petr jde ven.', z: 'Konec.' }, 'p', [tail, TWO[1]], (c) => c.alt('p', 'x1'));
+    const more = over(ids, { p: 'slovo0', z: 'Konec.' }, 'p', [tail, TWO[1]], (c) => c.alt('p', 'x1'));
     const whole = (d: Dev) => shown(d).some((t) => t.includes(tail)) || besides(d).map((r) => String(r.other)).sort((x, y) => y.length - x.length).join('') === tail;
     eq(`${name}: … none of the parts is missing`, more.map(whole), [true, true, true]);
   }

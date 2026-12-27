@@ -320,8 +320,10 @@ const random = (seed: number): string => {
   for (const d of devs) d.read();
   settle(devs);
   const [a] = devs;
+  // (A word may stand in the middle of a text.)
+  const has = (all: string, t: string) => all.includes(t) || all.replace(/[①-⑧]/g, '').includes(t);
   const why = !same(devs) ? 'not the same'
-    : wrote.find((t) => !known.has(t) && !a.now.includes(t) && !a.open.some((c) => String(c.other).includes(t))) ? 'lost'
+    : wrote.find((t) => !known.has(t) && !has(a.now, t) && !a.open.some((c) => has(String(c.other), t))) ? 'lost'
       : wrote.find((t) => times(a.now, t) > 1) ? 'twice' : '';
   return why && `${why}: seed ${seed}: ${log.join(' ; ')} ⇒ ${show(devs)}`;
 };
