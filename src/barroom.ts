@@ -51,9 +51,10 @@ export function measureBar(bar: HTMLElement): BarSizes | null {
   const min = px(getComputedStyle(home).minWidth);
   // An icon's size and the names are known whether they are shown or not (a hidden one is clipped, not gone).
   const icon = w(home.querySelector('svg') ?? home);
-  const named = (text: number) => Math.max(min, icon + text + BESIDE_NAME);
+  const text = (b: HTMLElement) => (b.querySelector('.ws-label')?.scrollWidth ?? 0) + 1;
+  const named = (t: number) => Math.max(min, icon + t + BESIDE_NAME);
   const shown = [...nav.querySelectorAll<HTMLElement>('.btn')].filter((b) => !b.hidden);
-  const texts = shown.map((b) => (b.querySelector('.ws-label')?.scrollWidth ?? 0) + 1);
+  const texts = shown.map(text);
   const gaps = Math.max(0, shown.length - 1) * GAP;
   const icons = shown.length * min + gaps;
   const people = part('#presence');
@@ -62,24 +63,12 @@ export function measureBar(bar: HTMLElement): BarSizes | null {
   return {
     width: bar.clientWidth - px(css.paddingLeft) - px(css.paddingRight) - 2 * px(css.columnGap),
     end: w(end) + (shared ? Math.max(0, peopleRoom(PEOPLE) - there) + (there ? 0 : px(css.columnGap)) : 0),
-    home: named(textWidth(home) + 1),
+    home: named(text(home)),
     homeIcon: min,
     names: texts.reduce((sum, t) => sum + named(t), gaps),
     active: icons - min + Math.max(min, ...texts.map(named)),
     icons,
   };
-}
-
-/** The word of „Projekty“ (also while only its icon is shown). */
-let homeText = 0;
-function textWidth(home: HTMLElement): number {
-  const r = document.createRange();
-  const text = [...home.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
-  if (!text) return homeText;
-  r.selectNodeContents(text);
-  const now = r.getBoundingClientRect().width;
-  if (now) homeText = Math.ceil(now);
-  return homeText;
 }
 
 const CLASSES: Record<BarLevel, string[]> = { names: [], active: ['ws-compact'], icons: ['ws-compact', 'ws-icons'], row: ['ws-compact', 'ws-icons', 'ws-row'] };

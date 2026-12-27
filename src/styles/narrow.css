@@ -43,9 +43,15 @@
   white-space: nowrap;
 }
 .ws-icons:not(.ws-row) .bar-start > .btn {
-  gap: 0;
   padding: 0;
-  font-size: 0;
+}
+.ws-icons:not(.ws-row) .bar-start > .btn .ws-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 /* Not even the icons fit: the switcher gets its own row, as on a phone (below). */
 .bar-global.ws-row {
