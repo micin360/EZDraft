@@ -1605,7 +1605,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     eq('#739 … its very last changes missing: only that', await start('QG2', 'uT', { unsent: false, next: ['wbak:zzz-neni-abc'] }), [true, both, 'pK', old, true, old, advice]);
     eq('#739 … not joined after all: the advice, beside what still waits to be said; saved meanwhile: no advice', [unjoinedNote(null, 'Rada.', false), unjoinedNote({ text: 'Chybí.', stay: true }, 'Rada.', false), unjoinedNote(null, 'Rada.', true), unjoinedNote({ text: 'Chybí.' }, 'Rada.', true)], [{ text: 'Rada.' }, { text: 'Rada. Chybí.', stay: true }, null, { text: 'Chybí.' }]);
     // The same tab again: said only when something is missing, so is the advice
-    const same = async (id: string, x: object) => {
+    const sameTab = async (id: string, x: object) => {
       await clean();
       put({ unsent: false, ...x });
       const T = open(id, { account: 'uT' });
@@ -1619,7 +1619,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       hub.crash(id);
       return [s.r, s.note, s.unjoined ?? null];
     };
-    eq('#739 … the same tab again', [await same('QG5', {}), await same('QG6', { next: ['wbak:zzz-neni-abc'] })], [[true, null, null], [true, old, advice]]);
+    eq('#739 … the same tab again', [await sameTab('QG5', {}), await sameTab('QG6', { next: ['wbak:zzz-neni-abc'] })], [[true, null, null], [true, old, advice]]);
     eq('#739 … nobody signed in to join it: the advice', await start('QG3', null, { unsent: false, owner: null }), [true, both, 'pK', advice, false, null, null]);
     eq('#739 … a project saved nowhere: the advice', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, advice, false, null, null]);
   }
