@@ -14,7 +14,7 @@ import { authorSlot, formatDate, getAuthor, giveAuthor, nowIso } from './identit
 import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
 import { notify } from './fileio';
-import { askDelete, goesOn } from './askdelete';
+import { askDelete, goesOn, holdsHere } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
@@ -503,6 +503,7 @@ export class ScriptNotes {
   }
 
   private openNoteDialog(note: ScriptNote | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
+    const here = holdsHere(notify);
     const p = this.host.project();
     const d = this.noteDlg;
     const form = d.querySelector('form')!;
@@ -559,6 +560,7 @@ export class ScriptNotes {
     form.onsubmit = (e) => {
       const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
       if (submitter?.value !== 'save') return;
+      if (!here()) return e.preventDefault(); // (#775: the text stays to be copied)
       if (!note && !getAuthor() && (authorRow.hidden || who !== authorSlot())) {
         // Another account signed in since it was opened, without a name: asked now.
         e.preventDefault();

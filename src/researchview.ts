@@ -64,7 +64,7 @@ import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
 import { baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
-import { askDelete, goesOn, NOW_READONLY } from './askdelete';
+import { askDelete, goesOn, holdsHere } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
@@ -360,6 +360,7 @@ export class ResearchView {
 
   /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */
   load() {
+    this.loads++;
     this.history.clear();
     this.selNote = this.selRef = this.selNote2 = null;
     this.query = '';
@@ -634,12 +635,18 @@ export class ResearchView {
     l.ed.command(c);
   }
 
+  /** Projects loaded into the workspace (each closes its notes). */
+  private loads = 0;
+  /** Taken when the user begins: whether what is chosen still holds (#775). */
+  private holds = () => holdsHere((t) => this.host.say(t), () => this.host.readOnly());
+
   /** A picture chosen in a dialog, put in where the caret was in the note last edited. */
   pickImage() {
     const l = this.edLive();
     if (!l || this.host.readOnly()) return;
     const [at, was] = [l.ed.selectionStart, l.ed.value];
-    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at, was));
+    const [here, loads] = [this.holds(), this.loads];
+    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at, was, here, loads));
   }
 
   private setReadmeOf(id: string, on: boolean) {
@@ -1030,13 +1037,14 @@ export class ResearchView {
   /** Picks an export of a reference manager and puts it into the research (one step of Zpět). */
   async importFile() {
     if (this.host.readOnly()) return;
+    const here = this.holds();
     let file: { name: string; content: string } | null;
     try {
       file = await pickTextFile();
     } catch (e) {
       return void notify(errText(e));
     }
-    if (!file) return;
+    if (!file || !here()) return;
     const format = detectFormat(file.name, file.content);
     if (!format) return void notify(`Soubor „${file.name}“ není CSL-JSON, BibTeX, RIS ani Markdown poznámek ze Zotera. V Zoteru zvolte Soubor → Exportovat knihovnu… a formát CSL JSON, BibTeX nebo RIS (se zaškrtnutým „Exportovat poznámky“).`);
     const parsed = parseImport(file.content, format);
@@ -1057,7 +1065,7 @@ export class ResearchView {
       if (!choice) return;
       mode = choice as DuplicateMode;
     }
-    if (this.host.readOnly()) return void this.host.say(NOW_READONLY);
+    if (!here()) return;
     let summary = '';
     this.edit((p) => (summary = importSummaryText(applyImport(p, parsed, mode))));
     this.tab = 'refs';
@@ -1839,13 +1847,15 @@ export class ResearchView {
    * NOTE_IMAGES_MAX different ones in a note and MAX_SCRIPT_IMAGE_BYTES of pictures in all notes together;
    * kept in the project's pictures, a line of the text shows each – one step of Zpět.
    */
-  private async addImages(ed: NoteEditor, id: string, files: readonly PickedFile<Blob>[], pos: number, text = ed.value) {
-    if (this.host.readOnly() || !files.length) return;
+  private async addImages(ed: NoteEditor, id: string, files: readonly PickedFile<Blob>[], pos: number, text = ed.value, here = this.holds(), loads = this.loads) {
+    if (!files.length || !here()) return;
     const { out, refused } = await collectImages(files, (b, name) => downscale(b, NOTE_IMAGE_PX, name));
     if (refused.length) this.host.say(refused.join('\n'));
-    if (!out.length || !noteById(this.host.project(), id)) return;
+    if (!out.length || !here() || !noteById(this.host.project(), id)) return;
     // The workspace drawn again while the pictures were read (a collaborator's change): the note's editor now.
     if (!ed.el.isConnected) {
+      // (Loaded again meanwhile: that closed the note, not the user.)
+      if (loads !== this.loads && !this.editorFor(id)) this.focusNote(id);
       const now = this.editorFor(id);
       if (!now) return void this.host.say('Poznámka se mezitím zavřela – obrázek se nevložil.');
       ed = now;
@@ -1892,7 +1902,8 @@ export class ResearchView {
     img.addEventListener('mousedown', (e) => e.preventDefault());
     img.addEventListener('click', () => {
       const [at, was] = [ed.selectionStart, ed.value];
-      void pickFiles(true).then((files) => files && this.addImages(ed, id, files, at, was));
+      const [here, loads] = [this.holds(), this.loads];
+      void pickFiles(true).then((files) => files && this.addImages(ed, id, files, at, was, here, loads));
     });
     bar.append(img);
     const sync = () => this.paintFormat(bar, ed);

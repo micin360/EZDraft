@@ -6,6 +6,7 @@
  *
  * Every change is one step of the script's Zpět / Znovu (the host records it – the script stays as it is).
  */
+import { holdsHere } from './askdelete';
 import type { Citation, Project, Reference } from './types';
 import type { ScriptEditor } from './editor';
 import { anchorCite, citeOf, citesFull, entryOf, filterRefs, lettersOf, refById, researchOf, addCite, deleteCite, updateCite } from './research';
@@ -175,8 +176,10 @@ export class CiteMarks {
   private openDialog(c: Citation | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
     this.dlg?.remove();
     const quote = (c?.quote ?? anchor?.quote ?? '').trim();
+    const here = holdsHere((t) => this.host.say(t), () => this.host.readOnly());
     pickSource(this.host.project(), { edit: !!c, quote, ref: c?.ref, locator: c?.locator }, (r) => {
       this.dlg = null;
+      if (r && !here()) return;
       // The project as it is now (#575): the source, the citation or its paragraph may be gone since the dialog opened.
       const p = this.host.project();
       if (r && !refById(p, r.ref)) this.host.say('Zdroj mezitím někdo smazal – citace se nezměnila.');

@@ -3715,6 +3715,30 @@ async function colleagueChange(edit: (cp: Project) => void) {
     connectivity.report(false);
   }
 
+  // #775. Another project opened while „Ukončit sdílení?“ is asked: its answer is not about that one.
+  {
+    const pid = 'p775';
+    const { anotherProject } = await import('../src/projectturn');
+    const { OTHER_PROJECT } = await import('../src/askdelete');
+    const c = ctrl as unknown as { stopSharing(): Promise<void>; endSharing(pid: string): Promise<void> };
+    const ends: string[] = [];
+    const orig = c.endSharing;
+    c.endSharing = async (x) => void ends.push(x);
+    for (const other of [true, false]) {
+      priv.info = { pid, title: 'Sdílený film', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+      (globalThis as unknown as { confirm: () => boolean }).confirm = () => (other && anotherProject(), true);
+      alerts.length = 0;
+      const h = host as unknown as { say?: (t: string) => void };
+      const say = h.say;
+      h.say = (t) => void alerts.push(t);
+      await c.stopSharing();
+      h.say = say;
+      eq(`#775 end of sharing: ${other ? 'another project meanwhile – nothing ended, said' : 'the same project – ended'}`, [ends.splice(0), alerts.includes(OTHER_PROJECT)], [other ? [] : [pid], other]);
+    }
+    c.endSharing = orig;
+    priv.info = null;
+  }
+
   // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
   {
     const pid = 'pR60d';

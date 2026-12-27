@@ -27,7 +27,7 @@ const AVATAR_ICON =
 import type { LostEdit } from './goneedit';
 import { notify } from './fileio';
 import { chooseAction } from './promptdialog';
-import { askDelete, goesOn } from './askdelete';
+import { askDelete, goesOn, holdsHere, OTHER_PROJECT } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
 import { citePieces, citeTip, plainCiteText } from './textrefs';
@@ -468,6 +468,8 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
+    // Written in a project no longer open (#775: a copy has the same entries): shown on, never written into this one.
+    if (d && o && this.draftOf !== this.host.project() && this.isDirty()) return void notify(OTHER_PROJECT);
     if (this.keepGoneDraft(true)) return void (this.left.go() || this.render()); // the focus to its neighbour (#620)
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
@@ -674,7 +676,9 @@ export class BibleView {
     for (const n of unknown.slice(0, 12)) {
       const c = btn('bible-chip add', `+ ${n}`, `Přidat ${n} do Bible`);
       c.addEventListener('click', async () => {
+        const here = holdsHere(notify, () => this.host.readOnly());
         if (!(await this.confirmLeave())) return;
+        if (!here()) return this.render(); // (#775)
         // Added by a collaborator, or read-only, while the question was open (#655).
         if (this.host.readOnly() || !unknownInScript(this.host.scenes(), this.bible, kind).includes(n)) return this.render();
         const e = newEntity(kind, titleCase(n), { aliases: [n] });
@@ -762,7 +766,9 @@ export class BibleView {
   }
 
   private async create(name: string) {
-    if (this.host.readOnly() || !(await this.confirmLeave()) || this.host.readOnly()) return;
+    if (this.host.readOnly()) return;
+    const here = holdsHere(notify, () => this.host.readOnly());
+    if (!(await this.confirmLeave()) || !here()) return;
     const e = newEntity(this.tab, name || BIBLE_LABELS[this.tab].add, this.category ? { category: this.category } : {});
     this.bible.entities.push(e);
     this.selected = e.id;
@@ -787,6 +793,9 @@ export class BibleView {
     const d = h('div');
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;
+    // Written in a project no longer open, and this one has no such entry: gone, never without a word (#775).
+    const lost = this.draft && this.draftOf !== this.host.project() && !this.entityOf(this.draft) && this.isDirty();
+    if (lost) void notify('Mezitím se otevřel jiný projekt – rozepsaná položka Bible se neuložila.');
     if (!e) {
       this.keepGoneDraft();
       this.draft = this.orig = null;
@@ -990,9 +999,10 @@ export class BibleView {
     if (!sro) {
       const add = btn('bible-thumb add', '+ Obrázek', 'Přidat obrázky');
       add.addEventListener('click', async () => {
+        const here = holdsHere(notify, () => this.host.readOnly());
         try {
           const imgs = await pickImages(800);
-          if (!imgs.length || this.draft !== dr) return;
+          if (!imgs.length || !here() || this.draft !== dr) return;
           dr.images.push(...imgs);
           this.renderDetail();
         } catch (err) {

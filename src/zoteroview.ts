@@ -4,6 +4,8 @@
  * Zotera…“ (a dialog: library, collection, items to tick or the whole collection) and „Aktualizovat ze
  * Zotera“ (new and changed, never deletes). Everything from Zotero goes into the DOM as text only.
  */
+import { OTHER_PROJECT } from './askdelete';
+import { sameProjectStill } from './projectturn';
 import type { Project } from './types';
 import { getSetting, setSetting } from './settings';
 import type { SettingsSection } from './settingsview';
@@ -252,6 +254,7 @@ function dialog(title: string) {
 /** „Import ze Zotera…“: the dialog. */
 export async function openZoteroImport(host: ZoteroHost): Promise<void> {
   if (host.readOnly()) return;
+  const still = sameProjectStill(); // (#775)
   const sources = await needSources(host);
   if (!sources) return;
   const dlg = dialog('Import ze Zotera');
@@ -450,6 +453,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
       const res = await readEntries(K, L, keys, byColl ? C : undefined, (done, all) => !state.closed && setStatus(`Načítám ${done} / ${all}…`));
       if (state.closed) return;
       let sum = emptySummary();
+      if (!still()) return void setStatus(OTHER_PROJECT);
       if (host.readOnly()) return void setStatus('Projekt je teď jen ke čtení – nic se nezapsalo.');
       host.edit((p) => (sum = applyZotero(p, L, res.entries, undefined, K.libVersion(L), new Set(byColl ? [C] : []))));
       if (res.skipped) sum.errors.push(`${plural(res.skipped, 'položka není zdroj', 'položky nejsou zdroje', 'položek nejsou zdroje')} (samostatná poznámka nebo příloha) – vynecháno.`);
@@ -474,6 +478,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
 /** „Aktualizovat ze Zotera“: new and changed of every library the project links to – never deletes. */
 export async function zoteroUpdate(host: ZoteroHost): Promise<void> {
   if (host.readOnly()) return;
+  const still = sameProjectStill(); // (#775)
   if (!zoteroLinks(host.project()).size) return void notify('V rešerši nejsou žádné zdroje ze Zotera. Nejdřív je importujte („Zotero ▾ → Import ze Zotera…“).');
   const sources = await needSources(host);
   if (!sources) return;
@@ -486,6 +491,7 @@ export async function zoteroUpdate(host: ZoteroHost): Promise<void> {
     status.textContent = 'Připojuji se k Zoteru…';
     const libs = await readUpdate(client, host.project(), (done, all) => !state.closed && (status.textContent = `Načítám ${done} / ${all}…`));
     if (state.closed) return;
+    if (!still()) return void (status.textContent = OTHER_PROJECT);
     if (host.readOnly()) return void (status.textContent = 'Projekt je teď jen ke čtení – nic se nezapsalo.');
     let sum = emptySummary();
     host.edit((p) => {
