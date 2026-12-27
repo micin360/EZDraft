@@ -218,7 +218,9 @@ if (typeof document !== 'undefined') {
 }
 
 /** The focus and the caret as they are now; null = nothing has the focus. Nothing is held. */
-export function noteFocus(doc: Document = document): FocusNote | null {
+export function noteFocus(): FocusNote | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document;
   const now = captureFocus(doc, false);
   if (!now) return null;
   const { el } = now;
@@ -263,8 +265,10 @@ export function giveBack(f: FocusNote | null, caret = true, doc: Document = docu
   if (a && a !== doc.body && a !== f.el && a !== f.now && !a.closest('dialog:not([open])')) return;
   if (a === f.el && !caret) return;
   const was = held;
+  const closed = (x: Element) => !x.isConnected || !!x.closest('dialog:not([open])');
+  const to = f.el.isConnected ? f : drawnAgain(f, doc);
   // (The field gone or hidden: the button pressed.)
-  if (!restoreFocus(f.el.isConnected ? f : drawnAgain(f, doc), doc) && f.now.isConnected) f.now.focus({ preventScroll: true });
+  if ((!to || closed(to.el) || !restoreFocus(to, doc)) && !closed(f.now)) f.now.focus({ preventScroll: true });
   held = was;
 }
 
