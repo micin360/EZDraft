@@ -354,6 +354,8 @@ export class CollabSession {
   private scheduled = false;
   private persistTimer = 0;
   private lookTimer = 0;
+  /** Its time came while not connected (`look`). */
+  private lookDue = false;
   private me: Omit<PresenceInfo, 'cursor' | 'view'>;
   private cursor: Cursor | null = null;
   private view = 'editor';
@@ -675,6 +677,7 @@ export class CollabSession {
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
           if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon('firebase');
           this.lastStatus = s;
+          if (this.lookDue) this.look();
           this.ev.status(s, m);
         },
       },
@@ -720,6 +723,7 @@ export class CollabSession {
     }
     this.connected = true;
     this.ready = true;
+    if (this.lookDue) this.look();
     this.sendPresence();
     // A change reported while connecting (its own role is no change): handled now.
     const pending = this.pendingAccess as Error | null; // set by the handlers meanwhile
@@ -859,7 +863,13 @@ export class CollabSession {
     const at = this.engine.concurrent?.paras.nextLook() ?? Infinity;
     if (this.stopped || this.engine.noWrites || at <= from || at === Infinity) return;
     // (A day at most: a longer one would go off at once – the clock was set back.)
-    this.lookTimer = window.setTimeout(() => this.scheduleRemote(), Math.min(86_400_000, Math.max(0, at - Date.now())));
+    this.lookTimer = window.setTimeout(() => this.look(), Math.min(86_400_000, Math.max(0, at - Date.now())));
+  }
+
+  /** … not while nobody could be heard (offline, the access lost): what was told meanwhile comes first. */
+  private look() {
+    this.lookDue = !this.connected || this.lastStatus === 'offline';
+    if (!this.lookDue) this.scheduleRemote();
   }
 
   /** The shared content now, without any effect on what is pushed next (see SyncEngine.peek). */

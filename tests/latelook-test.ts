@@ -83,6 +83,9 @@ class Net implements Transport {
     for (const x of this.server.on) if (x !== this.me) x.h.update(u);
   }
   presence() {}
+  status(s: 'online' | 'offline') {
+    this.me!.h.status(s);
+  }
   async stop() {
     if (this.me) this.server.on.delete(this.me);
     this.me = null;
@@ -237,6 +240,19 @@ for (const [what, before] of [['before the time is over', 20_000], ['after it', 
   await a.close();
   eq('one who only reads waits for nothing', [await pass(120_000), v.reads - reads], [0, 0]);
   await v.close();
+}
+// Its time comes while not connected: nothing is decided for one who cannot be heard; connected again, it is.
+{
+  const [server, a, b, c] = await eight();
+  const all = [a, b, c];
+  for (const d of all) (d.s as unknown as { transport: Net }).transport.status('offline');
+  const writes = server.writes;
+  await pass(200_000);
+  eq('offline when the time is over: nothing is written', [server.writes - writes, all.map((d) => d.told())], [0, [false, false, false]]);
+  for (const d of all) (d.s as unknown as { transport: Net }).transport.status('online');
+  await calm();
+  eq('… back online: told, nobody writing', all.map((d) => d.told()), [true, true, true]);
+  for (const d of all) await d.close();
 }
 // Whatever goes wrong at the look: it is not tried round and round.
 {

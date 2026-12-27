@@ -193,10 +193,17 @@ const settle = (devs: readonly Dev[]) => {
  * (`nextLook`, as a session does). What a read long after that would still change – null = nothing.
  */
 const quiet = (devs: readonly Dev[]): string | null => {
+  // (Read only by who got something: what waits for another read is not helped by the others.)
+  const got = new Set<Dev>(devs);
+  for (const d of devs) d.e.doc.on('update', (_: Uint8Array, o: unknown) => void (o === REMOTE_ORIGIN && got.add(d)));
   const round = () => {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 12; i++) {
       for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
-      for (const x of devs) x.read();
+      if (!got.size) return;
+      for (const d of [...got]) {
+        got.delete(d);
+        d.read();
+      }
     }
   };
   const next = (d: Dev) => d.e.concurrent!.paras.nextLook();
@@ -209,8 +216,7 @@ const quiet = (devs: readonly Dev[]): string | null => {
     if (at < clock) return `due in the past: ${at - clock}`;
     clock = at;
     for (const d of devs) if (next(d) <= clock) d.read();
-    for (const x of devs) for (const y of devs) if (x !== y) give(x, y);
-    for (const d of devs) d.read();
+    round();
   }
   if (looks === 12) return 'no rest';
   const [was, sv] = [state(), JSON.stringify(devs.map((d) => [...Y.encodeStateVector(d.e.doc)]))];
@@ -575,6 +581,29 @@ for (const [ia, ib] of [[1, 2], [2, 1]]) for (const later of [5_000, 3_600_000])
   a.text('Konec dne.', 'z');
   take(a, b);
   eq(`${ia}${ib}: … at once, ${later / 1000} s after: nothing told`, [b.p.blocks[1].text, besides(b).length], ['Petr moc jde velmi pomalu ven.', 0]);
+}
+// Put into the stash, the script comes first and the stash a moment after it: nothing is told in between.
+for (const [ia, ib, ic] of [[1, 2, 3], [3, 2, 1]]) {
+  const [a, b, c] = start({ p: 'Petr jde ven.', z: 'Konec.' }, [ia, ib, ic], false);
+  a.text('');
+  b.text('Petr jde pomalu ven.');
+  take(a, b);
+  a.undo();
+  round([a, b, c]);
+  c.stash('p');
+  const p = c.p.stash;
+  const all = Y.encodeStateAsUpdate(c.e.doc, Y.encodeStateVector(b.e.doc));
+  // (The same without the stash: the paragraph deleted only.)
+  const first = new Dev(9, false);
+  Y.applyUpdate(first.e.doc, Y.encodeStateAsUpdate(b.e.doc));
+  first.read();
+  first.drop('p');
+  take(first, b);
+  eq(`${ia}${ib}${ic}: the paragraph is gone, the stash still to come: nothing told yet`, [besides(b).length, b.e.concurrent!.paras.nextLook() - clock <= 15_000], [0, true]);
+  clock += 1_000;
+  Y.applyUpdate(b.e.doc, all, REMOTE_ORIGIN);
+  b.read();
+  eq('… come: nothing told at all', [p?.paras[0].text, b.p.stash?.paras[0]?.text, besides(b).length, b.e.concurrent!.paras.nextLook()], ['Petr jde pomalu ven.', 'Petr jde pomalu ven.', 0, Infinity]);
 }
 /** Texts written over by people who had not seen one another's, the paragraph put away, moved: each is to be found. */
 const lose = (seed: number, people: number, calm = false): string | null => {
