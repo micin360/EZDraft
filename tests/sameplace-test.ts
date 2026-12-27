@@ -392,7 +392,51 @@ for (const wait of [0, 6_000]) {
   eq('the first record decided: nothing at the place is put right after that, nothing said', [x.open(), x.t.said], [[[text(' a'), text(' u okna')]], [CLASH_MSG]]);
 }
 
-// ------------------------------------------------------------------ a record told besides (#703, D-249)
+/// ------------------------------------------------------------------ the end of a word is the collaborator's (#800)
+for (const [base, own, there, rec] of [
+  ['Vchází', 'Vchází žena', 'Vchází žen a Jana', 'Vchází žen'],
+  ['Petra', 'Petra běžela', 'Petra běž a křičela', 'Petra běžel'],
+  ['Vchází', 'Vchází žena', 'Vchází žen a muž', 'Vchází žen'],
+  ['Stojí u řeky.', 'Stojí u řeky. b41iy', 'Stojí u řeky. b4 c51iy', 'Stojí u řeky. b41i'],
+  ['Vchází', 'Vchází žena', 'Dnes Vchází žen a Jana', 'Vchází žen'],
+  ['Vchází', 'Vchází žena', 'Vchází žen, Jana', 'Vchází žen'],
+]) {
+  const x = setup(base);
+  x.type(rec);
+  x.type(own);
+  x.remote(there, [there, rec]);
+  x.rest();
+  eq(`„${own}“, „${there}“ in the place: the whole word is in the record`, x.open(), [[there, own]]);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází žena');
+  x.remote('Vchází žen a Jana', ['Vchází žen a Jana', 'Vchází žen']);
+  x.type('Vchází žen a Jana.');
+  x.rest();
+  eq('… also when the user writes on after it', x.open().some((c) => c.includes('Vchází žena')), true);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází žena');
+  x.remote('Vchází žen a žena', ['Vchází žen a žena', 'Vchází žen']);
+  x.rest();
+  eq('the whole word is there after all: no record', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = setup('Vázne');
+  x.type('Vázne spolupráce');
+  x.type('Vázne spolu práce');
+  x.remote('Vázne spolu práce');
+  x.rest();
+  eq('the user parts their own word: no record, nothing said', [x.open(), x.t.said], [[], []]);
+  x.type('Vázne spolu práce všude');
+  x.remote('Vázne spolu práce všude', ['Vázne spolupráce', 'Vázne stroj']);
+  x.rest();
+  eq('… with a record: the parted one is the last text, no other record', x.open(), [['Vázne spolu práce všude', 'Vázne stroj']]);
+}
+
+/ ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();
   const [short, gone] = [text(' a'), text(' a okno do dvora')];

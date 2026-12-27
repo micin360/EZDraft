@@ -639,7 +639,61 @@ for (const f of FIELDS) {
   eq('… and a few records in the worst of them, three or so on average', [most <= 12 || most, records / N <= 3.5 || records / N], [true, true]);
 }
 
-// ---- Rozpočet: the rate of one item, digit by digit
+/// ---- One's word and the other's right after its beginning, both with the same end (#800): the field has the beginning of
+// the one and the end of the other – no whole word. It is in the list then.
+{
+  /** A word on its own in one of the texts. */
+  const whole = (all: readonly string[], w: string) => all.some((t) => new RegExp(`(?<![\\p{L}\\p{N}])${w}(?![\\p{L}\\p{N}])`, 'u').test(t));
+  const TEXT = 'Rybář stojí u řeky.';
+  for (const [first, second] of [[' žena', ' a Jana'], [' běžela', ' a křičela'], [' b41iy', ' c51iy'], [' spí', ' a bdí']] as const) {
+    const lost: string[] = [];
+    let runs = 0;
+    let records = 0;
+    for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
+      for (const delay of [40, 150]) {
+        for (const seen of [first.length - 1, first.length - 2, 3]) {
+          for (const off of [0, 60, 200, 480, null]) {
+            const { clock, a, b, more } = pair([ids[0], ids[1]], delay, NOTES, TEXT);
+            const c = more(ids[2]);
+            for (const d of [a, b, c]) d.caret = TEXT.length;
+            write(clock, b, first, 170);
+            // (The other one has just been shown so many letters of it.)
+            const at = (seen - 1) * 170 + PUSH_MS + delay + 20;
+            clock.at(at - 1, () => void (c.caret = c.text.length));
+            write(clock, c, second, 160, at);
+            if (off !== null) {
+              clock.at(at + off, () => void (b.waiting = []));
+              clock.at(at + off + 3_000, () => b.online());
+            }
+            clock.run();
+            runs++;
+            records = Math.max(records, a.open.length);
+            const gone = [a, b, c].map((d) => [first, second.split(' ').pop()!].map((w) => w.trim()).filter((w) => !whole(texts(d), w)));
+            if (gone.some((x) => x.length) || new Set([a, b, c].map((d) => d.text)).size > 1) lost.push(`${ids.join('/')} ${delay} ${seen} ${off}: ${JSON.stringify([gone, a.text, b.text, c.text, b.open.map((x) => [x.kept, x.other])])}`);
+          }
+        }
+      }
+    }
+    eq(`„${first.trim()}“ and „${second.trim()}“ right after its beginning, ${runs} runs: both words whole in the field or in the list, the same text everywhere`, [lost.length, lost.slice(0, 3)], [0, []]);
+    eq('… and few records', records <= 3 || records, true);
+  }
+}
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const delay of [60, 700]) {
+    // The user parts their own word: nothing to tell – not when the other one writes elsewhere meanwhile either.
+    const { clock, a, b } = pair(ids, delay);
+    a.caret = b.caret = NOTE.length;
+    write(clock, a, ' spolupráce', 170);
+    clock.at(2_500, () => void (a.caret = a.text.indexOf('práce')));
+    write(clock, a, ' ', 170, 2_600);
+    clock.at(1_000, () => void (b.caret = AT));
+    write(clock, b, ' vzadu', 200, 1_100);
+    clock.run();
+    eq(`one's own word parted, klienti ${ids.join('/')}, zpoždění ${delay} ms: no record, nothing said`, [a.text, b.text, a.open.length, b.open.length, a.told.length + b.told.length], [...Array(2).fill('Kavárna má dva vchody vzadu. Do sálu se chodí dvorem. spolu práce'), 0, 0, 0]);
+  }
+}
+
+/ ---- Rozpočet: the rate of one item, digit by digit
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {
     for (const [what, second, third] of [['at once', 100, 900], ['within a second', 500, 1600], ['one after the other', 3000, 9000]] as const) {
