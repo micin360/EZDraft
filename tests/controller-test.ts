@@ -3948,7 +3948,28 @@ async function colleagueChange(edit: (cp: Project) => void) {
   g5.open();
   await waited;
   await wait(300);
-  eq('#761 refused, the open one changed meanwhile: it stays with the change, not joined, said', [titleNow(), priv.session === null, ctrl.pendingShared, alerts.filter((a) => a.includes('během čekání změnili')).length], ['Změněno při čekání', true, null, 1]);
+  eq('#761 refused, the open one changed meanwhile: it stays with the change, not joined, said', [titleNow(), priv.session === null, ctrl.pendingShared, alerts.filter((a) => a.includes('kolegové ještě nemají')).length], ['Změněno při čekání', true, null, 1]);
+  // … written into only while it is being joined again; left with something not sent; disconnected on purpose
+  for (const what of ['joining', 'unsent', 'disconnected']) {
+    await switchTo(projectB());
+    hs.mayReplace = async () => true;
+    await ctrl.openCloud('pG761b');
+    await ctrl.openCloud('pG761b');
+    hs.mayReplace = async () => false;
+    alerts.length = 0;
+    if (what === 'disconnected') await ctrl.leave();
+    if (what === 'unsent') (ctrl as unknown as { newerCopyFailed: boolean }).newerCopyFailed = true;
+    if (what === 'joining') {
+      await ctrl.leaveForSwitch();
+      const g7 = pauseShareInfo('pG761b');
+      await ctrl.openCloud('pG761d');
+      await wait(50);
+      local.meta.title = 'Změněno při připojování';
+      g7.open();
+    } else await ctrl.openCloud('pG761d');
+    await wait(300);
+    eq(`#761 refused, the open one ${what}: not joined over it`, [priv.session === null, ctrl.pendingShared, titleNow() === 'Změněno při připojování', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], [true, null, what === 'joining', what === 'disconnected' ? 0 : 1]);
+  }
   // … loaded from its backup since (other content than when it was left): joined again
   await switchTo(projectB());
   hs.mayReplace = async () => true;

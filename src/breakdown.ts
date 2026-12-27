@@ -103,14 +103,12 @@ export class SceneBreakdown {
   /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
   projectChanged(same: boolean) {
     if (same) return void (this.newNames &&= { ...this.newNames, project: this.host.project() });
-    this.newNames = null;
     const field = this.panel.querySelector<HTMLInputElement>('.bd-add input');
     if (!field) return;
-    field.value = '';
     field.blur(); // (written on in it, the name would go to a scene of the previous project)
     this.anew = true;
   }
-  /** The form drawn is the previous project's: drawn again, even if the scenes look the same. */
+  /** The form drawn is the previous project's (its name too): drawn again, even if the scenes look the same. */
   private anew = false;
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
   private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;

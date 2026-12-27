@@ -462,6 +462,11 @@ for (const [name, said, open, end] of kinds) {
   await loaded(false);
   board.load(project.beatBoard);
   eq('… another project: nothing chosen, nothing written', [card(), unsent()], [null, []]);
+  (board as unknown as { select(s: unknown): void }).select({ kind: 'beat', id: 'k1' });
+  const chosen = !!card();
+  await loaded(false);
+  board.load(project.beatBoard);
+  eq('… also when it has a card of the same id (a branch)', [chosen, project.beatBoard.beats[0]?.id, card()], [true, 'k1', null]);
   host.remove();
 }
 

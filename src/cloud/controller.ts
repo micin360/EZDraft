@@ -432,6 +432,7 @@ export class CloudController {
 
   /** May the project `pid` replace what is shown? (Written while it was waited for, #761.) */
   private async mayShow(pid: string): Promise<boolean> {
+    if (this.rejoining === pid && this.shows(pid)) return !this.keepsChanged(pid);
     if (this.shows(pid) || !this.host.mayReplace) return true;
     // (Its sharing ended while asked: one question for both.)
     this.askingShown ??= this.host.mayReplace().finally(() => (this.askingShown = null));
@@ -441,17 +442,26 @@ export class CloudController {
   private askingShown: Promise<boolean> | null = null;
   /** The colleague's project shown before the one being opened; joined again when that one is refused. */
   private cameFrom: string | null = null;
-  /** The colleague's project as it was when its session was left: changed since, joining it again would show it without that. */
+  /** The colleague's project as it was when its session was left (null: with something not sent). */
   private leftPrint: { pid: string; print: string | null } | null = null;
   private stayWithOpen(refused: string) {
     const back = this.cameFrom !== refused ? this.cameFrom : null;
-    if (back && this.leftPrint?.pid === back && this.leftPrint.print !== this.printNow()) {
-      this.cameFrom = null;
-      void notify('Otevřený projekt zůstal i s tím, co jste v něm během čekání změnili, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.');
-      return;
+    if (back) {
+      if (this.keepsChanged(back)) return;
+      this.pendingShared = this.rejoining = back;
     }
-    if (back) this.pendingShared = back;
-    void this.reconnect();
+    void this.reconnect().finally(() => (this.rejoining = null));
+  }
+  /** Joined again by itself after a refusal: what is written into it until then stays. */
+  private rejoining: string | null = null;
+
+  /** Changed since it was left: it stays as it is, not joined – and that is said. */
+  private keepsChanged(pid: string): boolean {
+    const left = this.leftPrint;
+    if (left?.pid !== pid || (left.print !== null && left.print === this.printNow())) return false;
+    this.cameFrom = null;
+    void notify('Otevřený projekt zůstal i s úpravami, které kolegové ještě nemají, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.');
+    return true;
   }
 
   private printNow(): string | null {
@@ -1525,7 +1535,7 @@ export class CloudController {
         }
       }
     } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
-    if (this.loaded) this.leftPrint = this.isGuest && this.info ? { pid: this.info.pid, print: this.printNow() } : null;
+    if (this.loaded) this.leftPrint = this.isGuest && this.info ? { pid: this.info.pid, print: this.newerCopyFailed ? null : this.printNow() } : null;
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
@@ -1831,7 +1841,10 @@ export class CloudController {
         }
       }
       // The open document now shows the shared content – only from now on are local edits sent.
-      if (this.session === s) this.loaded = true;
+      if (this.session === s) {
+        this.loaded = true;
+        this.cameFrom = null; // (left on purpose later, it is not joined again)
+      }
       if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {
