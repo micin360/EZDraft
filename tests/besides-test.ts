@@ -636,7 +636,8 @@ const lose = (seed: number, people: number, calm = false, over = false): string 
   const ids = [1, 2, 3, 4].slice(0, people).map((c) => [R(), c]).sort((x, y) => x[0] - y[0]).map(([, c]) => c);
   const devs = start({ p: 'Petr jde ven.', z: 'Konec.' }, ids, false);
   const wrote: string[] = [];
-  const words = [...(seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', 'Ne.', 'Kdo?']), ...(over ? ['Zvoní telefon.', 'Bouřka!', 'Ticho'] : [])];
+  // (No two of `over` begin or end alike: a short text of another one's letters is an edit, merged by letters.)
+  const words = [...(seed % 3 ? [...TWO, 'Kdo tam je?'] : ['Ano', over ? 'Ne!' : 'Ne.', 'Kdo?']), ...(over ? ['Zvoní telefon', 'Bouřka', 'Hluk'] : [])];
   /** Written over by somebody who had it on the screen (`over`, #750). */
   const seen = new Set<string>();
   const log = [`(${ids.join()})`];
