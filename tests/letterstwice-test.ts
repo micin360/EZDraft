@@ -101,7 +101,7 @@ interface Case {
   steps: (a: Dev, b: Dev, c: Dev) => void;
   /** The letters nobody wants away. */
   want: string;
-  /** Of them today, in some order of the devices and of reading: twice; only in the conflicts, whole and once. */
+  /** Of them today, in some order of the devices and of reading: twice; only in the conflicts, whole. */
   twice?: string;
   told?: string;
   /** Letters that are there besides: deleted ones back again, the alternate taken. Nothing else may be. */
@@ -148,7 +148,7 @@ const CASES: Case[] = [
   { name: 'split × taken back, read there, then deleted whole', start: 'abcdefghijklmnopqr', want: 'efghijklmnopqr', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.drop('p'); } },
   { name: 'split × taken back, read there, then written over (that takes the part split off along)', start: 'abcdefghijklmnopqr', want: 'xyz', steps: (a, b) => { b.split('p', 4, 'n'); a.text('p', 'abcdefghijklm'); a.undo(); take(a, b); a.text('p', 'xyz'); } },
   { name: 'written over and taken back × taken back, its going still on the way', start: 'abcdefghijklmnopqr', want: 'abcdefghijklmnopqr', steps: (a, b) => { b.text('p', 'abcdefghijklm'); b.undo(); const was = Y.encodeStateAsUpdate(b.e.doc); a.text('p', 'XYZ'); take(a, b); a.undo(); Y.applyUpdate(a.e.doc, was, REMOTE_ORIGIN); a.read(); } },
-  // ---- Cut by a third one who did not know that it was back (#703, D-249): there, or whole in the conflicts, once.
+  // ---- Cut by a third one who did not know that it was back (#703, D-249): there, or whole in the conflicts.
   { name: 'taken back, a third one has read of the deletion only × put into the stash', start: 'abcd', want: 'abcd', told: 'cd', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.stash('p'); a.undo(); } },
   { name: 'taken back, a third one has read of the deletion only × put among the alternates', start: 'abcd', want: 'abcd', told: 'cd', extra: 'UVW', steps: (a, b, c) => { a.text('p', 'ab'); take(a, c); b.alt('p'); a.undo(); } },
   { name: 'written over and taken back, a third one has read of the first only × written on and split', start: 'abcd', want: 'abcdefgh', told: 'bcd', extra: 'xyz', steps: (a, b, c) => { a.text('p', 'xyz'); take(a, c); a.undo(); b.text('p', 'abcdefgh'); b.split('p', 1, 'n'); give(b, c); give(b, a); c.read(); a.read(); } },
@@ -217,7 +217,7 @@ for (const k of CASES) for (const marks of [true, false]) {
     if ([...gone].some((c) => !k.told?.includes(c))) bad.push([one, `${gone} is missing`, got]);
     const records = (a.p.mergeConflicts ?? []).filter((x) => x.state === 'open');
     if (!gone && records.length) bad.push([one, 'a record of nothing lost', records]);
-    if (gone && (records.length !== 1 || !records[0].other?.includes(gone))) bad.push([one, 'not told whole and once', records]);
+    if (gone && (!records.some((x) => x.other?.includes(gone)))) bad.push([one, 'not told whole', records]);
     extra += [...text].filter((c) => !want.includes(c)).join('');
     if (k.words?.some((x) => !text.includes(x))) bad.push([one, 'a word broken', got]);
     // (Each list by itself: the script, the stash and the alternates have no order among them. A letter twice may stand

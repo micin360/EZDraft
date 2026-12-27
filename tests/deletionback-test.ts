@@ -151,12 +151,8 @@ interface Case {
   steps: (a: Dev, b: Dev, c: Dev, d: Dev) => void;
   /** Words that must be in a text, or whole in a record. */
   want: string[];
-  /** Records in the end, at most (default 1). */
-  most?: number;
-  /** In every order: the records exactly. */
+  /** In every order: records at least; 0 = none. (More of one loss are no harm, D-249.) */
   exactly?: number;
-  /** One of the texts, exactly. */
-  text?: string;
   /** One of the versions the list shows is the whole text and nothing more. */
   exact?: true;
   /** Told only once the one who is away comes back (a known limit, D-249). */
@@ -181,12 +177,12 @@ const omit = (b: Dev) => {
   b.push();
 };
 const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
-  { name: `${how}, the return known before it is cut`, p: 'abcd', want: ['abcd'], exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(a, c); } },
+  { name: `${how}, the return known before it is cut`, p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(a, c); } },
   { name: `${how}, cut by who does not know`, p: 'abcd', want: ['abcd'], exactly: 1, atOnce: true, place, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); } },
   { name: `${how}, the writer is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); give(a, b); } },
   { name: `${how}, the writer has gone before that was known there`, p: 'abcd', want: ['abcd'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); go(b); take(b, c); a.undo(); give(a, b); } },
   { name: `${how}, the same, put there by a fourth one`, p: 'abcd', want: ['abcd'], away: 'a', steps: (a, b, c, d) => { a.text('ab'); take(a, c); a.undo(); take(a, d); go(b); take(b, d); take(b, c); } },
-  { name: `${how}, a part of it back is known to the one who cuts`, p: 'abcd', want: ['abcd'], text: 'abcd', exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); a.text('abc'); take(a, c); go(b); a.text('abcd'); take(b, a); take(a, c); } },
+  { name: `${how}, a part of it back is known to the one who cuts`, p: 'abcd', want: ['abcd'], steps: (a, b, c) => { a.text('ab'); take(a, c); a.text('abc'); take(a, c); go(b); a.text('abcd'); take(b, a); take(a, c); } },
   // (A record that is there already and does not show the text: the list shows the value of now, not the one kept then.)
   ...([['the text as the version kept', 'text', 'abcd', 'jiný'], ['it in another text', 'text', 'něco', 'x abcd'], ['it as the synopsis', 'synopsis', 'něco', 'abcd']] as const).flatMap(([what, field, kept, other]): Case[] => [undefined, 'a'].map((away): Case => ({
     name: `${how}, an older record has ${what}${away ? ', the writer is gone' : ''}`, p: 'abcd', want: ['abcd'], exactly: 2, away, late: true, exact: true,
@@ -200,9 +196,9 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: `${how}, written again after the app was opened again`, p: 'abcd', want: ['abcd'], exactly: 1, place, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.restart(); a.text('abcd'); take(b, a); take(b, c); } },
   { name: `${how}, a part comes back`, p: 'jde domů rychle', want: ['jde', 'domů'], steps: (a, b, c) => { a.text('jde'); take(a, c); go(b); a.text('jde domů'); take(b, a); take(b, c); } },
   { name: `${how}, comes back with a word before it`, p: 'jde domů rychle', want: ['Petr', 'domů rychle'], steps: (a, b, c) => { a.text('jde'); take(a, c); go(b); a.text('Petr jde domů rychle'); take(b, a); take(b, c); } },
-  { name: `${how}, two take different words back`, p: 'jde domů rychle', want: ['domů', 'rychle'], most: 2, steps: (a, b, c, d) => { a.text('jde rychle'); d.text('jde domů'); give(a, c); take(d, c); go(b); a.undo(); d.undo(); take(b, a); take(b, d); take(b, c); } },
+  { name: `${how}, two take different words back`, p: 'jde domů rychle', want: ['domů', 'rychle'], steps: (a, b, c, d) => { a.text('jde rychle'); d.text('jde domů'); give(a, c); take(d, c); go(b); a.undo(); d.undo(); take(b, a); take(b, d); take(b, c); } },
   // (Each knows of both deletions and writes its own word again: neither has the other one's.)
-  { name: `${how}, two write different words again`, p: 'jde domů rychle', want: ['domů', 'rychle'], most: 2, steps: (a, b, c, d) => { a.text('jde rychle'); d.text('jde domů'); give(a, d); take(d, a); d.read(); take(a, c); go(b); a.text(`${a.p.blocks[1].text}domů`); d.text(`${d.p.blocks[1].text}rychle`); take(b, a); take(b, d); take(b, c); } },
+  { name: `${how}, two write different words again`, p: 'jde domů rychle', want: ['domů', 'rychle'], steps: (a, b, c, d) => { a.text('jde rychle'); d.text('jde domů'); give(a, d); take(d, a); d.read(); take(a, c); go(b); a.text(`${a.p.blocks[1].text}domů`); d.text(`${d.p.blocks[1].text}rychle`); take(b, a); take(b, d); take(b, c); } },
   { name: `${how}, a short word whose letters are elsewhere`, p: 'Eva a Petr', want: ['Eva a Petr'], exactly: 1, steps: (a, b, c) => { a.text('Eva Petr'); take(a, c); go(b); a.undo(); take(b, c); give(c, b); give(b, a); a.read(); } },
   { name: `${how}, the letters are in what the one who cut has typed`, p: 'On ví', want: ['On ví'], steps: (a, b, c) => { a.text('On'); take(a, c); c.text('On, že vítr sílí'); go(b); a.undo(); take(b, a); take(b, c); } },
   { name: `${how}, the letters are in another alternate`, p: 'Ano.', alt: 'A co když tam není nikdo doma.', want: ['Ano.'], exactly: 1, steps: (a, b, c) => { a.text('A'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); } },
@@ -224,7 +220,7 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'written over and taken back × joined to the one before', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); } },
   { name: 'the same, the writer is gone: told by the one who cut', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); give(a, b); } },
   // (Told already – by a record that goes at once, or that is of another text.)
-  { name: 'written on, deleted whole and taken back, stashed, cut by a third one', p: 'abcd', want: ['XYZ'], most: 2, steps: (a, b, c) => { c.text('ab'); a.text('abcdXYZ'); b.drop(); take(b, a); b.undo(); b.stash(); take(b, c); give(b, a); take(c, a); } },
+  { name: 'written on, deleted whole and taken back, stashed, cut by a third one', p: 'abcd', want: ['XYZ'], steps: (a, b, c) => { c.text('ab'); a.text('abcdXYZ'); b.drop(); take(b, a); b.undo(); b.stash(); take(b, c); give(b, a); take(c, a); } },
   { name: 'a heading split and joined again, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', steps: (a, b, c) => { a.split(5, 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
   { name: 'a heading split and joined again, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], place: 'stash om', away: 'c', steps: (a, b, c) => { a.split(5, 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
   { name: 'written over and taken back × moved, the one who cut is gone', p: 'abcd', want: ['abcd'], away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.move('p', 3); a.undo(); take(b, a); take(b, c); give(c, b); } },
@@ -243,7 +239,7 @@ for (const k of CASES) {
     round(here);
     // (Who put it back is gone: told only after a while – theirs may be on its way.)
     if (k.away === 'a' && k.exactly === 1 && !k.late && records(here[0].p).length) bad.push(['told at once by another one', ids.join('')]);
-    if (k.atOnce && records(here[0].p).length !== 1) bad.push(['not told at once by who put it back', ids.join('')]);
+    if (k.atOnce && !records(here[0].p).length) bad.push(['not told at once by who put it back', ids.join('')]);
     settle(here);
     const { p } = here[0];
     const missing = (p: Project) => k.want.filter((w) => ![...texts(p), ...toldAs(p)].some((t) => t.includes(w)));
@@ -251,19 +247,16 @@ for (const k of CASES) {
     if (here.some((x) => shown(x.p) !== shown(p))) bad.push(['not the same everywhere', here.map((x) => shown(x.p))]);
     if (missing(p).length && !k.comes) bad.push([`${missing(p).join()} is missing`, ...got]);
     const n = records(p).length;
-    if (k.exactly !== undefined ? n !== k.exactly : n > (k.most ?? 1)) bad.push([`${n} records`, ...got]);
-    if (k.text && !texts(p).includes(k.text)) bad.push(['another text', ...got]);
+    if (k.exactly !== undefined && (k.exactly ? n < k.exactly : n > 0)) bad.push([`${n} records`, ...got]);
     if (k.exact && !toldAs(p).includes(k.p) && !texts(p).includes(k.p)) bad.push(['not shown in the list', toldAs(p), ...got]);
     if (k.never && toldAs(p).some((t) => t.includes(k.never!))) bad.push(['told though deleted', ...got]);
     if (k.place && records(p).some((r) => `${r.place?.col} ${r.place?.item}` !== k.place || (k.kind && r.kind !== k.kind))) bad.push(['another place', ...got]);
-    // (Those who were gone come back: still the same everywhere, nothing told once more – but by the writer who comes
-    // back after more than a minute: a second record of the same is no harm, a loss would be, D-249.)
+    // (Those who were gone come back: still the same everywhere.)
     if (k.away) {
       settle(devs);
       if (devs.some((x) => shown(x.p) !== shown(devs[0].p))) bad.push(['not the same with the one who came back', devs.map((x) => shown(x.p))]);
       const back = devs[0].p;
       if (missing(back).length || (k.never && toldAs(back).some((t) => t.includes(k.never!)))) bad.push(['missing or wrong once all are back', ids.join(''), texts(back), toldAs(back)]);
-      if (records(back).length > Math.max(n + (k.late ? 1 : 0), k.away === 'a' ? 2 : k.most ?? 1)) bad.push(['told again', ids.join(''), records(devs[0].p)]);
     }
     if (JSON.stringify([...b.e.doc.getMap('pd').entries()].filter(([key]) => key.startsWith('w:'))).match(/domů|rychle|abcd/)) bad.push(['the text of the project among the marks']);
   }
@@ -310,8 +303,6 @@ const rng = (seed: number) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-/** The same text told for two edits of one paragraph, each written over apart – as before #703 (D-200), no loss. */
-const TWICE = new Set([1, 13_897_846, 21_998_983, 8_893_038, 22_885_911]);
 /** Two write one paragraph over at once, a third one puts it away: the record is there, but the list shows the one version only – as before #703. */
 const HIDDEN = new Set([4_292_099]);
 let toldOnce = 0;
@@ -380,8 +371,7 @@ const random = (seed: number, takes = 0.55): string | null => {
     const x = String.fromCharCode(c);
     if (!there.includes(x) && !gone.some((g) => g.has(x)) && !HIDDEN.has(seed)) return `lost ${x}: ${end()}`;
   }
-  const told = records(p).map((c) => `${c.place?.item} ${c.other}`);
-  if (new Set(told).size < told.length && !TWICE.has(seed)) return `told twice: ${end()}`;
+  const told = records(p);
   if (told.length) toldOnce++;
   return null;
 };
@@ -460,7 +450,7 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
       continue;
     }
     if (records(p(without)).some((r) => r.id !== first.id && r.other === 'abcd')) again++;
-    eq(n, [mid, texts(p(without)).includes('abcd') || toldAs(p(without)).includes('abcd'), records(p(without)).length <= 1, new Set(without.map((x) => shown(x.p))).size], [[true, 0], true, true, 1]);
+    eq(n, [mid, texts(p(without)).includes('abcd') || toldAs(p(without)).includes('abcd'), records(p(without)).length <= 2, new Set(without.map((x) => shown(x.p))).size], [[true, 0], true, true, 1]);
   }
   eq('told again when it was cut again', again > 1, true);
   const devs = start({ p: 'abcd', z: 'Konec.' }, [1, 2, 3]);

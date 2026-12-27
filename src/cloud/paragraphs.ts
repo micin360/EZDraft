@@ -29,7 +29,7 @@ import { textDiff } from '../textdiff';
 import { type Alt, ALT_TEXT_MAX, type Block, CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
-import { conflictRecord, MERGED_MAP } from './overwrites';
+import { besides, conflictRecord, isBesides, MERGED_MAP, mergeRecords } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
@@ -357,6 +357,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   let askAt = Infinity;
   const learn = (key: string) => {
     asked = true;
+    if (key.startsWith('w:') && key.includes(CUT)) return;
     if (key.startsWith('w:')) {
       marked = true;
       marks = null;
@@ -1610,15 +1611,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
             continue;
           }
           const to = placeOfHeld(n, live);
-          let id = conflictId(['cut', n.m, x.h, by]);
+          let id = besides(conflictId(['cut', n.m, x.h, by]));
           // (The user has taken it from the list back into the text, then it was cut once more by somebody else.)
           const res = obj(doc.getMap('cres').get(id));
-          if (res?.how === 'other') id = conflictId([id, key]);
+          if (res?.how === 'other') id = besides(conflictId([id, key]));
           if (!whole && !told && !conflicts.has(id) && !doc.getMap('cgone').has(id)) {
             // (A paragraph it only went into – a neighbour, a part split off – is no other version of it: to be copied.)
             const from = { blocks: '', sblk: ' (z odkladiště)', stash: ' (z odkladiště)', alt: ' (z alternativy)' }[n.col];
             const recs = !to || (to.col === 'blocks' && to.item !== n.id) || n.text.length > CONFLICT_LIMITS.value ? tell(n.id, n.type, n.scene, 'text', n.text, id).map(([, raw]) => stableStringify({ ...obj(raw), kept: `${str(obj(raw)!.kept)}${from}` })) : [conflictRecord({ kind: 'value', place: { col: to.col, item: to.item, field: to.field }, kept: to.text, other: n.text }, new Date().toISOString())[1]];
-            engine.addRecords(new Map(recs.map((rec, i) => [i ? conflictId([id, i]) : id, rec])));
+            engine.addRecords(new Map(recs.map((rec, i) => [i ? besides(conflictId([id, i])) : id, rec])));
             wrote = true;
           }
         }
@@ -2150,8 +2151,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   for (const map of deleted.maps) map.observe((ev, tr) => ev.keysChanged.forEach([...tr.beforeState.values()].some((n) => n > 0) ? learnNote : learnOwn));
   /** A footnote, its text or a record of one came or went: one told may be somewhere again (Zpět, a paragraph moved meanwhile, #631). */
   let recheck = false;
-  for (const map of [deleted.anchors, ...deleted.maps, doc.getMap('conflicts'), doc.getMap('sblk'), doc.getMap('alt')]) map.observe((_ev, tr) => {
-    if ([...tr.beforeState.values()].some((n) => n > 0)) recheck = true;
+  for (const map of [deleted.anchors, ...deleted.maps, doc.getMap('conflicts'), doc.getMap('sblk'), doc.getMap('alt')]) map.observe((ev, tr) => {
+    if (!(map === doc.getMap('conflicts') && [...ev.keysChanged].every((id) => isBesides(String(id)))) && [...tr.beforeState.values()].some((n) => n > 0)) recheck = true;
   });
   /** `<id> <text>` of the footnotes shown in the script, in the stash and in alternates put away by a switch. */
   const notesThere = (): Set<string> => {
@@ -2358,7 +2359,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const written = s.run.filter((p) => p.s.trim() && (s.over !== undefined ? p.k >= 2 ** 40 : unread(e, p.c, p.k + p.s.length - 1)));
     const mine = ownOf(s.id);
     const text = s.text ?? (mine && Object.entries(mine.w).some(([c, k]) => unread(e, Number(c), k)) && written.every((p) => mine.t.includes(p.s.trim())) ? mine.t : s.run.map((p) => p.s).join(''));
-    const heard = () => !s.told && [...conflicts.values()].some((raw) => {
+    const heard = () => !s.told && mergeRecords(doc).some(([, raw]) => {
       const x = obj(raw);
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
     });
@@ -2381,6 +2382,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     let own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
     /** Deleted and back here, and cut there by one who did not know that (#703): also a word whose letters are there elsewhere. */
     const isCutOut = (texts: string[]) => !texts.some((x) => x.includes(text)) && cutsOf(s.m).some(([, y]) => y.c.some(([c, from, len]) => (s.x ?? []).some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && written.some((p) => isOwn(p.c) && p.k + p.s.length > (y.k[p.c] ?? 0)));
+    const tellBesides = (col: string, item: string, kept: string) => {
+      const field = col === 'stash' ? 'heading' : 'text';
+      const recs = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, field, text, key) : [conflictRecord({ kind: 'value', place: { col, item, field }, kept, other: text }, new Date().toISOString())];
+      const fresh = isTold([s.id, item], text) ? [] : recs.map(([id, rec]): [string, string] => [besides(conflictId([id, s.m])), rec]).filter(([id]) => !conflicts.has(id) && !doc.getMap('cgone').has(id));
+      engine.addRecords(new Map(fresh));
+      if (fresh.length) wrote = true;
+    };
     const wait = () => {
       marked = true;
       return wrote;
@@ -2560,7 +2568,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           return !!mark && (last && mark.at ? mark.at === verOf(last) : value === now);
         });
         // (Both written at once, both heard of only now: the two to choose from – unless they are in the list already.)
-        const chosen = !v.apart || [...conflicts.values()].some((raw) => {
+        const chosen = !v.apart || mergeRecords(doc).some(([, raw]) => {
           const x = obj(raw);
           const at = x?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
           return x?.kind === 'value' && at?.col === 'blocks' && at.item === s.id && at.field === k && [x.kept, x.other].includes(now) && [x.kept, x.other].includes(v.now);
@@ -2661,12 +2669,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (mine && merges && asIs) {
         const free = notStanding(taken).filter((n) => !isHeld(n, `${col}/${item}`));
         if (col !== 'stash') putNotes(`${col}/${item}`, free);
-        // (Letters known to be back already are not cut: whoever put them back has seen to the text, #703.)
         const cut = mine.cut.filter((p) => !theirs.includes(p));
-        if (cut.length && (!mine.put.size || isPut()) && wasBack(s.m, cutBy(s, by!, cut))) {
-          mine.cut = [...theirs];
-          mine.put.clear();
-        }
         const c = compose(was, cleanSpans(x[F], was.length), mine, free, by!.r, (n) => around(s, by!, n));
         if (mine.cut.length > theirs.length && !c.text.includes(was)) heldCut(s, by!, cut, col, item, was);
         heldBack(s, by!, [...cut, ...mine.same.values()], [...[...mine.put.values()].flat().flatMap((p) => each([[p.c, p.k, p.s.length]]).map((y) => y.join(':'))), ...mine.same.keys()], col, item, c.text);
@@ -2688,12 +2691,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const listed = new Set(rest.map(([id]) => noteOf.get(id)?.id));
         if (col === 'sblk') leave((s.fn ?? []).filter((n) => listed.has(n.key.split('~')[0])));
         // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
-        const cutOut = was !== text && isCutOut([was]);
-        const again = same && valueHash(text) === e!.h && (cutOut || written.some((p) => isOwn(p.c) && !was.includes(p.s.trim())));
-        if (was !== text && (own || again || cutOut) && (!isPut() || cutOut)) {
+        const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
+        if (was !== text && (own || again) && !isPut()) {
           const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
           set([[conflictId([id, s.m]), rec]]);
-        }
+        } else if (isCutOut([was])) tellBesides(col, item, was);
       }
       if (col === 'sblk') stashed(x, next, asIs);
       if (stableStringify(next) === stableStringify(x)) return true;
@@ -2801,7 +2803,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Typed again as it was, but the alternate has it no more: a part of the paragraph split and joined again meanwhile.)
     if (same && e?.a === 1 && home) {
       const places = [...engine.blocks.toArray().map((x) => String((x as Y.Map<unknown>).get('text') ?? '')), ...['alt', 'sblk'].flatMap((col) => [...doc.getMap<string>(col).values()].map((x) => wellFormed(str(obj(x)?.text))))];
-      own = written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim()))) || isCutOut(places);
+      own = written.some((p) => isOwn(p.c) && !places.some((x) => x.includes(p.s.trim())));
+      if (!own && isCutOut(places)) tellBesides(home.col, s.id, homeText());
     }
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.
@@ -2851,5 +2854,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, tellCuts, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
+  /** (Whatever goes wrong here is in nobody's way.) */
+  const tellMore = (): boolean => {
+    try {
+      return tellCuts();
+    } catch (e) {
+      console.error('EZDraft: chybějící text se nepodařilo ohlásit', e);
+      return false;
+    }
+  };
+  return { settle, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }
