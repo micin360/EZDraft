@@ -460,10 +460,10 @@ export class ChatApp {
     }, 300);
   }
 
-  /** Another project was opened: its chat, history and notifications start fresh. */
-  projectChanged() {
+  /** A project was opened: its chat, history and notifications start fresh. `same` = the same one again: the message being written stays. */
+  projectChanged(same = false) {
     this.history.clear();
-    this.chat.reset();
+    if (!same) this.chat.reset();
     this.sharedShown = false;
     this.openedAt = Date.now();
     this.listFor = null;

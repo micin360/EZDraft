@@ -164,6 +164,8 @@ const conflictCopies: Project[] = [];
 const copyAccounts: (string | null | undefined)[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
+/** #761: was the project loaded said to be the one shown already (loadShared, keepUnsaved)? */
+const sameLoads: boolean[] = [];
 /** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
 const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
@@ -227,7 +229,8 @@ const host = {
           },
         } as Project)
       : local,
-  loadShared: (pp: Project) => {
+  loadShared: (pp: Project, _title: string, same: boolean) => {
+    sameLoads.push(same);
     if (failLoad) throw new Error('načtení selhalo');
     onLoad?.(pp); // main.ts loadProject: cloud.noteLoaded before the open project changes
     loadSharedCalls++;
@@ -261,7 +264,8 @@ const host = {
   setShare() {},
   openHub() {},
   // main.ts: the content stays open, unsaved (#60).
-  keepUnsaved(pp: Project, _title: string, replace: boolean) {
+  keepUnsaved(pp: Project, _title: string, replace: boolean, same: boolean) {
+    sameLoads.push(same);
     keptUnsaved.push({ replace, text: JSON.stringify(pp) });
     if (!replace) {
       onLoad?.(pp);
@@ -3821,6 +3825,232 @@ async function colleagueChange(edit: (cp: Project) => void) {
   eq('F1: account changed during the opening – stale, nothing opened', [ok, priv.session === null, local.meta.title], [false, true, 'Můj jiný projekt']);
   setUser(A);
   await wait(20);
+}
+
+// #761. A colleague's project loaded again is the same project: what is written and not sent stays there. Another one is not.
+{
+  const locBefore = fileLoc;
+  fileLoc = null;
+  const pid = 'pG761';
+  const seed = async (p: string) => {
+    await cacheShare(p, 'editor');
+    await putDoc({ key: `y:u1:${p}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+  };
+  await seed(pid);
+  await switchTo(projectB());
+  const said = async (f: () => Promise<unknown>) => {
+    sameLoads.length = 0;
+    await f();
+    return [...sameLoads];
+  };
+  const before = ctrl.shows(pid);
+  eq('#761 a colleague’s project opened: another project', [before, await said(() => ctrl.openCloud(pid)), ctrl.shows(pid)], [false, [false], true]);
+  eq('#761 … opened again: the same one', await said(() => ctrl.openCloud(pid)), [true]);
+  await ctrl.leaveForSwitch();
+  eq('#761 … left for an opening that was refused, joined again by the app: the same one', [ctrl.shows(pid), await said(() => ctrl.reconnect())], [true, [true]]);
+  const gone = ctrl as unknown as { sharedGone(pid: string, uid: string, own: boolean, title: string, showing: boolean, still: () => boolean): Promise<void> };
+  await ctrl.leaveForSwitch();
+  eq('#761 … its sharing ended meanwhile: the version kept here is of the same one', [await said(() => gone.sharedGone(pid, 'u1', false, '', false, () => true)), ctrl.shows(pid)], [[true], false]);
+  // Loaded from its backup, then joined; another project loaded since
+  await seed('pG761b');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG761b');
+  eq('#761 restored from its backup, then joined: the same one', await said(() => ctrl.reconnect()), [true]);
+  await switchTo(projectB());
+  eq('#761 another project loaded since: not the same', [ctrl.shows('pG761b'), await said(() => ctrl.openCloud('pG761b'))], [false, [false]]);
+  // Only being opened, never shown: what is shown is still another project
+  await seed('pG761c');
+  await switchTo(projectB());
+  const g = pauseLoadPersisted();
+  const opening = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g.open();
+  await opening;
+  eq('#761 left before it was shown: not the same one yet', [ctrl.pendingShared, ctrl.shows('pG761c'), await said(() => ctrl.reconnect())], ['pG761c', false, [false]]);
+  // Saved as an own file since: the shared one is another project
+  fileLoc = 'drive:vlastni761';
+  const own = ctrl.shows('pG761c');
+  ctrl.setCopyOwner(null); // (as Uložit jako does)
+  fileLoc = null;
+  eq('#761 made an own file since: another project, also when the file is gone', [own, ctrl.shows('pG761c')], [false, false]);
+  // Written while the shared project was waited for: asked before it replaces what is shown; refused, that stays and is joined again
+  const hs = host as unknown as { mayReplace?: () => Promise<boolean> };
+  let asks = 0;
+  let answer = false;
+  hs.mayReplace = async () => (asks++, answer);
+  const mine = ownerOf('pG761own');
+  await seedShared('pG761own', 'owner');
+  await switchTo(mine);
+  const refused = await said(() => ctrl.openCloud('pG761b'));
+  await wait(300);
+  eq('#761 refused after the wait: nothing loaded, the own shared project joined again', [refused, asks, local.share?.pid, (priv.info as { pid: string } | null)?.pid], [[], 1, 'pG761own', 'pG761own']);
+  // … also when the server had to be waited for: a change of it meanwhile is not shown in the project still open
+  const far = 'pG761far';
+  await cacheShare(far, 'editor');
+  server.set(far, Y.encodeStateAsUpdate(seeded(sharedProject()).doc));
+  await switchTo(projectB());
+  connectivity.report(true);
+  const applied = applyRemoteCalls;
+  hs.mayReplace = async () => {
+    asks++;
+    await wait(20); // (a colleague's change comes by a timer)
+    (ctrl as unknown as { events(c: () => unknown): { remote(): void } }).events(() => priv.session).remote();
+    await wait(60);
+    return false;
+  };
+  const refusedFar = await said(() => ctrl.openCloud(far));
+  await wait(50);
+  eq('#761 connected, asked: nothing of it in the project still open', [refusedFar, asks, applyRemoteCalls - applied, local.meta.title, priv.session === null], [[], 2, 0, 'Projekt B', true]);
+  connectivity.report(false);
+  // … a project only being opened (never shown) is not opened by a refusal
+  await switchTo(projectB());
+  const g2 = pauseLoadPersisted();
+  const never = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g2.open();
+  await never;
+  eq('#761 refused: a project that was never shown is not opened instead', [await said(() => ctrl.openCloud('pG761b')), (await wait(100), sameLoads.length), local.meta.title], [[], 0, 'Projekt B']);
+  // … a colleague's project shown, one opening given up for another, that one refused: the shown one is joined again
+  hs.mayReplace = async () => true;
+  await ctrl.openCloud('pG761b');
+  hs.mayReplace = async () => false;
+  await ctrl.leaveForSwitch();
+  const g3 = pauseLoadPersisted();
+  const first = ctrl.openCloud('pG761c');
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g3.open();
+  await first;
+  await seed('pG761d');
+  await ctrl.openCloud('pG761d');
+  await wait(300);
+  eq('#761 the second of two openings refused: the project shown is joined again', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
+  // … also when it was only being joined again itself
+  await ctrl.leaveForSwitch();
+  const g4 = pauseShareInfo('pG761b');
+  const again = ctrl.reconnect();
+  await wait(50);
+  await ctrl.leaveForSwitch();
+  g4.open();
+  await again;
+  await ctrl.openCloud('pG761d');
+  await wait(300);
+  eq('#761 … also when that one was only being joined itself', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
+  // … written into while the other one was waited for: joining it again would show it without that
+  const titleNow = () => local.meta.title;
+  const g5 = pauseShareInfo('pG761d');
+  const waited = ctrl.openCloud('pG761d');
+  await wait(50);
+  local.meta.title = 'Změněno při čekání';
+  alerts.length = 0;
+  g5.open();
+  await waited;
+  await wait(300);
+  eq('#761 refused, the open one changed meanwhile: it stays with the change, not joined, said', [titleNow(), priv.session === null, ctrl.pendingShared, alerts.filter((a) => a.includes('kolegové ještě nemají')).length], ['Změněno při čekání', true, null, 1]);
+  // … written into only while it is being joined again; left with something not sent; disconnected on purpose
+  for (const what of ['joining', 'unsent', 'disconnected']) {
+    await switchTo(projectB());
+    hs.mayReplace = async () => true;
+    await ctrl.openCloud('pG761b');
+    await ctrl.openCloud('pG761b');
+    hs.mayReplace = async () => false;
+    alerts.length = 0;
+    if (what === 'disconnected') await ctrl.leave();
+    if (what === 'unsent') (ctrl as unknown as { newerCopyFailed: boolean }).newerCopyFailed = true;
+    if (what === 'joining') {
+      await ctrl.leaveForSwitch();
+      const g7 = pauseShareInfo('pG761b');
+      await ctrl.openCloud('pG761d');
+      await wait(50);
+      local.meta.title = 'Změněno při připojování';
+      g7.open();
+    } else await ctrl.openCloud('pG761d');
+    await wait(300);
+    eq(`#761 refused, the open one ${what}: not joined over it`, [priv.session === null, ctrl.pendingShared, titleNow() === 'Změněno při připojování', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], [true, null, what === 'joining', what === 'disconnected' ? 0 : 1]);
+  }
+  // … refused twice in a row: the first joining ending does not end what holds for the second; opened on purpose, it is opened
+  for (const purpose of [false, true]) {
+    await switchTo(projectB());
+    hs.mayReplace = async () => true;
+    await ctrl.openCloud('pG761b');
+    hs.mayReplace = async () => false;
+    alerts.length = 0;
+    await ctrl.leaveForSwitch();
+    const one = pauseShareInfo('pG761b');
+    await ctrl.openCloud('pG761d');
+    await wait(50);
+    const titleB = titleNow();
+    local.meta.title = 'Psáno mezi tím';
+    if (purpose) {
+      await ctrl.leaveForSwitch();
+      await ctrl.openCloud('pG761b');
+      one.open();
+    } else {
+      local.meta.title = titleB;
+      await ctrl.leaveForSwitch();
+      const two = pauseShareInfo('pG761b');
+      await ctrl.openCloud('pG761d');
+      await wait(50);
+      one.open();
+      await wait(50);
+      local.meta.title = 'Psáno mezi tím';
+      two.open();
+    }
+    await wait(300);
+    eq(`#761 joined again twice${purpose ? ', the second time on purpose' : ''}`, [priv.loaded, titleNow() === 'Psáno mezi tím', alerts.filter((a) => a.includes('kolegové ještě nemají')).length], purpose ? [true, false, 0] : [false, true, 1]);
+  }
+  // … loaded from its backup since (other content than when it was left): joined again
+  await switchTo(projectB());
+  hs.mayReplace = async () => true;
+  await ctrl.openCloud('pG761b');
+  await switchTo(projectB());
+  ctrl.restoredShared('pG761b');
+  hs.mayReplace = async () => false;
+  await ctrl.openCloud('pG761d');
+  await wait(300);
+  eq('#761 loaded from its backup, another refused: joined', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pG761b', true]);
+  // … its sharing ended while it was open: a refusal does not bring back the version kept then
+  for (const again of [false, true]) {
+    await seed('pG761e');
+    await switchTo(projectB());
+    hs.mayReplace = async () => true;
+    await ctrl.openCloud('pG761e');
+    hs.mayReplace = async () => false;
+    if (again) {
+      await ctrl.leaveForSwitch();
+      const g6 = pauseShareInfo('pG761e');
+      const back = ctrl.reconnect();
+      await wait(50);
+      await ctrl.leave();
+      g6.open();
+      await back;
+    } else {
+      await ctrl.openCloud('pG761e');
+      await ctrl.leave();
+    }
+    await gone.sharedGone('pG761e', 'u1', false, '', true, () => true);
+    const kept = keptUnsaved.length;
+    sameLoads.length = 0;
+    await ctrl.openCloud('pG761d');
+    await wait(300);
+    eq(`#761 the sharing of the open one ended${again ? ' while it was being joined' : ''}, another refused: nothing older is loaded over it`, [keptUnsaved.length - kept, sameLoads, priv.session === null], [0, [], true]);
+  }
+  hs.mayReplace = async () => (asks++, answer);
+  asks = 1;
+  await switchTo(projectB());
+  answer = true;
+  eq('#761 agreed: loaded', [await said(() => ctrl.openCloud('pG761b')), asks], [[false], 2]);
+  eq('#761 the same one again: not asked', [await said(() => ctrl.openCloud('pG761b')), asks], [[true], 2]);
+  await switchTo(mine);
+  answer = false;
+  const n = keptUnsaved.length;
+  await gone.sharedGone('pG761b', 'u1', false, '', false, () => true);
+  eq('#761 its sharing ended: the kept version does not replace what is written in another project either', [asks, keptUnsaved.length - n, (await wait(300), local.share?.pid), (priv.info as { pid: string } | null)?.pid], [3, 0, 'pG761own', 'pG761own']);
+  delete hs.mayReplace;
+  await switchTo(projectB());
+  fileLoc = locBefore;
 }
 
 // #584 (D-204). A colleague's project open when its account signs out: closed in the same step, its work kept for
