@@ -42,6 +42,7 @@ const FIELDS: Field[] = [
   { name: 'název projektu', place: { col: 'f', item: 'meta', field: 'title' }, of: (p) => rec(p.meta) },
   { name: 'Nástěnka', place: { col: 'beats', item: 'k1', field: 'text' }, of: (p) => rec(p.beatBoard.beats[0] ?? {}) },
 ];
+let trace: string[] | null = null;
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
 
@@ -172,6 +173,7 @@ class Device {
     this.changed();
   }
   changed() {
+    this.log('here');
     this.cancel();
     this.cancel = this.clock.at(PUSH_MS, () => this.does(() => this.push()));
   }
@@ -193,6 +195,15 @@ class Device {
       this.read();
     }));
   }
+  /** What the records and the text were in this window, step by step (`trace`: of the run looked at). */
+  private log(why: string) {
+    if (!trace) return;
+    const short = (t?: string) => (t ?? '').replace(/^Kavárna má dva /, '…').replace(/ Vzadu stojí.*$/, '…');
+    const now = `${short(this.text)}${this.open.map((c) => `\n        ${c.id.slice(-6)} [${short(c.kept)} | ${short(c.other)}]`).join('')}`;
+    if (now !== this.logged) trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: ${now}`);
+    this.logged = now;
+  }
+  private logged = '';
   read() {
     const next = this.e.read(this.p);
     this.together.before();
@@ -200,6 +211,7 @@ class Device {
     for (const k of ['blocks', 'meta', 'research', 'shots'] as const) (this.p as unknown as Record<string, unknown>)[k] = next[k];
     applySharedBoard(this.p.beatBoard, next.beatBoard);
     applySharedConflicts(this.p, next);
+    this.log('read');
     this.together.look();
     this.caret = movedCaret(was, this.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.text).length);
@@ -472,6 +484,12 @@ export const meeting = (n: number, old?: Old) => {
       try {
         const r = run(seed, 3, kind, true, false, old);
         records += r.records;
+        if ((r.text || r.differ || r.markers || !r.old) && !bad.length) {
+          trace = [];
+          run(seed, 3, kind, true, false, old);
+          console.log(`the last steps of the run ${seed}:\n     ${trace.slice(-60).join('\n     ')}`);
+          trace = null;
+        }
         if (r.text || r.differ || r.markers || !r.old) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
       } catch (e) {
         bad.push(`${seed}: ${(e as Error).message}`);

@@ -1226,6 +1226,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   // ---------------------------------------------------------------- on the next read
 
+  /** The version of a breakdown mark deleted by somebody that `id` (`value`) only moved to another place; null = none (#782). */
+  const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
+    let v: string | null = id;
+    for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
+    const was = v && v !== id ? rawAt(v) : undefined;
+    return was !== undefined && placeless(was) === placeless(value) ? v : null;
+  };
+
   const settle = (): Settled => {
     const out: Settled = { records: new Map(), gone: new Set(), writes: [], deletes: [], parts: new Set(), later: new Set(), again: new Set() };
     const at = new Date().toISOString();
@@ -1395,7 +1403,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
               continue;
             }
             // (Only moved: nobody's edit of it.)
-            for (const id of [...others]) if (((b) => b !== undefined && placeless(b) === placeless(r.others.get(id)))(baseOf(r, got, id)?.value ?? last)) others.splice(others.indexOf(id), 1);
+            for (const id of [...others]) if (isCleared(where, id) || onlyMoved(where, id, r.others.get(id))) others.splice(others.indexOf(id), 1);
           }
           if (CLEARED.has(where.col) && (where.col === 'f' || (where.col === 'scenenums' ? blockIds().has(where.item) : true))) {
             for (const id of others) {
@@ -1720,12 +1728,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (Most of them nobody ever deleted.)
       const cleared = [...doc.store.clients.keys()].some((client) => mv().has(`c:${placeKey(where)}|${client}`));
       const tip = cleared && map.has(key) ? versionId(map, key) : null;
-      let v = tip;
-      for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) v = renewed.has(v) ? null : writtenOver(v);
+      const v = tip && onlyMoved(where, tip, map.get(key));
       // (Taken back by the one who deleted it, and not deleted again since: it stays.)
-      if (!tip || !v || v === tip || [...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && !isCleared(where, x) && writtenAfter(x, v!))) continue;
-      const was = rawAt(v);
-      if (was !== undefined && placeless(was) === placeless(map.get(key))) out.deletes.push({ map, key, over: v, item: `bmark/${key}` });
+      if (!tip || !v || [...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && !isCleared(where, x) && writtenAfter(x, v))) continue;
+      out.deletes.push({ map, key, over: v, item: `bmark/${key}` });
     }
 
     // One edit told twice (by its own device and by the one that merged it, each naming the version it knew): once.
