@@ -4,7 +4,7 @@
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
 import { showNote } from './announce';
-import { savedOver, tellOver } from './formsave';
+import { savedNow, savedOver, tellOver } from './formsave';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
@@ -266,10 +266,12 @@ export class TitlePageView {
     if (locked) return showNote(this.lockNote, locked); // (read-only since it was opened)
     const c = this.changes();
     const over = this.over(c.next);
+    const wrote = savedNow(() => this.host.project(), EDIT_FIELDS.map((field) => ({ col: 'f', item: 'meta', field })));
     const done = () => {
       this.dlg.close('save');
       const p = this.host.project();
       for (const { field, other } of over) tellOver(p, { col: 'f', item: 'meta', field }, metaField(p.meta, field), other);
+      wrote();
     };
     const r = this.host.save(c.next, c.size, c.lang, closing);
     if (typeof r === 'boolean') {

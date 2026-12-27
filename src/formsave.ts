@@ -2,6 +2,7 @@ import { placeValue } from './conflicts';
 import { clashed } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import type { ConflictPlace, Project } from './types';
+import { wrote } from './writingplace';
 
 /**
  * Forms that write into the project only once confirmed (Uložit, OK, a bubble closed – #688, D-243). What the user
@@ -23,6 +24,19 @@ export function savedOver(base: string, mine: string, theirs: string, text: bool
 export function tellOver(p: Project, place: ConflictPlace, kept: string, other: string): void {
   const now = placeValue(p, place); // (as the project keeps it: spaces, a number)
   clashed({ place: now === undefined ? undefined : place, kept: now ?? kept, other });
+}
+
+/**
+ * A form saved these places at once: written in there now, as in a field saved while typing – a collaborator who saved
+ * the same place at that moment is told too (#695). Call it before saving, the result after it.
+ */
+export function savedNow(p: () => Project, places: readonly ConflictPlace[]): () => void {
+  const was = places.map((x) => placeValue(p(), x));
+  return () =>
+    places.forEach((x, i) => {
+      const now = placeValue(p(), x);
+      if (now !== was[i]) wrote(x, now, was[i]);
+    });
 }
 
 /** A list (names in the script): additions of both, what either side took away is gone. */

@@ -281,25 +281,31 @@ export class ScriptEditor {
   }
 
   getBlocks(): Block[] {
-    return this.els().map((el) => {
-      if (!el.dataset.id) el.dataset.id = uid();
-      const id = el.dataset.id;
-      const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
-      const m = this.meta.get(id);
-      if (m?.synopsis) b.synopsis = m.synopsis;
-      if (m?.color) b.color = m.color;
-      if (m?.img && b.type === 'image') b.img = m.img;
-      if (m?.dual === 1) {
-        if (b.type === 'character') b.dual = 1;
-        // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
-        // to come back when it is a cue again.
-        else {
-          delete m.dual;
-          if (!hasMeta(m)) this.meta.delete(id);
-        }
+    return this.els().map((el) => this.blockFrom(el));
+  }
+  /** One paragraph as `getBlocks` gives it. */
+  getBlock(id: string): Block | undefined {
+    const el = this.els().find((x) => x.dataset.id === id);
+    return el && this.blockFrom(el);
+  }
+  private blockFrom(el: HTMLElement): Block {
+    if (!el.dataset.id) el.dataset.id = uid();
+    const id = el.dataset.id;
+    const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
+    const m = this.meta.get(id);
+    if (m?.synopsis) b.synopsis = m.synopsis;
+    if (m?.color) b.color = m.color;
+    if (m?.img && b.type === 'image') b.img = m.img;
+    if (m?.dual === 1) {
+      if (b.type === 'character') b.dual = 1;
+      // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
+      // to come back when it is a cue again.
+      else {
+        delete m.dual;
+        if (!hasMeta(m)) this.meta.delete(id);
       }
-      return b;
-    });
+    }
+    return b;
   }
 
   /**
