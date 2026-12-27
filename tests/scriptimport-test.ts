@@ -758,6 +758,9 @@ const STYLES = enc(
   eq('#707 … the subtitle under such a title', [presented.title, presented.subtitle], ['Studio Alfa uvádí Můj film', 'Příběh z hor']);
   const sized = (...l: [string, number][]) => { const m = front(...l.map(([t, h], i): [number, string, number] => [700 - 48 * i, t, h])); return [m.title, m.subtitle]; };
   eq('#707 … two lines of a title in larger letters than all below', [sized(['Dlouhá cesta', 24], ['Zpátky', 24], ['Komedie', 12], ['Napsala', 12], ['Jana Nováková', 12]), sized(['Dlouhá cesta', 24], ['Domů', 24], ['Napsala', 12], ['Jana Nováková', 12]), sized(['Dlouhá cesta', 12], ['Domů', 12], ['Příběh z hor', 9], ['Napsala', 12], ['Jana Nováková', 12])], [['Dlouhá cesta Zpátky', 'Komedie'], ['Dlouhá cesta Domů', undefined], ['Dlouhá cesta Domů', 'Příběh z hor']]);
+  // A script printed at one and a half: the lines of its title page are no blocks of their own.
+  const open = layoutToScript(pdfLines([page([[500, 'Dům'], [476, 'Napsali'], [452, 'Jan Novák'], [428, 'Eva Malá'], [404, 'Podle románu Hory']].flatMap(([y, t]) => line(y as number, [37, t as string]))), page(['INT. DŮM - DEN', ...Array.from({ length: 12 }, () => 'Petr sedí u okna a dlouho čeká na déšť.')].flatMap((t, i) => line(700 - 18 * i, [15, t])))])).meta;
+  eq('#707 … two authors with the same space stay together', [open.title, open.author, open.source], ['Dům', 'Jan Novák\nEva Malá', 'Podle románu Hory']);
   const large = front([500, 'Můj film', 14], [476, 'Příběh z hor'], [452, 'Napsala'], [428, 'Jana Nováková']);
   eq('#707 a title in slightly larger letters', [large.title, large.subtitle], ['Můj film', 'Příběh z hor']);
   const near = front([500, 'Dlouhá cesta'], [476, 'Domů'], [420, 'Napsala'], [396, 'Jana Nováková']);
