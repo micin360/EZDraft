@@ -2103,6 +2103,10 @@ export class ProjectStore {
   private loadedOwn = false;
   /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
   private openingKeys = new Map<string, number>();
+  /** This Drive project is being opened here (not bound yet). */
+  isOpening(key: string): boolean {
+    return this.openingKeys.has(key);
+  }
   /**
    * The account a Drive project was opened (or created) under: its device copy, base and saves are that
    * account's (D-080). Another account signed in now = read-only until it is back (what was typed is saved

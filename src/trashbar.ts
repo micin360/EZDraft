@@ -30,13 +30,15 @@ export interface TrashAskHost {
   /** `may` is asked right before it is sent; null = it was not. */
   trash(folder: string | null, may: () => boolean): Promise<boolean | null>;
   ask(text: string): Promise<boolean>;
-  /** The open project is never put there from Projekty. */
+  /** The open project (or one being opened) is never put there from Projekty. */
   isOpen(): boolean;
   account(): string | null;
   say(text: string): void;
   errText(e: unknown): string;
   /** Drive did not answer in time. */
   timedOut(e: unknown): boolean;
+  /** It may have been carried out although it failed (`mayBeDone`). */
+  mayBeDone(e: unknown): boolean;
 }
 const asking = new Set<string>();
 /** „Přesunout do koše“ in Projekty: looked up, asked, done. True = it is there. */
@@ -60,11 +62,11 @@ export async function trashProject(id: string, name: string, h: TrashAskHost): P
     if (folder && !went) h.say(trashFileOnly(name));
     return true;
   } catch (e) {
-    if (h.timedOut(e)) {
-      h.say(sent ? `Google Disk neodpověděl včas. Projekt „${name}“ už v koši být může, zkontrolujte to na drive.google.com.` : `Google Disk neodpověděl včas, projekt „${name}“ zůstal, kde byl. Zkuste to znovu.`);
-      return false;
-    }
-    h.say(`Projekt se nepodařilo přesunout do koše.\n${h.errText(e)}`);
+    h.say(
+      sent && h.mayBeDone(e) ? `Google Disk přesun nepotvrdil. Projekt „${name}“ už v koši být může, zkontrolujte to na drive.google.com.`
+      : h.timedOut(e) ? `Google Disk neodpověděl včas, projekt „${name}“ zůstal, kde byl. Zkuste to znovu.`
+      : `Projekt se nepodařilo přesunout do koše.\n${h.errText(e)}`,
+    );
     return false;
   } finally {
     asking.delete(id);

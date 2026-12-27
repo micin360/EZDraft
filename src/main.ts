@@ -129,7 +129,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { createDriveProject, DriveFile, DriveGone, DriveTimeout, driveTrashFolder, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
+import { createDriveProject, DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
 import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
 import { SentToTrash, TrashBar, trashProject } from './trashbar';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
@@ -4331,11 +4331,12 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
     folder: () => driveTrashFolder(f.id),
     trash: (folder, may) => trashDriveProject(f.id, folder, may),
     ask: (text) => ask(text),
-    isOpen: () => store.locKey === loc,
+    isOpen: () => store.locKey === loc || store.isOpening(loc),
     account: () => currentAccount(),
     say: (text) => void notify(text),
     errText: (e) => errMsg(e),
     timedOut: (e) => e instanceof DriveTimeout,
+    mayBeDone,
   });
   // The voices of its table read on this device go too (D-163).
   if (done) forgetVoicesAt(loc);

@@ -919,6 +919,9 @@ export async function renameDriveProject(fileId: string, newName: string) {
   }
 }
 
+/** A write that failed so may have been carried out all the same: only a plain refusal, or one never sent, says it was not. */
+export const mayBeDone = (e: unknown): boolean => !(e instanceof DriveAccountChanged) && !(e instanceof DriveError && e.status >= 400 && e.status < 500);
+
 /** The folder that goes to the trash with the project (`ownFolder`); null = only its file does. Another owner's is refused, as Drive would. */
 export async function driveTrashFolder(fileId: string): Promise<string | null> {
   const f = await lookAt(fileId);
@@ -930,22 +933,27 @@ export async function driveTrashFolder(fileId: string): Promise<string | null> {
 /**
  * Moves the project to the Drive trash: with `agreed`, the folder the user was asked about (`driveTrashFolder`), when it
  * still is the project's own – looked at again, another project may have come there meanwhile – else only its file.
- * `may`: asked right before anything is sent. True = with the folder, null = not to be done any more.
+ * `may`: asked right before each thing is sent. True = with the folder, null = not to be done any more.
  */
 export async function trashDriveProject(fileId: string, agreed: string | null, may: () => boolean = () => true): Promise<boolean | null> {
   const uid = currentAccount();
   const same = sameAccount();
   let folder = agreed && (await driveTrashFolder(fileId)) === agreed ? agreed : null;
+  let refused = false;
   const at = trashTurn();
   if (!may()) return null;
   same();
   if (folder)
     await patchItem(folder, { trashed: true }, 'id', nothing).catch((e: unknown) => {
       if (!outOfReach(e)) throw e;
+      refused = true;
       folder = null;
       same();
     });
-  if (!folder) await patchItem(fileId, { trashed: true }, 'id', nothing);
+  if (!folder) {
+    if (refused && !may()) return null;
+    await patchItem(fileId, { trashed: true }, 'id', nothing);
+  }
   // Open in a window: said there at once (only an owner may do this).
   noteTrash(uid, fileId, { trashed: true, ownedByMe: true, explicitlyTrashed: !folder }, at);
   return !!folder;
@@ -957,7 +965,8 @@ const RESTORE_WAIT_MS = 1_000;
 
 /**
  * Takes the project's file out of the Drive trash (#731, D-260) – asked for by the user, the account's own file only.
- * In the trash with its folder: the project's own folder is taken out (`ownFolder`, never one above it or another's). Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
+ * In the trash with its folder: the project's own folder is taken out (`ownFolder`, never one above it or another's).
+ * Only `trashed: false` is ever sent. 'ok' = looked at afterwards: neither the file nor its folder is there;
  * 'unsure' = no answer that says so (Drive may have done it).
  */
 export async function restoreDriveProject(id: string): Promise<RestoreResult> {

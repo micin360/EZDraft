@@ -661,6 +661,7 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
       say: (t) => void says.push(t),
       errText: (e) => (e instanceof Error ? e.message : String(e)),
       timedOut: (e) => e instanceof D.DriveTimeout,
+      mayBeDone: D.mayBeDone,
     });
   const out = () => [asks.splice(0), says.splice(0)];
   const x = fresh();
@@ -705,6 +706,30 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   answer = () => true;
   drive.intercept = (m) => (m === 'PATCH' ? new Promise<Response>(() => undefined) : undefined);
   eq('… no answer to the move: it may be there', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  drive.intercept = (m) => {
+    if (m !== 'PATCH') return undefined;
+    w.dir.trashed = true;
+    throw new TypeError('Failed to fetch');
+  };
+  eq('… the connection lost after it was sent: the same', [await go(w.id), says.splice(0).join().includes('už v koši být může')], [false, true]);
+  w.dir.trashed = false;
+  const no = (reason: string) => new Response(JSON.stringify({ error: { message: reason, errors: [{ reason }] } }), { status: 403 });
+  drive.intercept = (m) => (m === 'PATCH' ? no('rateLimitExceeded') : undefined);
+  eq('… refused: said so, nothing about the trash', [await go(w.id), says.splice(0).join().startsWith('Projekt se nepodařilo přesunout do koše.')], [false, true]);
+  // The folder refused while the project was opened: its file isn't sent there either
+  drive.intercept = (m) => (m === 'PATCH' ? ((openNow = true), no('insufficientFilePermissions')) : undefined);
+  drive.log.length = 0;
+  eq('… opened while the folder was being moved: the file is left', [await go(w.id), patches(), says.splice(0).join().includes('je teď otevřený')], [false, [w.dir.id], true]);
+  openNow = false;
+  // A project being opened counts as open
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const opens = store.openDrive(w.id, '', undefined, () => {}, undefined, async () => (await held, false)).catch(() => undefined);
+  for (let i = 0; i < 200 && !store.isOpening(`drive:${w.id}`); i++) await wait(5);
+  const during = store.isOpening(`drive:${w.id}`);
+  release();
+  await opens;
+  eq('a project being opened is known', [during, store.isOpening(`drive:${w.id}`)], [true, false]);
   drive.intercept = () => new Promise<Response>(() => undefined);
   eq('… no answer before the question: it stayed', [await go(w.id), says.splice(0).join().includes('zůstal, kde byl')], [false, true]);
   drive.intercept = null;
@@ -726,7 +751,7 @@ for (const [status, reason] of [[403, 'insufficientFilePermissions'], [404, 'not
   eq('main.ts: drawn when the title is, when it changes and with another account', [/trashBar\?\.render\(\);[^\n]*\n {2}cloud\.titleCheck\(\)/.test(m), m.includes('onTrashChange(() => trashBar?.render());'), m.includes('onAccountChange(() => trashBar?.render());')], [true, true, true]);
   eq('main.ts: „Uložit jako…“ on the web makes a project on Drive (a download would leave this one in the trash)', m.includes("saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),"), true);
   eq('main.ts: what went to the trash waits for a shown project', [/function sprintSayPending\(\) \{[^}]*sentToTrash\.show\(\);/.test(m), m.includes("covered: () => sprintStarting || document.body.classList.contains('hub-open'),")], [true, true]);
-  eq('main.ts: Projekty use it with the real Drive', m.includes('folder: () => driveTrashFolder(f.id),') && m.includes('trash: (folder, may) => trashDriveProject(f.id, folder, may),') && m.includes('isOpen: () => store.locKey === loc,'), true);
+  eq('main.ts: Projekty use it with the real Drive', m.includes('folder: () => driveTrashFolder(f.id),') && m.includes('trash: (folder, may) => trashDriveProject(f.id, folder, may),') && m.includes('isOpen: () => store.locKey === loc || store.isOpening(loc),'), true);
   eq('main.ts: Projekty wait for the end of the other windows', /backups: \(\) => \{\n[^\n]*\n {4}void backups\.watchWindows\(\(\) => hub\.backupsChanged\(\)\);\n {4}return backups\.list\(\);/.test(m) && m.includes("began: () => projectLocks.news('backup'),"), true);
 }
 await db.delete();
