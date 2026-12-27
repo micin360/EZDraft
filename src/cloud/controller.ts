@@ -441,9 +441,26 @@ export class CloudController {
   private askingShown: Promise<boolean> | null = null;
   /** The colleague's project shown before the one being opened; joined again when that one is refused. */
   private cameFrom: string | null = null;
+  /** The colleague's project as it was when its session was left: changed since, joining it again would show it without that. */
+  private leftPrint: { pid: string; print: string | null } | null = null;
   private stayWithOpen(refused: string) {
-    if (this.cameFrom && this.cameFrom !== refused) this.pendingShared = this.cameFrom;
+    const back = this.cameFrom !== refused ? this.cameFrom : null;
+    if (back && this.leftPrint?.pid === back && this.leftPrint.print !== this.printNow()) {
+      this.cameFrom = null;
+      void notify('Otevřený projekt zůstal i s tím, co jste v něm během čekání změnili, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.');
+      return;
+    }
+    if (back) this.pendingShared = back;
     void this.reconnect();
+  }
+
+  private printNow(): string | null {
+    try {
+      this.host.refresh?.(); // the last keys typed
+      return workPrint(this.host.project());
+    } catch {
+      return null; // (leaving goes on)
+    }
   }
 
   /** The current session belongs to the open project (no other project was loaded since). */
@@ -1508,6 +1525,7 @@ export class CloudController {
         }
       }
     } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
+    if (this.loaded) this.leftPrint = this.isGuest && this.info ? { pid: this.info.pid, print: this.printNow() } : null;
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
@@ -1904,6 +1922,7 @@ export class CloudController {
     // A colleague's project belongs to the account that opened it (D-204).
     const guest = this.ownLoad && this.isGuest;
     this.guestOwner = guest ? (this.user?.uid ?? null) : null;
+    this.leftPrint = null;
     this.shownGuest = this.shownPid = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
@@ -2176,6 +2195,7 @@ export class CloudController {
       this.canvasUnshared(pid);
       return;
     }
+    if (this.cameFrom === pid) this.cameFrom = null; // nothing to join: what is kept is older than what is open
     const cached = await this.cachedShare(uid, pid);
     const before = (await getDoc(goneKey(uid, pid)))?.info as { title?: string } | undefined;
     const name = title || cached?.info?.title || before?.title || 'Sdílený projekt';
