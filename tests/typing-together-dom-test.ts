@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
+const { mergeTyped } = await import('../src/local/mergetext');
 const { applySharedConflicts, CLASH_MSG, CLASH_THEIRS_MSG, dropReplaced, findMarkers, keepOverwritten, placeValue, resolveConflict, viewConflict } = await import('../src/conflicts');
 const { fieldPlace, followProject, movedCaret, onClash } = await import('../src/livefield');
 const { onWrote, WRITING_MS } = await import('../src/writingplace');
@@ -515,6 +516,17 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     });
   clock.run();
   eq(`saved once each, klienti ${ids.join('/')}: one record with both texts whole, no marker`, [a.text === b.text, a.open.length, b.open.length, [A, B].map((t) => texts(a).some((x) => x.includes(t))), a.markers + b.markers], [true, 1, 1, [true, true], 0]);
+}
+// ---- A word being typed next to the same one is no conflict; two changes of one word are, whichever of the same ones it is
+for (const [base, mine, theirs, both] of [
+  ['staré piano a u okna', 'staré piano a a u okna', 'staré piano a bílé u okna', 'staré piano a a bílé u okna'],
+  ['malý stůl', 'malý stůl velký stůl', 'malý stolek', null],
+  ['u okna malý stůl', 'u okna malý stůl a u dveří malý stůl', 'u okna malý', null],
+  ['[[Malý dům]]', '[[Malý dům]] [[Velký dům]]', '[[Malý domek]]', null],
+  ['malý stůl', 'malý stůl velký stůl', 'malý stůl s lampou', null],
+] as const) {
+  const [x, y] = [mergeTyped(base, mine, theirs), mergeTyped(base, theirs, mine)];
+  eq(`„${base}“, „${mine}“ and „${theirs}“`, [x.text, x.other, y.text, y.other], both ? [both, undefined, both, undefined] : [mine, theirs, theirs, mine]);
 }
 // ---- Two windows of one person: what the other one wrote is not lost either
 for (const ids of [[1, 2], [2, 1]] as const) {

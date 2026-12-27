@@ -35,7 +35,7 @@ import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
 import { fieldText, mergeItem, otherFormat, otherNotes, isMarkPlace, isTextPlace, noteTextIn, overwrittenFields, type Candidate } from '../local/merge';
 import { aroundDifference, conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
-import { lettersApart, mergeShort, mergeTyped, writtenOn } from '../local/mergetext';
+import { lettersApart, mergeTyped, writtenOn } from '../local/mergetext';
 import { shiftMany, type Span } from '../textmarks';
 import { CONFLICT_LIMITS, type ConflictPlace } from '../types';
 import { samePlace } from '../writingplace';
@@ -458,8 +458,8 @@ function mergeVersions(where: Where, base: unknown, shown: unknown, other: unkno
     if (s === b) return { value: other, found: [] };
     // (A text of an element: changes at different places of it are both there, as in any other one.)
     // (One cleared and written anew has nothing in common with the other: never taken for a part of it.)
-    const m = where.field === 'synopsis' && b ? mergeShort(b, s, o) : null;
-    if (m) return { value: m.text, found: m.conflict ? fieldsOf(where, m.text, m.conflict.other) : [] };
+    const m = where.field === 'synopsis' && b ? mergeTyped(b, s, o) : null;
+    if (m) return { value: m.text, found: m.other !== undefined ? fieldsOf(where, m.text, m.other) : [] };
     return { value: shown, found: fieldsOf(where, shown, other) };
   }
   const [b, s, o] = [base === undefined ? undefined : parse(base), parse(shown), parse(other)];
