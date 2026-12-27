@@ -328,12 +328,13 @@ export class BackupWriter {
     return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.()]);
   }
 
-  /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). */
-  async settle(limit = SETTLE_MS): Promise<void> {
-    if (this.written === this.mark()) return;
+  /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). True = it holds what is shown now. */
+  async settle(limit = SETTLE_MS): Promise<boolean> {
+    if (this.written === this.mark()) return true;
     let timer = 0;
     await Promise.race([this.write(), new Promise((r) => (timer = this.timers.set(() => r(null), limit)))]);
     this.timers.clear(timer);
+    return this.written === this.mark();
   }
 
   /** What the backup is to hold now. */

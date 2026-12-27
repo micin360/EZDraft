@@ -13,7 +13,7 @@ if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTM
   if (value !== undefined) o.value = value;
   return o;
 };
-const { Agreed, guardReload, lossQuestion, lossText, maySwitch, placedBefore, projectReplaced, switchQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
+const { Agreed, guardReload, lossQuestion, lossText, maySwitch, placedBefore, projectReplaced, switchQuestion, unsavedQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
 const { installLastWords } = await import('../src/lastwords');
 const { ChatApp } = await import('../src/chatapp');
 const { WorkApp } = await import('../src/workapp');
@@ -68,6 +68,8 @@ let signingOut = false;
 let placing: Promise<boolean> | null = null;
 let busy: boolean[] = [];
 let backupFails = false;
+/** A colleague's project: its last edits on their way into the device's queue. */
+let queue: Promise<string | null> | null = null;
 /** What happens while a question is open. */
 let during: () => unknown = nothing;
 const closing = new WindowClosing({
@@ -86,7 +88,7 @@ const closing = new WindowClosing({
   },
   placed: async () => (await placing) ?? true,
   save: async () => (log.push('save'), saved),
-  unsaved: () => nowhere,
+  unsaved: () => queue ?? unsavedQuestion({ dirty: () => nowhere, shared: async () => null, backup: async () => true }),
   busy: () => busy.shift() ?? false,
   backup: async () => {
     log.push('backup');
@@ -335,8 +337,29 @@ for (const [name, said, open, end] of kinds) {
   press('Zavřít bez čekání');
   eq('… „Zavřít bez čekání“: closed, nothing more asked, the backup written', [await done, open()], [[true, ['bible', 'finish', 'backup', 'closing']], []]);
   end();
+  // A colleague's project (#787): its last edits go into the device's queue first
+  nowhere = false;
+  const queued = () => {
+    let to!: (q: string | null) => void;
+    queue = new Promise((r) => (to = r));
+    return to;
+  };
+  let stored = queued();
+  done = cross();
+  const hidden = await until('Ukládám projekt…');
+  stored(null);
+  eq('a colleague’s project: the queue being written is waited for under the cover, nothing asked', [hidden, await done, open()], [true, [true, CLOSED], []]);
+  stored = queued();
+  done = cross();
+  const long = await until(ASKED);
+  press('Zavřít bez čekání');
+  eq('… it takes long: asked; closed without waiting asks nothing more', [long, await done, open()], [true, [true, ['bible', 'finish', 'save', 'backup', 'closing']], []]);
+  queue = Promise.resolve('Ztratí se to');
+  eq('… it could not be: its question decides', [await cross(false), await cross(true)], [[false, ['bible', 'finish', 'save', 'Ztratí se to', 'refused']], [true, ['bible', 'finish', 'save', 'Ztratí se to', 'backup', 'closing']]]);
+  queue = null;
+  nowhere = true;
   // The cross again while covered: asked at once
-  const slow = new WindowClosing({ signingOut: () => false, unsent: () => [], ask: async () => false, leaveBible: async () => true, finish() {}, placed: () => new Promise(() => undefined), save: async () => true, unsaved: () => false, busy: () => false, backup: async () => undefined, closing: async () => undefined, refused() {} }, { cover: 10, ask: 60_000 });
+  const slow = new WindowClosing({ signingOut: () => false, unsent: () => [], ask: async () => false, leaveBible: async () => true, finish() {}, placed: () => new Promise(() => undefined), save: async () => true, unsaved: async () => null, busy: () => false, backup: async () => undefined, closing: async () => undefined, refused() {} }, { cover: 10, ask: 60_000 });
   const first = slow.request({ preventDefault() {} });
   await wait(4);
   await slow.request({ preventDefault() {} }); // (a double click: nothing is asked at once)
@@ -623,7 +646,8 @@ for (const [name, said, open, end] of kinds) {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = main.slice(main.indexOf('new WindowClosing({'));
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0 \|\| store\.placing\)/.test(at)], [true, true, true, true, true]);
-  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending,\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: (signal) => placedBefore(store, signal),') && main.includes('during: (run) => store.place(run),') && main.includes('const renameProject = (name: string) => store.place(() => renameNow(name));') && (main.match(/moveVersions\(/g) ?? []).length === 1, main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
+  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit),\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: (signal) => placedBefore(store, signal),') && main.includes('during: (run) => store.place(run),') && main.includes('const renameProject = (name: string) => store.place(() => renameNow(name));') && (main.match(/moveVersions\(/g) ?? []).length === 1, main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
+  eq('main.ts: a colleague’s project is asked about by where its changes are (#787)', at.includes('unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),'), true);
   const fn = (from: string, to = '\n}') => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
   eq('main.ts: every opening asks by the one rule, what is written first', [
     /agreed\.start\(\);\n  return maySwitch\(agreed\.host, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),

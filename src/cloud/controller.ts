@@ -74,6 +74,7 @@ import { connectivity, isNetworkError } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
 import { holdsHere } from '../askdelete';
+import type { SharedAtClose } from '../closing';
 import { ask, notify } from '../fileio';
 import { getAuthor } from '../identity';
 
@@ -1344,6 +1345,34 @@ export class CloudController {
     return !!this.guestPidShown || (!!this.rejoinPid && !typed && !this.changedApart(this.rejoinPid));
   }
 
+  /**
+   * The window closes (#787): waits until what the user changed in the colleague's project shown is on the device.
+   * 'stored' = it is, or nothing was changed; 'unstored' = it could not be (or nothing may be sent from here);
+   * 'apart' = written while it was not joined, only the window's backup has it; null = no colleague's project to be
+   * joined is shown. `typed`: the last keys wait in the editor.
+   */
+  async guestAtClose(typed: boolean): Promise<SharedAtClose | null> {
+    await this.stopping; // (just left: its last edits are being stored)
+    if (this.guestJoined && this.loaded) {
+      if (!this.canSend) return 'unstored';
+      if (typed) this.host.refresh?.();
+      this.sendData();
+      const s = this.session!;
+      const ok = await s.onDevice();
+      return this.session === s ? (ok ? 'stored' : 'unstored') : this.guestAtClose(typed); // (ended meanwhile)
+    }
+    const pid = this.rejoinPid;
+    if (!pid) return null;
+    if (typed) this.host.refresh?.();
+    return this.changedApart(pid) ? 'apart' : 'stored';
+  }
+
+  /** Something written in the colleague's project shown is not on its way to the device's queue yet, or not there. */
+  guestWaits(typed: boolean): boolean {
+    if (!this.guestJoined || !this.loaded) return typed && !!this.rejoinPid;
+    return this.canSend && (typed || !!this.dataTimer || !!this.session?.storingEdits);
+  }
+
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
     return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
@@ -1599,6 +1628,9 @@ export class CloudController {
     await left;
   }
 
+  /** The session left last is storing its last edits, or has. */
+  private stopping: Promise<void> | null = null;
+
   private async endSession() {
     this.openWait();
     this.openSeq++; // any opening still waiting is stale now (D-033)
@@ -1658,7 +1690,7 @@ export class CloudController {
     this.statusDetail = '';
     this.errorSaid.reset();
     const left = guest ? this.leftPrint : null;
-    await s.stop().catch(() => undefined);
+    await (this.stopping = s.stop().catch(() => undefined));
     if (left && s.lost) left.print = ''; // no room on the device: only what is shown has it
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);

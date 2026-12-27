@@ -30,7 +30,7 @@ const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, 
 const { lockName } = await import('../src/local/projectlock');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
-const { watchForms, WindowClosing } = await import('../src/closing');
+const { unsavedQuestion, watchForms, WindowClosing } = await import('../src/closing');
 const { DriveGone } = await import('../src/cloud/drive');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
 const { heldNow, heldOf, readHeld, toHeld } = await import('../src/cloud/heldstate');
@@ -2370,7 +2370,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
         finish() {},
         placed: () => x.store.placed(),
         save: async () => !x.store.pending || x.store.saveCurrent(),
-        unsaved: () => x.w.dirty,
+        unsaved: () => unsavedQuestion({ dirty: () => x.w.dirty, shared: async () => null, backup: () => x.writer.settle() }),
         busy: () => x.store.placing || x.store.pending,
         backup: () => x.writer.settle(),
         closing: () => x.backups.closing(),

@@ -792,6 +792,17 @@ export class CollabSession {
     return this.queued && !this.unstored.length && !this.unqueued;
   }
 
+  /** Edits are on their way into the queue. */
+  get storingEdits(): boolean {
+    return this.unstored.length > 0;
+  }
+
+  /** The window closes (#787): once nothing is on its way – true = every edit made here is on the device: in the queue, or where it had no room for one, in the copy. */
+  async onDevice(): Promise<boolean> {
+    await this.allStored();
+    return !this.unqueued || this.persistNow();
+  }
+
   /** Never two writes at once: the second would take the first one for another window's. */
   private persist(): Promise<boolean> {
     const run: Promise<boolean> = (this.persisting ? this.persisting.then(() => this.writeCopy()) : this.writeCopy())
