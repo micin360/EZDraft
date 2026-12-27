@@ -46,12 +46,14 @@ async function until(cond: () => unknown, ms = 5000) {
 const drive = new Map<string, string>();
 /** What Drive was asked for. */
 let asked: string[] = [];
+/** Drive answers only once this is done. */
+let slowDrive: Promise<void> | null = null;
 const io: DriveIO = {
   version: async (id) => (asked.push(`version ${id}`), String(drive.get(id)!.length)),
   read: async (id) => (asked.push(`read ${id}`), drive.get(id)!),
   upload: async () => ({ version: '1' }),
   copy: async () => undefined,
-  open: async (id) => (asked.push(`open ${id}`), { file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
+  open: async (id) => (asked.push(`open ${id}`), await slowDrive, { file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const proj = (title: string, ...lines: string[]): Project => {
   const p = newProject();
@@ -988,12 +990,14 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     const S = open(id);
     let go = () => undefined as void;
     const account = new Promise<void>((r) => (go = r));
+    if (when === 'opening') slowDrive = account;
     const start = S.opener.restoreLast(() => (when === 'finding' ? account : Promise.resolve()));
     if (when === 'opening') await until(() => S.opener.starting?.id);
     const phase = S.opener.starting?.phase;
     const clicks = [card(S, file), card(S, file)];
     await wait(20);
     go();
+    slowDrive = null;
     const r = await start;
     await Promise.all(clicks);
     await S.store.flush();

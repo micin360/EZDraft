@@ -3038,8 +3038,8 @@ const hub = new ProjectsHub({
   openDrive: (f) => openFromDrive(f),
   openShared: async (pid) => {
     if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
-    if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
     const uid = cloud.user?.uid;
+    if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
     if (!(await beforeSwitch()) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
