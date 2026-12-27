@@ -96,7 +96,7 @@ class Device {
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
       now: () => clock.now,
-      later: (f, ms) => clock.at(ms, () => this.does(f)),
+      later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === REMOTE_ORIGIN) return;
@@ -200,7 +200,9 @@ class Device {
     if (!trace) return;
     const short = (t?: string) => (t ?? '').replace(/^Kavárna má dva /, '…').replace(/ Vzadu stojí.*$/, '…');
     const now = `${short(this.text)}${this.open.map((c) => `\n        ${c.id.slice(-6)} [${short(c.kept)} | ${short(c.other)}]`).join('')}`;
-    if (now !== this.logged) trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: ${now}`);
+    type W = { done?: number; waits: boolean; had: boolean; tidied: number; ids: Set<string>; texts: { last: string }[]; rounds: { ids: Set<string>; texts: { last: string; told: boolean }[] }[] };
+    const w = [...(this.together as unknown as { writing: Map<string, W> }).writing.values()].map((x) => `${x.done} ${x.waits} ${x.had} ${x.tidied} ${[...x.ids].map((i) => i.slice(-6))} (${x.texts.map((t) => short(t.last).slice(9, 25))}) ${x.rounds.map((r) => `<${[...r.ids].map((i) => i.slice(-6))} (${r.texts.map((t) => `${t.told} ${short(t.last).slice(9, 25)}`)})>`).join('')}`).join();
+    if (now !== this.logged || why === 'over') trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: {${w}} ${now}`);
     this.logged = now;
   }
   private logged = '';
