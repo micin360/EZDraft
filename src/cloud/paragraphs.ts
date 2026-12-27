@@ -2313,6 +2313,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   for (const map of [deleted.anchors, ...deleted.maps, doc.getMap('conflicts'), doc.getMap('sblk'), doc.getMap('alt')]) map.observe((ev, tr) => {
     if (!(map === doc.getMap('conflicts') && [...ev.keysChanged].every((id) => isBesides(String(id)))) && [...tr.beforeState.values()].some((n) => n > 0)) recheck = true;
   });
+  // (Versions of a stash paragraph written at once are merged after `settle`: a text told may be what is there now, #750.)
+  doc.getMap('sblk').observe((ev) => {
+    if (!shots().some(([, s]) => s.told && ev.keysChanged.has(s.id))) return;
+    marked = true;
+    due = Math.min(due, Date.now() + 1);
+  });
   /** `<id> <text>` of the footnotes shown in the script, in the stash and in alternates put away by a switch. */
   const notesThere = (): Set<string> => {
     const there = new Set<string>();
