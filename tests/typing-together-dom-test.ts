@@ -75,12 +75,16 @@ class Clock {
 }
 
 const TR = { on: false, log: [] as string[] };
+(globalThis as any).GG = (line: number, dev: number, id: unknown) => {
+  if (TR.on) TR.log.push(`T 0 dev${dev} G ${line} ${typeof id === 'string' ? id : JSON.stringify([...(id as Set<string>)])}`);
+};
 const dump = () => {
   const had: Record<string, string> = {};
   let keys = '';
   for (const l of TR.log) {
     const [, t, d, k, x] = /^T (\d+) dev(\d+) (\w+) (.*)$/.exec(l)!;
     if (k === 'key') keys += `${d}${x} `;
+    else if (k === 'G') console.log(`FAIL T      G dev${d} ${x}`);
     else if (had[d] !== x) {
       had[d] = x;
       if (keys) console.log(`FAIL T    keys ${keys}`);
@@ -216,7 +220,7 @@ class Device {
   }
   read() {
     this.read0();
-    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} read ${JSON.stringify(this.text)} REC ${JSON.stringify(this.open.map((c) => [c.kept, c.other]))}`);
+    if (TR.on) TR.log.push(`T ${this.clock.now} dev${this.e.doc.clientID} read ${JSON.stringify(this.text)} REC ${JSON.stringify(this.open.map((c) => [c.kept, `${c.other} #${c.id}`]))}`);
   }
   read0() {
     const next = this.e.read(this.p);
@@ -522,7 +526,7 @@ for (const f of FIELDS) {
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
-    TR.on = from === 1800369152;
+    TR.on = false;
     TR.log = [];
     const { clock, a, b } = pair(rnd(2) ? [1, 2] : [2, 1], k % 4 ? 60 + rnd(900) : 3000 + rnd(7000), k % 3 ? NOTES : FIELDS[k % FIELDS.length]);
     for (const [d, t] of [[a, A], [b, B]] as const) {
