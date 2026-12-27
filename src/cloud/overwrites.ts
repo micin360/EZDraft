@@ -1386,7 +1386,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const other = at1(id);
           const base = baseOf(r, got, id);
           const m = inWhole(where, !base ? null : b || base.other === undefined ? meet(where, b, base, value, other, !!b && putBack(id, closure(got).set), (x, y, z) => mergeVersions(where, x, y, z)) : crossed(where, base, value, other, closure(got).set, closureOf(id).set), value, other);
-          (globalThis as any).LOGM?.(`   ${doc.clientID} MERGE [${got.join(' ')}] + ${id}${b ? ' burst' : ''} base ${base ? JSON.stringify([base.value, base.other]) : 'none'} | ${JSON.stringify(value)} | ${JSON.stringify(other)} -> ${m ? JSON.stringify(m.value) : '-'} (${m?.found.length}) from ${from(id)?.join(' ')}`); // TEMP
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
@@ -1776,15 +1775,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // with the last version they both come from.
     const r = pending.get(k);
     // (… or the collaborator's version the project here has read: the edit was written over that one.)
-    const own = ownTip(k) ?? [...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? null;
+    // (… or one that a version waiting here has already and the one shown has not.)
+    const shown = tip ? closureOf(tip).set : new Set<string>();
+    const own = ownTip(k) ?? [...(r?.others ?? [])].find(([, v]) => v === seen)?.[0] ?? [...closure([...(r?.others.keys() ?? [])]).set].find((v) => !shown.has(v) && rawAt(v) === seen) ?? null;
     typed(where, seen, local, '');
     const b = burstAt(where);
-    const mid = own && r ? r.others.get(own) : undefined;
-    (globalThis as any).LOGM?.(`   ${doc.clientID} OVER tip ${tip} own ${own} others ${r && [...r.others.keys()]}`); // TEMP
+    const mid = own && r ? (r.others.get(own) ?? rawAt(own)) : undefined;
     const base = own && r && tip ? baseOf(r, [tip], own) : null;
     if (typeof mid !== 'string' || !base || !(base.value === undefined || typeof base.value === 'string')) {
       // (What came since the version the project here has.)
-      const known = b && tip ? [...closureOf(tip).set].find((v) => v !== tip && rawAt(v) === seen) : undefined;
+      const known = b && tip ? [...shown].find((v) => v !== tip && rawAt(v) === seen) : undefined;
       const m = meet(where, b, { value: seen }, local, there, !!b && !!tip && (!known || putBack(tip, closureOf(known).set)), merge);
       return m && { value: m.value, done: () => written(k, null, m.found, map, key, tip, known) };
     }
@@ -1834,7 +1834,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
         w.map.set(w.key, w.value);
         const now = versionId(w.map, w.key)!;
-        (globalThis as any).LOGM?.(`   ${doc.clientID} WRITE ${now} holds ${w.holds.join(' ')} ${w.typing === undefined ? '' : 'typing'} ${String(w.value)}`); // TEMP
         ownMerges.add(now);
         // (The user's text put back over a version that has it already: a merge all the same.)
         hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);
@@ -2133,7 +2132,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
         const curId = idKey(verId(cur));
         const held = closure([curId]).set;
-        (globalThis as any).LOGM?.(`   ${doc.clientID} LOOK cur ${curId} prev ${prev && idKey(verId(prev))} early ${[...early]} pend ${!!doc.store.pendingStructs} waiting ${waiting && [...waiting.others.keys()]} added ${added.map((x) => idKey(verId(x)))} prevheld ${prev && held.has(idKey(verId(prev)))}`); // TEMP
         let deletedVersion: [string, unknown] | null = null;
         if (!prev && !cur.deleted && where.json && TOLD.has(where.col)) {
           // Nothing shown before, yet written over an older version: that one was deleted – an edit made without
