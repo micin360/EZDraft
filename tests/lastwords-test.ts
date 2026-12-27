@@ -30,7 +30,7 @@ const { describe, LEGACY_ID, LEGACY_KEY, slotKey, supersededGuest, WINDOW_HINT, 
 const { lockName } = await import('../src/local/projectlock');
 const { CollabSession } = await import('../src/cloud/session');
 const { installLastWords } = await import('../src/lastwords');
-const { watchForms } = await import('../src/closing');
+const { watchForms, WindowClosing } = await import('../src/closing');
 const { DriveGone } = await import('../src/cloud/drive');
 const { listDeviceCopies } = await import('../src/local/devicecopies');
 const { heldNow, heldOf, readHeld, toHeld } = await import('../src/cloud/heldstate');
@@ -2346,6 +2346,146 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     eq('#759 … not a shared one without a file', ls.getItem(slotKey(Q.backups.id!)) === kept, true);
     Q.store.set({ kind: 'memory' }, 'konec');
     hub.crash('ZJ');
+    await wipe();
+  }
+}
+
+// ==================================================================== #765: the desktop window closes
+{
+  const wipe = async () => {
+    for (const k of Object.keys(ls.snapshot())) ls.removeItem(k);
+    await db.sync_queue.clear();
+    for (const k of await rows()) await db.docs.delete(k);
+  };
+  /** The cross, as main.ts wires it: [closed, what was asked]. */
+  const close = async (x: Win, answers: boolean[] = [], ask = 60_000): Promise<[boolean, string[]]> => {
+    const said: string[] = [];
+    let kept = false;
+    const c = new WindowClosing(
+      {
+        signingOut: () => false,
+        unsent: () => [],
+        ask: async (m) => (said.push(m), answers.shift() ?? false),
+        leaveBible: async () => true,
+        finish() {},
+        placed: () => x.store.placed(),
+        save: async () => !x.store.pending || x.store.saveCurrent(),
+        unsaved: () => x.w.dirty,
+        busy: () => x.store.placing || x.store.pending,
+        backup: () => x.writer.settle(),
+        closing: () => x.backups.closing(),
+        refused() {},
+      },
+      { cover: 60_000, ask },
+    );
+    await c.request({ preventDefault: () => (kept = true) });
+    return [!kept, said];
+  };
+  /** „Uložit jako…“ → Google Disk, as cmdSaveAs. */
+  const saveAs = (x: Win) =>
+    x.store.saveAsDrive().then(
+      () => {
+        x.w.dirty = false;
+        x.writer.changed();
+        x.writer.writeNow();
+      },
+      () => undefined,
+    );
+  /** The window is gone; what the next one opens: [the project's file, its texts, a backup offered, the cards]. */
+  const next = async (x: Win, id: string) => {
+    x.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(id);
+    const N = open(`${id}n`);
+    const r = await N.opener.restoreLast();
+    const got = [N.store.locKey, texts(N.w.shown), !!r.kept || /záloh/i.test(r.note ?? ''), (await N.backups.list()).length];
+    await N.store.flush();
+    N.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${id}n`);
+    await wipe();
+    return got;
+  };
+  await wipe();
+  for (const [size, text] of [['small', 'malý'], ['big', 'p'.repeat(6_000_000)]] as const) {
+    const shown = size === 'small' ? 'malý' : 'velký';
+    // Saved elsewhere, the cross at once
+    const id = `Y${size}`;
+    const A = open(id);
+    const other = open(`${id}2`);
+    await A.onDrive(`y-${size}`, proj(`Zavřít ${size}`, text));
+    await other.onDrive(`o-${size}`, proj(`Druhé ${size}`, 'druhé'));
+    other.type('jinde');
+    creating = () => wait(60);
+    void saveAs(A);
+    const under = A.store.placing;
+    const otherClosed = await close(other);
+    const still = A.store.placing;
+    const closed = await close(A);
+    creating = null;
+    const raw = rawOf(A);
+    const key = A.store.locKey;
+    eq(`#765 ${size}: „Uložit jako…“ and the cross at once: waited for, the backup says the new file, saved; another window closes on its own`, [under, otherClosed, still, closed, key !== `drive:y-${size}` && !!key, raw?.loc, raw?.pending, raw?.dirty], [true, [true, []], true, [true, []], true, A.store.loc, false, false]);
+    eq(`#765 ${size}: … the other window’s file has its words, nothing offered`, [rawOf(other)?.pending, (await queued(`o-${size}`)).length], [false, 1]);
+    ls.removeItem(slotKey(other.backups.id!));
+    other.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${id}2`);
+    eq(`#765 ${size}: … the next start opens the new file`, await next(A, id), [key, [shown], false, 0]);
+
+    // Written on without a pause for more than 5 s (the backup has unsaved changes), then the cross
+    const W = open(`${id}w`);
+    await W.onDrive(`w-${size}`, proj(`Souvisle ${size}`, text));
+    for (let i = 0; i < 8; i++) {
+      W.type(`věta ${i}`);
+      await W.go(900);
+    }
+    await W.backups.settled();
+    const during = [rawOf(W)?.pending, W.store.pending];
+    const stored = await rows();
+    const end = await close(W);
+    eq(`#765 ${size}: written without a pause, then the cross: all saved, the backup knows, no content stored again`, [during, end, rawOf(W)?.pending, (await rows()).filter((r) => !stored.includes(r))], [[true, true], [true, []], false, []]);
+    eq(`#765 ${size}: … the next start offers nothing`, await next(W, `${id}w`), [`drive:w-${size}`, [shown, ...Array.from({ length: 8 }, (_, i) => `věta ${i}`)], false, 0]);
+
+    // The save failed: closed in spite of it, the backup really has more
+    const F = open(`${id}f`);
+    await F.onDrive(`f-${size}`, proj(`Nejde ${size}`, text));
+    F.type('jen v záloze');
+    const save = F.store.saveCurrent.bind(F.store);
+    F.store.saveCurrent = async () => false;
+    const [no, yes] = [await close(F, [false]), await close(F, [true])];
+    const Q = 'Poslední změny se nepodařilo uložit. Přesto zavřít?';
+    const kept = rawOf(F);
+    eq(`#765 ${size}: a save that failed: asked; the backup has the words and says so`, [no, yes, kept?.pending, texts((await F.backups.readFull(F.backups.id!))?.project ?? kept?.project).at(-1)], [[false, [Q]], [true, [Q]], true, 'jen v záloze']);
+    F.store.saveCurrent = save;
+    await cut(F, `${id}f`, { ls: ls.snapshot(), docs: (await db.docs.toArray()) as unknown[] });
+    const N = open(`${id}g`);
+    const r = await N.opener.restoreLast();
+    eq(`#765 ${size}: … offered or put back by the next start`, [!!r.kept || !!r.note, r.kept ? 'offered' : texts(N.w.shown).at(-1)], [true, r.kept ? 'offered' : 'jen v záloze']);
+    N.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${id}g`);
+    await wipe();
+
+    // A project saved nowhere: its first save fails; or never ends
+    const P = open(`${id}p`);
+    await P.backups.start({ abandoned: false });
+    P.w.shown = proj(`Nový ${size}`, text);
+    P.type('první');
+    creating = () => Promise.reject(new Error('test'));
+    void saveAs(P);
+    const NOT = 'Uložení projektu na nové místo se nezdařilo. Přesto okno zavřít?';
+    eq(`#765 ${size}: a first save that fails: asked once, „ne“ keeps the window`, [await close(P, [false]), P.store.loc.kind, P.w.dirty], [[false, [NOT]], 'memory', true]);
+    let end2 = () => {};
+    creating = () => new Promise<void>((r) => (end2 = r));
+    const never = saveAs(P);
+    const closing = close(P, [], 20);
+    const go = () => [...document.querySelectorAll<HTMLButtonElement>('dialog.choose-dialog button')].find((b) => b.textContent === 'Zavřít bez čekání');
+    const offered = await until(go);
+    go()?.click();
+    eq(`#765 ${size}: … one that never ends: closed without waiting, the work is in the backup`, [offered, await closing, texts((await P.backups.readFull(P.backups.id!))?.project ?? rawOf(P)?.project)], [true, [true, []], [shown, 'první']]);
+    end2();
+    creating = null;
+    await never;
+    await P.store.flush();
+    P.store.set({ kind: 'memory' }, 'konec');
+    hub.crash(`${id}p`);
     await wipe();
   }
 }

@@ -108,8 +108,19 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         const dir = norm(decodeURIComponent(h['ezd-dir']));
         const target = norm(`${dir}/${decodeURIComponent(h['ezd-file'])}`);
         const text = dec.decode(args as unknown as Uint8Array);
-        const expect = decodeURIComponent(h['ezd-expect']);
-        return osLock(target, async () => {
+        let expect = decodeURIComponent(h['ezd-expect']);
+        if (expect === 'newfolder') {
+          // As the command (#765): the folder and its file in one step, no empty folder after a failure.
+          if (failMkdir) throw new Error('disk je jen pro čtení');
+          if (mkdirGate) await mkdirGate;
+          if (dirs.has(dir) || [...files.keys()].some((f) => f.startsWith(dir + '/'))) return { kind: 'exists' };
+          dirs.add(dir);
+          expect = 'absent';
+          const undo = () => void (![...files.keys()].some((f) => f.startsWith(dir + '/')) && dirs.delete(dir));
+          return osLock(target, write).then((r) => ((r as { kind: string }).kind !== 'written' && undo(), r), (e) => (undo(), Promise.reject(e)));
+        }
+        return osLock(target, write);
+        async function write() {
           if (forceOutcome) {
             const o = forceOutcome;
             forceOutcome = null;
@@ -160,7 +171,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
           files.set(target, text);
           mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
           return { kind: 'written', mtime: String(mtimes.get(target)), atomic: true, copy };
-        });
+        }
       }
       case 'local_rename': {
         if (!nativeFs) return { kind: 'unsupported' };
@@ -4175,12 +4186,59 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // #71: two conflict copies / new projects with the same name at the same moment – two folders, nothing overwritten
   {
     const K = win('KC');
-    const [a, b] = await Promise.all([K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)'), K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)')]);
+    const copy = () => K.store.createLocalDetached('Kopie (konflikt 1. 12. 2026 10-00-00)', ROOT, projectNamed('Kopie', 'Kopie.'));
+    const [a, b] = await Promise.all([copy(), copy()]);
     eq('#71: the same name claimed twice at once -> two different folders', [a.name !== b.name, [a.name, b.name].sort()], [true, ['Kopie (konflikt 1. 12. 2026 10-00-00) (2)', 'Kopie (konflikt 1. 12. 2026 10-00-00)'].sort()]);
     let stale = false;
-    const r = await K.store.claimDir(ROOT, 'Zastarale', () => !(stale = true)).catch((e) => e?.constructor?.name);
+    const r = await K.store.createLocal('Zastarale', ROOT, () => !(stale = true)).catch((e) => e?.constructor?.name);
     eq('#71: an overtaken opening (F8) creates no folder', [r, dirs.has(`${ROOT}/Zastarale`), stale], ['StaleOpen', false, true]);
   }
+
+  // #765: a new file being made, a rename: the store knows, whoever closes the window waits – also for a failure
+  for (const native of [true, false]) {
+    nativeFs = native;
+    const how = native ? '' : ' (without the native command)';
+    const K = win(`KP${native}`);
+    K.shown = projectNamed('Rozdelane', 'Text.');
+    const name = `Rozdelane${native ? '' : 2}`;
+    const path = `${ROOT}/${name}/${name}.aidraft.json`;
+    const seen: unknown[] = [];
+    const g = gateWrite((p) => p === path);
+    const made = K.store.createLocal(name, ROOT).then(() => void seen.push('made'));
+    let placed = K.store.placed().then((ok) => void seen.push(ok));
+    await g.atWrite;
+    await wait(5);
+    seen.push(K.store.placing);
+    g.release();
+    await Promise.all([made, placed]);
+    eq(`#765: a new file: waited for until it is there and bound${how}`, [seen, files.has(path), K.store.locKey, K.store.placing], [[true, 'made', true], true, `local:${path}`, false]);
+    // … and it fails: said, no folder left, the project where it was
+    const bad = `${ROOT}/Nejde/Nejde.aidraft.json`;
+    failWrites.add(bad);
+    const failed = K.store.createLocal('Nejde', ROOT).catch(() => 'failed');
+    const f = K.store.placed();
+    const shared = K.store.createLocalDetached('Nejde', ROOT, K.shown).catch(() => 'failed');
+    eq(`#765: … it fails: told so${how}`, [await f, await failed, await shared, K.store.locKey, files.has(bad), ...(native ? [dirs.has(`${ROOT}/Nejde`)] : [])], [false, 'failed', 'failed', `local:${path}`, false, ...(native ? [false] : [])]);
+    failWrites.delete(bad);
+    if (native) {
+      eq('#765: … then it works under the same name', [await K.store.createLocal('Nejde', ROOT).then(() => K.store.name), files.has(bad)], ['Nejde', true]);
+      let go!: () => void;
+      let at!: () => void;
+      const reached = new Promise<void>((r) => (at = r));
+      renameGate = { reached: at, release: new Promise<void>((r) => (go = r)) };
+      const renamed = K.store.rename('Prejmenovane');
+      await reached;
+      const now = K.store.placing;
+      placed = K.store.placed().then((ok) => void seen.push(ok, K.store.name));
+      go();
+      await Promise.all([renamed, placed]);
+      eq('#765: a rename is waited for', [now, seen.slice(-2), K.store.placing], [true, [true, 'Prejmenovane'], false]);
+      // Overtaken by another opening is no failure; nothing under way: at once
+      const over = K.store.createLocal('Predbehnuto', ROOT, () => false).catch((e) => e?.constructor?.name);
+      eq('#765: overtaken: nothing to say', [await K.store.placed(), await over, await K.store.placed()], [true, 'StaleOpen', true]);
+    }
+  }
+  nativeFs = true;
 
   // #72: the folder renamed, its file not – the folder goes back, nothing changed
   {
