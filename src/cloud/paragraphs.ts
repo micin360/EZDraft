@@ -2538,11 +2538,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = obj(raw);
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && l.every((p) => str(x?.other).includes(p.s.trim()));
     });
-    // (A new text of somebody else who wrote over at the same time, told by them: not put where the paragraph went as well, #750.)
-    if (!thrown && late && !s.told && s.over === undefined) {
+    // (A new text of somebody else who wrote over at the same time: they tell it, or it holds – not heard of from them for
+    // a while, it is put where the paragraph went, #750.)
+    if (!thrown && !s.told && s.over === undefined) {
       const all = rewrites(s.m, s.y);
-      const x = (p: Piece) => (isOwn(p.c) || !p.s.trim() ? null : textAt(s.m, all, p.c, p.k + p.s.length - 1));
-      const run = all.all.size > 1 ? s.run.filter((p) => !(x(p) && isCrossed(all, x(p)!) && isListed([p]))) : s.run;
+      const theirs = new Set(all.all.size < 2 ? [] : s.run.filter((p) => {
+        const x = isOwn(p.c) || !p.s.trim() || !after.some((e) => unread(e, p.c, p.k + p.s.length - 1)) ? null : textAt(s.m, all, p.c, p.k + p.s.length - 1);
+        return !!x && isCrossed(all, x);
+      }));
+      if (!late && [...theirs].some((p) => !isListed([p]))) {
+        marked = true;
+        due = Math.min(due, s.at + LATE_MS + 1);
+        return wrote;
+      }
+      const run = s.run.filter((p) => !theirs.has(p) || !isListed([p]));
       if (run.length < s.run.length) s = { ...s, run };
     }
     // Written over whole by more people at once (#750): the text of one that gives way takes nothing out of here.
