@@ -498,7 +498,7 @@ for (const how of ['said', 'came back'] as const) {
   const big = ' ' + 'y'.repeat(260_000);
   busy(() => write(a, (p) => (p.schedule.days[0].notes = big)));
   await a.persistNow();
-  Y.applyUpdate(a.engine.doc, server.edits((p) => (p.schedule.days[0].title = 'Jana')), REMOTE_ORIGIN);
+  Y.applyUpdate(a.engine.doc, server.edits((p) => (p.blocks[0].text = 'INT. DUM - DEN')), REMOTE_ORIGIN);
   a.storeNow();
   cut(a);
   const key = tailKey('u1', pid, own(a));
@@ -549,7 +549,8 @@ for (const how of ['said', 'came back'] as const) {
   await d.stop();
   eq('refused, the project left: beside the copy for the other window', left(pid).length, 1);
   news(pid);
-  eq('… which sends it', await until(() => server.shows.blocks[1].text.includes('Tři.') && !left(pid).length), true);
+  const sent = await until(() => server.shows.blocks[1].text.includes('Tři.') && !left(pid).length);
+  eq('… which sends it', [sent, ...(sent ? [] : [server.shows.blocks[1].text, left(pid).map((k) => localStorage.getItem(k)?.replace(/"state":"[^"]*"/, '')), text(b), text(c), await queued(pid), b.incomplete, c.incomplete])], [true]);
   await Promise.all([b.stop(), c.stop()]);
 }
 {

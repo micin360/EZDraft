@@ -923,6 +923,10 @@ export class CollabSession {
     this.queueLacksFrom ??= new Map();
     for (const [c, n] of startsOf(updates)) this.queueLacksFrom.set(c, Math.min(n, this.queueLacksFrom.get(c) ?? n));
   }
+  /** An edit made here isn't in the queue: on its way, or refused. */
+  private get queueRefuses(): boolean {
+    return this.unstored.length > 0 || this.unqueued > 0;
+  }
   /** Some of the edits here aren't in the queue. */
   private get notQueued(): boolean {
     return !!this.queueLacksFrom || this.unstored.length > 0;
@@ -951,7 +955,7 @@ export class CollabSession {
         this.lacking(now);
       }
       this.store();
-      if (this.tails.length && !this.notQueued && !this.stopped) this.schedulePersist(); // (it waited for the queue)
+      if (this.tails.length && !this.queueRefuses && !this.stopped) this.schedulePersist(); // (it waited for the queue)
     });
   }
 
@@ -1032,9 +1036,10 @@ export class CollabSession {
       this.rowTag = merged ? null : tag;
       this.savedSv = sv;
       this.savedAt = at;
-      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while the queue lacks some of it, #788.)
+      // (One written meanwhile has more than the copy: it stays for the next write. The own one also while an edit made here isn't in the queue, #788.)
       if (this.tails.length && this.tailAt <= at) {
-        const own = this.notQueued ? tailKey(this.uid, this.pid, this.tagBase) : '';
+        const own = this.queueRefuses ? tailKey(this.uid, this.pid, this.tagBase) : '';
+        if (!own) this.tailAt = -1; // (closed later with something the queue lacks, it is left again)
         const had = this.tails;
         this.tails = had.filter((t) => t.key === own);
         await dropTails(had.filter((t) => t.key !== own));
