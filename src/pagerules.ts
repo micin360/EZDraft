@@ -4,6 +4,7 @@
  * words for the settings and the menu, and the one-time message that page counts may have changed. The
  * pagination itself is in paginate.ts, the steps of Zpět / Znovu in pagelayout.ts (widthStep, breakStep).
  */
+import { writeStyle } from './domwrite';
 import type { PageRules, Pagination } from './paginate';
 import { getSetting, setSetting } from './settings';
 import { formatCss } from './scriptformats';
@@ -13,12 +14,11 @@ import { formatCss } from './scriptformats';
  * format template (#356, D-178) as `data-format` – its CSS (scriptformats.ts formatCss) is added to the page once.
  */
 export function setRulesVars(el: HTMLElement, rules: PageRules) {
-  if (rules.width === 61) el.style.setProperty('--full-w', '6.1in');
-  else el.style.removeProperty('--full-w');
+  writeStyle(el, '--full-w', rules.width === 61 ? '6.1in' : null);
   if (rules.format) {
     addFormatCss(el.ownerDocument);
-    el.dataset.format = rules.format;
-  } else delete el.dataset.format;
+    if (el.dataset.format !== rules.format) el.dataset.format = rules.format;
+  } else if (el.dataset.format !== undefined) delete el.dataset.format;
 }
 
 function addFormatCss(doc: Document) {

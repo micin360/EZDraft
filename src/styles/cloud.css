@@ -57,6 +57,50 @@
     display: none;
   }
 }
+/* A refused delivery (#706): its buttons are always whole. The save state and the sharing (unless they say an error too)
+   are not shown meanwhile, the workspaces show icons (narrow.css). Then the reason gives way – it only gets the room that
+   is left –, the project name and the words „⚠ Neodesláno“. */
+.sync-refused #save-status:not([data-state='error']),
+.sync-refused #cloud-status:not([data-state='error']) {
+  display: none;
+}
+.sync-refused .bar-start > .btn {
+  flex: none;
+}
+.sync-refused .doc-id {
+  flex: 1 1 auto;
+  gap: 4px;
+}
+.sync-refused .doc-id > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync-refused .doc-id > .doc-name {
+  max-width: 16ch;
+  flex-shrink: 8;
+}
+/* Its parts stand in the bar one by one: only the words and the reason can get shorter. */
+.sync-refused #sync-status:not([hidden]) {
+  display: contents;
+}
+.sync-refused .sync-fix {
+  flex: none;
+}
+.sync-refused .sync-text {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync-refused .sync-why {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .save-status .sync-fix:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;

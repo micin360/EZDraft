@@ -9,7 +9,7 @@
 // The outbox is driven by hand (`deliver`) – the queues stay offline so nothing runs on its own.
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
-import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import { FakeBusHub, FakeLockHub, lateAnswers } from './fakes/locks';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const dialogs: string[] = [];
@@ -31,7 +31,7 @@ const { db, getDoc, putDoc } = await import('../src/local/db');
 (await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectLocks, TAKEN } = await import('../src/local/projectlock');
-const { ProjectStore, StaleOpen } = await import('../src/store');
+const { driveHas, ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
 type LockTimes = import('../src/local/projectlock').LockTimes;
@@ -150,10 +150,10 @@ type Win = {
   locks: InstanceType<typeof ProjectLocks>;
   store: InstanceType<typeof ProjectStore>;
 };
-function win(id: string, withCopies = false): Win {
+function win(id: string, withCopies = false, api = hub.client(id)): Win {
   const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], times: { ...TIMES } } as unknown as Win;
   w.queue = new SyncQueue();
-  w.locks = new ProjectLocks(hub.client(id), bus.client(id), w.times);
+  w.locks = new ProjectLocks(api, bus.client(id), w.times);
   w.store = new ProjectStore(
     {
       project: () => w.shown,
@@ -270,6 +270,112 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('PL6: an error under the io lock releases it', ioAfter, [undefined, 'ran']);
   const none = new ProjectLocks(null, null);
   eq('PL7: no Web Locks -> not supported, everything allowed', [none.supported, await none.acquire('k'), await none.heldElsewhere('k')], [false, true, false]);
+}
+
+// ==================================================================== LA (#706): the browser's answer comes late
+{
+  /** The browser's answers reach the window long after the waiting (250–300 ms) is over. */
+  const LATE = 500;
+  const edit = (id: string) => lockName.edit(`drive:${id}`);
+  const slow = (id: string, ms: () => number = () => LATE) => win(id, false, lateAnswers(hub.client(id), ms));
+
+  onDrive('dLA1', proj('LA.'));
+  const a = slow('la1');
+  await openIn(a, 'dLA1');
+  eq('LA1: nobody has the project, the answer comes after the waiting -> opened for editing', [a.store.lockState, a.store.readOnly, hub.holder(edit('dLA1'))], ['own', false, 'la1']);
+  // The other one asks while it is held: read-only, nothing taken, nothing left waiting but its watching
+  const b = slow('la2');
+  await openIn(b, 'dLA1');
+  eq('LA2: another window really edits it -> read-only, nothing taken from it', [b.store.lockState, b.store.readOnly, b.locks.holds('drive:dLA1'), a.store.lockState, hub.holder(edit('dLA1'))], ['elsewhere', true, false, 'own', 'la1']);
+  b.locks.stopWatch('drive:dLA1');
+
+  // The request itself reaches the browser late (the page was busy before sending it)
+  onDrive('dLA3', proj('LA3.'));
+  const hubC = hub.client('la3');
+  const c = win('la3', false, { query: () => hubC.query(), request: (n, o, cb) => wait(n === edit('dLA3') ? LATE : 0).then(() => hubC.request(n, o, cb)) });
+  await openIn(c, 'dLA3');
+  eq('LA3: the request reached the browser after the waiting -> opened for editing', [c.store.lockState, hub.holder(edit('dLA3'))], ['own', 'la3']);
+
+  // Two windows at once; whichever gets its answer late, one edits and the other knows it
+  for (const [n, msA, msB] of [[1, LATE, 0], [2, 0, LATE], [3, LATE, LATE + 200], [4, LATE + 200, LATE]] as const) {
+    const id = `dLA4${n}`;
+    onDrive(id, proj('LA4.'));
+    const x = slow(`la4x${n}`, () => msA);
+    const y = slow(`la4y${n}`, () => msB);
+    const both: number[] = [];
+    const seen = setInterval(() => both.push([x, y].filter((w) => w.locks.holds(`drive:${id}`)).length), 5);
+    await Promise.all([openIn(x, id), openIn(y, id)]);
+    await wait(LATE + 300); // an answer still on its way would change it now
+    clearInterval(seen);
+    const states = [x, y].map((w) => [w.store.lockState, w.locks.holds(`drive:${id}`), w.store.readOnly]);
+    eq(`LA4.${n}: two windows at once (answers after ${msA} / ${msB} ms) -> exactly one edits, never both`, [states.map((s) => s.join()).sort(), Math.max(...both)], [['elsewhere,false,true', 'own,true,false'], 1]);
+    x.locks.stopWatch(`drive:${id}`);
+    y.locks.stopWatch(`drive:${id}`);
+  }
+
+  // The lock itself, for all who wait for it (a new project, renaming, a shared folder, taking the lock again)
+  const raw = (id: string, times: LockTimes = {}, api = lateAnswers(hub.client(id), () => LATE)) => new ProjectLocks(api, bus.client(id), times);
+  const l1 = raw('la5');
+  eq('LA5: acquire with a short waiting -> held', [await l1.acquire('kLA5', 50), hub.holder(lockName.edit('kLA5'))], [true, 'la5']);
+  // Let go and taken again at once: this window's own lock on its way out is nobody else's
+  l1.release('kLA5');
+  eq('LA6: released and taken again at once -> held', [await l1.acquire('kLA5', 50), l1.holds('kLA5')], [true, true]);
+  // Taking over: the holder hands over, the answer about its lock comes late
+  const l2 = raw('la7', { acquireMs: 50, ackMs: 5000 });
+  eq('LA7: taken over with a late answer -> held here only', [await l2.takeOver('kLA5'), l2.holds('kLA5'), l1.holds('kLA5'), hub.holder(lockName.edit('kLA5'))], [{ ok: true }, true, false, 'la7']);
+  // Its own request is on its way: nobody is asked to hand over
+  const l3 = raw('la8', { acquireMs: 50, ackMs: 100 });
+  const own = l3.acquire('kLA8', 50);
+  eq('LA8: taking over while its own request is on its way -> held, no "doesn’t answer"', [await l3.takeOver('kLA8'), await own], [{ ok: true }, true]);
+
+  // Only watched by a read-only window (it takes the lock for a moment): never taken for an editor
+  let letGo!: () => void;
+  const gate = new Promise<void>((r) => (letGo = r));
+  const slowWatch = raw('la9', {}, lateAnswers(hub.client('la9'), () => gate, () => 0));
+  slowWatch.watchFree('kLA9', () => undefined);
+  await until('the watching window has it for a moment', () => hub.holder(lockName.edit('kLA9')) === 'la9');
+  const l4 = raw('la10', {}, hub.client('la10'));
+  const seen9 = [await l4.heldElsewhere('kLA9'), [...(await l4.editedElsewhere())].includes('kLA9')];
+  const got9 = l4.acquire('kLA9', 20);
+  await wait(60);
+  letGo();
+  eq('LA9: another window only learns whether it is free -> not edited elsewhere, taken once it lets go', [...seen9, await got9], [false, false, true]);
+  slowWatch.stopWatch('kLA9');
+
+  // Its own lock granted, only the answer is late: the browser says this window holds it
+  const l5 = raw('la14', { lateMs: 20 }, lateAnswers(hub.client('la14'), () => LATE, () => 0));
+  await l5.acquire('kLA14a', 5); // (it knows its own id from now on)
+  eq('LA14: the answer about its own lock much later than the checks -> waited for', await l5.acquire('kLA14', 5), true);
+  // A window that watches and doesn't run has it: nobody edits, yet it never comes – it can be forced (#53)
+  const stuck = raw('la15', {}, lateAnswers(hub.client('la15'), () => new Promise<void>(() => undefined), () => 0));
+  stuck.watchFree('kLA15', () => undefined);
+  await until('the stuck window has it', () => hub.holder(lockName.edit('kLA15')) === 'la15');
+  const l6 = raw('la16', { lateMs: 1, acquireMs: 5, ackMs: 50 }, hub.client('la16'));
+  l6.setGenStore({ read: async () => null, write: async () => undefined }, () => undefined);
+  eq('LA15: a window that only watches doesn’t answer -> not taken, "doesn’t answer"', [await l6.acquire('kLA15', 5), await l6.takeOver('kLA15'), l6.holds('kLA15')], [false, { ok: false, why: NO_ANSWER }, false]);
+  eq('LA16: … and forced once the user confirms it', [await l6.forceTakeOver('kLA15'), l6.holds('kLA15')], [{ ok: true }, true]);
+
+  // Forced here while an earlier request of this window still waits: that one ends too, and leaves nothing behind
+  hub.client('la17h').request(lockName.edit('kLA17'), {}, () => new Promise(() => undefined)).catch(() => undefined); // (forced away)
+  await until('another window holds it', () => hub.holder(lockName.edit('kLA17')) === 'la17h');
+  const l7 = raw('la17', { ackMs: 10, lateMs: 5 }, hub.client('la17'));
+  l7.setGenStore({ read: async () => null, write: async () => undefined }, () => undefined);
+  const forced = l7.forceTakeOver('kLA17');
+  await wait(0);
+  const early = l7.acquire('kLA17', 200);
+  const done7 = await Promise.all([forced, Promise.race([early, wait(5_000).then(() => 'never')])]);
+  l7.release('kLA17');
+  await wait(20);
+  eq('LA17: forced while its own request waits -> both end, the lock is free once let go', [done7, hub.holder(lockName.edit('kLA17')) ?? null, hub.waiters(lockName.edit('kLA17'))], [[{ ok: true }, true], null, 0]);
+
+  // Nothing known: as before, never both. The browser answers nothing at all -> it ends, and a late answer is let go
+  const dumb = raw('la11', { lateMs: 1 }, { request: () => new Promise(() => undefined), query: () => new Promise(() => undefined) });
+  const broken = raw('la12', {}, { request: () => new Promise(() => undefined), query: () => Promise.reject(new Error('x')) });
+  eq('LA10: no answer to anything / the question fails -> not held', await Promise.all([dumb.acquire('kLA10', 20), broken.acquire('kLA10', 20)]), [false, false]);
+  let lateCb: ((l: unknown) => unknown) | null = null;
+  const old = raw('la13', {}, { request: async (n, _o, cb) => (n === lockName.edit('kLA11') ? new Promise(() => (lateCb = cb)) : cb({})), query: async () => ({ held: [{ name: lockName.edit('kLA11'), clientId: 'other', mode: 'exclusive' }] }) });
+  const refused = await old.acquire('kLA11', 20);
+  eq('LA11: answered "no", the lock comes after all -> let go at once', [refused, lateCb!({}) === undefined, old.holds('kLA11')], [false, true, false]);
 }
 
 // ==================================================================== LL (#52): a local file's short lock
@@ -958,6 +1064,60 @@ onDrive('dA', proj('Začátek.'));
   await drained(); // the delivery has ended: what it would show or save here would be done by now
   const d = drive.get('dP1')!.content;
   eq('P1: delivered while taking over – merged on Drive, not shown or saved in the window not loaded yet', [err, V.store.lockState, V.merges, V.store.pending, has(d, 'U uložilo.'), has(d, 'vzdálená P1')], [null, 'taking', 0, false, true, true]);
+}
+
+// ==================================================================== NW (#706): what one window sent, the others learn
+{
+  const [n1, n2] = ['nw1', 'nw2'].map((id) => new ProjectLocks(hub.client(id), bus.client(id)));
+  const heard: string[] = [];
+  n1.setNews((w) => void heard.push(`1 ${w}`));
+  n2.setNews((w) => void heard.push(`2 ${w}`));
+  n1.news('drive-save:f');
+  await until('the news arrives', () => heard.length > 0);
+  await wait(20);
+  eq('NW1: news reaches the other windows, not the one that tells it', heard, ['2 drive-save:f']);
+
+  // Is a project's content in its Drive file? By what the device knows, nothing asked.
+  onDrive('dNW', proj('Na Disku.'));
+  const w = win('nw3');
+  await openIn(w, 'dNW');
+  typeIn(w, 'Před pádem.');
+  await w.store.save();
+  const mine = JSON.parse(JSON.stringify(w.shown)) as Project;
+  eq('NW2: its save still waits -> not in the file', await driveHas('uT', 'dNW', 1, async () => mine), false);
+  eq('NW3: (delivered)', await deliver(w, 'dNW'), null);
+  const other = { ...mine, blocks: [...mine.blocks, { id: 'x1', type: 'action', text: 'Jen v záloze.' }] };
+  eq('NW4: sent -> in the file; other content / another account / an unknown file -> not', [await driveHas('uT', 'dNW', 1, async () => mine), await driveHas('uT', 'dNW', 2, async () => other), await driveHas('uX', 'dNW', 1, async () => mine), await driveHas('uT', 'dNW?', 1, async () => mine)], [true, false, false, false]);
+  // Written on since: the version is one of those the file's was made from – or not (another line's, never said to be in it)
+  const { pushHistory } = await import('../src/local/drivehistory');
+  const { contentId } = await import('../src/local/drivelineage');
+  const [c1, c2, c3] = [mine, other, proj('Z jiné řady.')].map((p) => JSON.stringify(p));
+  const [h1, h2, h3] = await Promise.all([c1, c2, c3].map(contentId));
+  await db.transaction('rw', db.docs, () => pushHistory('uT', 'dNW5', [{ h: h1, seen: {}, anc: [], content: c1 }, { h: h3, seen: {}, anc: [], content: c3 }]));
+  await db.docs.put({ key: 'base:drive:uT:dNW5', content: c2, version: '3', info: { h: h2, seen: {}, anc: [h1] }, updatedAt: 1 });
+  eq('NW5: a version the file’s was made from -> in it; another one kept here -> not', [await driveHas('uT', 'dNW5', 1, async () => mine), await driveHas('uT', 'dNW5', 2, async () => JSON.parse(c3))], [true, false]);
+  // A "no" holds until another version comes
+  await db.docs.put({ key: 'base:drive:uT:dNW5', content: c3, version: '4', info: { h: h3, seen: {}, anc: [h2, h1] }, updatedAt: 2 });
+  eq('NW6: asked again once the file’s version is another one', await driveHas('uT', 'dNW5', 2, async () => JSON.parse(c3)), true);
+  // The content put back as an earlier version was: that one is in the line, this change isn't sent
+  const at2 = (p: Project, version: number) => ({ ...p, rev: { ...(p.rev ?? { updatedAt: 1 }), version } }) as Project;
+  const [v1, v2] = [at2(mine, 1), at2(other as Project, 2)].map((p) => JSON.stringify(p));
+  const [k1, k2] = await Promise.all([v1, v2].map(contentId));
+  await db.transaction('rw', db.docs, () => pushHistory('uT', 'dNW8', [{ h: k1, seen: {}, anc: [], content: v1 }]));
+  await db.docs.put({ key: 'base:drive:uT:dNW8', content: v2, version: '2', info: { h: k2, seen: {}, anc: [k1] }, updatedAt: 1 });
+  eq('NW8: work put back as an earlier version -> not in the file; that version itself -> in it', [await driveHas('uT', 'dNW8', 1, async () => at2(mine, 2)), await driveHas('uT', 'dNW8', 2, async () => at2(mine, 1))], [false, true]);
+  // Known already: the content isn't even read. Something queued, or a newer app's project: never
+  let read = 0;
+  await driveHas('uT', 'dNW8', 1, async () => (read++, mine));
+  eq('NW9: compared already -> not read again', read, 0);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dNW8', payload: v2, timestamp: 1, attempts: 0, uid: 'uT' });
+  eq('NW10: something of the file waits -> not, whatever its content', await driveHas('uT', 'dNW8', 3, async () => at2(mine, 1)), false);
+  await db.sync_queue.where('key').equals('dNW8').delete();
+  eq('NW11: a newer app’s project -> not (what it holds isn’t known here)', await driveHas('uT', 'dNW8', 4, async () => ({ ...at2(mine, 1), rev: { updatedAt: 1, version: 1, lv: 999, rw: 999 } })), false);
+  // A save not queued yet (the copy says so)
+  const { valueHash } = await import('../src/conflicts');
+  await db.docs.put({ key: 'cache:drive:uT:dNW5', content: c1, info: { unq: valueHash(c1) }, updatedAt: 3 });
+  eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', 3, async () => JSON.parse(c3)), false);
 }
 
 // ==================================================================== NL: no Web Locks (as before)

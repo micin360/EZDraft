@@ -9,6 +9,8 @@ import type { LockApi, LockBus } from '../../src/local/projectlock';
 
 type Req = {
   name: string;
+  /** Only told by `query()`: shared ones are granted one after another too. */
+  mode: 'exclusive' | 'shared';
   client: string;
   cb: (lock: unknown) => unknown;
   resolve: (v: unknown) => void;
@@ -47,7 +49,7 @@ export class FakeLockHub {
     return {
       request: (name, opts, cb) =>
         new Promise((resolve, reject) => {
-          const r: Req = { name, client: id, cb, resolve, reject };
+          const r: Req = { name, mode: opts.mode ?? 'exclusive', client: id, cb, resolve, reject };
           if (this.dead.has(id)) return; // a crashed tab never gets anything
           if (opts.signal?.aborted) return reject(abortError());
           if (opts.steal) {
@@ -87,8 +89,8 @@ export class FakeLockHub {
           this.pump(name);
         }),
       query: async () => ({
-        held: [...this.held].map(([name, h]) => ({ name, clientId: h.client, mode: 'exclusive' })),
-        pending: [...this.queue].flatMap(([name, q]) => q.map((r) => ({ name, clientId: r.client, mode: 'exclusive' }))),
+        held: [...this.held].map(([name, h]) => ({ name, clientId: h.client, mode: h.req.mode })),
+        pending: [...this.queue].flatMap(([name, q]) => q.map((r) => ({ name, clientId: r.client, mode: r.mode }))),
       }),
     };
   }
@@ -147,6 +149,39 @@ export class FakeLockHub {
     const r = this.queue.get(name)?.shift();
     if (r) this.grant(r);
   }
+}
+
+/**
+ * The locks as a busy window sees them (#706): they are granted at once, the answer reaches the window only after `ms()`
+ * – or once the promise it returns is done – (granted meanwhile for the others); `query()` after `queryMs()`. Given up before it came: let go when it arrives, as browsers do.
+ */
+export function lateAnswers(api: LockApi, ms: () => number | Promise<void>, queryMs = ms): LockApi {
+  const wait = async (m: number | Promise<void> = ms()) => void (await (typeof m === 'number' ? new Promise((r) => setTimeout(r, m)) : m));
+  return {
+    request: (name, { signal, ...opts }, cb) =>
+      new Promise((resolve, reject) => {
+        const queued = new AbortController();
+        let came = false;
+        signal?.addEventListener('abort', () => {
+          if (came) return;
+          queued.abort();
+          reject(abortError());
+        });
+        api
+          .request(name, { ...opts, ...(signal ? { signal: queued.signal } : {}) }, async (lock) => {
+            await wait();
+            if (signal?.aborted) return undefined;
+            came = true;
+            return cb(lock);
+          })
+          .then(resolve, reject);
+      }),
+    query: async () => {
+      const q = await api.query();
+      await wait(queryMs());
+      return q;
+    },
+  };
 }
 
 /** BroadcastChannel between the windows: to every other window, asynchronously, in order, as a copy. */

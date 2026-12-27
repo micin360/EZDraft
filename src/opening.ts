@@ -1076,7 +1076,7 @@ export class ProjectOpener {
   async restoreBackup(id: string, opts: { unsaved?: boolean; at?: number } = {}): Promise<{ msg: string | null; opened?: BackupOpen & { data: BackupData } }> {
     // Said on the backup's card; the backup stays (#536).
     if (this.importRuns(false)) return { msg: IMPORT_BUSY };
-    const info = (await this.h.backups.list()).find((b) => b.id === id);
+    const info = (await this.h.backups.list(false)).find((b) => b.id === id);
     // The backup's content, not its file (#66): „Otevřít zálohu“ in the message about it, or a backup with
     // changes that aren't in its file while that file is open in this window – opened unsaved, the file untouched.
     const unsaved = !!opts.unsaved || (!!info?.here && !!info.locKey && info.unsaved);
