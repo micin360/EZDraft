@@ -2533,6 +2533,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (lostKey && !known.get(lostKey)?.e?.s) return end();
     const after = lostKey ? [asThrown(lostKey, s.to)] : s.over === undefined ? newTo(s).filter((e) => !!e.a === thrown) : entriesOf(s.m);
     const late = Date.now() - s.at > LATE_MS;
+    /** Whether one record of the paragraph has all of these. */
+    const isListed = (l: readonly Piece[]) => mergeRecords(doc).some(([, raw]) => {
+      const x = obj(raw);
+      return (x?.place as { item?: unknown } | undefined)?.item === s.id && l.every((p) => str(x?.other).includes(p.s.trim()));
+    });
+    // (A new text of somebody else who wrote over at the same time, told by them: not put where the paragraph went as well, #750.)
+    if (!thrown && late && !s.told && s.over === undefined) {
+      const all = rewrites(s.m, s.y);
+      const x = (p: Piece) => (isOwn(p.c) || !p.s.trim() ? null : textAt(s.m, all, p.c, p.k + p.s.length - 1));
+      const run = all.all.size > 1 ? s.run.filter((p) => !(x(p) && isCrossed(all, x(p)!) && isListed([p]))) : s.run;
+      if (run.length < s.run.length) s = { ...s, run };
+    }
     // Written over whole by more people at once (#750): the text of one that gives way takes nothing out of here.
     let loose = false;
     /** The entry this text gave way to. */
@@ -2597,10 +2609,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const written = s.run.filter((p) => p.s.trim() && (s.over !== undefined ? p.k >= 2 ** 40 : unread(e, p.c, p.k + p.s.length - 1)));
     const mine = ownOf(s.id);
     const text = s.text ?? (mine && !loose && Object.entries(mine.w).some(([c, k]) => unread(e, Number(c), k)) && written.every((p) => mine.t.includes(p.s.trim())) ? mine.t : s.run.map((p) => p.s).join(''));
-    const heard = () => !s.told && mergeRecords(doc).some(([, raw]) => {
-      const x = obj(raw);
-      return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
-    });
+    // (Of a text written over by more people at once each of them tells their own, #750.)
+    const heard = () => !s.told && (re ? written.every((p) => isListed([p])) : isListed(written));
     const IN_TEXT = `w:${s.m}|text|`;
     /** Whether all that was written there was put into a text kept as a value by another device (a mark: its last character, how many). */
     const isPut = (): boolean => {
@@ -3128,7 +3138,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, which).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, which, valueHash(text)])), rec]];
       drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)), true);
       set([...recs, ...notes]);
-      anc.keepAt(key, { ...s, text, told: [...recs.map(([x]) => x), ...noted], ...(by ? { by } : {}) });
+      if (by && !late) due = Math.min(due, s.at + LATE_MS + 1);
+      const { read: _r, ...was } = s;
+      anc.keepAt(key, { ...was, text, told: [...recs.map(([x]) => x), ...noted], ...(by ? { by, ...(late ? { read: 1 as const } : {}) } : {}) });
       return wrote;
     }
     // Deleted: it stays deleted, what was written here is in the list.

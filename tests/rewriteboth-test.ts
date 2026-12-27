@@ -157,8 +157,8 @@ for (const ids of [[1, 2], [2, 1]]) {
   settle([a, b]);
   eq('… then one', wrong([a, b], TEXTS.slice(0, 2)), '');
 }
-// Heard of one who knew of a third one, whose own words are still on the way: which text holds is not known yet, both
-// stay. (By what is here the one heard of would hold; with the third one's it is the other one.)
+// Heard of one who cleared the text of a third one, which is still on the way: which one holds is not known yet, this one
+// stays. (By what is here it would give way; with the third one's it holds.)
 {
   const [a, b, c] = start([3, 1, 4]);
   a.text(TEXTS[0]);
@@ -166,12 +166,12 @@ for (const ids of [[1, 2], [2, 1]]) {
   take(c, b);
   const own: Uint8Array[] = [];
   b.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o === REMOTE_ORIGIN || own.push(u)));
-  b.text(TEXTS[1]);
+  b.text('');
   for (const u of own) put(u, a);
   a.read();
-  eq('a third one still on the way: both texts stay', [TEXTS.slice(0, 2).map((t) => a.now.includes(t)), a.open.length], [[true, true], 0]);
+  eq('a third one still on the way: the text stays', [a.now, a.open.length], [TEXTS[0], 0]);
   settle([a, b, c]);
-  eq('… then one', [wrong([a, b, c], TEXTS.slice(0, 2)), a.now], ['', TEXTS[0]]);
+  eq('… and holds', [a, b, c].map((d) => [d.now, d.open.some((x) => x.other === TEXTS[0])]), Array(3).fill([TEXTS[0], false]));
 }
 // The same words by both: once in the script, nothing to choose from.
 for (const ids of [[1, 2], [2, 1]]) {
