@@ -191,6 +191,8 @@ export interface VersionLinks {
   isCleared(item: string, field: string, id: string): boolean;
   /** Whether a version is only a merge of others, nothing written in it. */
   onlyMerge(id: string): boolean;
+  /** Merges the texts of footnotes written at once (#791): a paragraph taken elsewhere takes them along; true = written. */
+  mergeNotes(): boolean;
 }
 /** Versions of one value looked through at most. */
 const VERSIONS = 5_000;
@@ -2732,9 +2734,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /** Inside a transaction of the engine; true = something written. */
   const settle = (): boolean => {
+    const notes = links.mergeNotes();
     const wrote = settleAll();
     if (wrote) merged = true;
-    return withdraw() || wrote;
+    return withdraw() || wrote || notes;
   };
   const settleAll = (deep = 0): boolean => {
     if (!looked) {

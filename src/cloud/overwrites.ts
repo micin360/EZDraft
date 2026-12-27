@@ -41,7 +41,7 @@ import { CONFLICT_LIMITS, type ConflictPlace } from '../types';
 import { samePlace } from '../writingplace';
 import { textDiff } from '../textdiff';
 import { REF_COLLECTIONS } from './doclayout';
-import { convertedText, isNoteGone, liveKey, NOTE_TEXTS, noteOfText, noteTextNow, placedNotes } from './noterecords';
+import { convertedText, goneNotes, isNoteGone, liveKey, NOTE_TEXTS, noteOfText, noteTextNow, placedNotes } from './noterecords';
 import { watchParagraphs } from './paragraphs';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
@@ -550,7 +550,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const doc = engine.doc;
   const anc = new Ancestors(store);
   /** Paragraphs of the script deleted or moved over an edit (#577, D-200). */
-  const paras = watchParagraphs(engine, anc, origins, { from: (id) => from(id), isCleared: (item, field, id) => isCleared({ col: 'blocks', item, field, json: false }, id), onlyMerge: (id) => onlyMerge(id) });
+  const paras = watchParagraphs(engine, anc, origins, { from: (id) => from(id), isCleared: (item, field, id) => isCleared({ col: 'blocks', item, field, json: false }, id), onlyMerge: (id) => onlyMerge(id), mergeNotes: () => mergeNotes() });
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
   /**
@@ -1821,7 +1821,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (!had) here.push([k, { type: m as unknown as Y.AbstractType<unknown>, key, where, others }]);
       else for (const [x, v] of others) if (![...had.others.keys()].some((y) => closure([y]).set.has(x))) had.others.set(x, v);
     }
-    if (!here.length) return;
+    if (here.length) settleOnly(here);
+  };
+  /** Merges only these of the versions waiting. */
+  const settleOnly = (here: [string, Replaced][]) => {
     const rest = { pending: [...pending], revived: [...revived], parts: [...parts], arrived: [...arrived], marked };
     for (const x of [pending, revived, parts, arrived]) x.clear();
     marked = false;
@@ -1841,6 +1844,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const k of rest.arrived) arrived.add(k);
       marked = rest.marked;
     }
+  };
+
+  /** Whether a footnote's text is only gone: the one written over it is still to come. */
+  const awaitsNote = (r: Replaced) => r.where.note !== undefined && !!r.type._map.get(r.key)?.deleted && !isNoteGone(doc, r.where.note);
+  /** `VersionLinks.mergeNotes` */
+  const mergeNotes = (): boolean => {
+    const here = [...pending].filter(([, r]) => r.where.note !== undefined && r.others.size > 0 && !awaitsNote(r));
+    if (here.length) settleOnly(here);
+    return here.length > 0;
   };
 
   /** This device's own version waiting to be merged with the one shown (a local edit continues it). */
@@ -2015,7 +2027,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (A field only written over by a text still to come: its versions wait for it.)
       for (const [k, r] of [...pending]) {
         const cur = r.type._map.get(r.key);
-        if (!r.others.size || !cur?.deleted || !(isAway(r.where, idKey(verId(cur))) || (r.where.note !== undefined && !isNoteGone(doc, r.where.note)))) pending.delete(k);
+        if (!r.others.size || !cur?.deleted || !(isAway(r.where, idKey(verId(cur))) || awaitsNote(r))) pending.delete(k);
       }
       revived.clear();
       parts.clear();
@@ -2136,6 +2148,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (over) setMark('b', item, `${idKey(verId(cur))} ${over}`);
         }
       }
+      // (A footnote deleted: this session's own text still waiting to be merged was deleted knowingly too.)
+      for (const key of tr.changed.get(goneNotes(doc).maps[0] as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
+        const where = key === null ? null : noteAt(key);
+        const r = where && pending.get(placeKey(where));
+        if (where && r) for (const id of [...r.others.keys()]) if (isOwn(id)) r.others.delete(id);
+      }
       markCleared(tr);
       // A value typed again where it was cleared (a metadata field, a setting, a synopsis): a new one, not the old one kept.
       const names = new Map<unknown, string>();
@@ -2145,7 +2163,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
           if (key === null || !cur) continue;
           const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
-          if (!where || cur.deleted || where.note !== undefined || (where.json && !CLEARED.has(where.col))) continue;
+          if (!where || cur.deleted || (where.json && !CLEARED.has(where.col))) continue;
           // (Back with its item, whose deletion is taken back: nothing typed.)
           if (WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
             const it = doc.getMap(x.slice(0, x.indexOf('/')))._map.get(x.slice(x.indexOf('/') + 1));
@@ -2157,6 +2175,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             continues(where, type as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);
             continue;
           }
+          if (where.note !== undefined) continue; // (a footnote's text is written again only when it is deleted for good)
           readKeys();
           const prefix = `n:${placeKey(where)}|`;
           const older = closure([idKey(o)]).set;
@@ -2380,7 +2399,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const here = !it.deleted || Y.isDeleted(tr.deleteSet, it.id);
           if (here && !tr.local && isTold(where) && !had.has(k) && !unseen.has(id)) had.set(k, { id, where, type, key });
           if (here || lost()) prev = it;
-          if (!here && isTold(where) && !isCleared(where, id)) left = waited(it, id);
+          if (!here && (where.note !== undefined ? !isNoteGone(doc, where.note) : isTold(where) && !isCleared(where, id))) left = waited(it, id);
           break;
         }
         const marked = pending.get(k);

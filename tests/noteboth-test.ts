@@ -3,10 +3,11 @@
 // edit or not. Changes at different places of the text are both in it. One edit alone, the same text from both and an
 // ordinary later edit leave no record. The clock is the test's own.
 import * as Y from 'yjs';
+import { cycleAlt } from '../src/alts';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { resolveConflict } from '../src/conflicts';
-import { FOOTNOTE_MAX, groupMarks, type Span } from '../src/textmarks';
+import { flatMarks, FOOTNOTE_MAX, groupMarks, type Span } from '../src/textmarks';
 import { rebaseMarks } from '../src/undorebase';
 import { newProject, type Project } from '../src/types';
 
@@ -30,6 +31,7 @@ const start = (text: string): Project => {
     { id: 'a1', type: 'action', text: 'Petr vstane z postele.' },
     { id: 'a2', type: 'action', text: 'Jde k oknu.' },
   ]);
+  p.alts = [{ id: 'v1', b: 'a2', type: 'action', text: 'Otočí se ke dveřím.', at: 5, o: 1 }] as Project['alts'];
   p.textMarks = [{ blockId: 'a2', start: 9, end: 10, kind: 'footnote', note: { id: 'f1', text } }];
   return p;
 };
@@ -192,6 +194,82 @@ for (const [ca, cb, cc] of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) {
   settle(list);
   const p = read(list[0]);
   eq(`written over a deletion and a text not read (${ca}${cb}${cc}): both texts are told`, [text(p), WORDS.slice(0, 2).every((w) => recs(p).some((c) => c.other === w || c.kept === w))], [null, true]);
+}
+
+// Rewritten by two while the third one puts the paragraph away: the text of both goes with it, or is told.
+const gone: Step = (p) => void ((p.blocks = p.blocks.filter((b) => b.id !== 'a2')), (p.textMarks = p.textMarks!.filter((m) => m.blockId !== 'a2')));
+const AWAY: [string, Step][] = [
+  ['an alternate taken in', (p) => {
+    const b = p.blocks.find((x) => x.id === 'a2')!;
+    const by = groupMarks(p.textMarks);
+    const v = cycleAlt(p, { ...b, fm: by.get('a2') }, 1)!;
+    Object.assign(b, { type: v.type, text: v.text });
+    by.set('a2', v.fm ?? []);
+    p.textMarks = flatMarks(by, p.blocks);
+  }],
+  ['put into the stash', (p) => {
+    const b = p.blocks.find((x) => x.id === 'a2')!;
+    const fm = groupMarks(p.textMarks).get('a2');
+    gone(p);
+    p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 }], paras: [{ id: b.id, s: 'st1', type: b.type, text: b.text, o: 0, ...(fm ? { fm } : {}) }] } as never;
+  }],
+  ['deleted', gone],
+  ['moved', (p) => void p.blocks.splice(0, 0, p.blocks.splice(2, 1)[0])],
+];
+for (const [away, step] of AWAY) {
+  for (const ids of [[11, 7, 23], [11, 23, 7], [3, 7, 5]]) {
+    for (const [kind, texts, words] of [
+      ['at different places', ['Starý dům stojí na rohu ulice.', 'Dům stojí na rohu ulice Dlouhé.'], ['Starý', 'Dlouhé']],
+      ['anew', [WORDS[0], WORDS[1]], ['Chata', 'Statek']],
+    ] as const) {
+      for (const first of [0, 1, 2]) {
+        const list = devs(ids);
+        const [a, b, c] = list;
+        change(b, put(texts[0]));
+        change(c, put(texts[1]));
+        change(a, step);
+        // (Two of them meet first, the third one gets all of it at once.)
+        if (first < 2) settle([a, first ? b : c]);
+        settle(list);
+        const p = read(a);
+        const all = JSON.stringify([p.textMarks, p.alts, p.stash, open(p)]);
+        const name = `${away} while two rewrite it ${kind} (${ids.join('/')}, ${['the third first', 'the second first', 'all at once'][first]})`;
+        eq(`${name}: both are somewhere`, words.filter((w) => !all.includes(w)), []);
+        const state = list.map((d) => ((q) => JSON.stringify([q.textMarks, q.alts, q.stash, open(q).map((x) => [x.id, x.kept, x.other]).sort()]))(read(d)));
+        eq(`${name}: the same everywhere`, state.every((x) => x === state[0]), true);
+      }
+    }
+  }
+}
+
+// Deleted here on purpose while the other one's text is on its way: the text of this very session is no news.
+for (const [ca, cb] of [[1, 2], [2, 1]]) {
+  const list = devs([ca, cb]);
+  change(list[0], put(WORDS[0]));
+  change(list[1], put(WORDS[1]));
+  const p = read(list[0]);
+  send(list[1], list[0]);
+  drop(p);
+  push(list[0], p);
+  read(list[0]);
+  eq(`one's own text deleted with the footnote (${ca}/${cb}): only the other one is told`, recs(read(list[0])).map((c) => c.other), [WORDS[1]]);
+}
+
+// The window closed while its text waits for one still to come: told by the next one.
+{
+  const [a, b] = devs([2, 5]);
+  change(a, put(WORDS[0]));
+  change(b, put(WORDS[1]));
+  send(b, a);
+  change(b, put(WORDS[2]));
+  // (What is gone is known before what is new.)
+  Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc, Y.encodeStateVector(b.e.doc)), REMOTE_ORIGIN);
+  const d = dev(12, a.rows);
+  Y.applyUpdate(d.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+  read(d);
+  send(b, d);
+  read(d);
+  eq('the window closed while its text waits for one to come: both are there', said(read(d)), [WORDS[0], WORDS[2]].sort());
 }
 
 // Offline: several edits on each side, a window closed and opened again meanwhile.
