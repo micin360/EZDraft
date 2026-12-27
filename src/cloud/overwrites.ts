@@ -909,6 +909,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const [k, o] = was;
     return (goesOn(k, now[0], o) && goesOn(o, now[1], k)) || (goesOn(k, now[1], o) && goesOn(o, now[0], k));
   };
+  /** The two versions of a record in the order of its texts (two devices may have told it each the other way round). */
+  const versionsIn = (where: Where, field: string, id: string, rec: { kept?: unknown; other?: unknown }): string[] => {
+    const v = versionsOf(id);
+    if (v.length < 2) return v;
+    const [k, o] = v.slice(0, 2).map((x) => fieldOf(where, rawAt(x), field));
+    return k !== rec.kept && o !== rec.other && (k === rec.other || o === rec.kept) ? [v[1], v[0], ...v.slice(2)] : v;
+  };
   const originIn = (where: Where, field: string, x: Side) => originOf(where, x.v, field, rawAt(x.v), x.text).split(':');
   /** Whether both texts are one session's, one of them written on from the other (the versions may be another device's). */
   const ownForm = (where: Where, field: string, a: Side, b: Side): boolean => {
@@ -945,7 +952,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const rec = recordOf(raw);
       if (rec?.kind !== 'value' || !samePlace(rec.place, p)) continue;
       const old = !(Math.abs(Date.now() - Date.parse(String(rec.at))) < WRITING_AGE_MS); // (another writing, days ago)
-      const v = versionsOf(x);
+      const v = versionsIn(where, p.field, x, rec);
       check(x, v.length === 2 ? sidesOf(where, p.field, v, rec.kept, rec.other) : null, old);
     }
     for (const [x, o] of batch) if (x !== id && o.of.length === 2 && samePlace(o.c.place, p)) check(x, sidesOf(where, p.field, o.of, o.c.kept, o.c.other));
@@ -1289,10 +1296,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const [id, rec] of [...recordsAt(where.col, where.item), ...(where.col === 'alt' || where.col === 'sblk' || where.col === 'stash' ? noteRecords() : [])]) {
         if (goneMap.has(id) || resolved.has(id)) continue;
         const p = rec.place;
-        const [kv, ov] = versionsOf(id);
-        if (!kv || !ov) continue;
+        if (versionsOf(id).length < 2) continue;
         if (rec.kind !== 'value' || !p || typeof rec.kept !== 'string' || typeof rec.other !== 'string') continue;
         if (p.col !== 'footnote' && (p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field)) continue;
+        const [kv, ov] = versionsIn(where, fieldAt(p), id, rec);
         for (const t of tips) {
           const [hk, ho] = [t.set.has(kv), t.set.has(ov)];
           if (hk === ho) continue;
