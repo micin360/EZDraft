@@ -64,6 +64,8 @@ const HELD = 'u';
 const HELDS = 200;
 /** Marks of the alternates put back (`l:<entry>`): once – thrown away by the user, one never comes again. */
 const BACK = 'l:';
+/** Texts looked at after a merge, not told before (`tellLeft`, #750): by the text alone – several devices may see the same one missing. */
+const WATCHED = 'watched';
 /** The values of a paragraph beside its text. */
 const KEYS = ['type', 'synopsis', 'color', 'dual', 'img'] as const;
 /** Values of a line that are told when the line is gone (#624). */
@@ -1170,7 +1172,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           if (v !== alts.get(p)) {
             keepSaved(id, p, alts.get(p)!);
             alts.set(p, v);
-            watchAlt(id, type, map, p, was, c.text);
+            watchAlt(id, type, map, was, c.text);
           }
           return;
         }
@@ -2290,9 +2292,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
 
-  /** Merged into the alternate `alt` of the paragraph `m`, which had `was`: written over by more people at once, another device may be merging the same alternate without that (#750). */
-  const watchAlt = (item: string, type: string, m: string, alt: string, was: string, now: string) => {
-    if (now.includes(was) && rewrites(m, undefined).all.size > 1) emptied(item, type, alt, [was]);
+  /** Merged into an alternate of the paragraph `m`, which had `was`: written over by more people at once, another device may be merging the same alternate without that (#750). */
+  const watchAlt = (item: string, type: string, m: string, was: string, now: string) => {
+    if (now.includes(was) && rewrites(m, undefined).all.size > 1) emptied(item, type, WATCHED, [was]);
   };
   /** The merging leaves nothing in an alternate (`alt`) of a paragraph: what was put away or written there is told, unless it is somewhere (`tellLeft`). */
   const emptied = (item: string, type: string, alt: string, texts: readonly string[]) => {
@@ -2794,7 +2796,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
      */
     const merges = (): boolean => {
       const own = !s.told && s.over === undefined && rewrites(s.m, undefined).all.size > 1 ? s.run.filter((p) => isOwn(p.c) && unread(e, p.c, p.k + p.s.length - 1)).map((p) => p.s).join('') : '';
-      if (own.trim()) for (const [id, rec] of tell(s.id, s.type, s.scene, 'text', own, key)) unlisted.set(id, { raw: rec, at: Date.now() });
+      if (own.trim()) for (const [id, rec] of tell(s.id, s.type, s.scene, 'text', own, WATCHED)) unlisted.set(id, { raw: rec, at: Date.now() });
       drop(s.told);
       return end();
     };
@@ -2886,7 +2888,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length, h: valueHash(c.text) }));
         if (theirs.length) tellOver(col, item, was, c.text);
         if (col === 'alt' && !c.text.trim()) emptied(s.id, s.type, item, [was, text]);
-        else if (col === 'alt') watchAlt(s.id, s.type, s.m, item, was, c.text);
+        else if (col === 'alt') watchAlt(s.id, s.type, s.m, was, c.text);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
