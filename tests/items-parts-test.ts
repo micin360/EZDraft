@@ -389,8 +389,7 @@ for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2]]) {
     b.get(all(c));
     b.read();
     eq(n('a scene moved with an awaited synopsis: it ends'), converge(a, b), true);
-    // (With the third one's number below this one's, its text is lost with nothing awaited too: `paragraphs.ts`.)
-    eq(n('a scene moved with an awaited synopsis: both texts are there'), [a, b].map((z) => (ids[2] > ids[1] ? ['prší', 'Dnes'] : ['prší']).filter((w) => !said(z, (p) => scene(p)?.synopsis).includes(w))), [[], []]);
+    eq(n('a scene moved with an awaited synopsis: both texts are there'), [a, b].map((z) => ['prší', 'Dnes'].filter((w) => !said(z, (p) => scene(p)?.synopsis).includes(w))), [[], []]);
   }
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
