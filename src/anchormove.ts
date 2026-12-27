@@ -37,11 +37,7 @@ export function placeAfter(m: Place, was: ReadonlyMap<string, string>, pieces: r
     if (x.from !== m.blockId) continue;
     const [start, end] = [Math.max(at.start, x.start), Math.min(at.end, x.end)];
     if (start > end) continue;
-    const part: Place = { blockId: x.to, start: x.at + start - x.start, end: x.at + end - x.start, quote: text.slice(start, end) };
-    const last = parts[parts.length - 1];
-    // (A few words deleted inside it: what was before and after them is together.)
-    if (last && last.blockId === part.blockId && last.end === part.start) Object.assign(last, { end: part.end, quote: last.quote + part.quote });
-    else parts.push(part);
+    parts.push({ blockId: x.to, start: x.at + start - x.start, end: x.at + end - x.start, quote: text.slice(start, end) });
   }
   // Of a mark cut in two the part that has more of it, the first of two the same: it never covers any other words.
   const best = parts.reduce<Place | null>((a, b) => (a && a.end - a.start >= b.end - b.start ? a : b), null);

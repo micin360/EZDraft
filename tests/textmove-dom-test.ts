@@ -9,7 +9,7 @@ const { ScriptEditor } = await import('../src/editor');
 const { ScriptNotes } = await import('../src/scriptnotes');
 const { moveMarks } = await import('../src/anchormove');
 const { newProject } = await import('../src/types');
-const { addCite, addRef, applyResearchStep, citedRefs, diffResearch, researchEntries } = await import('../src/research');
+const { addCite, addRef, applyResearchStep, citedRefs, diffResearch, researchEntries, stepOverMove } = await import('../src/research');
 const { addMark, anchoredMarks, applyBdStep, bdEntries, diffBd } = await import('../src/breakdowntags');
 const { insertAt } = await import('../src/stash');
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
@@ -250,7 +250,7 @@ undo();
 eq('… Zpět in one step', [ids(), where()], [['a', 'b', 'c'], 'b@5:odejde']);
 {
   let k = 0;
-  const r = insertAt([B('a', THREE)], { id: 'a', offset: 21 }, [B('s', 'Ze stashe.')], () => `x${k++}`);
+  const r = insertAt([B('a', THREE)], { id: 'a', offset: 20 }, [B('s', 'Ze stashe.')], () => `x${k++}`);
   await load([B('a', THREE)]);
   mark('a', 'Petr odejde.');
   let told: string[] = [];
@@ -312,6 +312,35 @@ for (const at of ['before Zpět', 'before Znovu'] as const) {
   undo();
   eq('… Zpět', where(), 'a@14:Petr');
 }
+
+await load([B('a', THREE)]);
+mark('a', 'Petr vaří.');
+mark('a', 'Petr odejde.');
+select('a', 21);
+enter();
+refresh();
+ed.applyExternal(ed.getBlocks().map((b, i) => (i ? { ...b, text: b.text + ' Petr vaří.' } : b)), true);
+refresh();
+undo();
+eq('… written at the end: the marks before it at their own words', [texts(), where(0), where(1)], [[THREE + ' Petr vaří.'], 'a@0:Petr vaří.', 'a@21:Petr odejde.']);
+await load([B('a', 'Petr a '), B('b', 'Petr a Petr')]);
+mark('b', 'Petr', 0);
+select('b', 0);
+input('deleteContentBackward');
+refresh();
+undo();
+ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a' ? { ...b, text: 'Jana a ' + b.text } : b)), true);
+refresh();
+redo();
+eq('… before Znovu of a join: the mark at its own word', [texts(), where()], [['Jana a Petr a Petr a Petr'], 'a@14:Petr']);
+await load([B('a', 'Tma. Ticho.'), B('b', 'Ona a Petr a Petr')]);
+mark('b', 'Petr', 1);
+select('a', 5, 'b', 4);
+enter();
+refresh();
+eq('Enter over a selection of two paragraphs: the mark of the second', [texts(), where()], [['Tma. ', 'a Petr a Petr'], `${ids()[1]}@9:Petr`]);
+undo();
+eq('… Zpět', where(), 'b@13:Petr');
 
 // ---- marks made since, marks in doubt
 await load([B('a', THREE)]);
@@ -376,6 +405,16 @@ eq('one moved elsewhere meanwhile (a colleague): it stays there', [p.notes[0].bl
   undo();
   eq('a citation and a mark deleted, the split taken back, then the deletion: with their text', [applyResearchStep(p, goneCite, 'undo'), applyBdStep(p, goneMark, 'undo'), where()], [true, true, 'a@21:Petr odejde.']);
   eq('… and Znovu deletes them again', [applyResearchStep(p, goneCite, 'redo'), applyBdStep(p, goneMark, 'redo'), p.research!.cites.length, anchoredMarks(p).length], [true, true, 0, 0]);
+  applyResearchStep(p, goneCite, 'undo');
+  applyBdStep(p, goneMark, 'undo');
+  const whole = [researchEntries(p), bdEntries(p)] as const;
+  p.research!.cites = [];
+  (p.bible as { marks?: unknown }).marks = undefined;
+  const [cite2, mark2] = [diffResearch(whole[0], researchEntries(p))!, diffBd(whole[1], bdEntries(p))!];
+  redo();
+  eq('… deleted before the split is made again, given back after it: with their text too', [applyResearchStep(p, cite2, 'undo'), applyBdStep(p, mark2, 'undo'), where()], [true, true, `${ids()[1]}@0:Petr odejde.`]);
+  const c = { id: 'c', blockId: 'a', start: 0, end: 1, quote: 'x', ref: 'r' };
+  eq('a step that moved the mark itself is not put over another move', stepOverMove(JSON.stringify(c), JSON.stringify({ ...c, blockId: 'b' }), JSON.stringify({ ...c, blockId: 'd' })), null);
 }
 
 // ---- a shared project: the colleague writes into the note at the same time
