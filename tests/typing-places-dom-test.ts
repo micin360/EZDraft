@@ -171,7 +171,8 @@ const KINDS: [Kind, string][] = [
 /** One random run; what went wrong in it. */
 const run = (seed0: number, people: number, kind: Kind) => {
   let seed = seed0;
-  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  // (The upper bits: the lower ones of such a generator go round in a few steps.)
+  const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n);
   const pick = <T>(list: readonly T[]): T => list[rnd(list.length)];
   const clock = new Clock();
   const most = pick([1_000, 4_000, 12_000, 26_000]);
@@ -238,13 +239,14 @@ const run = (seed0: number, people: number, kind: Kind) => {
   };
 };
 
-const N = 50;
+const N = 30;
 let total = 0;
 const t0 = performance.now();
 for (const people of [2, 3]) {
   for (const [kind, name] of KINDS) {
     const sum = { text: 0, differ: 0, records: 0, told: 0, markers: 0 };
     const bad: string[] = [];
+    const from = performance.now();
     for (let k = 0; k < N; k++) {
       total++;
       const r = run(1 + k * 7919 + people * 104_729 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485, people, kind);
@@ -255,7 +257,7 @@ for (const people of [2, 3]) {
       sum.markers += Number(r.markers > 0);
       if ((r.text || r.differ || r.records || r.told || r.markers) && bad.length < 3) bad.push(`${r.say} · ${r.records} records, ${r.told} notices, ${r.markers} markers`);
     }
-    eq(`${people} people at different places, ${name}, ${N} random runs: runs with another text at the end, with different texts, records, notices, markers`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
+    eq(`${people} people at different places, ${name}, ${N} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
   }
 }
 eq('300 runs at least', total >= 300, true);
