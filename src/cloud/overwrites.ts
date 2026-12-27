@@ -1304,7 +1304,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const more = foreign.slice(1).some((id) => side(id)!.text !== b!.base && side(id)!.text !== side(foreign[0])!.text && !ownForm(where, b!.place.field, side(foreign[0])!, side(id)!));
       const theirs = more ? undefined : foreign[0];
       // (Shown again a few times at most without another letter: two devices would go on for ever.)
-      const kept = theirs && b.back < BACK_MAX ? stays(where, value, theirs === curId ? shown : r.others.get(theirs), theirs) : null;
+      const kept = b && theirs && b.back < BACK_MAX ? stays(where, value, theirs === curId ? shown : r.others.get(theirs), theirs) : null;
       let mine: typeof b = null;
       if (b && theirs && kept) {
         const text = fieldOf(where, kept.value, b.place.field)!;

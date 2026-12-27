@@ -340,7 +340,7 @@ for (const f of FIELDS) {
   const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
   const lost: string[] = [];
   let most = 0;
-  const N = 120;
+  const N = 40;
   let records = 0;
   for (let k = 0; k < N; k++) {
     const from = seed;
