@@ -8,6 +8,7 @@
  *    header and the footer can say "Strana X z Y" reliably in every WebView.
  *  - `printSchedule`: renders into #print-root and opens the system print dialog ("Uložit jako PDF").
  */
+import { openModal } from './focusreturn';
 import { clipText } from './shorttext';
 import { pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { pageRules } from './paginate';
@@ -540,7 +541,7 @@ export function openScheduleExport(ctx: () => ReportContext, notify: (msg: strin
   }
   currentCtx = ctx;
   f('unscheduled').disabled = o.mode !== 'overview';
-  dlg.showModal();
+  openModal(dlg);
 }
 
 let currentCtx: () => ReportContext = () => {

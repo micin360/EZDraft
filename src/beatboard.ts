@@ -22,7 +22,7 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
-import { typingTarget } from './focusreturn';
+import { aroundField, giveBack, noteFocus, typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { fieldPlace, followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { holdScroll } from './redraw';
@@ -582,9 +582,11 @@ export class BeatBoard {
 
   /** Viewers of a shared project: look around, but no changes. */
   setReadOnly(ro: boolean) {
+    // (Told again at every step of joining a shared project: nothing to draw – a comment is being written, #781.)
+    if (ro === this.readOnly) return;
     this.readOnly = ro;
     this.host.classList.toggle('read-only', ro);
-    if (this.visible) this.render();
+    this.renderAround();
   }
 
   /**
@@ -595,7 +597,15 @@ export class BeatBoard {
     if (lock?.text === this.canvasLock?.text && !!lock === !!this.canvasLock) return;
     this.canvasLock = lock;
     this.host.classList.toggle('canvas-locked', !!lock);
-    if (this.visible) this.render();
+    this.renderAround();
+  }
+
+  /** All of the view drawn again; what is being written (a comment) is written on, at the same place. */
+  private renderAround() {
+    if (!this.visible) return;
+    const at = this.host.contains(document.activeElement) ? noteFocus(true) : null;
+    this.render();
+    giveBack(at);
   }
 
   /** Why and what to do is in the bar of the canvas: only there above, elsewhere the way to it (#598). */
@@ -780,7 +790,7 @@ export class BeatBoard {
       this.renderMain();
     };
     if (onceLeft(this.inspector, later)) return;
-    if (inspector) this.renderInspector();
+    if (inspector) aroundField(() => this.renderInspector());
     this.renderMain();
   }
 

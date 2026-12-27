@@ -8,7 +8,7 @@ import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { holdsHere } from './askdelete';
 import { notify } from './fileio';
-import { typingTarget } from './focusreturn';
+import { openModal, typingTarget } from './focusreturn';
 import { afterClick, leavingField } from './leftbehind';
 import { clashed, fieldPlace, followProject, syncActive } from './livefield';
 import { holdScroll, redrawKeeping } from './redraw';
@@ -96,7 +96,7 @@ export class RevisionsView {
    */
   private drawAround() {
     this.pending = true;
-    const a = typingTarget();
+    const a = typingTarget(this.dlg);
     const inside = a instanceof HTMLInputElement && this.dlg.contains(a);
     const other = !!a?.closest('.rev-pal-list') && this.dlg.contains(a) && JSON.stringify(paletteOf(this.rs)) !== this.drawnPalette;
     if (inside && other) return syncActive(this.dlg);
@@ -126,7 +126,7 @@ export class RevisionsView {
 
   open() {
     this.render();
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
   }
 
   private change(f: () => void) {

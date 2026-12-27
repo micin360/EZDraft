@@ -5,6 +5,7 @@
  */
 import { announce, describeDialog } from './announce';
 import { isTauri } from './fileio';
+import { openModal } from './focusreturn';
 import { openMail } from './mailopen';
 import { loadLog, mailParts, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type ReportEnv } from './crashlog';
 import { APP_VERSION } from './releasenotes';
@@ -103,7 +104,7 @@ export function openCrashLog(storage: LogStorage = localStorage): HTMLDialogElem
   d.addEventListener('close', () => d.remove());
   document.body.append(d);
   render();
-  d.showModal();
+  openModal(d);
   (mail.disabled ? close : mail).focus();
   return d;
 }

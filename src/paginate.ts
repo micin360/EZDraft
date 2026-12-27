@@ -108,8 +108,8 @@ export function footnoteLines(text: string, rules: PageRules = STANDARD_RULES): 
 
 /**
  * The footnotes of a page that fit in the `room` lines under its text (#745, D-261). When not all do, the longest go
- * first – after the script, whole (`out`) – until the rest and a line saying so (`say`) fit; `low` = not even that
- * line does: the page is full of text.
+ * first (of equally long ones the last, #781) – after the script, whole (`out`) – until the rest and a line saying so
+ * (`say`) fit; `low` = not even that line does: the page is full of text.
  */
 export function fitFootnotes<T extends { n: number; text: string }>(notes: readonly T[], room: number, rules: PageRules = STANDARD_RULES): { left: T[]; out: T[]; say: string; low: boolean } {
   const lines = (text: string) => footnoteLines(text, rules);
@@ -118,7 +118,7 @@ export function fitFootnotes<T extends { n: number; text: string }>(notes: reado
   const out: T[] = [];
   let say = '';
   while (left.length && sum(left) + (say ? lines(say) : 0) > room) {
-    const longest = left.reduce((a, b) => (lines(b.text) > lines(a.text) ? b : a));
+    const longest = left.reduce((a, b) => (lines(b.text) >= lines(a.text) ? b : a));
     left.splice(left.indexOf(longest), 1);
     out.push(longest);
     out.sort((a, b) => a.n - b.n);

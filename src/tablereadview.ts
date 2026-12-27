@@ -11,6 +11,7 @@
  * (`meta.pid`), which is made the first time a voice is chosen by hand (in a read-only project without
  * one the choice holds until the project is closed).
  */
+import { openModal } from './focusreturn';
 import type { Block } from './types';
 import {
   autoVoices,
@@ -437,7 +438,7 @@ export class TableReadView {
 
   openVoices(): void {
     this.fillVoices();
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     void this.loadPool().then(() => this.dlg.open && this.fillVoices());
   }
 

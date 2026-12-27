@@ -184,7 +184,7 @@ export class LeftBehind {
   mark(): boolean {
     if (this.quiet) return false;
     // The focus elsewhere: the view draws itself, nothing is left behind (a panel would stay the same element).
-    const a = typingTarget();
+    const a = typingTarget(this.o.root);
     if (!a || !this.o.root.contains(a)) {
       this.gone.clear();
       return false;
@@ -216,7 +216,7 @@ export class LeftBehind {
       after.push(() => this.leave(from, field, within));
       return false;
     }
-    const a = typingTarget();
+    const a = typingTarget(this.o.root);
     // Another window, the palette over the field: it is not left.
     if (field && a === field && from.contains(a)) return false;
     // (With the deleted items in it: a text written into a strip of a deleted day is kept under the strip.)

@@ -7,6 +7,7 @@
  * Every change is one step of the script's Zpět / Znovu (the host records it – the script stays as it is).
  */
 import { holdsHere } from './askdelete';
+import { openModal } from './focusreturn';
 import type { Citation, Project, Reference } from './types';
 import type { ScriptEditor } from './editor';
 import { anchorCite, citeOf, citesFull, entryOf, filterRefs, lettersOf, refById, researchOf, addCite, deleteCite, updateCite } from './research';
@@ -193,7 +194,8 @@ export class CiteMarks {
         if (!this.host.editor.getBlocks().some((b) => b.id === anchor.blockId)) this.host.say('Odstavec, ke kterému citace patří, mezitím někdo smazal – citace se nevložila.');
         else this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));
       }
-      this.host.editor.restoreCaret();
+      // (The dialog has given the script its selection back, when it was written in.)
+      if (document.activeElement !== this.host.editor.root) this.host.editor.restoreCaret();
     }, (d) => (this.dlg = d));
   }
 }
@@ -287,7 +289,7 @@ export function pickSource(
     });
     document.body.append(d);
     opened?.(d);
-    d.showModal();
+    openModal(d);
     search.focus();
   }
 }

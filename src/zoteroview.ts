@@ -5,6 +5,7 @@
  * Zotera“ (new and changed, never deletes). Everything from Zotero goes into the DOM as text only.
  */
 import { OTHER_PROJECT } from './askdelete';
+import { openModal } from './focusreturn';
 import { sameProjectStill } from './projectturn';
 import type { Project } from './types';
 import { getSetting, setSetting } from './settings';
@@ -245,7 +246,7 @@ function dialog(title: string) {
     d.remove();
   });
   document.body.append(d);
-  d.showModal();
+  openModal(d);
   /** A transport that stops once the dialog is closed (no more requests). */
   const guarded = (t: ZoteroTransport): ZoteroTransport => (s, p, q) => (state.closed ? Promise.reject(new ZoteroError('refused')) : t(s, p, q));
   return { d, body, status, actions, cancel, state, guarded };

@@ -92,7 +92,7 @@ function follow(el: Element, twin: Element): void {
  * `parts` (#725, sameparts.ts): what is drawn the same as before stays in the page too – only what differs is new.
  */
 export function redrawKeeping(root: HTMLElement, fresh: Element, home?: () => void, parts?: string): boolean {
-  const a = typingTarget();
+  const a = typingTarget(root);
   if (!a || a === root || !root.contains(a)) {
     if (parts) arrange(root, [...fresh.childNodes], parts);
     else root.replaceChildren(...fresh.childNodes);
@@ -250,7 +250,7 @@ export function holdScroll(root: HTMLElement, box: string, items: string): () =>
     const top = from(r);
     if (r.height && r.bottom > top && r.top < edge.bottom) (key && r.top < top - 0.5 ? cut : marks).push({ el, key, at: r.top - edge.top });
   };
-  const a = typingTarget();
+  const a = typingTarget(root);
   if (a && a !== b && b.contains(a)) mark(a, '');
   // (At the very top it stays there: what is added first is seen.)
   const known = (box: Element) => {

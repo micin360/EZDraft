@@ -1,3 +1,5 @@
+import { openModal } from '../focusreturn';
+
 /** What the app waits for (#597, D-208): an action that needs the server never looks like nothing happened. */
 export const SAY_WAIT_MS = 2_000;
 
@@ -54,11 +56,11 @@ export function waitingModal(text: string): () => void {
   });
   // (Esc again closes it in spite of that; so does closing a colleague's project, which closes every dialog.)
   d.addEventListener('close', () => {
-    if (lines.has(done)) d.showModal();
+    if (lines.has(done)) openModal(d);
   });
   document.body.append(d);
   lines.add(done);
-  d.showModal();
+  openModal(d);
   return done;
 }
 

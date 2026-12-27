@@ -3,6 +3,7 @@
  * automaticky“ and „Obnovit standard“. Every change is one step of Zpět / Znovu (the host records it);
  * the logic is in pagelayout.ts. Not modal for the data: the numbers follow the script while it is open.
  */
+import { openModal } from './focusreturn';
 import { sameProjectStill } from './projectturn';
 import { OTHER_PROJECT } from './askdelete';
 import { announce } from './announce';
@@ -167,7 +168,7 @@ export class PageTargetView {
     this.input.removeAttribute('aria-invalid');
     this.base = this.host.project().pageLayout?.target;
     this.input.value = String(this.base ?? '');
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     this.refresh();
     this.input.focus();
   }

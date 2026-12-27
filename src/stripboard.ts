@@ -25,6 +25,7 @@ import {
 } from './schedule';
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
+import { aroundField } from './focusreturn';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { fieldPlace, followProject, keepWith } from './livefield';
@@ -226,7 +227,7 @@ export class Stripboard {
 
   private changed(rerender = true) {
     this.host.change();
-    if (rerender) this.render();
+    if (rerender) aroundField(() => this.render());
   }
 
   // ------------------------------------------------------------------ render

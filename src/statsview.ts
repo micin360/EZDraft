@@ -2,6 +2,7 @@
  * The dialog „Statistiky scénáře“ (#181, D-124): tabs Přehled · Postavy · Místa · Denní doba · Scény,
  * tables sorted by a click on a column header, the whole overview exported as CSV (Excel).
  */
+import { openModal } from './focusreturn';
 import { formatRuntime } from './paginate';
 import { formatEighths } from './schedule';
 import { percent, placeCount, statsCsv, type ScriptStats } from './scriptstats';
@@ -109,7 +110,7 @@ export class StatsDialog {
     this.stats = d.stats;
     this.title = d.title;
     this.render();
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
   }
 
   select(id: TabId, focus = false) {

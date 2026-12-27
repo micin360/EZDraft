@@ -54,6 +54,7 @@ import {
   type SprintRecord,
 } from './sprint';
 import { keyOf, personKey, personSlot } from './accountkeys';
+import { openModal } from './focusreturn';
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 import { pluralForm } from './workspacestatus';
@@ -431,7 +432,7 @@ export class SprintView {
     const words = this.field('words');
     if (!minutes.value) minutes.value = String(last.kind === 'time' ? last.minutes : 25);
     if (!words.value) words.value = String(last.kind === 'words' ? last.words : 500);
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
     this.render();
     const focus = this.active
       ? this.q('pause')

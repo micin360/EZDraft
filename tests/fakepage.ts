@@ -20,6 +20,7 @@ export function fakePage(byId: (id: string) => FakeEl = () => fakeEl()): string[
     createElement: () => fakeEl(),
     createTextNode: (t: string) => ({ textContent: t }),
     querySelectorAll: () => [],
+    addEventListener: () => undefined, // (modules listen to the page as soon as they are loaded)
     body: Object.assign(fakeEl(), { children: [say] }),
   };
   return said;

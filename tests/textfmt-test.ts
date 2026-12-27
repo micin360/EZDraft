@@ -4,7 +4,7 @@
 // merge three-way like the text, and the comparison of versions sees a change of formatting alone.
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
-import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
+import { attrsFormat, fmtAttrs, insertRuns, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
 import { merge3, sameShared, sameWork } from '../src/local/merge';
 import { findMarkers, withoutMarkers } from '../src/conflicts';
 import { workPrint } from '../src/cloud/ownersync';
@@ -57,6 +57,32 @@ const shown = (e: SyncEngine, base: Project) => {
   const t = newText('Petr sedí.', [b(0, 4), hl(5, 9)]);
   d.getArray('x').push([t]);
   eq('Y4 a new shared text with its formatting', [t.toString(), readSpans(t)], ['Petr sedí.', [b(0, 4), hl(5, 9)]]);
+  // Styles over each other, highlights next to each other, emoji: read as if written piece by piece (#772).
+  {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    const bad: unknown[] = [];
+    for (let i = 0; i < 400; i++) {
+      const text = Array.from({ length: rnd(9) }, () => ['a', 'b ', '😀', 'č'][rnd(4)]).join('');
+      const spans: Span[] = [];
+      for (const k of ['bold', 'italic', 'strike'] as const) {
+        const s = rnd(text.length + 1);
+        const e = Math.min(text.length, s + rnd(8));
+        if (e > s) spans.push({ s, e, k });
+      }
+      for (let s = rnd(4); s < text.length; ) {
+        const e = Math.min(text.length, s + 1 + rnd(4));
+        spans.push({ ...hl(s, e), c: (['yellow', 'green', 'blue'] as const)[rnd(3)] });
+        s = e + rnd(2);
+      }
+      const [x, y] = [newText(text, spans), new Y.Text()];
+      d.getArray('x').push([x]);
+      d.getArray('x').push([y]);
+      insertRuns(y, 0, text, spans);
+      if (x.toString() !== text || JSON.stringify(readSpans(x)) !== JSON.stringify(readSpans(y))) bad.push([text, spans, readSpans(x), readSpans(y)]);
+    }
+    eq('Y4b the whole text first, then its formatting: the same as piece by piece', bad.slice(0, 2), []);
+  }
   const plain = newText('abc');
   d.getArray('x').push([plain]);
   eq('Y5 without formatting: a plain text (as before #353)', plain.toDelta(), [{ insert: 'abc' }]);

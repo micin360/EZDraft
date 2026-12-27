@@ -1,3 +1,4 @@
+import { openModal } from './focusreturn';
 import { showWindow } from './startcover';
 
 let texts = 0;
@@ -45,7 +46,7 @@ export function promptText(title: string, label: string, value: string, ok: stri
       resolve(result);
     });
     void showWindow(); // asked during the start: its window may still be hidden (D-214)
-    d.showModal();
+    openModal(d);
     input.select();
   });
 }
@@ -105,7 +106,7 @@ export function chooseAction(title: string, message: string, choices: { value: s
       resolve(result);
     });
     void showWindow(); // asked during the start: its window may still be hidden (D-214)
-    d.showModal();
+    openModal(d);
     btns[0]?.focus();
   });
 }
