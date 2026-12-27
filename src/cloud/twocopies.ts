@@ -4,13 +4,22 @@
  * the shared text – a text is written whole when it is put there, its characters have the ids right after its own.
  */
 import * as Y from 'yjs';
+import type { Span } from '../textmarks';
 
-/** What was done to a text since it was `start` (all by the place in it). */
+/** Of a character put in from elsewhere (`w:` marks): the first one it is a copy of; of any other one itself. */
+export type Root = (id: string) => string;
+
+interface Letter {
+  c: number;
+  k: number;
+  s: string;
+}
+/** What was done to a text since it was `start`. */
 export interface Edits {
-  /** Its characters deleted since. */
-  dead: number[];
-  /** Written in after the character `p` (-1 = before the first one), in order: ids and words. */
-  put: { p: number; c: number; k: number; s: string }[];
+  /** Where its characters are in the text now, -1 = deleted. */
+  at: number[];
+  /** The text now: the place of each character in `start`, -1 = written in since. */
+  now: (Letter & { p: number })[];
 }
 
 const items = (yt: Y.Text): Y.Item[] => {
@@ -18,90 +27,129 @@ const items = (yt: Y.Text): Y.Item[] => {
   for (let it = (yt as unknown as Y.AbstractType<unknown>)._start; it; it = it.right) out.push(it);
   return out;
 };
+const lettersOf = (yt: Y.Text): Letter[] =>
+  items(yt).flatMap((it) => {
+    const str = !it.deleted && it.content instanceof Y.ContentString ? it.content.str : '';
+    return Array.from({ length: str.length }, (_, i) => ({ c: it.id.client, k: it.id.clock + i, s: str[i] }));
+  });
 
 /** What was done to `yt` since it was put there as `start`; null = that is not (known to be) what it began as. */
 export function editsSince(yt: Y.Text, start: string): Edits | null {
   const own = yt._item?.id;
   if (!own) return null;
-  const list = items(yt);
   // Its first characters by their clocks: the place of each in `start`.
   const place = new Map<number, number>();
-  const dead: number[] = [];
+  let n = 0;
   let clock = own.clock + 1;
-  for (const it of list.filter((x) => x.id.client === own.client).sort((a, b) => a.id.clock - b.id.clock)) {
-    if (place.size + dead.length >= start.length) break;
+  for (const it of items(yt).filter((x) => x.id.client === own.client).sort((a, b) => a.id.clock - b.id.clock)) {
+    if (n >= start.length) break;
     if (it.id.clock !== clock) return null;
     clock += it.length;
     const str = it.content instanceof Y.ContentString && !it.deleted ? it.content.str : null;
     if (str === null && !it.deleted) continue; // (formatting)
-    for (let i = 0; i < it.length && place.size + dead.length < start.length; i++) {
-      const p = place.size + dead.length;
-      if (str === null) dead.push(p);
-      else if (str[i] === start[p]) place.set(it.id.clock + i, p);
-      else return null;
+    for (let i = 0; i < it.length && n < start.length; i++, n++) {
+      if (str !== null && str[i] !== start[n]) return null;
+      if (str !== null) place.set(it.id.clock + i, n);
     }
   }
-  if (place.size + dead.length < start.length) return null;
-  const put: Edits['put'] = [];
-  let at = -1;
-  for (const it of list) {
-    if (it.deleted || !(it.content instanceof Y.ContentString)) continue;
-    let last: Edits['put'][number] | null = null;
+  if (n < start.length) return null;
+  const at = Array.from({ length: start.length }, () => -1);
+  const now = lettersOf(yt).map((x) => ({ ...x, p: x.c === own.client ? place.get(x.k) ?? -1 : -1 }));
+  let last = -1;
+  for (const [i, x] of now.entries()) {
+    if (x.p < 0) continue;
+    if (x.p <= last) return null;
+    at[(last = x.p)] = i;
+  }
+  return { at, now };
+}
+
+/** The characters of `yt`, also the deleted ones, by what they are copies of: whether each is there. */
+const lettersIn = (yt: Y.Text, root: Root): Map<string, boolean> => {
+  const out = new Map<string, boolean>();
+  for (const it of items(yt)) {
+    if (!(it.content instanceof Y.ContentString) && !it.deleted) continue;
     for (let i = 0; i < it.length; i++) {
-      const p = it.id.client === own.client ? place.get(it.id.clock + i) : undefined;
-      if (p === undefined) {
-        if (last) last.s += it.content.str[i];
-        else put.push((last = { p: at, c: it.id.client, k: it.id.clock + i, s: it.content.str[i] }));
-        continue;
-      }
-      if (p <= at) return null;
-      at = p;
-      last = null;
+      const id = root(`${it.id.client}:${it.id.clock + i}`);
+      out.set(id, !it.deleted || !!out.get(id));
     }
   }
-  return { dead, put };
+  return out;
+};
+
+/**
+ * The very text `yt` was put there with when nobody has written into it – but what `other` has too (put into both of
+ * them from a third copy). Null = somebody has. Something deleted in it may have been a part of that text: then only when
+ * `known` (the one the paragraph had before).
+ */
+export function untouched(yt: Y.Text, other: Y.Text, root: Root, known: (text: string) => boolean): string | null {
+  const there = lettersIn(other, root);
+  const own = lettersOf(yt).filter((x) => root(`${x.c}:${x.k}`) === `${x.c}:${x.k}` || !there.has(root(`${x.c}:${x.k}`)));
+  const start = own.map((x) => x.s).join('');
+  const e = editsSince(yt, start);
+  if (!e || e.at.includes(-1) || e.at.length !== own.length || own.some((x, i) => e.now[e.at[i]].k !== x.k)) return null;
+  return !items(yt).some((x) => x.deleted) || known(start) ? start : null;
+}
+
+/** The formatting of the text `start`, over the text it is now. */
+export function carried(spans: readonly Span[], { at }: Edits): Span[] {
+  return spans.flatMap((m) => {
+    const out: Span[] = [];
+    for (let p = m.s; p < Math.min(m.e, at.length); p++) {
+      const last = out[out.length - 1];
+      if (at[p] < 0) continue;
+      if (last && last.e === at[p]) last.e++;
+      else out.push({ ...m, s: at[p], e: at[p] + 1 });
+    }
+    return out;
+  });
 }
 
 /**
- * Whether `yt` has the very text it was put there with. Something deleted in it may have been a part of that text:
- * then only when `known` (its text is known to be the one the paragraph had before).
+ * What was done to `from` since it was `start` is done to `to`, put there with the same text (in a transaction). Returns
+ * the characters put in: of which ones (client, clock, how many) and their first clock here; null = it can't be.
  */
-export function isUntouched(yt: Y.Text, known: (text: string) => boolean): boolean {
-  const text = yt.toString();
-  const e = editsSince(yt, text);
-  return !!e && !e.dead.length && !e.put.length && (!items(yt).some((x) => x.deleted) || known(text));
-}
-
-/**
- * Does the same to `yt` (its text now is what the other one began as; in a transaction). Returns the characters put in:
- * of which ones (client, clock, how many) and their first clock here.
- */
-export function redo(yt: Y.Text, { dead, put }: Edits): [number, number, number, number][] {
-  const doc = yt.doc!;
+export function redo(from: Y.Text, to: Y.Text, start: string, root: Root): [number, number, number, number][] | null {
+  const [a, b] = [editsSince(from, start), editsSince(to, start)];
+  if (!a || !b || b.at.includes(-1)) return null;
+  const doc = to.doc!;
+  const there = new Map(b.now.flatMap((x, i) => (x.p < 0 ? [[root(`${x.c}:${x.k}`), i] as const] : [])));
+  // The ones missing there, each after the one before it.
+  const put = new Map<number, Letter[]>();
+  let at = -1;
+  for (const x of a.now) {
+    const i = x.p >= 0 ? b.at[x.p] : there.get(root(`${x.c}:${x.k}`));
+    if (i !== undefined) at = Math.max(at, i);
+    else put.set(at, [...(put.get(at) ?? []), x]);
+  }
+  const has = lettersIn(from, root);
+  const goes = b.now.map((x) => (x.p >= 0 ? a.at[x.p] < 0 : has.get(root(`${x.c}:${x.k}`)) === false));
   const done: [number, number, number, number][] = [];
-  const gone = [...dead];
   // From the end: the places before stay as they are.
-  const cutAfter = (p: number) => {
-    while (gone.length && gone[gone.length - 1] > p) {
-      const to = gone.pop()!;
-      let from = to;
-      while (gone.length && gone[gone.length - 1] === from - 1 && from - 1 > p) from = gone.pop()!;
-      yt.delete(from, to + 1 - from); // (whole runs: never half of an emoji alone)
+  for (let i = b.now.length - 1; i >= -1; i--) {
+    const runs: Letter[] = [];
+    for (const x of put.get(i) ?? []) {
+      const last = runs[runs.length - 1];
+      if (last && last.c === x.c && last.k + last.s.length === x.k) last.s += x.s;
+      else runs.push({ c: x.c, k: x.k, s: x.s });
     }
-  };
-  for (const x of [...put].reverse()) {
-    cutAfter(x.p);
-    let k = Y.getState(doc.store, doc.clientID);
-    yt.insert(x.p + 1, x.s, {}); // (its formatting comes after: `unionFormat`)
-    for (const end = Y.getState(doc.store, doc.clientID); k < end; ) {
-      const it = Y.getItem(doc.store, Y.createID(doc.clientID, k)) as Y.Item;
-      if (it.content instanceof Y.ContentString) {
-        done.push([x.c, x.k, x.s.length, k]);
-        break;
+    for (const x of runs.reverse()) {
+      let k = Y.getState(doc.store, doc.clientID);
+      to.insert(i + 1, x.s, {}); // (its formatting comes after: `unionFormat`)
+      for (const end = Y.getState(doc.store, doc.clientID); k < end; ) {
+        const it = Y.getItem(doc.store, Y.createID(doc.clientID, k)) as Y.Item;
+        if (it.content instanceof Y.ContentString) {
+          done.push([x.c, x.k, x.s.length, k]);
+          break;
+        }
+        k = it.id.clock + it.length;
       }
-      k = it.id.clock + it.length;
     }
+    if (i < 0 || !goes[i]) continue;
+    // (Whole runs: never half of an emoji alone.)
+    const last = i;
+    while (i > 0 && goes[i - 1] && !put.has(i - 1)) i--;
+    to.delete(i, last + 1 - i);
   }
-  cutAfter(-1);
   return done;
 }

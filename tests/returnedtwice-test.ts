@@ -270,8 +270,9 @@ for (const clients of [[1, 2], [2, 1]]) {
   back(a);
   back(b, 'z');
   const i = b.p.blocks.findIndex((x) => x.id === 'k1');
-  b.p.blocks.splice(i, 1, B('k1', 'Klid'), B('q', ' v domě. Prší.'));
+  b.p.blocks.splice(i, 1, B('k1', 'Klid'), B('q', ' v domě.'));
   b.push();
+  b.write('q', (t) => `${t} Prší.`);
   const end = settle(all);
   eq(`split by one (${clients}): its words are there`, [end, a.p.blocks.some((x) => x.text.includes('Prší.')), [a.text('k1'), ...records(a.p).flat()].some((t) => t === 'Klid v domě.')], ['', true, true]);
 }

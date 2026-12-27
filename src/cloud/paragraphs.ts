@@ -33,7 +33,7 @@ import { besides, conflictRecord, isBesides, MERGED_MAP, mergeRecords } from './
 import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
-import { editsSince, redo } from './twocopies';
+import { redo, untouched } from './twocopies';
 
 export { GONE_PARAS };
 /** Kept at most: entries, characters of them all (numbers and ids), days. The oldest go first. */
@@ -344,7 +344,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in arrived, or anything a shot waits for. */
   let marked = true;
   /** Characters put in (`copies`), as read last; null = to be read again. */
-  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string> } | null = null;
+  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string>; from: Map<string, string> } | null = null;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
   /** Of every writer: where its characters are in the entries (null = to be read again). */
@@ -698,26 +698,35 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return !e.a && e.h === h && total(e.r) === text.length;
     });
   };
-  /** Whether a part of `m` was split off, or a neighbour joined to it: its text alone says too little. */
+  /**
+   * Whether `m` was moved in the script (its going is told right before it, `gone`), a part of it was split off or a
+   * neighbour joined to it: its text alone says too little.
+   */
   const inParts = (m: Y.Map<unknown>): boolean => {
     const yt = m.get('text');
-    if (!m._item || !(yt instanceof Y.Text)) return true;
-    if (entriesOf(keyOf(m._item.id)).some((e) => e.a && e.n)) return true;
-    const ids = idsOf(yt);
+    const at = m._item?.id;
+    if (!at || !(yt instanceof Y.Text)) return true;
     const id = str(m.get('id'));
+    if (entriesOf(keyOf(at)).some((e) => e.a && e.n) || [...(byId.get(id) ?? [])].some((key) => key.endsWith(`|${at.client}|${at.clock - 1}`))) return true;
+    const ids = idsOf(yt);
     return [...known.values()].some(({ e }) => !!e?.n && e.i !== id && e.n.some(([c, from, len]) => ids.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)));
   };
+  /** The text `m` was returned with when nobody has written into it (but what `other` has too); null = somebody has, or it is not known. */
+  const asReturned = (m: Y.Map<unknown>, other: Y.Map<unknown>): string | null => {
+    const [yt, to] = [m.get('text'), other.get('text')];
+    if (!(yt instanceof Y.Text) || !(to instanceof Y.Text) || inParts(m) || inParts(other)) return null;
+    return untouched(yt, to, copies().root, (text) => hadText(str(m.get('id')), text));
+  };
   /**
-   * What was written into `copy` since it was put there goes into `kept` (nobody has written there), which has the text
-   * `copy` began as. Marked as anything put in from elsewhere: done by several devices at once, one of them stays.
+   * What was written into `copy` since it was put there as `start` goes into `kept`, where nobody has written. Marked as
+   * anything put in from elsewhere: done by several devices at once, one of them stays. False = it can't be.
    */
-  const takeOver = (copy: Y.Map<unknown>, kept: Y.Map<unknown>) => {
+  const takeOver = (copy: Y.Map<unknown>, kept: Y.Map<unknown>, start: string): boolean => {
     const [from, to] = [copy.get('text'), kept.get('text')];
-    const x = copy._item && kept._item && from instanceof Y.Text && to instanceof Y.Text ? editsSince(from, to.toString()) : null;
-    if (!x) return;
-    const w = redo(to as Y.Text, x);
-    if (w.length) pd().set(`w:${keyOf(copy._item!.id)}|${doc.clientID}|${w[0][3]}`, JSON.stringify({ w, m: keyOf(kept._item!.id) }));
+    const w = copy._item && kept._item && from instanceof Y.Text && to instanceof Y.Text ? redo(from, to, start, copies().root) : null;
+    if (w?.length) pd().set(`w:${keyOf(copy._item!.id)}|${doc.clientID}|${w[0][3]}`, JSON.stringify({ w, m: keyOf(kept._item!.id) }));
     marks = null;
+    return !!w;
   };
 
   // ---------------------------------------------------------------- alternates taken in at once (#619)
@@ -1488,7 +1497,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (had) had.push(at);
       else list.set(src, [at]);
     }
-    return (marks = { root, list, again: new Set(from.values()), into });
+    return (marks = { root, list, again: new Set(from.values()), into, from });
+  };
+  /** The copies one after another by which a character put in came there, itself the last. */
+  const wayOf = (at: [number, number]): [number, number][] => {
+    const { from } = copies();
+    const out: [number, number][] = [];
+    for (let key: string | undefined = at.join(':'); key !== undefined && from.has(key) && out.length < 100; key = from.get(key)) out.unshift(key.split(':').map(Number) as [number, number]);
+    return out;
+  };
+  const byWay = (x: [number, number][], y: [number, number][]): number => {
+    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i][0] !== y[i][0] || x[i][1] !== y[i][1]) return x[i][0] - y[i][0] || x[i][1] - y[i][1];
+    return x.length - y.length;
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {
@@ -2359,7 +2379,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (list.length < 2) continue;
       // (Only those still there, each place once: a copy moved on is the same one.)
       const at = new Map<string, [number, number]>();
-      for (const [c, k] of [...list].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+      // (By the way each came there: one put in elsewhere again stands where the one it is of stood. Put in again by two
+      // at once, the two are chosen from – where that one went is said by both, in no order, #772.)
+      const ways = list.map((x) => ({ x, way: wayOf(x) }));
+      for (const { x: [c, k], way } of ways.sort((x, y) => byWay(x.way, y.way))) {
+        if (itemAt(c, k)?.deleted !== false && ways.some((y) => y.way.length > way.length && way.every((z, i) => z.join() === y.way[i].join()))) continue;
         const x = alive(c, k);
         if (x && !at.has(`${x.c}:${x.k}`)) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
       }
@@ -3014,5 +3038,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * another device may still tell, a place still to come. Infinity = nothing waits.
    */
   const nextLook = () => Math.min(due, askAt, leftAt);
-  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said, hadText, inParts, takeOver };
+  return { settle, nextLook, tellCuts: tellMore, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said, hadText, asReturned, takeOver };
 }

@@ -32,7 +32,7 @@ import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
 import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, notesOfText, rehomeNotes, removeNote, settleOrphans } from './noterecords';
-import { editsSince, isUntouched } from './twocopies';
+import { carried, type Edits, editsSince } from './twocopies';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -636,6 +636,15 @@ export function docWriteLevel(doc: Y.Doc): number {
 
 /** A parsed `f/rw` as a write level (see docWriteLevel). */
 const levelValue = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000 ? n : RW_UNREADABLE);
+
+/** Of two copies of a paragraph the one written into (`copy` = the second one) since both were `start`. */
+interface Written {
+  copy: boolean;
+  start: string;
+  edits: Edits;
+  /** Nothing of `start` is missing but what the user deleted: it is known to be the same text. */
+  sure: boolean;
+}
 
 export class SyncEngine {
   readonly doc = new Y.Doc();
@@ -1253,7 +1262,7 @@ export class SyncEngine {
       const place = { col: 'blocks', item: id, field: 'text' };
       records.set(valueConflictId('value', place, kept, other), stableStringify({ kind: 'value', place, kept, other, at: new Date().toISOString() }));
     };
-    let one: { copy: boolean; sure: boolean } | null = null;
+    let one: Written | null = null;
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
@@ -1266,10 +1275,11 @@ export class SyncEngine {
       const a = mapText(has);
       const b = mapText(m as Y.Map<unknown>);
       const [kt, ct] = [kept.get('text'), m.get('text')];
-      /** The formatting and footnotes only the copy has, once the kept text is `text`. */
-      const unite = (text: string, always = false) => {
+      /** The formatting and footnotes only the copy has (`to` = its characters in the kept text, else the same ones). */
+      const unite = (to?: Edits, always = !!to) => {
         index ??= noteIndex(this.doc);
-        const cs = shiftMarks(readSpans(ct, index), b, text);
+        const spans = readSpans(ct, index);
+        const cs = to ? carried(spans, to) : spans;
         const differs = always || !sameSpans(readSpans(has.get('text'), index), cs);
         joins.push(() => {
           rehomeNotes(ct, kt);
@@ -1282,18 +1292,21 @@ export class SyncEngine {
       else if (a === b) {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        unite(a);
+        unite();
       } else if ((one = this.writtenOne(id, has, m as Y.Map<unknown>))) {
         dup.push(i);
         copyValues(id, kept, m as Y.Map<unknown>);
-        const { copy, sure } = one;
+        const { copy, sure, start } = one;
         if (copy) {
           now.set(id, m as Y.Map<unknown>);
-          joins.push(() => this.concurrent!.paras.takeOver(m as Y.Map<unknown>, kept));
-        }
-        unite(copy ? b : a, true);
+          joins.push(() => {
+            // (Never without a word, should it not be possible after all.)
+            if (!this.concurrent!.paras.takeOver(m as Y.Map<unknown>, kept, start)) tellText(id, mapText(kept), b);
+          });
+          unite(undefined, true);
+        } else unite(one.edits);
         // (Something of it deleted, and nothing says it was the same word: the untouched text is told.)
-        if (!sure) tellText(id, copy ? b : a, copy ? a : b);
+        if (!sure) tellText(id, copy ? b : a, start);
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
@@ -1320,21 +1333,16 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
   }
 
-  /**
-   * Which of two copies of a paragraph was written into when the other one has the very text it was returned with (#772):
-   * `copy` = the second one. `sure` = nothing of the untouched text is missing without the user's own deletion. Null = both, or not known.
-   */
-  private writtenOne(id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>): { copy: boolean; sure: boolean } | null {
+  /** Which of two copies of a paragraph was written into when the other one has the very text it was returned with (#772); null = both, or not known. */
+  private writtenOne(id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>): Written | null {
     const paras = this.concurrent?.paras;
-    const [k, c] = [kept.get('text'), m.get('text')];
-    if (!paras || !(k instanceof Y.Text) || !(c instanceof Y.Text)) return null;
-    const had = (text: string) => paras.hadText(id, text);
-    for (const [still, other, map, copy] of [[k, c, m, true], [c, k, kept, false]] as const) {
-      const text = still.toString();
-      const e = isUntouched(still, had) ? editsSince(other, text) : null;
-      if (!e || paras.inParts(map)) continue;
-      const sure = !e.dead.length || had(text);
-      if (sure || Math.max(text.length, other.length) <= CONFLICT_LIMITS.value) return { copy, sure };
+    if (!paras) return null;
+    for (const [still, other, copy] of [[kept, m, true], [m, kept, false]] as const) {
+      const start = paras.asReturned(still, other);
+      const edits = start === null ? null : editsSince(other.get('text') as Y.Text, start);
+      if (start === null || !edits) continue;
+      const sure = !edits.at.includes(-1) || paras.hadText(id, start);
+      if (sure || Math.max(start.length, edits.now.length) <= CONFLICT_LIMITS.value) return { copy, sure, start, edits };
     }
     return null;
   }
@@ -1416,7 +1424,8 @@ export class SyncEngine {
           byId = new Map();
           for (const m of arr.toArray()) {
             const x = blockId(m);
-            if (x) byId.set(x, m as Y.Map<unknown>);
+            // (Returned by two at once and not read yet: the copy shown here, #772.)
+            if (x && (!byId.has(x) || itemKey((m as Y.Map<unknown>).get('text')) === this.shadowItem.get(x))) byId.set(x, m as Y.Map<unknown>);
           }
         }
         return byId.get(id);
