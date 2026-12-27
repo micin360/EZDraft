@@ -1,0 +1,161 @@
+// Three people writing in one text at once, the third one's edit coming in parts and mixed up: first the word that this
+// device's version is written over (what another device's whole state says after it was offline), the text itself later
+// (#757, D-248). In every order of the messages, with this device writing on between them, reading them or not, and
+// restarted between them; the third device is away for good. Nothing may be lost, nothing told as deleted.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { newNote } from '../src/research';
+import { newShot } from '../src/shots';
+import { newProject, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const START = 'Ráno je tma';
+const base = (): Project => {
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN', synopsis: START }, { id: 'x1', type: 'action', text: 'Prší.' }]);
+  p.meta.title = 'Film';
+  p.meta.author = START;
+  for (const [i, id] of ['k1', 'k2'].entries()) p.beatBoard.beats.push({ id, title: 'Karta', text: START, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: i * 6, length: 5, comments: [] });
+  p.research = { notes: [{ ...newNote({ text: START }), id: 'n1' }, { ...newNote({ text: 'Druhá' }), id: 'n2' }], refs: [], cites: [] } as never;
+  p.beatBoard.canvas.pos.k1 = { x: 40, y: 60 } as never;
+  p.schedule.days.push({ id: 'd1', date: '2027-01-01', title: 'Den', callTime: '07:00', notes: START, items: [{ id: 'b1', isBanner: true, bannerKind: 'note', label: 'Oběd' } as never] });
+  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: START }), newShot('s1', { id: 'z2', name: '1B', description: 'Druhý' })];
+  return p;
+};
+interface Field {
+  name: string;
+  get(p: Project): string | undefined;
+  set(p: Project, v: string): void;
+  /** Deletes the item. */
+  del?(p: Project): void;
+}
+const FIELDS: Field[] = [
+  { name: 'a card', get: (p) => p.beatBoard.beats.find((x) => x.id === 'k1')?.text, set: (p, v) => void (p.beatBoard.beats.find((x) => x.id === 'k1')!.text = v), del: (p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')) },
+  { name: 'a note', get: (p) => p.research?.notes.find((x) => x.id === 'n1')?.text, set: (p, v) => void (p.research!.notes.find((x) => x.id === 'n1')!.text = v), del: (p) => void (p.research!.notes = p.research!.notes.filter((x) => x.id !== 'n1')) },
+  { name: 'a shot', get: (p) => p.shots?.find((x) => x.id === 'z1')?.description, set: (p, v) => void (p.shots!.find((x) => x.id === 'z1')!.description = v), del: (p) => void (p.shots = p.shots!.filter((x) => x.id !== 'z1')) },
+  { name: 'a synopsis', get: (p) => p.blocks[0].synopsis, set: (p, v) => void (p.blocks[0].synopsis = v) },
+  { name: 'a metadata field', get: (p) => p.meta.author, set: (p, v) => void (p.meta.author = v) },
+];
+
+/** A window of the app: what the project here has is sent before every read. */
+class App {
+  e = new SyncEngine();
+  p: Project = base();
+  private anc;
+  constructor(client: number, private rows = new Map<string, AncestorRow>()) {
+    this.e.doc.clientID = client;
+    this.anc = watchOverwrites(this.e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) }).ancestors;
+  }
+  push() {
+    this.e.pushBlocks(this.p.blocks);
+    this.e.pushData(this.p);
+  }
+  read() {
+    this.push();
+    this.p = clone(this.e.read(base()));
+  }
+  get(u: Uint8Array) {
+    Y.applyUpdate(this.e.doc, u, REMOTE_ORIGIN);
+  }
+  /** An edit; what is new with it. */
+  edit(f: (p: Project) => void): Uint8Array {
+    const had = Y.encodeStateVector(this.e.doc);
+    f(this.p);
+    this.push();
+    return Y.encodeStateAsUpdate(this.e.doc, had);
+  }
+  /** Closed and opened again: the kept versions first, then the stored copy. */
+  restart(client: number): App {
+    const n = new App(client, this.rows);
+    n.anc.load([...this.rows.values()]);
+    n.get(Y.encodeStateAsUpdate(this.e.doc));
+    n.p = clone(n.e.read(base()));
+    return n;
+  }
+}
+const all = (from: App) => Y.encodeStateAsUpdate(from.e.doc);
+/** What is gone in a device, nothing of what is new. */
+const gone = (from: App) => Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(from.e.doc));
+/** Everything exchanged until nothing more is written; false = it never ends. */
+const converge = (...apps: App[]): boolean => {
+  for (let n = 0; n < 8; n++) {
+    let writes = 0;
+    const off = apps.map((d) => {
+      const f = () => void writes++;
+      d.e.doc.on('update', f);
+      return () => d.e.doc.off('update', f);
+    });
+    for (const x of apps) for (const y of apps) if (x !== y) y.get(Y.encodeStateAsUpdate(x.e.doc, Y.encodeStateVector(y.e.doc)));
+    for (const d of apps) d.read();
+    off.forEach((o) => o());
+    if (!writes) return true;
+  }
+  return false;
+};
+const records = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open');
+const PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+const NEVER = -1;
+
+// More that goes on while the other text is on its way: three devices, `a` has it all, `b` knows only what is gone.
+const day = (p: Project) => p.schedule.days.find((x) => x.id === 'd1');
+const card = (p: Project) => p.beatBoard.beats.find((x) => x.id === 'k1');
+const scene = (p: Project) => p.blocks.find((x) => x.id === 's1');
+const devices = (...ids: number[]): App[] => {
+  const a = new App(ids[0]);
+  a.e.seed(a.p);
+  a.read();
+  return [a, ...ids.slice(1).map((id) => {
+    const d = new App(id);
+    d.get(all(a));
+    d.p = clone(d.e.read(base()));
+    return d;
+  })];
+};
+const waiting = (ids: number[], mine: (p: Project) => void, theirs: (p: Project) => void): App[] => {
+  const [a, b, c] = devices(...ids);
+  b.edit(mine);
+  c.edit(theirs);
+  for (const x of [b, c]) {
+    a.get(all(x));
+    a.read();
+  }
+  b.get(gone(a));
+  b.read();
+  return [a, b, c];
+};
+const said = (z: App, get: (p: Project) => unknown) => JSON.stringify([get(z.p) ?? null, records(z.p).map((r) => [r.kind, r.kept, r.other])]);
+
+const dump = (what: string, z: App) => {
+  const m = (z.e.doc.getMap('beats') as unknown as { _map: Map<string, Y.Item> })._map.get('k1');
+  const l: string[] = [];
+  for (let x: Y.Item | null | undefined = m; x; x = x.left) l.push(`${x.id.client}:${x.id.clock}${x.deleted ? 'x' : ''}<${x.origin ? `${x.origin.client}:${x.origin.clock}` : '-'}`);
+  console.log(`FAIL ${what} | ${said(z, (p) => card(p)?.text)} | ${l.join(' ')} | ${JSON.stringify([...z.e.doc.getMap('mv').entries()])}`);
+};
+for (const ids of [[1, 2, 9], [1, 9, 2]]) {
+  const [a, b] = waiting(ids, (p) => void (card(p)!.text = 'Ráno prší je tma'), (p) => void (card(p)!.text = 'Dnes Ráno je tma'));
+  dump('a waiting', a); dump('b waiting', b);
+  a.edit((p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+  dump('a deleted', a);
+  b.get(gone(a)); b.read(); dump('b gone', b);
+  b.get(all(a)); dump('b got', b); b.read(); dump('b read', b);
+  a.get(all(b)); a.read(); dump('a read', a);
+}
+for (const early of [true, false]) for (const ids of [[1, 2, 9], [2, 1, 9], [1, 9, 2], [2, 9, 1], [9, 1, 2], [9, 2, 1]]) {
+  const [a, b, c] = devices(...ids);
+  b.edit((p) => void (scene(p)!.synopsis = 'Ráno prší je tma'));
+  c.edit((p) => void (scene(p)!.synopsis = 'Dnes Ráno je tma'));
+  for (const x of [b, c]) { a.get(all(x)); a.read(); }
+  if (early) { b.get(gone(a)); b.read(); }
+  b.edit((p) => void p.blocks.reverse());
+  b.read(); b.get(all(c)); b.read();
+  converge(a, b);
+  console.log(`FAIL moved ${early ? 'awaited' : 'nothing awaited'} ${ids.join('/')}: ${said(a, (p) => scene(p)?.synopsis)} ${said(b, (p) => scene(p)?.synopsis)}`);
+}
+console.log('\n1 FAILED');
+process.exit(1);
