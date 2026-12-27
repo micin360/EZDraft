@@ -967,6 +967,7 @@ for (const [ca, cb] of [
   for (const [name, get, set] of [
     ['a synopsis', (p: Project) => p.blocks[0].synopsis ?? '', (p: Project, v: string) => void (p.blocks[0].synopsis = v || undefined)],
     ['a metadata field', (p: Project) => p.meta.author, (p: Project, v: string) => void (p.meta.author = v)],
+    ['a card', (p: Project) => p.beatBoard.beats[0]?.text ?? '', (p: Project, v: string) => void (p.beatBoard.beats[0].text = v)],
   ] as const) {
     const start = () => {
       const { a, b } = pairDev(ca, cb);
@@ -1015,6 +1016,7 @@ for (const [ca, cb] of [
       if (how !== 'one place') eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e), Array(2).fill([both, []]));
       else eq(n(`${name} written over by one not here yet, ${how}: both are there`), state(a.e, d.e).map(([v, r]) => [v !== '', r]), Array(2).fill([true, ['Ráno prší', 'Ráno sněží']]));
     }
+    if (name === 'a card') continue; // (really deleted, it has its mark `g`)
     {
       // Really cleared: an edit made without knowing it is there alone.
       const { a, b, c } = start();

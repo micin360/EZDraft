@@ -217,7 +217,7 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
   // (Two people also with every edit a message of its own.)
   const joins = people > 2 || rnd(2) > 0;
   let field = FIELDS[Math.max(0, rnd(6) - 2)];
-  if (leaves) field = FIELDS[2 + rnd2(2)];
+  if (leaves) field = FIELDS[rnd2(4)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
   const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));

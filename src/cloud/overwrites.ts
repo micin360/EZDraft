@@ -1319,7 +1319,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         return base !== undefined && !editedFields(col, key, base, v).length && !movedPart(col, base, v);
       });
     };
+    // (Nobody cleared that field: what was written over it is here.)
     for (const { r, was, ids } of untold.values()) if (r.type._map.get(r.key)?.deleted === false && !isCleared(r.where, was)) for (const id of ids) if (recs.has(id)) out.gone.add(id);
+    const untrue = new Set(out.gone);
     for (const r of pending.values()) {
       const { type, key, where } = r;
       const cur = type._map.get(key);
@@ -1443,7 +1445,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // value in place of the earlier one.
       const tips = [curId, ...others].map((id) => ({ id, set: closure([id]).set, v: id === curId ? shown : r.others.get(id) }));
       for (const [id, rec] of [...recordsAt(where.col, where.item), ...(where.col === 'alt' || where.col === 'sblk' || where.col === 'stash' ? noteRecords() : [])]) {
-        if (goneMap.has(id) || resolved.has(id)) continue;
+        if (goneMap.has(id) || resolved.has(id) || untrue.has(id)) continue;
         const p = rec.place;
         if (versionsOf(id).length < 2) continue;
         if (rec.kind !== 'value' || !p || typeof rec.kept !== 'string' || typeof rec.other !== 'string') continue;
