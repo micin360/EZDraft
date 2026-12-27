@@ -64,6 +64,15 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     eq(n(`… no record, ${at} and ${other}`), open(x).length, 0);
     eq(n(`… it is there, ${at} and ${other}`), [field(x, 'synopsis'), field(x, 'color')], ['První', '#00aa00']);
   }
+  // Moved by two, only one of them changed it: that value, no record.
+  for (const [at, other] of [[1, 3], [3, 1]]) {
+    const [, x, y] = devices(ids);
+    x.edit(syn('Dnes'));
+    x.edit(move(at));
+    y.edit(move(other));
+    ends(n(`changed by one, moved by two to ${at} and ${other}`), x, y);
+    eq(n(`… that value, no record, ${at} and ${other}`), [field(x, 'synopsis'), open(x).length], ['Dnes', 0]);
+  }
   // The first one written after the move, another one's where the scene was.
   {
     const [, x, y] = devices(ids, (b) => (delete b.synopsis, delete b.color));
@@ -213,7 +222,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
   {
     const [a, b, c] = devices(ids);
     a.edit(syn('Ráno je tma venku'));
-    b.edit(syn('Dnes Ráno je tma'));
+    a.get(b.edit(syn('Dnes Ráno je tma')));
     b.edit((p) => void delete scene(p).synopsis);
     c.edit(move(3));
     a.get(all(b));
@@ -246,7 +255,7 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
   // Two wrote at once and nobody merged it; a third one opens the project only then (the text not shown is gone from the
   // document, its number is not), it and the one whose text it was both move the scene. (The other way round only the one
   // who is gone has the text not shown.)
-  for (const k of ids[1] > ids[0] ? (['synopsis', 'color'] as const) : []) {
+  for (const k of ids[1] > ids[0] ? (['synopsis', 'color'] as const) : []) for (const said of [false, true]) {
     const [x, y] = devices(ids);
     const [one, two] = k === 'color' ? ['#ff0000', '#0000ff'] : ['První', 'Druhá'];
     x.edit((p) => void (scene(p)[k] = one));
@@ -254,13 +263,18 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     const stored = new Y.Doc();
     Y.applyUpdate(stored, all(x));
     Y.applyUpdate(stored, all(y));
+    // (An older version of the app of somebody else had said the one shown holds the other one: it does not.)
+    if (said) {
+      const last = (d: Y.Doc) => ((it) => `${it.id.client}:${it.id.clock}`)((d.getArray<Y.Map<unknown>>('blocks').toArray().find((m) => m.get('id') === 's1')!)._map.get(k)!);
+      stored.getMap('mv').set(`${last(y.e.doc)}>${last(x.e.doc)}`, '1');
+    }
     const c = new App(ids[2]);
     c.get(Y.encodeStateAsUpdate(stored));
     c.p = clone(c.e.read(base()));
     c.edit(move(3));
     x.edit(move(1));
-    ends(n(`${k} not known to one of the two who moved it`), x, c);
-    eq(n(`… ${k}: both are there`), missing(c, k, [one, two]), []);
+    ends(n(`${k}${said ? ' (said to be merged)' : ''} not known to one of the two who moved it`), x, c);
+    eq(n(`… ${k}${said ? ' (said to be merged)' : ''}: both are there`), missing(c, k, [one, two]), []);
   }
   // Two others' texts merged by the very move, one of the two moved the scene too: the merged one, no record.
   for (const [at, other] of [[1, 3], [3, 1]]) {
