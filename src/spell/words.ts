@@ -48,10 +48,19 @@ export function tokenize(text: string): Token[] {
 
 /** The form the checker gets: a typographic apostrophe as the dictionaries write it. */
 export function checkForm(word: string): string {
-  return word.replace(/’/g, "'");
+  return word.includes('’') ? word.replace(/’/g, "'") : word;
 }
 
-const lower = (w: string, lang: ScriptLang) => checkForm(w).toLocaleLowerCase(lang);
+/** Words in lower case by language: a script asks about the same ones again and again (#708). */
+const lowered = new Map<ScriptLang, Map<string, string>>();
+const LOWERED_MAX = 50_000;
+function lower(w: string, lang: ScriptLang): string {
+  let m = lowered.get(lang);
+  if (!m || m.size > LOWERED_MAX) lowered.set(lang, (m = new Map()));
+  let l = m.get(w);
+  if (l === undefined) m.set(w, (l = checkForm(w).toLocaleLowerCase(lang)));
+  return l;
+}
 
 /**
  * Screenplay terms that are no dictionary words (scene headings, extensions, transitions) – in both
@@ -121,6 +130,13 @@ export function knownWords(blocks: readonly Pick<Block, 'type' | 'text'>[], bibl
   return k;
 }
 
+/** What `knownWords` is made of, as one text: the same = the same known words (#708). */
+export function knownKey(blocks: readonly Pick<Block, 'type' | 'text'>[], bible: ProjectBible | undefined, learned: Iterable<string>, lang: ScriptLang): string {
+  const cues = new Set<string>();
+  for (const b of blocks) if (b.type === 'character') cues.add(cueName(b.text));
+  return JSON.stringify([lang, (bible?.entities ?? []).map((e) => [e.kind === 'prop', e.name, e.aliases ?? []]), [...cues], [...learned]]);
+}
+
 /** The words of a block: tokenize(), or a cached result of it (the app keeps one per element). */
 export type Tokens<B> = (b: B) => readonly Token[];
 
@@ -145,11 +161,70 @@ export function findMisses<B extends Pick<Block, 'id' | 'text'>>(
   const out: Miss[] = [];
   blocks.forEach((b, index) => {
     for (const t of tok(b)) {
-      if (known.has(t.word) || ignored.has(ignoreKey(t.word))) continue;
+      if (known.has(t.word) || (ignored.size && ignored.has(ignoreKey(t.word)))) continue;
       if (verdict(checkForm(t.word)) === false) out.push({ ...t, blockId: b.id, index });
     }
   });
   return out;
+}
+
+/** Where the verdicts come from (client.ts); a word's verdict never changes there. */
+export interface Verdicts {
+  verdict(w: string): boolean | undefined;
+}
+
+/**
+ * `wordsToCheck` and `findMisses` of the whole script, worked out again only for the paragraphs whose text
+ * changed (#708) – for all of them with other known words or another checker.
+ */
+export class ScriptMisses {
+  private kept = new Map<string, { text: string; toks: readonly Token[]; known?: KnownWords; from?: Verdicts; words?: string[]; wrong?: readonly Token[] }>();
+
+  private tok = (b: Pick<Block, 'id' | 'text'>): readonly Token[] => this.of(b).toks;
+
+  private of(b: Pick<Block, 'id' | 'text'>) {
+    let k = this.kept.get(b.id);
+    if (!k || k.text !== b.text) this.kept.set(b.id, (k = { text: b.text, toks: tokenize(b.text) }));
+    return k;
+  }
+
+  private at(b: Pick<Block, 'id' | 'text'>, known: KnownWords, from: Verdicts) {
+    const k = this.of(b);
+    if (k.known !== known || k.from !== from) Object.assign(k, { known, from, words: undefined, wrong: undefined });
+    return k;
+  }
+
+  /** The words the checker is to be asked about: of the paragraphs without all their verdicts yet. */
+  words(blocks: readonly Pick<Block, 'id' | 'text'>[], known: KnownWords, from: Verdicts): string[] {
+    const out = new Set<string>();
+    for (const b of blocks) {
+      const k = this.at(b, known, from);
+      if (!k.wrong) for (const w of (k.words ??= wordsToCheck([b], known, this.tok))) out.add(w);
+    }
+    return [...out];
+  }
+
+  misses(blocks: readonly Pick<Block, 'id' | 'text'>[], known: KnownWords, from: Verdicts, ignored: ReadonlySet<string> = new Set()): Miss[] {
+    const out: Miss[] = [];
+    blocks.forEach((b, index) => {
+      const k = this.at(b, known, from);
+      let wrong = k.wrong;
+      if (!wrong) {
+        wrong = findMisses([b], known, (w) => from.verdict(w), undefined, this.tok);
+        // Kept once every word has its verdict.
+        if ((k.words ??= wordsToCheck([b], known, this.tok)).every((w) => from.verdict(w) !== undefined)) k.wrong = wrong;
+      }
+      for (const t of wrong) if (!ignored.size || !ignored.has(ignoreKey(t.word))) out.push({ word: t.word, start: t.start, end: t.end, blockId: b.id, index });
+    });
+    return out;
+  }
+
+  /** Forgets the paragraphs that are gone (once there are many of them). */
+  tidy(blocks: readonly Pick<Block, 'id'>[]) {
+    if (this.kept.size <= blocks.length * 2 + 100) return;
+    const ids = new Set(blocks.map((b) => b.id));
+    for (const id of [...this.kept.keys()]) if (!ids.has(id)) this.kept.delete(id);
+  }
 }
 
 /** A place in the script: block index and offset in it. */

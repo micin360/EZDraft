@@ -254,10 +254,12 @@ export class ScriptNotes {
   }
 
   private renderFlags(p: Project) {
-    this.flags.replaceChildren();
+    const flags: HTMLElement[] = [];
+    // All measured first, written at once (#708): a flag put in between makes the next one lay the page out again.
+    const done = () => (flags.length || this.flags.firstChild) && this.flags.replaceChildren(...flags);
     const wrap = this.host.paperWrap;
     const script = this.host.editor.root;
-    if (!p.notes.length || !wrap.offsetParent) return;
+    if (!p.notes.length || !wrap.offsetParent) return void done();
     const zoom = parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1;
     const wr = wrap.getBoundingClientRect();
     // Left page margin: always on screen, even when the paper is wider than the pane (split view).
@@ -282,9 +284,10 @@ export class ScriptNotes {
         f.style.setProperty('--tag', tag.color);
         f.addEventListener('pointerdown', (e) => e.preventDefault());
         f.addEventListener('click', () => this.focusNote(n.id, false));
-        this.flags.append(f);
+        flags.push(f);
       });
     }
+    done();
   }
 
   private focusNote(id: string, jump: boolean) {

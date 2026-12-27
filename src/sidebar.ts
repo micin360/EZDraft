@@ -4,6 +4,7 @@ import { enableSortable, isSorting } from './sortable';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { revealMenu } from './navigate';
 import { isWorkspaceId } from './workspaces';
+import { writeText } from './domwrite';
 
 export interface SidebarEvents {
   select(id: string): void;
@@ -35,6 +36,8 @@ export interface SidebarEvents {
   /** The options of the filter „Přiřazení a stav“ (none = the filter is hidden) and whether a scene passes one. */
   workFilters?(): { value: string; label: string }[];
   workPasses?(sceneId: string, filter: string): boolean;
+  /** Whether the panel is on screen (absent = always): hidden, it is not drawn until `shown()` (#708). */
+  onScreen?(): boolean;
 }
 
 export class Sidebar {
@@ -50,6 +53,10 @@ export class Sidebar {
   private activeIndex = -1;
   /** What came during a drag (#575): drawn when it ends – the scenes being dragged keep their places until then. */
   private waiting: [SceneInfo[], PlotLine[], number] | null = null;
+  /** Something came while the panel was hidden (#708): drawn when it is shown. */
+  private stale = false;
+  /** The rows drawn, by what they show (#708): a row that shows the same stays the same element. */
+  private rows = new Map<string, HTMLElement>();
 
   constructor(host: HTMLElement, private ev: SidebarEvents) {
     host.innerHTML = `
@@ -178,6 +185,13 @@ export class Sidebar {
     this.scenes = scenes;
     this.plot = plot;
     this.activeIndex = activeIndex;
+    this.draw();
+  }
+
+  private draw() {
+    this.stale = this.ev.onScreen?.() === false;
+    if (this.stale) return;
+    const scenes = this.scenes;
     this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
     this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
     this.fillWork();
@@ -187,8 +201,18 @@ export class Sidebar {
   /** Re-renders the list (the card links under each scene changed; assignments, statuses). */
   refresh() {
     if (isSorting(this.list)) return;
+    if (this.ev.onScreen?.() === false) {
+      this.stale = true;
+      return;
+    }
+    if (this.stale) return this.draw();
     this.fillWork();
     this.renderList();
+  }
+
+  /** The panel may be on screen again (another workspace, its button): what came meanwhile is drawn. */
+  shown() {
+    if (this.stale && !isSorting(this.list)) this.draw();
   }
 
   /** The filter „Přiřazení a stav“ (#348, D-174): shown only when there is something to filter by. */
@@ -208,6 +232,7 @@ export class Sidebar {
   setActive(index: number) {
     if (index === this.activeIndex) return;
     this.activeIndex = index;
+    if (this.stale) return; // drawn with it once the panel is shown
     for (const li of Array.from(this.list.children) as HTMLElement[]) {
       const on = Number(li.dataset.index) === index;
       li.classList.toggle('active', on);
@@ -240,85 +265,115 @@ export class Sidebar {
           s.synopsis.toLocaleUpperCase('cs').includes(q)),
     );
     const filtered = this.visible.length !== this.scenes.length;
-    this.count.textContent = filtered ? `${this.visible.length} / ${this.scenes.length}` : String(this.scenes.length);
+    writeText(this.count, filtered ? `${this.visible.length} / ${this.scenes.length}` : String(this.scenes.length));
 
     if (!this.scenes.length) {
       const li = document.createElement('li');
       li.className = 'sb-empty';
       li.textContent = 'Zatím žádné scény. Začněte řádek „INT.“ nebo „EXT.“, případně Ctrl+1.';
+      this.rows = new Map();
       this.list.replaceChildren(li);
       return;
     }
 
-    const items: HTMLElement[] = [];
-    const slot = (before: number, label: string) => {
-      const li = document.createElement('li');
-      li.className = 'scene-ins';
-      const add = button('scene-add', '+', label);
-      add.dataset.before = String(before);
-      li.append(add);
-      items.push(li);
+    const rows = new Map<string, HTMLElement>();
+    /** The row drawn before when it shows the same (`key`), else a new one. */
+    const row = (key: string, make: () => HTMLElement): HTMLElement => {
+      const li = this.rows.get(key) ?? make();
+      rows.set(key, li);
+      return li;
     };
+
+    const items: HTMLElement[] = [];
+    const slot = (before: number, label: string) =>
+      void items.push(
+        row(`+${before} ${label}`, () => {
+          const li = document.createElement('li');
+          li.className = 'scene-ins';
+          const add = button('scene-add', '+', label);
+          add.dataset.before = String(before);
+          li.append(add);
+          return li;
+        }),
+      );
 
     this.visible.forEach((s, i) => {
       // The + is a list item of its own: before the first scene, between each pair, after the last.
       if (i === 0) slot(s.index, 'Vložit novou scénu na začátek');
-      const li = document.createElement('li');
-      li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '') + (s.omitted ? ' omitted' : '');
-      li.dataset.index = String(s.index);
       const color = this.plot.find((p) => p.id === s.color)?.color;
-      if (color) li.style.setProperty('--c', color);
-
-      const top = document.createElement('div');
-      top.className = 'scene-clip-top';
-      const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
-      const num = span('num', s.label);
-      const reorder = document.createElement('div');
-      reorder.className = 'reorder';
-      reorder.append(button('up', '◀', 'Posunout doleva'), button('down', '▶', 'Posunout doprava'));
-      top.append(handle, num, reorder);
-
-      const main = document.createElement('button');
-      main.type = 'button';
-      main.className = 'scene-main';
-      const heading = span('heading', s.heading);
-      main.append(heading);
-      // An omitted scene (#355, D-173): its content is in the stash.
-      if (s.omitted) heading.append(span('omit-tag', 'vypuštěno · v odkladišti'));
-      if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
-      if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
-      // Its parts are lines, with nothing between them in the text: run together they were read as one word (#598).
-      main.setAttribute('aria-label', [s.heading, s.omitted ? 'vypuštěno, v odkladišti' : '', s.characters.join(', '), s.synopsis].map((x) => (x ?? '').trim()).filter(Boolean).join(', '));
       const chips = this.ev.workChips?.(s.id);
-      if (chips) top.insertBefore(chips, reorder);
       const words = this.ev.workWords?.(s.id);
-      if (words) main.setAttribute('aria-description', words);
-
-      li.append(top, main);
       const beats = this.ev.beatsOf?.(s.id) ?? [];
-      if (beats.length) {
-        const row = document.createElement('div');
-        row.className = 'scene-beats';
-        for (const x of beats) {
-          const title = x.title.trim() || 'Kartička bez názvu';
-          const off = x.line ? `, kartička je v jiné lince („${x.line}“) než scéna` : '';
-          const btn = button('scene-beat', title, `Otevřít kartičku „${title}“ na Beat Boardu${off}`);
-          btn.dataset.beat = x.id;
-          btn.title = x.line ? `${title}\nKartička je v lince „${x.line}“, scéna v jiné (srovnat: pravé tlačítko na scéně)` : title;
-          if (x.line) {
-            btn.classList.add('off-line');
-            const mark = span('scene-beat-off', '≠');
-            mark.setAttribute('aria-hidden', 'true');
-            btn.prepend(mark);
-          }
-          row.append(btn);
-        }
-        li.append(row);
-      }
+      const key = JSON.stringify([s.id, s.index, s.label, s.heading, s.characters, s.synopsis, !!s.omitted, color, chips?.outerHTML, words, beats.map((x) => [x.id, x.title, x.line])]);
+      const li = row(key, () => this.sceneRow(s, color, chips, words, beats));
+      li.classList.toggle('active', s.index === this.activeIndex);
       items.push(li);
       slot(s.index + 1, `Vložit novou scénu za scénu ${s.label}`);
     });
-    this.list.replaceChildren(...items);
+    this.rows = rows;
+    this.place(items);
+  }
+
+  /** The list shows exactly `items`; the ones already in their places are not touched (#708). */
+  private place(items: HTMLElement[]) {
+    const have = [...this.list.children];
+    if (have.length !== items.length) return this.list.replaceChildren(...items);
+    const other = items.flatMap((li, i) => (li === have[i] ? [] : [i]));
+    // A row that only moved (a drag) can't be put in one by one: all of them.
+    if (other.some((i) => items[i].parentNode === this.list)) return this.list.replaceChildren(...items);
+    for (const i of other) have[i].replaceWith(items[i]);
+  }
+
+  private sceneRow(s: SceneInfo, color: string | undefined, chips: HTMLElement | null | undefined, words: string | undefined, beats: { id: string; title: string; line?: string }[]): HTMLElement {
+    const li = document.createElement('li');
+    li.className = 'scene-item' + (s.omitted ? ' omitted' : '');
+    li.dataset.index = String(s.index);
+    if (color) li.style.setProperty('--c', color);
+
+    const top = document.createElement('div');
+    top.className = 'scene-clip-top';
+    const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
+    const num = span('num', s.label);
+    const reorder = document.createElement('div');
+    reorder.className = 'reorder';
+    reorder.append(button('up', '◀', 'Posunout doleva'), button('down', '▶', 'Posunout doprava'));
+    top.append(handle, num, reorder);
+
+    const main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'scene-main';
+    const heading = span('heading', s.heading);
+    main.append(heading);
+    // An omitted scene (#355, D-173): its content is in the stash.
+    if (s.omitted) heading.append(span('omit-tag', 'vypuštěno · v odkladišti'));
+    if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
+    if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
+    // Its parts are lines, with nothing between them in the text: run together they were read as one word (#598).
+    main.setAttribute('aria-label', [s.heading, s.omitted ? 'vypuštěno, v odkladišti' : '', s.characters.join(', '), s.synopsis].map((x) => (x ?? '').trim()).filter(Boolean).join(', '));
+    if (chips) top.insertBefore(chips, reorder);
+    if (words) main.setAttribute('aria-description', words);
+
+    li.append(top, main);
+    if (beats.length) {
+      const row = document.createElement('div');
+      row.className = 'scene-beats';
+      for (const x of beats) {
+        const title = x.title.trim() || 'Kartička bez názvu';
+        const off = x.line ? `, kartička je v jiné lince („${x.line}“) než scéna` : '';
+        const btn = button('scene-beat', title, `Otevřít kartičku „${title}“ na Beat Boardu${off}`);
+        btn.dataset.beat = x.id;
+        btn.title = x.line ? `${title}\nKartička je v lince „${x.line}“, scéna v jiné (srovnat: pravé tlačítko na scéně)` : title;
+        if (x.line) {
+          btn.classList.add('off-line');
+          const mark = span('scene-beat-off', '≠');
+          mark.setAttribute('aria-hidden', 'true');
+          btn.prepend(mark);
+        }
+        row.append(btn);
+      }
+      li.append(row);
+    }
+    return li;
   }
 }
 

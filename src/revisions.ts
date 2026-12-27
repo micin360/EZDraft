@@ -392,10 +392,12 @@ export class Revisions {
   paintAsterisks() {
     const p = this.host.project();
     const rs = p.revisions;
-    this.layer.replaceChildren();
+    const stars: HTMLElement[] = [];
+    // All measured first, written at once (#708), as the flags of the notes.
+    const done = () => (stars.length || this.layer.firstChild) && this.layer.replaceChildren(...stars);
     const wrap = this.host.paperWrap;
     const script = this.host.editor.root;
-    if (!rs.list.length || !wrap.offsetParent) return;
+    if (!rs.list.length || !wrap.offsetParent) return void done();
     const zoom = parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1;
     const wr = wrap.getBoundingClientRect();
     const left = script.offsetLeft + script.offsetWidth - 52;
@@ -413,8 +415,9 @@ export class Revisions {
       star.style.left = `${left}px`;
       star.style.color = revisionColorOf(rs, r.id).mark;
       star.title = `${revisionLook(rs, r).name} revize`;
-      this.layer.append(star);
+      stars.push(star);
     }
+    done();
   }
 
   // ------------------------------------------------------------------ commands (the caller records them as steps)

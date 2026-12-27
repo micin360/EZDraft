@@ -218,11 +218,24 @@ export class ScriptEditor {
   private fmText = new Map<string, string>();
   /** A format switched with no selection (Ctrl+B at the caret): for the text typed there next. */
   private pending: { id: string; offset: number; text: string; p: Pending } | null = null;
+  /**
+   * What the page of the script changed in since it was last looked through (#708): the elements touched
+   * (`touched`), or one came, went or got another id (`all`). A key in a long script then checks its own
+   * element only. `look()` takes in what is waiting, so nothing is ever read from an older state.
+   */
+  private watch: MutationObserver;
+  private listed: HTMLElement[] | null = null;
+  private ids: Set<string> | null = null;
+  private byId: Map<string, HTMLElement> | null = null;
+  private touched = new Set<HTMLElement>();
+  private all = true;
   /** Spans of formatted text were drawn (else an element without formatting needs no look). */
   private drawn = false;
 
   constructor(readonly root: HTMLElement, private ev: EditorEvents) {
     this.popup = new SuggestPopup((target, value) => this.acceptSuggestion(target, value));
+    this.watch = new MutationObserver((r) => this.note(r));
+    this.watch.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-id', 'data-type'] });
     root.addEventListener('keydown', (e) => this.onKeyDown(e));
     root.addEventListener('beforeinput', (e) => this.onBeforeInput(e));
     root.addEventListener('input', () => this.onInput());
@@ -510,8 +523,15 @@ export class ScriptEditor {
     } else if (this.lastCaret && els.length) a = b = Math.min(this.lastCaret.index, els.length - 1);
     else return null;
     if (a < 0 || b < 0) return null;
-    const list = els.map((el) => ({ type: this.typeOf(el), dual: this.meta.get(el.dataset.id ?? '')?.dual }));
-    return dualToggle(list, a, b);
+    // Pairs are made of speeches one right after the other: only their row around the selection is read (#708).
+    const speech = (i: number) => ['character', 'parenthetical', 'dialogue', 'note'].includes(this.typeOf(els[i]));
+    let from = Math.min(a, b);
+    let to = Math.max(a, b);
+    while (from > 0 && speech(from - 1)) from--;
+    while (to < els.length - 1 && speech(to + 1)) to++;
+    const list = els.slice(from, to + 1).map((el) => ({ type: this.typeOf(el), dual: this.meta.get(el.dataset.id ?? '')?.dual }));
+    const t = dualToggle(list, a - from, b - from);
+    return t && { ...t, cue: t.cue + from };
   }
 
   // ------------------------------------------------------------------ image paragraphs (#359, D-177)
@@ -793,11 +813,10 @@ export class ScriptEditor {
     return true;
   }
 
-  /** Ids of all the elements shown now (cheap: no blocks are built). */
-  blockIds(): Set<string> {
-    const out = new Set<string>();
-    for (const el of this.els()) if (el.dataset.id) out.add(el.dataset.id);
-    return out;
+  /** Ids of all the elements shown now (cheap: no blocks are built); the same set as long as they are the same. */
+  blockIds(): ReadonlySet<string> {
+    this.look();
+    return (this.ids ??= new Set(this.els().flatMap((el) => el.dataset.id || [])));
   }
 
   /**
@@ -1549,7 +1568,13 @@ export class ScriptEditor {
   }
 
   blockEl(id: string): HTMLElement | null {
-    return this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
+    this.look();
+    if (!this.byId) {
+      this.byId = new Map();
+      // (The first one of two with the same id, until `normalize` gives the other its own.)
+      for (const el of this.els()) if (el.dataset.id && el.classList.contains('el') && !this.byId.has(el.dataset.id)) this.byId.set(el.dataset.id, el);
+    }
+    return this.byId.get(id) ?? null;
   }
 
   /** Element id -> position in the script. */
@@ -1691,7 +1716,7 @@ export class ScriptEditor {
    * element after a pair down by what the left column is taller – heights as the pagination counts them.
    * Returns that extra height of a pair at the end of the script (for the rest of the last page).
    */
-  private applyDuals(p: Pagination, els: HTMLElement[]): string {
+  private applyDuals(p: Pagination, els: readonly HTMLElement[]): string {
     const side = new Map<HTMLElement, 'l' | 'r'>();
     const up = new Map<HTMLElement, string>();
     const after = new Map<HTMLElement, string>();
@@ -1853,8 +1878,37 @@ export class ScriptEditor {
 
   // ------------------------------------------------------------------ DOM helpers
 
-  private els(): HTMLElement[] {
-    return Array.from(this.root.children) as HTMLElement[];
+  /** The elements of the script in order (one list until an element comes or goes). */
+  private els(): readonly HTMLElement[] {
+    this.look();
+    return (this.listed ??= Array.from(this.root.children) as HTMLElement[]);
+  }
+
+  /** Takes in the changes of the page the browser has not told yet. */
+  private look() {
+    const r = this.watch.takeRecords();
+    if (r.length) this.note(r);
+  }
+
+  private note(records: readonly MutationRecord[]) {
+    for (const r of records) {
+      if (r.target === this.root) {
+        if (r.type !== 'childList') continue; // its own attributes
+        this.listed = null;
+        this.ids = null;
+        this.byId = null;
+        this.all = true;
+        this.touched.clear(); // all of them are looked through next time
+        continue;
+      }
+      if (r.attributeName === 'data-id') {
+        this.ids = null;
+        this.byId = null;
+        this.all = true;
+      }
+      const el = this.blockOf(r.target);
+      if (el) this.touched.add(el);
+    }
   }
 
   private typeOf(el: HTMLElement): ElementType {
@@ -2295,21 +2349,23 @@ export class ScriptEditor {
     this.afterEdit();
   }
 
-  /** Repairs anything the browser's native editing may have produced. */
+  /** Repairs anything the browser's native editing may have produced – in the elements changed since the last time (#708). */
   private normalize() {
     const c = this.getCaret();
     let changed = false;
     const seen = new Set<string>();
-    for (const node of Array.from(this.root.childNodes)) {
+    this.look();
+    const nodes: Node[] = this.all ? Array.from(this.root.childNodes) : [...this.touched].filter((el) => el.parentNode === this.root);
+    for (const node of nodes) {
       if (node.nodeType === Node.TEXT_NODE) {
         const v = node.nodeValue ?? '';
-        if (v) node.replaceWith(this.makeEl('action', v));
-        else node.remove();
+        if (v) (node as Text).replaceWith(this.makeEl('action', v));
+        else (node as Text).remove();
         changed = true;
         continue;
       }
       if (!(node instanceof HTMLElement)) {
-        node.remove();
+        (node as ChildNode).remove();
         changed = true;
         continue;
       }
@@ -2341,6 +2397,10 @@ export class ScriptEditor {
       this.root.appendChild(this.makeEl('action', ''));
       changed = true;
     }
+    // What was put right here is right: the next key starts from it.
+    this.look();
+    this.touched.clear();
+    this.all = false;
     if (changed && c && c.el.isConnected) this.setCaret(c.el, Math.min(c.offset, textOf(c.el).length));
   }
 

@@ -16,7 +16,7 @@ import { DICTS, SPELL_NOTICES, SPELL_WASM } from './dicts';
 import { setSpellcheck, systemSpellcheck } from './system';
 import {
   checkForm,
-  findMisses,
+  knownKey,
   knownWords,
   loadLearned,
   matchCase,
@@ -24,15 +24,13 @@ import {
   stepMiss,
   ignoreKey,
   nearestMiss,
-  tokenize,
   withLearned,
   withoutLearned,
-  wordsToCheck,
+  ScriptMisses,
   LEARNED_KEY,
   type KnownWords,
   type Miss,
   type Place,
-  type Token,
 } from './words';
 
 /** Shortcuts (tooltips, the File menu, the panel). */
@@ -102,7 +100,9 @@ export class SpellCheck {
   private ignored = new Map<ScriptLang, Set<string>>();
   private known: KnownWords | null = null;
   private blocks: Block[] = [];
-  private tokCache = new Map<string, { text: string; toks: readonly Token[] }>();
+  /** What was found, by paragraph: only the changed ones are checked again (#708). */
+  private found = new ScriptMisses();
+  private knownBy = '';
   private scrollTimer = 0;
   private misses: Miss[] = [];
   private current: Miss | null = null;
@@ -202,14 +202,14 @@ export class SpellCheck {
     this.misses = [];
   }
 
-  /** The words of an element, tokenized again only when its text changed. */
-  private tok = (b: Block): readonly Token[] => {
-    const hit = this.tokCache.get(b.id);
-    if (hit && hit.text === b.text) return hit.toks;
-    const toks = tokenize(b.text);
-    this.tokCache.set(b.id, { text: b.text, toks });
-    return toks;
-  };
+  /** The words known without the dictionary; the same object as long as they are the same. */
+  private knownNow(blocks: Block[], lang: ScriptLang): KnownWords {
+    const bible = this.host.project().bible;
+    const by = knownKey(blocks, bible, this.learned, lang);
+    if (!this.known || by !== this.knownBy) this.known = knownWords(blocks, bible, this.learned, lang);
+    this.knownBy = by;
+    return this.known;
+  }
 
   private async run() {
     const lang = this.host.lang();
@@ -222,18 +222,15 @@ export class SpellCheck {
         this.clients.delete(l);
       }
     const blocks = this.readBlocks();
-    this.known = knownWords(blocks, this.host.project().bible, this.learned, lang);
+    const known = this.knownNow(blocks, lang);
     this.paint(lang);
-    if (await c.check(wordsToCheck(blocks, this.known, this.tok))) if (this.host.lang() === lang) this.paint(lang);
+    if (await c.check(this.found.words(blocks, known, c))) if (this.host.lang() === lang) this.paint(lang);
   }
 
-  /** The script as it is now (the token cache forgets deleted elements). */
+  /** The script as it is now (what was found forgets deleted elements). */
   private readBlocks(): Block[] {
     this.blocks = this.host.editor.getBlocks();
-    if (this.tokCache.size > this.blocks.length * 2 + 100) {
-      const ids = new Set(this.blocks.map((b) => b.id));
-      for (const id of [...this.tokCache.keys()]) if (!ids.has(id)) this.tokCache.delete(id);
-    }
+    this.found.tidy(this.blocks);
     return this.blocks;
   }
 
@@ -241,7 +238,7 @@ export class SpellCheck {
   private paint(lang: ScriptLang) {
     const c = this.clients.get(lang);
     if (!registry() || !c || !this.known) return;
-    this.misses = findMisses(this.blocks, this.known, (w) => c.verdict(w), this.ignored.get(lang), this.tok);
+    this.misses = this.found.misses(this.blocks, this.known, c, this.ignored.get(lang));
     this.underline();
     // F7 came before the words were checked: now to the first misspelling from there.
     const want = this.pendingGo;
@@ -528,7 +525,7 @@ export class SpellCheck {
   private repaintNow() {
     if (!this.active()) return;
     const lang = this.host.lang();
-    this.known = knownWords(this.readBlocks(), this.host.project().bible, this.learned, lang);
+    this.knownNow(this.readBlocks(), lang);
     this.paint(lang);
   }
 
