@@ -285,6 +285,30 @@ for (const [name, rows] of [
   const tail = make(bl([['action', lines(45)], ['character', 'ANNA'], ['dialogue', lines(5)], ['dialogue', words(3)], ['action', lines(2)]]), long.slice(0, 4).map((t) => [3, t]));
   const open = pagesOf(tail, tail.blocks);
   eq('… and a speech broken before such footnotes: locking changes no page', shape(pagesOf({ ...tail, pageLock: lockPages(tail.blocks, open) }, tail.blocks)), shape(open));
+  // Footnotes on the cue too: what comes on the next page has the cue repeated without them over it.
+  const both = make(bl([['character', 'ANNA'], ['dialogue', lines(3)], ['dialogue', words(3)], ['action', lines(16)]]), [[0, long[0]], [2, long[1]], [2, long[2]]]);
+  const apart = pagesOf(both, both.blocks);
+  eq('… nor with footnotes on the cue as well', [apart.blockPage, shape(pagesOf({ ...both, pageLock: lockPages(both.blocks, apart) }, both.blocks))], [[1, 1, 2, 3], shape(apart)]);
+  // Under a heading the cue's footnotes leave room for the speech too.
+  const alone: number[] = [];
+  for (let n = 5; n <= 100; n += 5) {
+    const p = make(bl([SCENE, ['character', 'ANNA'], ['dialogue', lines(70)]]), [...twoLong.map(([, t]) => [1, t] as [number, string]), [1, words(n)]]);
+    if (pagesOf(p, p.blocks).blockPage[1] !== 1 || !fits(print(p))) alone.push(n);
+  }
+  eq('footnotes of any length on a cue never leave the heading above it alone', alone, []);
+  // A tall pair with the rule on: a place to break stays where it was.
+  const shifted: number[] = [];
+  let kept = 0;
+  for (let n = 5; n <= 100; n++) {
+    const p = make(bl([['character', 'DLOUHÉ JMÉNO PRVNÍ POSTAVY'], ['dialogue', lines(2)], ['character', 'BOB', 1], ['dialogue', lines(60)]]), [...twoLong.map(([, t]) => [0, t] as [number, string]), [0, words(n)]]);
+    const q = { ...p, pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true as const } };
+    const reserve = [...pageRules(q).notes!.values()].reduce((a, b) => a + b, 0);
+    if (reserve > 50) continue;
+    const s = pagesOf(q, q.blocks).splits.get(3)?.[0];
+    if (reserve === 50) kept++;
+    if (!s || textLines(q.blocks[3].text.slice(0, s.offset), dualWidth('dialogue')) !== 54 - 1 - reserve - 1) shifted.push(n);
+  }
+  eq('a tall pair with footnotes and a place to break: as before', [kept > 0, shifted], [true, []]);
   // With „Dělit“ on, a pair with footnotes that has a place to break is broken there as before.
   const right = make(bl([['character', 'ANNA'], ['dialogue', lines(19)], ['character', 'BOB', 1], ['dialogue', lines(3)]]), twoLong.map(([, t]) => [3, t]));
   const on = { ...right, pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true as const } };

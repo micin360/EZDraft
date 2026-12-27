@@ -730,15 +730,16 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     if (all > LPP) {
       // Footnotes that would not fit on a page even with their element alone take the room there is.
       if (rules.notes) {
-        const most = LPP - Math.max(cueLines, contdLines) - 1;
         for (let k = j; k < end; k++) {
+          // (Under the cue, or under the repeated one, which has none; a line for „(MORE)“ but after the last element.)
+          const most = LPP - (k === c + 1 ? cueLines : contdLines) - (k < end - 1 ? 1 : 0);
           if (!rules.notes.has(blocks[k].id) || h[k] <= most) continue;
           const text = wrap(blocks[k].text, widthOf(k));
           if (blocks[k].type !== 'dialogue' || text < MIN_SPLIT_LINES * 2) setHeight(k, Math.max(text, most));
         }
         // Those of the cue itself leave the speech its room – or some of it, when it doesn't fit on a page.
         const heading = c > 0 && sceneAt === c - 1 ? h[c - 1] + spaceBefore('character', rules) : 0;
-        if (longCue(cueLines) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - heading - 1 - MIN_SPLIT_LINES)));
+        if (longCue(cueLines + heading) && !fitNotes(LPP - heading)) setHeight(c, Math.min(cueLines, Math.max(wrap(blocks[c].text, widthOf(c)), LPP - heading - 1 - MIN_SPLIT_LINES)));
         cueLines = h[c];
       }
       if (longCue(cueLines)) {
@@ -843,8 +844,6 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     const split = tall || !!rules.splitDual;
     /** The footnotes take at most `room` lines. */
     const cutNotes = (room: number) => [pr.start, pr.mid].forEach((cue, k) => setHeight(cue, cueText[k] + Math.min(notes, Math.max(0, room))));
-    // Those of a tall pair leave some room for its text.
-    if (tall && notes > 0) cutNotes(LPP - 1 - MIN_SPLIT_LINES - Math.max(...cueText));
     const column = (cue: number, end: number) => {
       const contd = contdOn(blocks[cue].text, dualWidth('character'), LPP);
       const long = tall && longCue(wrap(blocks[cue].text, widthOf(cue)));
@@ -899,6 +898,13 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         cutNotes(room - text);
         for (const x of cols) x.cueLines = h[x.cue];
         break;
+      }
+      const some = Math.max(0, room - 1 - MIN_SPLIT_LINES - Math.max(...cueText));
+      if (!sps && top && !cont && tall && h[pr.start] - cueText[0] > some) {
+        // Those of a tall pair with no place to break leave some room for its text.
+        cutNotes(some);
+        for (const x of cols) if (x.j > x.cue) x.cueLines = h[x.cue];
+        continue;
       }
       if (!sps && split && top) sps = plan(room, true, true);
       if (!sps) {
