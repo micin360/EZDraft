@@ -142,8 +142,14 @@ for (const f of FIELDS) {
               let d = b;
               let words = ['prší', 'Dnes', 'venku'];
               let whole = 'Dnes Ráno prší je tma venku';
+              let fresh = false;
               perm.forEach((u, i) => {
-                if (again === i) d = d.restart(cb + 20);
+                if (again === i) {
+                  // (What came is read in a moment: only what is merely gone waits when the window is closed.)
+                  if (fresh) d.read();
+                  d = d.restart(cb + 20);
+                  fresh = false;
+                }
                 if (types === i) {
                   const now = f.get(d.p);
                   // (Not shown just now: nobody can write there.)
@@ -154,7 +160,11 @@ for (const f of FIELDS) {
                   }
                 }
                 d.get(units[u]);
-                if (i === 2 || reads & (1 << i)) d.read();
+                fresh ||= u > 0;
+                if (i === 2 || reads & (1 << i)) {
+                  d.read();
+                  fresh = false;
+                }
               });
               runs++;
               const say = `clients ${ca}/${cb}/${cc}${merges ? ', merged by the third' : ''}, order ${perm.join('')}, read ${reads}, writes ${types}, restarts ${again}`;

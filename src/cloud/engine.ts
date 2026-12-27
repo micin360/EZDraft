@@ -90,8 +90,10 @@ export interface ConcurrentHooks {
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
   /** Whether a value (an item) missing in the document was only written over by one that has not come yet (#748). */
   awaited(col: string, key: string): boolean;
-  /** An item deleted here that is awaited (nothing in the document to delete): what was shown here is not to come back. */
-  deletedAwaited(col: string, key: string): void;
+  /** What the project goes on showing where a text is awaited, by the document's map and key (#757); `commit` = a read. */
+  still(commit: boolean): { type: Y.AbstractType<unknown>; key: string; value: unknown }[];
+  /** An awaited value cleared here (an item deleted; the document has nothing to delete): what was shown is not to come back. */
+  clearedAwaited(place: string): void;
   /**
    * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
    * `returned` = the items (`<collection>/<id>`) deleted here since the last read and written again now.
@@ -218,7 +220,8 @@ function mapText(m: Y.Map<unknown>): string {
   return t instanceof Y.Text ? t.toString() : typeof t === 'string' ? t : '';
 }
 
-function mapToBlock(m: Y.Map<unknown>): Block {
+function mapToBlock(m: Y.Map<unknown>, still?: ReadonlyMap<string, unknown>): Block {
+  const get = (k: string) => m.get(k) ?? still?.get(k);
   const t = m.get('type') as ElementType;
   const text = m.get('text');
   const b: Block = {
@@ -226,8 +229,8 @@ function mapToBlock(m: Y.Map<unknown>): Block {
     type: ELEMENT_TYPES.includes(t) ? t : 'action',
     text: text instanceof Y.Text ? text.toString() : typeof text === 'string' ? text : '',
   };
-  const syn = m.get('synopsis');
-  const col = m.get('color');
+  const syn = get('synopsis');
+  const col = get('color');
   if (typeof syn === 'string' && syn) b.synopsis = syn;
   if (typeof col === 'string' && col) b.color = col;
   // Dual dialogue (#350, D-170): only on a cue.
@@ -776,6 +779,9 @@ export class SyncEngine {
     const chars = new Map<string, readonly CharRun[]>();
     const items = new Map<string, string>();
     const notes = noteIndex(this.doc);
+    // (Nobody cleared these: what the project had stays there until the text written over it comes, #757.)
+    const still = new Map<unknown, Map<string, unknown>>();
+    for (const { type, key, value } of this.concurrent?.still(commit) ?? []) still.set(type, (still.get(type) ?? new Map<string, unknown>()).set(key, value));
     const blocks = this.blocks
       .toArray()
       .filter((m) => {
@@ -785,7 +791,7 @@ export class SyncEngine {
         return true;
       })
       .map((m) => {
-        const b = mapToBlock(m);
+        const b = mapToBlock(m, still.get(m));
         const yt = m.get('text');
         fmt.set(b.id, readSpans(yt, notes));
         if (commit && yt instanceof Y.Text) chars.set(b.id, charRuns(yt));
@@ -797,6 +803,7 @@ export class SyncEngine {
     const f = this.map('f');
     for (const [k, v] of f.entries()) if (typeof v === 'string') kv.set(`f/${k}`, v);
     for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
+    if (still.size) for (const col of ['f', ...COLLECTIONS]) for (const [k, v] of still.get(this.map(col)) ?? []) if (typeof v === 'string' && !kv.has(`${col}/${k}`)) kv.set(`${col}/${k}`, v);
 
     let result: Project;
     let twins: { shown: Twins; inScript: Twins };
@@ -1409,6 +1416,9 @@ export class SyncEngine {
         if (met) clashes.push(met.done);
         else clash(1, 'synopsis', syn, synThere);
         clash(2, 'color', b.color ?? '', m.get('color'));
+        // (Cleared where the text shown is awaited: nothing in the document to delete, #757.)
+        const has = metaOf(b).split('\u0000');
+        for (const [i, field] of [[1, 'synopsis'], [2, 'color']] as const) if (was?.[i] && !has[i] && !m.has(field)) this.concurrent?.clearedAwaited(`blocks/${b.id}/${field}`);
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (met) m.set('synopsis', met.value);
         else if (mine(1, syn, synThere)) syn ? m.set('synopsis', syn) : m.delete('synopsis');
@@ -2046,7 +2056,7 @@ export class SyncEngine {
             continue;
           }
         }
-        if (this.concurrent?.awaited(col, key)) this.concurrent.deletedAwaited(col, key);
+        this.concurrent?.clearedAwaited(col === 'meta' ? `f/meta/${key}` : `${k}/`);
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         this.wrote.delete(k);
