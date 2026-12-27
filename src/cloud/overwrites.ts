@@ -536,7 +536,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const doc = engine.doc;
   const anc = new Ancestors(store);
   /** Paragraphs of the script deleted or moved over an edit (#577, D-200). */
-  const paras = watchParagraphs(engine, anc, origins, { from: (id) => from(id), isCleared: (item, field, id) => isCleared({ col: 'blocks', item, field, json: false }, id) });
+  const paras = watchParagraphs(engine, anc, origins, { from: (id) => from(id), isCleared: (item, field, id) => isCleared({ col: 'blocks', item, field, json: false }, id), onlyMerge: (id) => onlyMerge(id) });
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
   /**

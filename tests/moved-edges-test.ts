@@ -1,0 +1,181 @@
+// A scene moved, put away or deleted while its synopsis or colour waits for somebody else (#769): one by one what the
+// orders of `moved-fields-test.ts` do not have – a field empty at first, a conflict resolved before, a text still to come,
+// the stash and back, a text taken away letter by letter, a choice made after the move.
+import * as Y from 'yjs';
+import type { Block, Project } from '../src/types';
+import { App, base, clone, converge, scene, START } from './movedapp';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+/** Devices of these numbers, all with the same project (`start` = its scene). */
+const devices = (ids: number[], start: (b: Block) => void = () => {}): App[] => {
+  const first = new App(ids[0]);
+  start(scene(first.p));
+  first.e.seed(first.p);
+  first.read();
+  return [first, ...ids.slice(1).map((id) => {
+    const d = new App(id);
+    d.get(Y.encodeStateAsUpdate(first.e.doc));
+    d.p = clone(d.e.read(base()));
+    return d;
+  })];
+};
+const all = (d: App) => Y.encodeStateAsUpdate(d.e.doc);
+/** What is deleted in `d`, without what was written instead. */
+const gone = (d: App) => Y.encodeStateAsUpdate(d.e.doc, Y.encodeStateVector(d.e.doc));
+const syn = (v: string) => (p: Project) => void (scene(p).synopsis = v);
+const move = (at: number) => (p: Project) => {
+  const [b] = p.blocks.splice(p.blocks.findIndex((x) => x.id === 's1'), 1);
+  p.blocks.splice(at, 0, b);
+};
+const stash = (p: Project) => {
+  const [x] = p.blocks.splice(p.blocks.findIndex((b) => b.id === 's1'), 1);
+  p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 }], paras: [{ ...x, s: 'st1', o: 0 }] } as never;
+};
+const unstash = (at: number) => (p: Project) => {
+  const { s: _s, o: _o, ...x } = p.stash!.paras[0] as unknown as Record<string, unknown>;
+  p.blocks.splice(at, 0, x as unknown as Block);
+  p.stash = { items: [], paras: [] } as never;
+};
+const open = (d: App) => (d.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
+/** The scene's field in the script or in the stash, and everything the records say of it. */
+const field = (d: App, k: 'synopsis' | 'color') => (scene(d.p) ?? (d.p.stash?.paras as unknown as Block[] | undefined)?.find((x) => x.id === 's1'))?.[k] ?? '';
+const texts = (d: App, k: 'synopsis' | 'color') => [field(d, k), ...open(d).flatMap((c) => [c.kept, c.other])].join(' | ');
+const missing = (d: App, k: 'synopsis' | 'color', words: string[]) => words.filter((w) => !texts(d, k).includes(w));
+const ends = (name: string, ...apps: App[]) => {
+  eq(`${name}: it ends`, converge(...apps), true);
+  eq(`${name}: the same everywhere`, new Set(apps.map((d) => JSON.stringify([field(d, 'synopsis'), field(d, 'color'), open(d).map((c) => [c.kept, c.other]).sort()]))).size, 1);
+};
+
+for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
+  const n = (s: string) => `clients ${ids.join('/')}: ${s}`;
+  // The first synopsis (colour) written after the move, the scene moved by another one too: above that copy or below it.
+  for (const [at, other] of [[1, 3], [3, 1]]) {
+    const [, x, y] = devices(ids, (b) => (delete b.synopsis, delete b.color));
+    x.edit(move(at));
+    x.edit((p) => ((scene(p).synopsis = 'První'), (scene(p).color = '#00aa00')));
+    y.edit(move(other));
+    ends(n(`written after the move, moved by two to ${at} and ${other}`), x, y);
+    eq(n(`… it is there, ${at} and ${other}`), [field(x, 'synopsis'), field(x, 'color')], ['První', '#00aa00']);
+  }
+  // A conflict decided before; somebody away all the time wrote elsewhere in it and moved the scene.
+  for (const how of ['open', 'resolved']) {
+    const [a, b, c] = devices(ids);
+    a.edit(syn('Ráno je zima'));
+    b.edit(syn('Ráno je světlo'));
+    converge(a, b);
+    if (how === 'resolved') a.edit((p) => void (p.mergeConflicts = p.mergeConflicts!.map((r) => ({ ...r, state: 'resolved', res: { how: 'kept' } }) as never)));
+    converge(a, b);
+    const shown = field(a, 'synopsis').split(' ').pop()!;
+    c.edit(syn('Dnes Ráno je tma'));
+    c.edit(move(3));
+    ends(n(`a conflict ${how} before the move`), a, b, c);
+    eq(n(`… ${how}: what was shown and what came are both in the scene`), ['Dnes', shown].filter((w) => !field(a, 'synopsis').includes(w)), []);
+  }
+  // Moved while the text written over the one shown is still to come.
+  {
+    const [a, b, c] = devices(ids);
+    b.edit(syn('Dnes Ráno je tma'));
+    a.get(all(b));
+    c.get(all(b));
+    c.read();
+    c.edit(syn('Dnes Ráno je velká tma'));
+    a.get(gone(c));
+    a.edit(move(3));
+    ends(n('moved, a text awaited'), a, b, c);
+    eq(n('… no word is missing'), a && missing(a, 'synopsis', ['Dnes', 'velká']), []);
+  }
+  // … this device having written its own.
+  {
+    const [a, b, c] = devices(ids);
+    a.edit(syn('Ráno je tma venku'));
+    b.edit(syn('Dnes Ráno je tma'));
+    a.get(all(b));
+    c.get(all(b));
+    c.read();
+    c.edit(syn('Dnes Ráno je velká tma'));
+    a.get(gone(c));
+    a.edit(move(3));
+    ends(n('moved, written, a text awaited'), a, b, c);
+    eq(n('… written: no word is missing'), missing(a, 'synopsis', ['Dnes', 'velká', 'venku']), []);
+  }
+  // Into the stash, two others wrote at once.
+  {
+    const [a, x, c] = devices(ids);
+    x.edit(syn('Ráno je tma venku'));
+    c.edit(syn('Dnes Ráno je tma'));
+    a.edit(stash);
+    x.get(all(c));
+    x.get(all(a));
+    ends(n('put away, written by two'), a, x);
+    eq(n('… both are there'), missing(a, 'synopsis', ['Dnes', 'venku']), []);
+  }
+  // Moved by one; by another one put away, changed there by a third and returned.
+  for (const [at, other] of [[1, 3], [3, 1]]) {
+    const [a, b, c] = devices(ids);
+    b.edit(move(other));
+    c.edit(syn('Dnes Ráno je tma'));
+    a.edit(stash);
+    converge(a, c);
+    a.edit(unstash(at));
+    ends(n(`returned from the stash to ${at}, moved to ${other}`), a, b, c);
+    eq(n(`… the change is there, ${at} and ${other}`), missing(a, 'synopsis', ['Dnes']), []);
+  }
+  // Written and taken away letter by letter; the one who moves had it whole.
+  {
+    const [a, x] = devices(ids.slice(0, 2));
+    converge(a, x);
+    for (let k = START.length - 1; k > 0; k--) x.edit(syn(START.slice(0, k)));
+    x.edit((p) => void delete scene(p).synopsis);
+    a.edit(move(3));
+    ends(n('taken away letter by letter'), a, x);
+    eq(n('… it stays away, no record'), [field(a, 'synopsis'), open(a).length], ['', 0]);
+  }
+  // Merged by both; the other one's merge comes back late, the one who moved has chosen the other version since (or before).
+  for (const when of ['after', 'before']) {
+    const [a, x] = devices(ids.slice(0, 2));
+    a.edit(syn('Ráno je zima'));
+    x.edit(syn('Ráno je světlo'));
+    const [mine, theirs] = [all(a), all(x)];
+    x.get(mine);
+    x.read();
+    a.get(theirs);
+    a.read();
+    const other = field(a, 'synopsis').endsWith('zima') ? 'Ráno je světlo' : 'Ráno je zima';
+    if (when === 'after') a.edit(move(3));
+    a.edit(syn(other));
+    if (when === 'before') a.edit(move(3));
+    ends(n(`chosen ${when} the move`), a, x);
+    eq(n(`… the choice holds, ${when}`), [field(a, 'synopsis'), field(x, 'synopsis')], [other, other]);
+  }
+  // The scene deleted: the colour of this device that waited to be merged is told.
+  {
+    const [a, b, c] = devices(ids);
+    a.edit((p) => void (scene(p).color = '#ff0000'));
+    b.edit((p) => void (scene(p).color = '#0000ff'));
+    c.edit((p) => void p.blocks.splice(p.blocks.findIndex((x) => x.id === 's1'), 1));
+    a.get(all(b));
+    a.get(all(c));
+    a.read();
+    converge(a, b, c);
+    eq(n('deleted, two colours set: both told'), ['ff0000', '0000ff'].filter((w) => !JSON.stringify(open(a)).includes(w)), []);
+  }
+  // Written and cleared by one while another one wrote; moved by a third.
+  {
+    const [a, b, c] = devices(ids);
+    a.edit(syn('Ráno je tma venku'));
+    b.edit(syn('Dnes Ráno je tma'));
+    b.edit((p) => void delete scene(p).synopsis);
+    c.edit(move(3));
+    a.get(all(b));
+    a.get(all(c));
+    ends(n('written, cleared, another one wrote; moved'), a, c);
+    eq(n('… what was not cleared is there'), missing(a, 'synopsis', ['venku']), []);
+  }
+}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
