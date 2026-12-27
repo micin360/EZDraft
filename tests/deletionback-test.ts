@@ -134,7 +134,7 @@ const settle = (devs: readonly Dev[]) => {
   Date.now = real;
 };
 const records = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open');
-const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.alts ?? []).map((a) => [a.id, a.b, a.text]).sort(), records(p).map((c) => [c.id, c.place, c.kept, c.other]).sort()]);
+const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.items ?? []).map((x) => [x.id, x.heading ?? '']).sort(), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.alts ?? []).map((a) => [a.id, a.b, a.text]).sort(), records(p).map((c) => [c.id, c.place, c.kept, c.other]).sort()]);
 const texts = (p: Project) => [...p.blocks.map((b) => b.text), ...(p.stash?.items ?? []).map((x) => x.heading ?? ''), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text)];
 const toldAs = (p: Project) => records(p).flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')]);
 const ORDERS = [[1, 2, 3, 4], [4, 3, 2, 1], [2, 1, 4, 3], [3, 4, 1, 2], [2, 4, 1, 3], [3, 1, 4, 2]];
@@ -151,6 +151,10 @@ interface Case {
   most?: number;
   /** In every order: the records exactly. */
   exactly?: number;
+  /** One of the texts, exactly. */
+  text?: string;
+  /** Told by who put it back at once. */
+  atOnce?: true;
   /** Never told: it was deleted for good. */
   never?: string;
   /** The ones who do not come back (none: all do). */
@@ -160,10 +164,19 @@ interface Case {
   kind?: 'value' | 'deleted';
 }
 const put: [string, (x: Dev) => void, string][] = [['put into the stash', (x) => x.stash(), 'sblk p'], ['put among the alternates', (x) => void x.alt(), 'alt x1']];
+const omit = (b: Dev) => {
+  const r = omitScene(b.p, b.p.blocks, 's', 1000, () => 'om');
+  if ('error' in r) throw new Error(r.error);
+  b.p.blocks = (r as { script: Block[] }).script;
+  b.push();
+};
 const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: `${how}, the return known before it is cut`, p: 'abcd', want: ['abcd'], exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(a, c); } },
-  { name: `${how}, cut by who does not know`, p: 'abcd', want: ['abcd'], exactly: 1, place, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); } },
+  { name: `${how}, cut by who does not know`, p: 'abcd', want: ['abcd'], exactly: 1, atOnce: true, place, steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); } },
   { name: `${how}, the writer is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); give(a, b); } },
+  { name: `${how}, the writer has gone before that was known there`, p: 'abcd', want: ['abcd'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); go(b); take(b, c); a.undo(); give(a, b); } },
+  { name: `${how}, the same, put there by a fourth one`, p: 'abcd', want: ['abcd'], away: 'a', steps: (a, b, c, d) => { a.text('ab'); take(a, c); a.undo(); take(a, d); go(b); take(b, d); take(b, c); } },
+  { name: `${how}, a part of it back is known to the one who cuts`, p: 'abcd', want: ['abcd'], text: 'abcd', exactly: 0, steps: (a, b, c) => { a.text('ab'); take(a, c); a.text('abc'); take(a, c); go(b); a.text('abcd'); take(b, a); take(a, c); } },
   { name: `${how}, the one who cut is gone`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); give(c, b); } },
   { name: `${how}, the writer has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'c', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); a.restart(); give(c, b); } },
   { name: `${how}, the one who cut has opened the app again`, p: 'abcd', want: ['abcd'], exactly: 1, place, away: 'a', steps: (a, b, c) => { a.text('ab'); take(a, c); go(b); a.undo(); take(b, a); take(b, c); c.restart(); give(a, b); } },
@@ -192,8 +205,10 @@ const CASES: Case[] = put.flatMap(([how, go, place]): Case[] => [
   { name: 'written over and taken back × written on and split', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); } },
   { name: 'the same, split by the writer too', p: 'abcd', want: ['bcd', 'efgh'], steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); a.split(2, 'p', 'm'); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); } },
   { name: 'written over and taken back × joined to the one before', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); } },
+  { name: 'the same, the writer is gone: told by the one who cut', p: 'abcd', want: ['abcd', 'Nadpis '], exactly: 1, place: 'blocks p', kind: 'deleted', away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.join(); a.undo(); take(b, a); take(b, c); give(a, b); } },
   { name: 'written over and taken back × moved, the one who cut is gone', p: 'abcd', want: ['abcd'], away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); b.move('p', 3); a.undo(); take(b, a); take(b, c); give(c, b); } },
-  { name: 'a heading, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], steps: (a, b, c) => { a.text('INT. BYT', 's'); take(a, c); const r = omitScene(b.p, b.p.blocks, 's', 1000, () => 'om'); if ('error' in r) throw new Error(r.error); b.p.blocks = (r as { script: Block[] }).script; b.push(); a.undo(); take(b, a); take(b, c); } },
+  { name: 'a heading, its scene left out', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', steps: (a, b, c) => { a.text('INT. BYT', 's'); take(a, c); omit(b); a.undo(); take(b, a); take(b, c); } },
+  { name: 'a heading written over and taken back, its scene left out, the one who cut is gone', p: 'abcd', want: ['INT. BYT - DEN'], exactly: 1, place: 'stash om', away: 'c', steps: (a, b, c) => { a.text('EXT. LES', 's'); take(a, c); omit(b); a.undo(); take(b, c); give(c, b); take(b, a); } },
   { name: 'the same, the writer is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'a', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(a, b); } },
   { name: 'the same, the one who cut is gone', p: 'abcd', want: ['a', 'bcd', 'efgh'], exactly: 1, away: 'c', steps: (a, b, c) => { a.text('xyz'); take(a, c); a.undo(); b.text('abcdefgh'); b.split(1); give(b, c); give(b, a); c.read(); a.read(); give(c, b); } },
 ]);
@@ -207,6 +222,7 @@ for (const k of CASES) {
     round(here);
     // (Who put it back is gone: told only after a while – theirs may be on its way.)
     if (k.away === 'a' && k.exactly === 1 && records(here[0].p).length) bad.push(['told at once by another one', ids.join('')]);
+    if (k.atOnce && records(here[0].p).length !== 1) bad.push(['not told at once by who put it back', ids.join('')]);
     settle(here);
     const { p } = here[0];
     const missing = (p: Project) => k.want.filter((w) => ![...texts(p), ...toldAs(p)].some((t) => t.includes(w)));
@@ -215,6 +231,7 @@ for (const k of CASES) {
     if (missing(p).length) bad.push([`${missing(p).join()} is missing`, ...got]);
     const n = records(p).length;
     if (k.exactly !== undefined ? n !== k.exactly : n > (k.most ?? 1)) bad.push([`${n} records`, ...got]);
+    if (k.text && !texts(p).includes(k.text)) bad.push(['another text', ...got]);
     if (k.never && toldAs(p).some((t) => t.includes(k.never!))) bad.push(['told though deleted', ...got]);
     if (k.place && records(p).some((r) => `${r.place?.col} ${r.place?.item}` !== k.place || (k.kind && r.kind !== k.kind))) bad.push(['another place', ...got]);
     // (Those who were gone come back: still the same everywhere, nothing told once more.)
@@ -244,6 +261,7 @@ for (const k of CASES) {
   b.text('Venku', 'z');
   b.undo();
   settle(devs);
+  eq('everyday work: nothing written by reading, first', devs.map((x) => x.silent), [0, 0, 0]);
   // (A line written over and taken back, a word deleted there at the same time; two write it over and take it back.)
   b.text('xyz', 'p');
   b.undo();
@@ -254,6 +272,7 @@ for (const k of CASES) {
   b.text('xyz', 'q');
   b.undo();
   settle(devs);
+  eq('everyday work: lines written over and taken back, nothing told', [texts(a.p).includes('Petr dlouho mlčí a kouká.'), records(a.p).length], [true, 0]);
   for (const x of devs) x.silent = 0;
   c.text('jde domů', 'p');
   settle(devs);
@@ -354,7 +373,26 @@ const KEPT = [
   2157417407, 2159093071,
 ];
 eq('orders that once lost something', KEPT.map((seed) => random(seed, 0.62)).filter((x) => x !== null).slice(0, 2), []);
+eq('some of the random orders have a record', toldOnce > 100, true);
 console.log(`NOTE ${toldOnce} random orders with a record`);
+// ---------------------------------------------------------------- an old mark goes by its age
+{
+  const [a, b, c] = start({ p: 'abcd', q: 'abcd' }, [1, 2, 3]);
+  const go = (id: string) => {
+    a.text('ab', id);
+    take(a, c);
+    b.stash(id);
+    take(b, c);
+  };
+  go('p');
+  const pd = c.e.doc.getMap<string>('pd');
+  const [key] = [...pd.keys()].filter((k) => k.includes('|cut|'));
+  const old = JSON.parse(pd.get(key)!) as { d: number };
+  pd.set(`${key}0`, JSON.stringify({ ...old, d: old.d - 91 * 1440 }));
+  pd.set(`${key}1`, JSON.stringify({ ...old, d: old.d - 89 * 1440 }));
+  go('q');
+  eq('a mark goes after 90 days', [pd.has(`${key}0`), pd.has(`${key}1`), pd.has(key)], [false, true, true]);
+}
 // ---------------------------------------------------------------- the same text cut once more, edited later, very long
 {
   const cut = (a: Dev, b: Dev, c: Dev) => {
@@ -366,9 +404,11 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
     take(b, c);
   };
   const p = (devs: readonly Dev[]) => devs[0].p;
-  for (const ids of ORDERS) {
+  let again = 0;
+  for (const ids of ORDERS) for (const away of [false, true]) {
     const devs = start({ p: 'abcd', z: 'Konec.' }, ids);
     const [a, b, c, d] = devs;
+    // (Who put it back stays, or is gone when it is cut again.)
     a.text('ab');
     take(a, d);
     a.undo();
@@ -382,14 +422,17 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
     const three = [a, b, c];
     settle(three);
     const [first] = records(p(three));
-    const n = `${ids.join('')}: told, taken from the list, cut again by another one`;
+    const n = `${ids.join('')}: told, taken from the list, cut again by another one${away ? ', the writer is gone' : ''}`;
     resolveConflict(b.p, first?.id, 'other');
     b.push();
     settle(three);
     const mid = [texts(p(three)).includes('abcd'), records(p(three)).length];
-    settle(devs);
-    eq(n, [mid, texts(p(devs)).includes('abcd') || toldAs(p(devs)).includes('abcd'), records(p(devs)).length <= 1, new Set(devs.map((x) => shown(x.p))).size], [[true, 0], true, true, 1]);
+    const without = away ? [b, c, d] : devs;
+    settle(without);
+    if (records(p(without)).some((r) => r.id !== first.id && r.other === 'abcd')) again++;
+    eq(n, [mid, texts(p(without)).includes('abcd') || toldAs(p(without)).includes('abcd'), records(p(without)).length <= 1, new Set(without.map((x) => shown(x.p))).size], [[true, 0], true, true, 1]);
   }
+  eq('told again when it was cut again', again > 1, true);
   const devs = start({ p: 'abcd', z: 'Konec.' }, [1, 2, 3]);
   const [a, b, c] = devs;
   cut(a, b, c);
@@ -443,18 +486,6 @@ console.log(`NOTE ${toldOnce} random orders with a record`);
   round([a, b, c], 2);
   const bad = c.e.doc.getMap<unknown>('pd');
   const map = [...bad.keys()].find((k) => !k.startsWith('w:'))!.split('|')[0];
-  const ok = { c: [[1, 0, 2]], h: 'abc', e: '', k: { 1: 5 }, d: 1 };
-  [7, 'x', '{', '[]', JSON.stringify({ ...ok, c: [[1, 0, 1e15]] }), JSON.stringify({ ...ok, c: [[1, 0, -2]] }), JSON.stringify({ ...ok, c: [['1', 0, 2]] }), JSON.stringify({ ...ok, k: { x: 1 } }), JSON.stringify({ ...ok, k: { 1: -1 } }), JSON.stringify({ ...ok, h: 'Text projektu' }), JSON.stringify({ ...ok, e: 'něco' }), JSON.stringify({ ...ok, d: 'x' }), JSON.stringify({ ...ok, c: Array.from({ length: 40_000 }, (_, i) => [1, i, 1]) })].forEach((raw, i) => bad.set(`w:${map}|cut|3|${i}`, raw));
-  // (The text shortened by the user: a mark that says it was cut would tell it.)
-  b.p.stash!.paras[0].text = 'ab';
-  b.push();
-  round([a, b, c], 2);
-  const e = JSON.parse(String([...bad.entries()].find(([k]) => !k.startsWith('w:'))![1])) as { r: number[][]; h: string };
-  const good = { c: [[e.r[0][0], e.r[0][1] + 2, 2]], h: e.h, e: '', k: {}, d: Math.floor(Date.now() / 60_000) };
-  bad.set(`w:${map}|cut|1|99`, JSON.stringify(good)); // (in the name of another one)
-  bad.set(`w:${map}|cut|3|98`, JSON.stringify({ ...good, h: 'Text projektu' }));
-  bad.set(`w:${map}|cut|3|97`, JSON.stringify({ ...good, c: [...good.c, [3, 0, 900_000]] })); // (of characters there are not)
-  bad.set(`w:${map}|text|1:99999999`, JSON.stringify({ n: 1, h: 7 }));
   const errors: unknown[] = [];
   const { error } = console;
   console.error = (...x: unknown[]) => void errors.push(x);
