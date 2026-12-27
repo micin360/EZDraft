@@ -5,6 +5,7 @@
  * The file's text is only ever set as text (textContent), never as HTML.
  */
 import { describeDialog } from './announce';
+import { openModal } from './focusreturn';
 import { ELEMENT_LABELS, ELEMENT_ORDER } from './types';
 import { countTypes, FORMAT_LABELS, type ImportPick, type ImportResult, type TextMode } from './scriptimport';
 import { characterName } from './scenes';
@@ -194,7 +195,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       d.remove();
       resolve(chosen ? { result, pick: { revisions: revBox.box.checked, notes: noteBox.box.checked } } : null);
     });
-    d.showModal();
+    openModal(d);
     okBtn.focus();
   });
 }

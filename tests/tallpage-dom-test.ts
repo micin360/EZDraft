@@ -7,7 +7,7 @@ import type { Block, ElementType, PageSize, Project } from '../src/types';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { printProject, DEFAULT_PRINT } = await import('../src/print');
 const { lockPages, pageLabel, pagesOf } = await import('../src/pagelock');
-const { fitFootnotes, linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
+const { fitFootnotes, footnoteLines, linesPerPage, lineWidth, paginateLines, pageRules, SPACE_BEFORE, textLines } = await import('../src/paginate');
 const { dualWidth } = await import('../src/dual');
 const { scriptText } = await import('../src/scripttext');
 const { titlePageEls } = await import('../src/titlepage');
@@ -339,6 +339,16 @@ for (const [name, rows] of [
   // Room for a note, but not for the line about the other one: both after the script.
   const few = fitFootnotes([{ n: 1, text: 'Krátká.' }, { n: 2, text: words(40) }], 2);
   eq('the line about the notes left out counts too', [few.left.length, few.out.map((f) => f.n), few.low], [0, [1, 2], false]);
+  // Equally long ones (#781): the first ones stay at the bottom, the last ones go after the script.
+  const alike = Array.from({ length: 5 }, (_, i) => ({ n: i + 1, text: `Poznámka ${i + 1}.` }));
+  const each = footnoteLines('Poznámka 1.');
+  const fits = (room: number, list = alike) => {
+    const f = fitFootnotes(list, room);
+    return [f.left.map((x) => x.n), f.out.map((x) => x.n), f.say];
+  };
+  eq('five equally long footnotes, room for three and the line: 1–3 stay', fits(4 * each), [[1, 2, 3], [4, 5], 'Celé znění na konci: 4, 5']);
+  eq('… all fit: nothing changes', fits(5 * each), [[1, 2, 3, 4, 5], [], '']);
+  eq('… a longer one goes before them', fits(4 * each, alike.map((f) => (f.n === 2 ? { n: 2, text: words(40) } : f))), [[1, 3, 4], [2, 5], 'Celé znění na konci: 2, 5']);
   // Many of them: the line about them wraps in the plain text.
   const many = make(bl([['action', words(3)]]), Array.from({ length: 60 }, () => [0, words(30)] as [number, string]));
   const plain = scriptText({ meta: emptyMeta(), blocks: many.blocks, size: 'letter', rules: pageRules(many), labels: new Map(), marks: groupMarks(many.textMarks) }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });

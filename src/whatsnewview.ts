@@ -3,6 +3,7 @@
  * an update) or of this version (the command); „Ukazovat po aktualizaci“ turns the dialog at the start off.
  */
 import { describeDialog } from './announce';
+import { openModal } from './focusreturn';
 import { APP_VERSION, RELEASES, type Release } from './releasenotes';
 import { getSetting, setSetting } from './settings';
 import { czechDate, startNotes } from './whatsnew';
@@ -52,7 +53,7 @@ export function openWhatsNew(releases: readonly Release[] = RELEASES.slice(0, 1)
   d.addEventListener('click', (e) => e.target === d && d.close());
   d.addEventListener('close', () => d.remove());
   document.body.append(d);
-  d.showModal();
+  openModal(d);
   close.focus();
   return d;
 }

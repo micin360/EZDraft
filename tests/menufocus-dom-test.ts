@@ -360,5 +360,24 @@ conflicts.open(false);
 eq('the paragraph drawn again while Konflikty were open: the caret at its place in it', [at()[1], Number(at()[2]) > 0], ['a1', true]);
 eq('the page never scrolled by the focus given back', scrolls, 0);
 
+// --- a row with a menu of its own by a right click (a note in the Rešerše, #781)
+let rows = 0;
+const row = add('button', 'row');
+row.addEventListener('contextmenu', () => showContextMenu(0, 0, [{ label: 'Otevřít' }], { opener: row }));
+row.addEventListener('click', () => rows++);
+press(row);
+row.dispatchEvent(new Event('contextmenu', { bubbles: true }));
+await settle();
+eq('a right click on a row: its menu', open(), 1);
+press(row);
+row.click();
+await settle();
+eq('the same row clicked: it does its work and the menu is closed', [rows, open()], [1, 0]);
+await mouse(file);
+await mouse(file);
+await mouse(file);
+eq('a menu button still opens, closes and opens it', open(), 1);
+key('Escape');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

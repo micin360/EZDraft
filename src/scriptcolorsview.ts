@@ -6,6 +6,7 @@
  */
 import { showNote } from './announce';
 import { openColorPop } from './colorpop';
+import { openModal } from './focusreturn';
 import { shortcutLetter } from './keys';
 import { clashed } from './livefield';
 import { HEADING_FIELDS, type Block, type HeadingField, type Project } from './types';
@@ -162,14 +163,14 @@ export class ScriptColorsView {
   openRules() {
     if (this.rulesDlg.open || this.charsDlg.open) return;
     this.renderRules();
-    this.rulesDlg.showModal();
+    openModal(this.rulesDlg);
     if (!this.rules().length && !this.ro()) this.rulesDlg.querySelector<HTMLElement>('[data-add]')?.focus();
   }
 
   openChars() {
     if (this.rulesDlg.open || this.charsDlg.open) return;
     this.renderChars();
-    this.charsDlg.showModal();
+    openModal(this.charsDlg);
   }
 
   /**

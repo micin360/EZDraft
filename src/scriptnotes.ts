@@ -15,7 +15,7 @@ import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn, holdsHere } from './askdelete';
-import { typingTarget } from './focusreturn';
+import { openModal, typingTarget } from './focusreturn';
 import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
 import { showText } from './domwrite';
@@ -600,7 +600,7 @@ export class ScriptNotes {
       if (!this.isOpen) this.open(true);
       this.refresh();
     };
-    d.showModal();
+    openModal(d);
     text.focus();
   }
 
@@ -635,7 +635,7 @@ export class ScriptNotes {
 
   private openTagManager() {
     this.renderTagRows();
-    this.tagDlg.showModal();
+    openModal(this.tagDlg);
   }
 
   /** `around` = a collaborator's change: what has the focus stays in the page (redraw.ts). */
@@ -718,7 +718,7 @@ export class ScriptNotes {
     // (False = the tag written in is gone: drawn once the field is left.)
     else this.tagsPending = !redrawKeeping(rows, fresh, () => this.tagDlg.querySelector<HTMLElement>('.sn-tag-add')?.focus());
     // (A colour being picked is left alone: it shows the project's once it is left.)
-    const a = typingTarget();
+    const a = typingTarget(this.tagDlg);
     if (around && a instanceof HTMLInputElement && a.type === 'color' && rows.contains(a)) this.tagsPending = true;
   }
 }

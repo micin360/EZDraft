@@ -213,5 +213,22 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   eq('#296 … and back when the Bible character is deleted', sel().value, 'c:PETR');
 }
 
+// ------------------------------------------------------------------ #781 a comment written while a shared project is being joined
+{
+  board['select']({ kind: 'beat', id: P.id });
+  const field = () => host.querySelector<HTMLTextAreaElement>('.thread-input')!;
+  const ta = field();
+  ta.focus();
+  ta.value = 'Začátek a konec';
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  ta.setSelectionRange(9, 9);
+  board.setReadOnly(false);
+  eq('#781 the same rights told again: nothing drawn under the comment', field() === ta && document.activeElement === ta, true);
+  for (const [what, change] of [['read-only', () => board.setReadOnly(true)], ['writable again', () => board.setReadOnly(false)], ['the canvas locked', () => board.setCanvasLock({ text: 'Zamčeno' } as never)], ['… unlocked', () => board.setCanvasLock(null)]] as const) {
+    change();
+    eq(`#781 ${what}: the comment is written on at its place`, [document.activeElement === field(), field().value, field().selectionStart], [true, 'Začátek a konec', 9]);
+  }
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

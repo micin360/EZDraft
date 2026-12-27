@@ -329,8 +329,13 @@ const onResize = () => close('resize');
 const onBlur = () => close('blur');
 
 function onOutside(e: Event) {
-  // A press on the menu's own button is left to its click, which closes the menu (a toggle).
-  if (openers[0]?.contains(e.target as Node)) return;
+  // A press on the menu's own button is left to its click, which closes the menu (a toggle) – or does something else
+  // when the menu is that of a right click on it (a note's row in the Rešerše, #781): closed once that is done.
+  if (openers[0]?.contains(e.target as Node)) {
+    const menu = stack[0];
+    document.addEventListener('click', () => setTimeout(() => stack[0] === menu && close('outside'), 0), { capture: true, once: true });
+    return;
+  }
   if (!stack.some((m) => m.contains(e.target as Node))) close('outside');
 }
 

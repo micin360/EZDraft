@@ -165,7 +165,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
-import { captureFocus, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
+import { captureFocus, giveBack, noteFocus, openModal, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -2901,6 +2901,7 @@ const cloud = new CloudController({
     if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
     if (await stored()) return true;
+    const at = noteFocus();
     finishEditing(); // what is judged is what will be closed
     const may = await writer.mayClose(
       uid,
@@ -2915,6 +2916,7 @@ const cloud = new CloudController({
           null,
         )) === 'close',
     );
+    if (may !== 'yes') giveBack(at, false); // the project stays open
     if (may !== 'full') return may === 'yes';
     void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
     return false;
@@ -5014,7 +5016,7 @@ function cmdSides() {
   (form.elements.namedItem('revisions') as HTMLInputElement).checked = o.revisions;
   (form.elements.namedItem('colors') as HTMLInputElement).checked = o.colors;
   renderSides();
-  dlg.showModal();
+  openModal(dlg);
 }
 
 function sidesCheck(label: string, checked: boolean, data: Record<string, string>, hint?: string): HTMLLabelElement {
@@ -5134,7 +5136,7 @@ function cmdOutline(format?: 'pdf' | 'txt') {
   (el('lanes') as HTMLInputElement).checked = o.lanes;
   (el('notes') as HTMLInputElement).checked = o.notes;
   (el('tags') as HTMLInputElement).checked = o.tags;
-  dlg.showModal();
+  openModal(dlg);
 }
 
 $<HTMLFormElement>('#form-outline').addEventListener('submit', (e) => {
@@ -5204,7 +5206,7 @@ function cmdTreatment(format?: 'pdf' | 'txt') {
   (el('format') as RadioNodeList).value = format ?? o.format;
   for (const k of TREATMENT_FIELDS) (el(k) as HTMLInputElement).checked = o[k];
   syncTreatmentForm();
-  dlg.showModal();
+  openModal(dlg);
 }
 
 /** Colours only with the lines or the beats; nothing chosen = nothing to export. */

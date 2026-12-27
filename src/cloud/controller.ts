@@ -10,6 +10,7 @@
  * Without a Firebase configuration everything stays offline.
  */
 import { announce, describeDialog, OnceSaid, unannounce } from '../announce';
+import { openModal } from '../focusreturn';
 import { titleKind } from '../notices';
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
@@ -3210,7 +3211,7 @@ export class CloudController {
     // One without a field is a message („Zkontrolujte e-mail“): its text is read, the focus is on a button.
     describeDialog(this.dlg, form.querySelector('input, textarea, select') ? [] : form.querySelectorAll(':scope > p'));
     this.dlg.replaceChildren(form);
-    if (!this.dlg.open) this.dlg.showModal();
+    if (!this.dlg.open) openModal(this.dlg);
   }
 
   /** A build without the cloud (#668): what it can't do and that nothing is lost. */

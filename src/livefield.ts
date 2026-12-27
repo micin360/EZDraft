@@ -283,7 +283,7 @@ export function inStep(el: Element): void {
 
 /** An edit from elsewhere arrived and the redraw waits: the field with the focus shows it. */
 export function syncActive(root: Element): void {
-  const a = typingTarget(); // also the field the open palette gives the focus back to (#535)
+  const a = typingTarget(root); // also the field the open palette gives the focus back to (#535)
   if (a && root.contains(a)) standing.get(a)?.();
 }
 

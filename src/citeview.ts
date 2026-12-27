@@ -7,6 +7,7 @@
  * Every change is one step of the script's Zpět / Znovu (the host records it – the script stays as it is).
  */
 import { holdsHere } from './askdelete';
+import { openModal } from './focusreturn';
 import type { Citation, Project, Reference } from './types';
 import type { ScriptEditor } from './editor';
 import { anchorCite, citeOf, citesFull, entryOf, filterRefs, lettersOf, refById, researchOf, addCite, deleteCite, updateCite } from './research';
@@ -287,7 +288,7 @@ export function pickSource(
     });
     document.body.append(d);
     opened?.(d);
-    d.showModal();
+    openModal(d);
     search.focus();
   }
 }

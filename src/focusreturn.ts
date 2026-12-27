@@ -1,3 +1,5 @@
+import { movedCaret } from './livefield';
+
 /**
  * The focus and the caret of a field, kept while a dialog (the command palette) has the focus and put back after it
  * (#535): an editing host (Odkladiště item, a research note's text) focused by `focus()` alone gets its caret at
@@ -25,18 +27,23 @@ export function keepsCaret(el: Element, caret: { seen(): void; back(): void }): 
   carets.set(el, caret);
 }
 
-/** The element a dialog (the palette) holds the focus for – captured, not yet given back. */
+/** The element the palette holds the focus for – captured, not yet given back. */
 let held: HTMLElement | null = null;
+/** The same of the dialogs and questions open now (#781), the last one opened last; `on` = it is still open. */
+let holds: { el: HTMLElement; on: () => boolean }[] = [];
 
 /**
  * The element being typed into, as far as a view drawing itself again must know: the focused one – or, while the
- * palette has the focus (or it is leaving the field for it: `change` comes before the palette is focused), the one
+ * palette or another dialog has the focus (or it is leaving the field for it: `change` comes before the palette is focused), the one
  * it gives the focus back to. A view never draws that field again meanwhile (#535: the focus and the caret had
- * nothing to come back to).
+ * nothing to come back to). `root` = the view that asks: one shown in the dialog itself has its own field (#781).
  */
-export function typingTarget(doc: Document = document): Element | null {
+export function typingTarget(root?: Element): Element | null {
+  const doc = document;
   const a = doc.activeElement;
-  if (held?.isConnected && (!a || a === doc.body || a === held || a.closest('dialog[open]'))) return held;
+  if (a && root?.contains(a)) return a;
+  const from = holds.filter((h) => h.el.isConnected && h.on()).pop()?.el ?? held;
+  if (from?.isConnected && (!a || a === doc.body || a === from || a.closest('dialog[open]'))) return from;
   return a;
 }
 
@@ -94,18 +101,23 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
   if (!f || !f.el.isConnected) return false;
   f.el.focus({ preventScroll: true });
   if (doc.activeElement !== f.el) return false;
-  // A value changed meanwhile (a collaborator's text taken in): the field's own selection stays – the old
-  // numbers would point elsewhere.
-  if (f.text && textField(f.el) && f.el.value === f.text.value) {
-    const n = f.el.value.length;
-    try {
-      f.el.setSelectionRange(Math.min(f.text.start, n), Math.min(f.text.end, n), f.text.dir);
-    } catch {
-      /* no selection for this type */
-    }
-  } else if (carets.has(f.el)) carets.get(f.el)!.back();
+  if (f.text && textField(f.el)) textBack(f.el, f.text);
+  else if (carets.has(f.el)) carets.get(f.el)!.back();
   else toRange(f, doc);
   return doc.activeElement === f.el;
+}
+
+/**
+ * The selection of a text field back. Its own one is no help: a browser that closes a modal dialog focuses the field with
+ * its caret at the start (#781). A value changed meanwhile (a collaborator's text taken in): between the same words.
+ */
+function textBack(el: HTMLInputElement | HTMLTextAreaElement, t: NonNullable<FocusReturn['text']>): void {
+  const start = movedCaret(t.value, el.value, t.start, t.start !== t.end);
+  try {
+    el.setSelectionRange(start, Math.max(start, movedCaret(t.value, el.value, t.end)), t.dir);
+  } catch {
+    /* no selection for this type */
+  }
 }
 
 /** The selection of an editing host back; false = its text was drawn again meanwhile. */
@@ -147,6 +159,152 @@ export function returnFocus(f: FocusReturn | null, doc: Document = document): vo
   const lost = f.el.isContentEditable && !selectedIn(f, doc);
   f.el.focus({ preventScroll: true });
   if (lost && doc.activeElement === f.el) caretBack(f, doc);
+}
+
+// ------------------------------------------------------------------ dialogs and questions (#781)
+
+/** How an element is known in another drawing of its view, and which of those alike it was. */
+interface Place {
+  sign: string;
+  nth: number;
+  of: number;
+  /** Where the selection of an editing host was: the way to its nodes through the children, with the text then. */
+  ways: { from: number[]; to: number[]; start: number; end: number; text: string } | null;
+}
+
+/** The focus as it was before a dialog, a question or a longer action, also when its view is drawn again meanwhile. */
+export interface FocusNote extends FocusReturn {
+  /** What had the focus then: the button pressed, when the field written in before it is what is gone back to. */
+  now: HTMLElement;
+  place: Place;
+}
+
+const signOf = (el: Element): string => {
+  const names = ['aria-label', 'placeholder', 'name', 'type'].map((n) => el.getAttribute(n) ?? '');
+  const own = Object.entries((el as HTMLElement).dataset ?? {}).map(([k, v]) => `${k}=${v}`);
+  const words = el.matches('button, a, summary') ? (el.textContent ?? '') : '';
+  // Its item, view and panel.
+  const over: string[] = [];
+  for (let x = el.parentElement; x; x = x.parentElement) if (x.id || x.dataset.id || x.dataset.key || x.dataset.draft) over.push([x.id, x.dataset.id, x.dataset.key, x.dataset.draft].join(','));
+  return JSON.stringify([el.tagName, el.id, el.classList[0] ?? '', names, own, words, over]);
+};
+const alike = (el: HTMLElement, sign: string, doc: Document): HTMLElement[] => {
+  if (el.id) return [doc.getElementById(el.id)].filter((x) => !!x);
+  const all = el.isContentEditable ? doc.querySelectorAll('[contenteditable]') : doc.getElementsByTagName(el.tagName);
+  return [...all].filter((x) => x.classList[0] === el.classList[0] && signOf(x) === sign) as HTMLElement[];
+};
+
+const wayTo = (root: Node, node: Node): number[] => {
+  const out: number[] = [];
+  for (let x = node; x !== root; x = x.parentNode!) out.unshift([...x.parentNode!.childNodes].indexOf(x as ChildNode));
+  return out;
+};
+const byWay = (root: Node, way: number[]): Node | undefined => way.reduce<Node | undefined>((x, i) => x?.childNodes[i], root);
+
+/** The last press of the mouse and the field written in then: the button it was on may take the focus (as `press` of the menus, #763). */
+let pressed: { on: Node; field: FocusNote | null } | null = null;
+if (typeof document !== 'undefined') {
+  document.addEventListener?.('keydown', () => void (pressed = null), true);
+  document.addEventListener?.(
+    'pointerdown',
+    (e) => {
+      const a = document.activeElement;
+      // (By a finger or a pen the keyboard on the screen would open: the button keeps the focus, D-099.)
+      const mouse = !e.pointerType || e.pointerType === 'mouse';
+      pressed = { on: e.target as Node, field: mouse && writtenIn(a) && !a.contains(e.target as Node) ? noteFocus() : null };
+    },
+    true,
+  );
+}
+
+/** The focus and the caret as they are now; null = nothing has the focus. Nothing is held. */
+export function noteFocus(doc: Document = document): FocusNote | null {
+  const now = captureFocus(doc, false);
+  if (!now) return null;
+  const { el } = now;
+  // A button pressed by the mouse while a field was written in: the field.
+  const by = pressed?.field && el.matches('button, summary, a, [role="button"]') && el.contains(pressed.on) ? pressed.field : null;
+  if (by) return { ...by, now: el };
+  const sign = signOf(el);
+  const all = alike(el, sign, doc);
+  const r = carets.has(el) ? null : now.range; // (a host that knows its caret is never replaced: the whole script)
+  return {
+    ...now,
+    now: el,
+    place: { sign, nth: all.indexOf(el), of: all.length, ways: r && { from: wayTo(el, r.startContainer), to: wayTo(el, r.endContainer), start: r.startOffset, end: r.endOffset, text: el.textContent ?? '' } },
+  };
+}
+
+/** The same field (button) in the new drawing; null = there is none, or another text is in it. */
+function drawnAgain(f: FocusNote, doc: Document): FocusReturn | null {
+  const { sign, nth, of, ways } = f.place;
+  const all = alike(f.el, sign, doc);
+  const el = all.length === of ? all[nth] : undefined;
+  if (!el || (f.text && (el as HTMLInputElement).value !== f.text.value)) return null;
+  if (!ways) return { ...f, el };
+  if (el.textContent !== ways.text) return null;
+  const [from, to] = [byWay(el, ways.from), byWay(el, ways.to)];
+  if (!from || !to) return { ...f, el, range: null };
+  const range = doc.createRange();
+  range.setStart(from, Math.min(ways.start, from.textContent!.length));
+  range.setEnd(to, Math.min(ways.end, to.textContent!.length));
+  return { ...f, el, range, node: from };
+}
+
+/**
+ * Back to the noted focus and caret – to the same field in the new drawing when its view was drawn again. What has the
+ * focus by now for another reason keeps it. `caret` false: a field that has the focus still (or again) keeps its caret
+ * too – the user may have written on in it.
+ */
+export function giveBack(f: FocusNote | null, caret = true, doc: Document = document): void {
+  if (!f) return;
+  const a = doc.activeElement;
+  // (In a dialog closed just now: the browser had nowhere to move the focus.)
+  if (a && a !== doc.body && a !== f.el && a !== f.now && !a.closest('dialog:not([open])')) return;
+  if (a === f.el && !caret) return;
+  const was = held;
+  // (The field gone or hidden: the button pressed.)
+  if (!restoreFocus(f.el.isConnected ? f : drawnAgain(f, doc), doc) && f.now.isConnected) f.now.focus({ preventScroll: true });
+  held = was;
+}
+
+/** The focus held for `typingTarget` while a question is open; the result gives it back. */
+export function holdFocus(on: () => boolean = () => true, caret = true): () => void {
+  const f = noteFocus();
+  if (!f) return () => undefined;
+  const hold = { el: f.el, on };
+  holds.push(hold);
+  return () => {
+    if (!holds.includes(hold)) return;
+    holds = holds.filter((h) => h !== hold);
+    giveBack(f, caret);
+  };
+}
+
+/**
+ * Opens a dialog (#781): when it is closed – by its button, Esc or from elsewhere – who was writing goes on exactly where
+ * they were, before anything what was chosen in it does. The browser alone gives back only the focus: the caret would be
+ * lost, or at the start of the text. Every dialog of the app opens by this (the palette has its own way).
+ */
+export function openModal(d: HTMLDialogElement): void {
+  const back = holdFocus(() => d.open);
+  const own = Object.getOwnPropertyDescriptor(d, 'close');
+  const close = d.close;
+  const over = () => {
+    if (d.open) return;
+    d.removeEventListener('close', over, true);
+    if (own) Object.defineProperty(d, 'close', own);
+    else delete (d as Partial<HTMLDialogElement>).close;
+    back();
+  };
+  // At once when the app closes it (what it does next may move the focus, or open another one); else with its event.
+  d.close = (v?: string) => {
+    if (v === undefined) close.call(d);
+    else close.call(d, v);
+    over();
+  };
+  d.addEventListener('close', over, true);
+  d.showModal();
 }
 
 let ended: (() => void) | null = null;
