@@ -90,6 +90,8 @@ export interface ConcurrentHooks {
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
   /** Whether a value (an item) missing in the document was only written over by one that has not come yet (#748). */
   awaited(col: string, key: string): boolean;
+  /** Marks the fields a local step cleared (merging carries a clearing over to a moved paragraph too, #757). */
+  markCleared(tr: Y.Transaction): void;
   /** What the project goes on showing where a text is awaited, by the document's map and key (#757); `commit` = a read. */
   still(commit: boolean): { type: Y.AbstractType<unknown>; key: string; value: unknown }[];
   /** An awaited value cleared here (an item deleted; the document has nothing to delete): what was shown is not to come back. */
@@ -1281,12 +1283,14 @@ export class SyncEngine {
   private writeOverwrites() {
     const hooks = this.concurrent;
     if (!hooks) return;
-    this.doc.transact(() => {
+    this.doc.transact((tr) => {
       // The format number with it, as with any write (D-185; below one list of lines it comes with the join).
       // (Never in the way of reading what the collaborators wrote: a value nobody expected ends only the merging.)
       try {
         const settled = hooks.settle();
-        if ((hooks.paras.giveBack(this.docSeen) || settled) && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+        const back = hooks.paras.giveBack(this.docSeen);
+        hooks.markCleared(tr);
+        if ((back || settled) && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       } catch (e) {
         console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
       }

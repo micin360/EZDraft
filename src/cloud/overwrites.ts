@@ -1877,6 +1877,21 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     pending.set(k, { type, key, where, others });
   };
 
+  /** Marks the fields a local step cleared (`c`). */
+  const markCleared = (tr: Y.Transaction) => {
+    const names = new Map<unknown, string>();
+    for (const [n, t] of doc.share) names.set(t, n);
+    for (const [type, keys] of [...tr.changed]) {
+      if (type._item?.deleted) continue;
+      for (const key of keys) {
+        const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
+        if (key === null || !cur?.deleted) continue;
+        const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
+        if (where && isField(where) && !isCleared(where, idKey(verId(cur)))) setCleared(where, idKey(verId(cur)));
+      }
+    }
+  };
+
   const hooks: ConcurrentHooks & { ancestors: Ancestors; replaced(): string[] } = {
     ancestors: anc,
     replaced: () => {
@@ -2036,6 +2051,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (over) setMark('b', item, `${idKey(verId(cur))} ${over}`);
         }
       }
+      markCleared(tr);
       // A value typed again where it was cleared (a metadata field, a setting, a synopsis): a new one, not the old one kept.
       const names = new Map<unknown, string>();
       for (const [n, t] of doc.share) names.set(t, n);
@@ -2044,7 +2060,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
           if (key === null || !cur) continue;
           const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
-          if (where && cur.deleted && isField(where)) setCleared(where, idKey(verId(cur)));
           if (!where || cur.deleted || (where.json && !CLEARED.has(where.col))) continue;
           // (Back with its item, whose deletion is taken back: nothing typed.)
           if (WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
@@ -2066,6 +2081,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
     },
     awaited: (col, key) => isAwaited(col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true }),
+    markCleared,
     still: (commit) => {
       if (commit) for (const [k, h] of [...had]) if (!waitsFor(h)) had.delete(k);
       const out: { type: Y.AbstractType<unknown>; key: string; value: unknown }[] = [];
