@@ -693,14 +693,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const by = new Map(marksOf('a', item).map((m) => [m.v[0], m.v.slice(1).filter((x) => x !== 'p')]));
     return [...new Set(ids.flatMap((id) => by.get(id) ?? [id]))];
   };
-  /** `by`: '1' = a merge, 'u' = the user's edit written over a version not read yet. */
-  const hold = (version: string, held: Iterable<string>, by: '1' | 'u' = '1') => {
+  /** `by`: 'm' = a merge, '1' = the user's edit written over a version not read yet. */
+  const hold = (version: string, held: Iterable<string>, by: 'm' | '1' = 'm') => {
     for (const h of held) if (h !== version && !merged(version).includes(h)) mv().set(`${version}>${h}`, by);
   };
   /** Whether a version is only a merge of others: whoever has those knows all it says. */
   const onlyMerge = (id: string): boolean => {
     const list = merged(id);
-    return list.length > 0 && !list.some((h) => mv().get(`${id}>${h}`) === 'u');
+    return list.length > 0 && !list.some((h) => mv().get(`${id}>${h}`) !== 'm');
   };
 
   /** The versions a version was made from: the one written over, and those merged into it; null = not in the document. */
@@ -1712,9 +1712,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (!it) return;
     // (Cleared: no version of its own – nothing is written about what it holds; its record is about the one cleared.)
     const now = it.deleted ? null : idKey(verId(it));
-    if (now && seen) hold(now, [seen], 'u');
+    if (now && seen) hold(now, [seen], '1');
     if (own) {
-      if (now) hold(now, [own], 'u');
+      if (now) hold(now, [own], '1');
       const r = pending.get(k);
       const v = r?.others.get(own);
       if (r && v !== undefined) anc.keep([{ id: own, k, v }]);
@@ -2118,7 +2118,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
           const id = idKey(verId(it));
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
+          // (Deleted while something was on its way: written over by what came now – or, not known yet, by what is still
+          // to come –, unless its own device says it is deleted.)
+          const over = () => !!doc.store.pendingStructs || added.some((x) => x.origin && idKey(x.origin) === id);
+          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && over() && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
           break;
         }
         const marked = pending.get(k);

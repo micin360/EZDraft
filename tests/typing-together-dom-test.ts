@@ -528,6 +528,22 @@ for (const [base, mine, theirs, both] of [
   const [x, y] = [mergeTyped(base, mine, theirs), mergeTyped(base, theirs, mine)];
   eq(`„${base}“, „${mine}“ and „${theirs}“`, [x.text, x.other, y.text, y.other], both ? [both, undefined, both, undefined] : [mine, theirs, theirs, mine]);
 }
+// … in a title too, sent over the other's edit not read yet
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const first of [true, false]) {
+    const was = 'Staré piano a u okna';
+    const { clock, a, b } = pair(ids, 60, FIELDS[6]);
+    a.p.meta.title = was;
+    a.push();
+    for (const [d, t, at] of [[a, ' a', first ? 1_000 : 1_100], [b, ' bílé', first ? 1_100 : 1_000]] as const)
+      clock.at(at, () => {
+        d.field.set(d.p, was.replace(' a ', ` a${t} `));
+        d.changed();
+      });
+    clock.run();
+    eq(`a title, a word next to the same one, klienti ${ids.join('/')}: both are there, nothing to decide`, [a.text, b.text, a.open.length, b.open.length], [...Array(2).fill('Staré piano a a bílé u okna'), 0, 0]);
+  }
+}
 // ---- Two windows of one person: what the other one wrote is not lost either
 for (const ids of [[1, 2], [2, 1]] as const) {
   const { clock, a, b } = pair(ids, 300);

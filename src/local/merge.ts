@@ -278,6 +278,11 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
       return m.text;
     }
     if (fk === 'short') {
+      if (ctx?.unmarked) {
+        const t = mergeTyped(b, local, remote);
+        if (t.other !== undefined) report('value', t.text, t.other);
+        return t.text;
+      }
       const m = mergeShort(b, local, remote);
       if (m.conflict) report('value', m.conflict.kept, m.conflict.other);
       return m.text;
