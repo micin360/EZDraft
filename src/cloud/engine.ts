@@ -1242,10 +1242,10 @@ export class SyncEngine {
       for (const key of ['synopsis', 'type', 'color', 'dual'] as const) values.push(() => {
         const [k, c] = [kept.get(key), m.get(key)];
         if (c === k) return;
-        const older = this.concurrent?.paras.olderCopy(id, [kept, m], key) ?? null;
+        if (c === undefined) return;
+        const older = k === undefined ? 0 : (this.concurrent?.paras.olderCopy(id, [kept, m], key) ?? null);
         if (older === 1) return;
-        if (older === 0) c === undefined ? kept.delete(key) : kept.set(key, c);
-        else if (k === undefined) kept.set(key, c);
+        if (older === 0) kept.set(key, c);
         else if (typeof k === 'string' && typeof c === 'string') {
           const place = { col: 'blocks', item: id, field: key };
           records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));

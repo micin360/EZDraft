@@ -3,6 +3,7 @@
 // the same value and the same records, on every device. All orders of the devices and of the messages, read between them
 // or not, a restart between them, one of the two gone for good.
 import * as Y from 'yjs';
+import { valueHash } from '../src/conflicts';
 import type { Block, Project } from '../src/types';
 import { App, base, clone, converge, scene } from './movedapp';
 
@@ -215,7 +216,17 @@ const away = (p: Project, at: number) => {
     p.stash = { items: [], paras: [] } as never;
   }
 };
-const random = (seed: number, real: boolean) => {
+/** The conflict of the synopsis decided: the text kept, the other one taken; its record deleted then or not. */
+const decide = (p: Project, how: 'kept' | 'other', gone: boolean): string | null => {
+  const c = p.mergeConflicts?.find((x) => x.state === 'open' && x.kind === 'value' && x.place?.field === 'synopsis' && !x.cut);
+  const b = scene(p) ?? inStash(p);
+  if (!c || !b) return null;
+  if (how === 'other') b.synopsis = String(c.other);
+  const chosen = String(how === 'kept' ? c.kept : c.other);
+  Object.assign(c, { state: gone ? 'gone' : 'resolved', res: { how, chosen: valueHash(chosen) } });
+  return chosen;
+};
+const random = (seed: number, real: boolean, choices = false) => {
   let x = seed * 2654435761 + 1;
   const rnd = (n: number) => ((x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) | 0), ((x >>> 8) % n));
   const ids = IDS[rnd(6)];
@@ -233,12 +244,14 @@ const random = (seed: number, real: boolean) => {
   const sent: Uint8Array[][] = [[], [], []];
   const had = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   const words: string[] = [];
+  /** Words somebody took away: cleared, or not chosen. */
+  const free = new Set<string>();
   const story: string[] = [];
   let moves = 0;
   for (let i = 0; i < 5 + rnd(8); i++) {
     const n = rnd(3);
     const d = apps[n];
-    const what = rnd(seed % 2 ? 7 : 8);
+    const what = choices && !rnd(4) ? 8 + rnd(3) : rnd(seed % 2 ? 7 : 8);
     const before = Y.encodeStateVector(d.e.doc);
     if (what < 2) {
       const w = `w${words.length}q`;
@@ -260,6 +273,21 @@ const random = (seed: number, real: boolean) => {
       moves++;
       d.edit((p) => (real ? away(p, at) : void (p.meta.author = `m${moves}`)));
       story.push(`${n}:${scene(d.p) ? `back${at}` : 'stash'}`);
+    } else if (what === 8) {
+      // (Whoever clears it has seen every word of it: they are no loss.)
+      const was = (scene(d.p) ?? inStash(d.p))?.synopsis;
+      if (!was) continue;
+      d.edit((p) => void delete (scene(p) ?? inStash(p)!).synopsis);
+      for (const w of words) if (was.includes(w)) free.add(w);
+      story.push(`${n}:clear`);
+    } else if (what > 8) {
+      const list = d.p.mergeConflicts?.filter((c) => c.state === 'open').flatMap((c) => [String(c.kept), String(c.other)]) ?? [];
+      const [how, gone] = [rnd(2) ? 'other' : 'kept', !!rnd(2)] as const;
+      let chosen: string | null = null;
+      d.edit((p) => void (chosen = decide(p, how, gone)));
+      if (chosen === null) continue;
+      for (const w of words) if (!chosen.includes(w) && list.some((x) => x.includes(w))) free.add(w);
+      story.push(`${n}:${how}${gone ? ' deleted' : ''}`);
     } else if (what < 6) {
       const from = (n + 1 + rnd(2)) % 3;
       const list = sent[from].slice(had[n][from]);
@@ -278,23 +306,23 @@ const random = (seed: number, real: boolean) => {
   const ends = converge(...apps);
   const got = apps.map((d) => ({ ...state({ p: { ...d.p, blocks: [scene(d.p) ?? ({ id: 's1' } as Block)] } } as App, (b) => b.synopsis), s: inStash(d.p)?.synopsis }));
   const text = JSON.stringify(got[0]);
-  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w)), blocks: apps.every((d) => [...new Set([...d.p.blocks, ...put(d.p)].map((b) => b.id))].sort().join() === all && d.p.blocks.length === new Set(d.p.blocks.map((b) => b.id)).size), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
+  return { ends, same: got.every((y) => JSON.stringify(y) === text), lost: words.filter((w) => !text.includes(w) && !free.has(w)), blocks: apps.every((d) => [...new Set([...d.p.blocks, ...put(d.p)].map((b) => b.id))].sort().join() === all && d.p.blocks.length === new Set(d.p.blocks.map((b) => b.id)).size), twice: words.filter((w) => String(got[0].v).split(w).length > 2), say: `${seed} (${ids.join('/')}) ${story.join(' ')}: ${text}` };
 };
-{
+for (const choices of [false, true]) {
   // (Moved by one and put away by another one at once, the scene is in both places: neither is thrown away.)
   const bad: Record<string, string[]> = { 'an exchange that never ends': [], 'the devices differ': [], 'a paragraph missing or twice': [], 'a word lost': [], 'a word twice': [] };
   for (let seed = 1; seed <= RUNS; seed++) {
-    const r = random(seed, true);
+    const r = random(seed, true, choices);
     const fine = r.ends && r.same && r.blocks && !r.lost.length && !r.twice.length;
     if (fine) continue;
-    const o = random(seed, false);
+    const o = random(seed, false, choices);
     if (!r.ends && o.ends) bad['an exchange that never ends'].push(r.say);
     if (!r.same && o.same) bad['the devices differ'].push(r.say);
     if (!r.blocks) bad['a paragraph missing or twice'].push(r.say);
     if (r.lost.some((w) => !o.lost.includes(w))) bad['a word lost'].push(`${r.lost.join()} ${r.say}`);
     if (r.twice.some((w) => !o.twice.includes(w))) bad['a word twice'].push(`${r.twice.join()} ${r.say}`);
   }
-  for (const [k, list] of Object.entries(bad)) eq(`three at random, ${RUNS} runs: ${k}`, [list.length, list.sort((x, y) => x.length - y.length).slice(0, 4)], [0, []]);
+  for (const [k, list] of Object.entries(bad)) eq(`three at random${choices ? ', clearing and deciding too' : ''}, ${RUNS} runs: ${k}`, [list.length, list.sort((x, y) => x.length - y.length).slice(0, 4)], [0, []]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -1509,7 +1509,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (line && [...line].every((x) => (its ? its.has(x) : !unread(e, ...idOf(x))) || links.onlyMerge(x))) continue;
       // (Written, and nothing changed by it since the version both know.)
       const base = commonValue(s, e, key, id, null, () => false);
-      if (now && base?.value !== now) out.push({ now, id, base: null, free: false, ...(id === shown ? {} : { hidden: true as const }) });
+      if (now && base?.value !== now) out.push(id === shown ? (first ?? { now, id, base: null, free: false }) : { now, id, base: null, free: false, hidden: true });
     }
     return out;
   };
@@ -1535,7 +1535,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return { value: same ? now : null, free: false };
   };
   /** The conflict record that tells the version `v` of a value (whatever became of it since), as `watchOverwrites` writes them. */
-  const toldAt = (x: Had, v: Pick<News, 'id' | 'now'>): { rec: Record<string, unknown> | null; of: string[] } | null => {
+  const toldAt = (x: Had, v: Pick<News, 'id' | 'now'>): { rec: Record<string, unknown> | null; decided: boolean } | null => {
     const same = new Set([...(heldBy(x, v.id) ?? [v.id])].filter((id) => id === v.id || valueAt(x, id) === v.now));
     const mv = doc.getMap<string>(MERGED_MAP);
     for (const [k, raw] of mv.entries()) {
@@ -1543,7 +1543,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const id = k.slice(2);
       if (mv.has(`x:${id}`)) continue;
       const rec = doc.getMap('conflicts').get(id);
-      if (rec !== undefined || doc.getMap('cgone').has(id) || doc.getMap('cres').has(id)) return { rec: obj(rec), of: str(raw).split(' ') };
+      const decided = doc.getMap('cgone').has(id) || doc.getMap('cres').has(id);
+      if (rec !== undefined || decided) return { rec: obj(rec), decided };
     }
     return null;
   };
@@ -2913,28 +2914,28 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         };
         // (An earlier version of the same edit, put there by another device: what this one goes on from.)
         const isPutIn = (id: string) => ((x) => !!x && (typeof x.at === 'string' ? goesOn(x.at) : valueAt(s.v[k]!, id) === now))(mark(id));
-        const common = v.now ? commonValue(s, e, k, v.id, came(k) ? now : null, isPutIn) : { value: (v.free && came(k)) || s.v[k]!.ch.some(([c, , to]) => isPutIn(`${c}:${to}`)) ? now : v.base, free: false, put: false };
+        const told = v.now ? toldAt(s.v[k]!, v) : null;
+        // (One the user cleared or decided about: never merged, only what nobody has touched since gives way to it.)
+        const common = v.now && (v.hidden || !told?.decided) ? commonValue(s, e, k, v.id, came(k) ? now : null, isPutIn) : undefined;
         if (common) {
           if (common.value === v.now) continue;
           // (No version went with the paragraph, yet something is there: brought while a text to come was awaited, or typed anew
           // after a clearing. What it was made from is not known.)
-          if (v.now && now && !e.v[k] && !common.put) common.value = null;
+          if (now && !e.v[k] && !common.put) common.value = null;
           // Not changed by the other one – neither before the move nor since; or nothing is there. (In the stash nothing says
           // whether it was: with the last common text not known here, only a text that holds all of that one takes its place.)
           if (!now || (common.value === null ? common.free && (y ? came(k) : fresh(k) && !!e.v[k] && v.now.includes(now)) : now === common.value)) {
             put(v.now);
             continue;
           }
-          const told = v.now ? toldAt(s.v[k]!, v) : null;
           // (Told where the paragraph was before, these very two: the one shown there is shown here too.)
           const pair = [told?.rec?.kept, told?.rec?.other];
           if (told && !v.hidden && pair.includes(now) && pair.includes(v.now)) {
             put(v.now);
             continue;
           }
-          // (Cleared by one, changed by the other: the change stays, as anywhere. Told with another one: only the one shown
-          // there is still to be compared with this one.)
-          if (!v.now || (told && (v.hidden || (!told.rec && came(k) && told.of.includes(e.v[k] ?? ''))))) {
+          // (Told with another one: only the one shown there is still to be compared with this one.)
+          if (told && v.hidden) {
             pd().set(done, '{}');
             wrote = true;
             continue;
@@ -2949,7 +2950,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
             continue;
           }
         } else {
-          // (Kept by an older version of the app: how the versions were made is not known.)
+          // (Cleared, decided – or kept by an older version of the app: how the versions were made is not known.)
           const earlier = s.v[k]!.ch.some(([c, , to, value]) => ((x) => !!x && (last && x.at ? x.at === verOf(last) : value === now))(mark(`${c}:${to}`)));
           // (Both written at once, both heard of only now: the two to choose from – unless they are in the list already.)
           const chosen = !v.apart || mergeRecords(doc).some(([, raw]) => {

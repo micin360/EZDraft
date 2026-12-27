@@ -2,6 +2,7 @@
 // orders of `moved-fields-test.ts` do not have – a field empty at first, a conflict resolved before, a text still to come,
 // the stash and back, a text taken away letter by letter, a choice made after the move.
 import * as Y from 'yjs';
+import { valueHash } from '../src/conflicts';
 import type { Block, Project } from '../src/types';
 import { App, base, clone, converge, scene, START } from './movedapp';
 
@@ -219,6 +220,62 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n('written, cleared, another one wrote; moved'), a, c);
     eq(n('… what was not cleared is there'), missing(a, 'synopsis', ['venku']), []);
   }
+}
+
+for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
+  const n = (s: string) => `clients ${ids.join('/')}: ${s}`;
+  // Written and cleared by one (away meanwhile), moved by another one; written on there: the clearing is of what was there before.
+  for (const who of [1, 2]) {
+    const [a, b, c] = devices(ids);
+    const wrote = a.edit(syn('Ráno je tma dnes'));
+    a.edit((p) => void delete scene(p).synopsis);
+    c.get(wrote);
+    c.get(b.edit(move(3)));
+    c.read();
+    b.get(all(c));
+    b.read();
+    const w = who === 1 ? b : c;
+    w.edit(syn(`${field(w, 'synopsis')} venku`));
+    a.get(all(w));
+    a.read();
+    ends(n(`cleared by one away, written on after the move by ${who}`), a, b, c);
+    eq(n(`… what was written on is there, ${who}`), missing(a, 'synopsis', ['dnes', 'venku']), []);
+  }
+  // Cleared and moved by one, only moved by the other one, who hears of it once the two copies are one again.
+  for (const [at, other] of [[1, 3], [3, 1]]) {
+    const [a, b] = devices(ids);
+    const moved = a.edit(move(at));
+    b.edit((p) => void delete scene(p).synopsis);
+    b.edit(move(other));
+    b.get(moved);
+    b.read();
+    a.get(all(b));
+    a.read();
+    a.read();
+    ends(n(`cleared and moved, moved by another one, ${at} and ${other}`), a, b);
+  }
+  // Decided by one; a third one moved it before, the one whose version it was hears of all of it at once.
+  for (const how of ['kept', 'other'] as const)
+    for (const state of ['resolved', 'gone'] as const)
+      for (const k of ['synopsis', 'color'] as const) {
+        const [a, b, c] = devices(ids);
+        const set = (v: string) => (p: Project) => void (scene(p)[k] = v);
+        const [one, two] = k === 'color' ? ['#ff0000', '#0000ff'] : ['Červená je', 'Modrá je'];
+        c.get(a.edit(set(one)));
+        c.read();
+        a.get(b.edit(set(two)));
+        a.read();
+        const rec = (a.p.mergeConflicts ?? [])[0];
+        const chosen = String(how === 'kept' ? rec.kept : rec.other);
+        a.edit((p) => {
+          set(chosen)(p);
+          Object.assign(p.mergeConflicts![0], { state, res: { how, chosen: valueHash(chosen) } });
+        });
+        b.get(Y.mergeUpdates([all(a), c.edit(move(3))]));
+        const name = `${k} decided (${how}, ${state}), moved by a third one`;
+        ends(n(name), a, b, c);
+        eq(n(`… ${name}: the choice stays`), field(b, k), chosen);
+      }
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
