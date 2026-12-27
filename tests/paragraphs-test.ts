@@ -219,6 +219,16 @@ const converge = (...es: SyncEngine[]) => {
     for (const e of es) e.read(base());
   }
 };
+/** As if `ms` had passed. */
+const later = <T>(ms: number, f: () => T): T => {
+  const now = Date.now;
+  Date.now = () => now() + ms;
+  try {
+    return f();
+  } finally {
+    Date.now = now;
+  }
+};
 const all = (e: SyncEngine) => JSON.stringify([e.blocks.toJSON(), ...['sblk', 'alt', 'conflicts', 'cgone', 'pd'].map((c) => Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)))]);
 const marksOf = (e: SyncEngine, id: string) => (e.read(base()).textMarks ?? []).filter((m) => m.blockId === id).map((m) => [m.kind, m.start, m.end]);
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
@@ -413,6 +423,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       push(b.e, p);
     }
     converge(a.e, b.e);
+    later(20_000, () => converge(a.e, b.e)); // (a text may be on its way to the stash for a while)
     eq(n('written anew over an unread deletion: the last text only'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Spí.']]);
   }
 }
@@ -900,16 +911,6 @@ const fmtPush = (e: SyncEngine, spans: Record<string, Span[]>, f?: (p: Project) 
   f?.(p);
   e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, spans[x.id] ?? []])), () => p.alts);
   e.pushData(p);
-};
-/** As if `ms` had passed. */
-const later = <T>(ms: number, f: () => T): T => {
-  const now = Date.now;
-  Date.now = () => now() + ms;
-  try {
-    return f();
-  } finally {
-    Date.now = now;
-  }
 };
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   const n = (s: string) => `clients ${ca}/${cb}: ${s}`;

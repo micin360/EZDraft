@@ -208,10 +208,11 @@ for (const order of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 
   for (const d of all) await d.close();
 }
 eq('… none of them was told while they connected: only time passed', soon, 0);
-for (const [what, before] of [['before the time is over', 20_000], ['after it', 100_000]] as const) {
+for (const [what, before] of [['before the time is over', 2_000], ['after it', 100_000]] as const) {
   const [server, a, b, c] = await eight();
   const all = [a, b, c];
-  await pass(20_000);
+  await pass(5_000);
+  eq(`to be closed ${what}: not told yet`, all.map((d) => d.told()), [false, false, false]);
   for (const d of all) await d.close();
   eq(`closed ${what}: no timer is left`, long.size, 0);
   ahead += before;
@@ -267,7 +268,7 @@ for (const [what, before] of [['before the time is over', 20_000], ['after it', 
 {
   const [server, a, b, c] = await eight();
   const all = [a, b, c];
-  await pass(20_000);
+  await pass(5_000);
   for (const d of all) await offline(d);
   await pass(90_000);
   eq('opened offline, its time comes: nothing decided', all.map((d) => d.told()), [false, false, false]);
