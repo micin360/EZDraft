@@ -88,12 +88,8 @@ export interface ConcurrentHooks {
   moved(col: string, seen: string, there: string): boolean;
   /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
   cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
-  /** Whether a value (an item) missing in the document was only written over by one that has not come yet (#748). */
+  /** Whether a value missing in the document was only written over by one that has not come yet (#748). */
   awaited(col: string, key: string): boolean;
-  /** What the project goes on showing where a text is awaited, by the document's map and key (#757); `commit` = a read. */
-  still(commit: boolean): { type: Y.AbstractType<unknown>; key: string; value: unknown }[];
-  /** An awaited value cleared here (an item deleted; the document has nothing to delete): what was shown is not to come back. */
-  clearedAwaited(place: string): void;
   /**
    * Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction).
    * `returned` = the items (`<collection>/<id>`) deleted here since the last read and written again now.
@@ -220,8 +216,7 @@ function mapText(m: Y.Map<unknown>): string {
   return t instanceof Y.Text ? t.toString() : typeof t === 'string' ? t : '';
 }
 
-function mapToBlock(m: Y.Map<unknown>, still?: ReadonlyMap<string, unknown>): Block {
-  const get = (k: string) => m.get(k) ?? still?.get(k);
+function mapToBlock(m: Y.Map<unknown>): Block {
   const t = m.get('type') as ElementType;
   const text = m.get('text');
   const b: Block = {
@@ -229,8 +224,8 @@ function mapToBlock(m: Y.Map<unknown>, still?: ReadonlyMap<string, unknown>): Bl
     type: ELEMENT_TYPES.includes(t) ? t : 'action',
     text: text instanceof Y.Text ? text.toString() : typeof text === 'string' ? text : '',
   };
-  const syn = get('synopsis');
-  const col = get('color');
+  const syn = m.get('synopsis');
+  const col = m.get('color');
   if (typeof syn === 'string' && syn) b.synopsis = syn;
   if (typeof col === 'string' && col) b.color = col;
   // Dual dialogue (#350, D-170): only on a cue.
@@ -779,9 +774,6 @@ export class SyncEngine {
     const chars = new Map<string, readonly CharRun[]>();
     const items = new Map<string, string>();
     const notes = noteIndex(this.doc);
-    // (Nobody cleared these: what the project had stays there until the text written over it comes, #757.)
-    const still = new Map<unknown, Map<string, unknown>>();
-    for (const { type, key, value } of this.concurrent?.still(commit) ?? []) still.set(type, (still.get(type) ?? new Map<string, unknown>()).set(key, value));
     const blocks = this.blocks
       .toArray()
       .filter((m) => {
@@ -791,7 +783,7 @@ export class SyncEngine {
         return true;
       })
       .map((m) => {
-        const b = mapToBlock(m, still.get(m));
+        const b = mapToBlock(m);
         const yt = m.get('text');
         fmt.set(b.id, readSpans(yt, notes));
         if (commit && yt instanceof Y.Text) chars.set(b.id, charRuns(yt));
@@ -803,7 +795,6 @@ export class SyncEngine {
     const f = this.map('f');
     for (const [k, v] of f.entries()) if (typeof v === 'string') kv.set(`f/${k}`, v);
     for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
-    if (still.size) for (const col of ['f', ...COLLECTIONS]) for (const [k, v] of still.get(this.map(col)) ?? []) if (typeof v === 'string' && !kv.has(`${col}/${k}`)) kv.set(`${col}/${k}`, v);
 
     let result: Project;
     let twins: { shown: Twins; inScript: Twins };
@@ -1416,9 +1407,6 @@ export class SyncEngine {
         if (met) clashes.push(met.done);
         else clash(1, 'synopsis', syn, synThere);
         clash(2, 'color', b.color ?? '', m.get('color'));
-        // (Cleared where the text shown is awaited: nothing in the document to delete, #757.)
-        const has = metaOf(b).split('\u0000');
-        for (const [i, field] of [[1, 'synopsis'], [2, 'color']] as const) if (was?.[i] && !has[i] && !m.has(field)) this.concurrent?.clearedAwaited(`blocks/${b.id}/${field}`);
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (met) m.set('synopsis', met.value);
         else if (mine(1, syn, synThere)) syn ? m.set('synopsis', syn) : m.delete('synopsis');
@@ -1972,7 +1960,7 @@ export class SyncEngine {
         // Deleted in the document since this session saw it, edited here (#571, D-199): the edit wins, as in a file
         // merge – and the conflict list says that the item was deleted.
         const had = this.shadowKV.get(k);
-        const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key) && !this.concurrent.awaited(col, key);
+        const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key);
         // A silent change alone (a position) brings nothing back: the next read takes the item away here too.
         if (back && this.concurrent!.silentEdit(col, had, v)) {
           this.shadowKV.set(k, v);
@@ -2056,7 +2044,6 @@ export class SyncEngine {
             continue;
           }
         }
-        this.concurrent?.clearedAwaited(col === 'meta' ? `f/meta/${key}` : `${k}/`);
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         this.wrote.delete(k);
@@ -2077,7 +2064,7 @@ export class SyncEngine {
         for (const key of [...this.map('pord').keys()]) {
           const at = key.indexOf(':');
           const rec = `${key.slice(0, at)}/${key.slice(at + 1)}`;
-          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1)) && !this.concurrent?.awaited(key.slice(0, at), key.slice(at + 1))) {
+          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
             this.map('pord').delete(key);
             this.shadowKV.delete(`pord/${key}`);
           }
@@ -2412,7 +2399,7 @@ export class SyncEngine {
     this.img.orphanRefs = new Set();
     for (const col of IMAGE_COLLECTIONS) {
       const refs = this.map(refCollection(col));
-      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key) && !this.concurrent?.awaited(col, key)) refs.delete(key);
+      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
     }
     if (!candidates.size) return;
     // Pictures of the script's image paragraphs (#359, D-177) are used while an element shows them.
@@ -2420,7 +2407,7 @@ export class SyncEngine {
     for (const col of IMAGE_COLLECTIONS) {
       const refCol = refCollection(col);
       for (const [key, raw] of this.map(refCol).entries()) {
-        if (!this.map(col).has(key) && !this.concurrent?.awaited(col, key)) continue;
+        if (!this.map(col).has(key)) continue;
         try {
           for (const h of refList(refCol, JSON.parse(raw))) used.add(h);
         } catch {
