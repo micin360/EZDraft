@@ -242,6 +242,10 @@ const versionClock = {
 
 /** Edits tracked when a new step started (#519), before the refresh: their marks / anchors still to send. */
 let trackedEarly = false;
+/** What was typed and waits for the refresh goes into the revision marks and the locked pages' anchors now. */
+function trackTyped() {
+  if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
+}
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -258,9 +262,7 @@ const editor = new ScriptEditor($('#script'), {
   knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
-  beforeStep: () => {
-    if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
-  },
+  beforeStep: () => trackTyped(),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -2419,7 +2421,11 @@ const access: AccessGate | null =
 const projectLocks = new ProjectLocks(lockApiFrom(window), lockBusFrom());
 
 const store: ProjectStore = new ProjectStore({
-  project: () => currentProject(),
+  // Saved right after a key (Ctrl+S, the window closed): with the marks and anchors of it, as they belong to the text (#715).
+  project: () => {
+    trackTyped();
+    return currentProject();
+  },
   changed: () => {
     updateTitle();
     // Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073).

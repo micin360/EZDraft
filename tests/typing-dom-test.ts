@@ -178,7 +178,11 @@ const type = (el: HTMLElement, s: string) => {
     const track = revisions.track.bind(revisions);
     revisions.track = (...a: Parameters<typeof track>) => (counts.tracked++, track(...a));
     const host = { editor: ed, ...(new Function('state', 'revisions', 'editor', `return {\n${given}\n};`)(state, revisions, ed) as { project(): typeof p }) };
-    const session = { pushBlocks: engine.pushBlocks.bind(engine) };
+    let altsGiven: unknown;
+    const session = {
+      pushBlocks: (...a: Parameters<typeof engine.pushBlocks>) => ((altsGiven = a[2]?.()), engine.pushBlocks(...a)),
+      pushData: engine.pushData.bind(engine),
+    };
     const ctrl = Object.create(CloudController.prototype, { host: { value: host }, session: { value: session }, canSend: { value: true } }) as InstanceType<typeof CloudController>;
     localEdit = () => ctrl.localEdit();
     type(el('p1'), 'a'); // (the first key begins a step of Zpět)
@@ -194,10 +198,37 @@ const type = (el: HTMLElement, s: string) => {
     const there = engine.read(newProject([]));
     eq(`shared key (${kind}): what was typed is in the shared document`, [there.blocks[1].text.endsWith('domu.ab'), there.alts?.length ?? 0, there.textMarks ?? []], [true, p.alts?.length ?? 0, p.textMarks ?? []]);
     eq(`shared key (${kind}): the formatting read for it is the editor's`, [...groupMarks(ed.getTextMarks())], [...ed.marksById()]);
-    counts.tracked = 0;
-    host.project();
-    eq(`shared key (${kind}): the project asked for carries the revision marks of it (#345)`, [counts.tracked, Object.keys(p.revisions.marks)], [1, ['p1']]);
+    eq(`shared key (${kind}): the alternates go with it`, altsGiven ?? null, p.alts ?? null);
+    // The rest of the project goes 150 ms later, with the revision marks of what was typed (#345).
+    ctrl.changed();
+    await new Promise((r) => setTimeout(r, 250));
+    eq(`shared key (${kind}): its revision marks are in the shared document soon after`, [Object.keys(p.revisions.marks), engine.read(newProject([])).revisions.marks], [['p1'], p.revisions.marks]);
+    // Saved before that (Ctrl+S right after a key): main.ts lets the store have the project with its marks too.
+    const main = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
+    const src = /\nfunction trackTyped\(\) \{[^]*?\n\}\n/.exec(main)?.[0] ?? '';
+    const trackTyped = new Function('state', 'revisions', 'editor', `let trackedEarly = false;${src}return () => ((trackedEarly = false), trackTyped(), trackedEarly);`)(state, revisions, ed) as () => boolean;
+    const marked = () => JSON.stringify(p.revisions.marks);
+    const before = marked();
+    type(el('p1'), 'c');
+    eq(`shared key (${kind}): saved right after it, its marks are there and the refresh knows to send them`, [marked() === before, trackTyped(), marked() === before], [true, true, false]);
+    state.localEdit = false;
+    type(el('p3'), 'c');
+    state.localEdit = false; // (a colleague's change, a project loaded)
+    const kept = marked();
+    eq(`shared key (${kind}): nothing typed here, nothing marked`, [trackTyped(), marked() === kept], [false, true]);
+    eq('app: the store gets the project with what was typed tracked', main.includes('new ProjectStore({\n  // Saved right after a key') && /new ProjectStore\(\{[^{]*project: \(\) => \{\n    trackTyped\(\);\n    return currentProject\(\);/.test(main), true);
   }
+}
+
+// ---------------------------------------------------------------- the formatting asked for fits the page (#715: only the formatted are looked at)
+{
+  const { ed, el } = editor(long(20));
+  ed.load(long(20), [{ blockId: 'p1', start: 6, end: 11, kind: 'bold' }, { blockId: 'p6', start: 0, end: 5, kind: 'italic' }]);
+  await settle();
+  const first = el('p1').firstChild as Text;
+  first.data = `Ano. ${first.data}`; // changed on the page, the editor not told yet
+  el('p6').remove();
+  eq('formatting: moved with its text, that of a paragraph gone is gone', [...ed.marksById()], [['p1', [{ s: 11, e: 16, k: 'bold' }]]]);
 }
 
 // ---------------------------------------------------------------- a cue offered: the other paragraphs are not read again (#715)
@@ -334,7 +365,7 @@ const type = (el: HTMLElement, s: string) => {
   let bad = '';
   let undone = 0;
   for (let step = 0; step < 400 && !bad; step++) {
-    const [op, i, j, at] = [rnd(12), rnd(1000), rnd(1000), rnd(8)];
+    const [op, i, j, at] = [rnd(13), rnd(1000), rnd(1000), rnd(8)];
     pair.forEach(({ ed, root }, n) => {
       const kids = root.children;
       const el = kids[i % kids.length] as HTMLElement;
@@ -362,6 +393,13 @@ const type = (el: HTMLElement, s: string) => {
         if (JSON.stringify(ed.getBlocks()) !== was) undone++;
       }
       else if (op === 11) ed.applyPagination(paginate(ed.getBlocks(), 'a4'));
+      else if (op === 12) {
+        // A colleague changes only the formatting of a paragraph.
+        const blocks = ed.getBlocks();
+        const b = blocks[i % blocks.length];
+        const others = ed.getTextMarks(blocks).filter((m) => m.blockId !== b.id);
+        ed.applyExternal(blocks, true, j % 2 && b.text ? [...others, { blockId: b.id, start: 0, end: Math.max(1, at % (b.text.length + 1)), kind: 'bold' }] : others);
+      }
       if (n) whole.all = true;
       root.dispatchEvent(new Event('input'));
     });
@@ -369,6 +407,10 @@ const type = (el: HTMLElement, s: string) => {
     // What the editor keeps of the paragraphs is what is on the page.
     const page = [...pair[0].root.children].map((x) => [(x as HTMLElement).dataset.id, (x as HTMLElement).dataset.type, x.textContent]);
     if (JSON.stringify(pair[0].ed.getBlocks().map((b) => [b.id, b.type, b.text])) !== JSON.stringify(page)) bad = `step ${step}, change ${op}: not as on the page`;
+    // The formatting drawn is the one it has: nowhere missing, nowhere left behind.
+    const by = pair[0].ed.marksById();
+    const drawn = [...pair[0].root.children].filter((x) => x.querySelector('.fm')).map((x) => (x as HTMLElement).dataset.id);
+    if (JSON.stringify(drawn) !== JSON.stringify(pair[0].ed.getBlocks().filter((b) => by.get(b.id)?.length).map((b) => b.id))) bad = `step ${step}, change ${op}: another formatting drawn`;
     if (pair[0].ed.getBlocks().some((b, k, l) => l.findIndex((x) => x.id === b.id) !== k)) bad = `step ${step}: an id twice`;
   }
   eq('repair: the changed paragraphs only leave the same script as all of them, over 400 changes', bad, '');

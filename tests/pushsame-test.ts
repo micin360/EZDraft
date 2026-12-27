@@ -80,7 +80,8 @@ function work(seed: number, short: boolean) {
   });
   type D = (typeof devs)[number];
   const read = (d: D) => void (d.p = clone(d.e.read(d.p)));
-  const push = (d: D) => (d.e.pushBlocks(d.p.blocks, groupMarks(d.p.textMarks), () => d.p.alts), d.e.pushData(d.p), dropReplaced(d.p, d.watch.replaced()));
+  const key = (d: D) => d.e.pushBlocks(d.p.blocks, groupMarks(d.p.textMarks), () => d.p.alts);
+  const push = (d: D) => (key(d), d.e.pushData(d.p), dropReplaced(d.p, d.watch.replaced()));
   const get = (from: D, to: D) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
   devs[0].p = first();
   devs[0].e.seed(devs[0].p);
@@ -121,7 +122,9 @@ function work(seed: number, short: boolean) {
           push(x);
           get(x === d ? o : d, x);
           read(x);
-          if (short && x.p.blocks.find((y) => y.id === id)?.synopsis === mine) did.stayed++;
+          // (Only where the other one really had another text meanwhile.)
+          const theirs = (x === d ? o : d).p.blocks.find((y) => y.id === id)?.synopsis;
+          if (short && (k || x === o) && theirs !== mine && x.p.blocks.find((y) => y.id === id)?.synopsis === mine) did.stayed++;
         }
       }
       for (const x of [d, o]) x.me.writing = undefined;
@@ -177,8 +180,11 @@ function work(seed: number, short: boolean) {
     const marks = groupMarks(p.textMarks);
     for (const x of p.blocks) if (marks.has(x.id)) marks.set(x.id, tidy(marks.get(x.id)!, x.text.length));
     p.textMarks = flatMarks(marks, p.blocks);
-    push(d);
+    // (The script goes with every key, the rest of the project only after a pause.)
+    if (rnd(3)) push(d);
+    else key(d);
   }
+  for (const d of devs) push(d);
   for (let k = 0; k < 3; k++) {
     for (const x of devs) for (const y of devs) if (x !== y) get(x, y);
     for (const d of devs) read(d);
