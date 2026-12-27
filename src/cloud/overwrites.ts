@@ -1106,7 +1106,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const crossed = (where: Where, base: NonNullable<Base>, x: unknown, y: unknown) => {
     const all = [base.value, base.other].flatMap((z) => [mergeVersions(where, z, x, y), mergeVersions(where, z, y, x)]).filter((m) => m !== null);
     const text = (m: { value: unknown }) => fieldText(m.value);
-    return all.sort((m, n) => (text(m) < text(n) ? -1 : text(m) > text(n) ? 1 : n.found.length - m.found.length))[0] ?? null;
+    all.sort((m, n) => (text(m) < text(n) ? -1 : text(m) > text(n) ? 1 : n.found.length - m.found.length));
+    if (!all.length) return null;
+    // (The other side may be a later text than the one in the record there is: told as any conflict.)
+    const rest = all.filter((m, i) => i && text(m) !== text(all[i - 1])).flatMap((m) => fieldsOf(where, all[0].value, m.value));
+    return { value: all[0].value, found: [...all[0].found, ...rest.filter((c) => !all[0].found.some((z) => samePlace(z.place, c.place) && z.other === c.other))] };
   };
 
   /** Items with a record in the document (kept until the records change). */
