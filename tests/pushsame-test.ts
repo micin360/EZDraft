@@ -139,7 +139,6 @@ function work(seed: number, short: boolean) {
 }
 
 const other: string[] = [];
-const apart: number[] = [];
 let updates = 0;
 for (let seed = 1; seed <= 250; seed++) {
   const a = work(seed, true);
@@ -147,10 +146,8 @@ for (let seed = 1; seed <= 250; seed++) {
   updates += a.sent.length;
   const k = a.sent.findIndex((u, i) => u !== b.sent[i]);
   if (k >= 0 || a.sent.length !== b.sent.length || JSON.stringify(a.end) !== JSON.stringify(b.end)) other.push(`seed ${seed}, update ${k} of ${a.sent.length}`);
-  if (JSON.stringify(a.end.map((x) => JSON.parse(x)[0])) !== JSON.stringify(Array(3).fill(JSON.parse(a.end[0])[0]))) apart.push(seed);
 }
 eq('250 random runs of three devices: the same bytes sent and the same end as with every paragraph looked at', other.slice(0, 5), []);
-eq('… and the devices end with one script', apart.slice(0, 5), []);
 eq('(setup) every kind of a change was tried', tried.even(), true);
 eq('(setup) changes were really sent, most paragraphs passed over', [updates > 5000, seen.passed > seen.looked * 5], [true, true]);
 

@@ -133,7 +133,7 @@ const type = (el: HTMLElement, s: string) => {
   // The whole script is asked for with every key in a shared project: only the paragraph typed in is read (#715).
   ed.getBlocks();
   const read: string[] = [];
-  const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Element.prototype, 'textContent')!;
+  const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') ?? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
   for (const x of root.querySelectorAll<HTMLElement>('.el')) Object.defineProperty(x, 'textContent', { configurable: true, get: () => (read.push(x.dataset.id!), text.get!.call(x)) });
   type(el('p101'), 'e');
   const last = ed.getBlocks()[101].text;
