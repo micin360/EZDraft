@@ -4773,6 +4773,24 @@ for (const role of ['owner', 'editor'] as const) {
     eq('#649: … over: the reason gone', [statusEl().textContent.includes('limit'), statusEl().textContent.includes('1 změna čeká na odeslání')], [false, true]);
     await syncQueue.discard('yjs', pidL, () => true);
     await ctrl.leave();
+    // #788: what a closed window left on the device and nobody has taken over yet waits too.
+    await open('editor', project());
+    priv.info = { pid: 'pT788left', title: 'Film', role: 'editor', link: 'off', local: false, ownerName: 'A', people: [], member: 'editor' };
+    priv.renderStatus();
+    let tails = 1;
+    priv.session.tailsWaiting = async () => tails;
+    const saysAll = statusEl().textContent.includes('synchronizováno');
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
+    eq('#788: left by a closed window – not „synchronizováno“', [saysAll, statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('1 změna čeká na odeslání')], [true, false, true]);
+    tails = 0;
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => null).waits?.(); // (another session's event says nothing)
+    await wait(300);
+    const still = statusEl().textContent.includes('čeká');
+    (priv as unknown as { events(mine: () => unknown): { waits?(): void } }).events(() => priv.session).waits?.();
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
+    eq('#788: … taken over', [still, statusEl().textContent.includes('synchronizováno')], [true, true]);
+    await ctrl.leave();
   }
 
   // #581: what was loaded counts only until something else is shown (a session that may not send, a colleague's change)
