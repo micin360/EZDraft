@@ -225,6 +225,35 @@ for (const then of [TEXTS[2], '']) for (const reads of [false, true]) for (const
   settle(devs);
   return wrong(devs, then ? [TEXTS[1], then] : [TEXTS[1]]);
 });
+// What one had cleared long ago, known to everybody, makes no new text of a word added now (D-200).
+for (const later of ['adds', 'splits', 'splits and joins']) for (const by of [0, 2]) each3(`written over long ago, now ${later} and adds a word (${by}) × written over`, (devs) => {
+  const [a, b] = devs;
+  a.text(TEXTS[0]);
+  settle(devs);
+  const d = devs[by];
+  if (later !== 'adds') {
+    const i = d.p.blocks.findIndex((x) => x.id === 'p');
+    const p = d.p.blocks[i];
+    d.p.blocks = [...d.p.blocks.slice(0, i), { ...p, text: p.text.slice(0, 4) }, { id: 'p2', type: p.type, text: p.text.slice(4) }, ...d.p.blocks.slice(i + 1)];
+    d.push();
+  }
+  if (later === 'splits and joins') {
+    d.p.blocks = d.p.blocks.filter((x) => x.id !== 'p2').map((x) => (x.id === 'p' ? { ...x, text: TEXTS[0] } : x));
+    d.push();
+  }
+  d.text(`Prý ${d.now}`);
+  b.text(TEXTS[1]);
+  settle(devs);
+  return same(devs) && !devs[0].now.includes('Prý') && devs[0].now.startsWith(TEXTS[1]) && devs[0].open.some((x) => String(x.other).includes('Prý')) ? '' : show(devs);
+});
+// The old text cleared and typed again is no new one.
+each3('the old text cleared and typed again × written over', (devs) => {
+  devs[0].text('');
+  devs[0].text(WAS);
+  devs[1].text(TEXTS[1]);
+  settle(devs);
+  return wrong(devs, [TEXTS[1]]);
+});
 // Decided by hand which one stays, one of them not heard of for a while: nothing goes later.
 each3('written over by one who read it × written over, then one deleted by hand', (devs) => {
   const [a, b, c] = devs;

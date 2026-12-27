@@ -1321,23 +1321,23 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const run = s.run.filter((p) => p.s);
     const without = (is: (p: Piece) => boolean): Shot => (run.some(is) ? { ...s, run: run.filter((p) => !is(p)) } : s);
     const [mc, mk] = s.m.split(':').map(Number);
-    if (s.type === 'scene' && textOf(mc, mk).toUpperCase().includes(OMITTED)) return without((p) => unread(e, p.c, p.k) && p.s.trim().toUpperCase() === OMITTED);
+    if (s.type === 'scene' && textOf(mc, mk).toUpperCase().includes(OMITTED)) return without((p) => p.s.trim().toUpperCase() === OMITTED);
     if (e.n) return s;
     const backs = entriesOf(s.m).filter(isBack);
     const isOld = (p: Piece) => !unread(e, p.c, p.k) || backs.some((x) => ((at) => at >= 0 && !unread(e, ...idAt(x.r, at)!))(placeIn(x.n!, p.c, p.k)));
     if (!run.some(isOld)) return without(() => true);
     const over = (p: Piece) => {
-      const at = Math.max(-1, ...[...(byMap.get(s.m) ?? [])].filter((key) => Number(key.split('|')[1]) === p.c && known.get(key)!.e!.a === 2).map(clockOf).filter((k) => k < p.k));
+      const at = Math.max(-1, ...[...(byMap.get(s.m) ?? [])].filter((key) => Number(key.split('|')[1]) === p.c && known.get(key)!.e!.a === 2 && !known.get(key)!.e!.n).map(clockOf).filter((k) => k < p.k));
       return at >= 0 && unread(e, p.c, at) && !backs.some((x) => x.n!.some(([c, from]) => c === p.c && from > at && from <= p.k));
     };
-    return without((p) => !isOld(p) && over(p));
+    return without(over);
   };
   /** Whether `s` has anything `e` did not know. */
   const has = (shot: Shot, e: Entry): boolean => {
     const s = withoutNew(shot, e);
     if (s.over !== undefined) return true;
-    if (s !== shot && !s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1))) return false;
     if (s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1) || Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)))) return true;
+    if (s !== shot) return false; // (what was taken away there was, for the new text)
     // (Only what was taken away here: characters of elsewhere an entry speaks of are none of this paragraph's.)
     if ((s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) return true;
     // (Of a text thrown away: its footnotes stay in the paragraph, if anything is written there – and if it does not go on.)

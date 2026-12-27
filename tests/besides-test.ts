@@ -480,7 +480,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3]]) {
   take(c, b);
   take(b, a);
   // (b, who has not heard that the alternate was thrown away, puts its own text there: that one comes back, D-199.)
-  eq('… thrown away long after: nothing told', [alts(), besides(a).length], [['Jan volá.Eva spí.'], 0]);
+  eq('… thrown away long after by one, written into by the other: it comes back, nothing told', [alts(), besides(a).length], [['Jan volá.Eva spí.'], 0]);
 }
 // (Nobody else wrote there, or all had read it: nothing is told besides.)
 for (const how of ['alternate', 'stash'] as const) {
@@ -535,7 +535,7 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1,
   // (An edit and a text written over: two new texts both stay, nothing is told of them, #750.)
   // Short ones: „Ano“ is not in „Anonym.“, nor is it told by a record of another paragraph.
   {
-    const devs = over(ids, { p: 'no', q: 'Petr sedí.', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
+    const devs = over(ids, { p: 'no', q: 'no', z: 'Konec.' }, 'p', ['Ano', 'Anonym.'], (c) => c.alt('p', 'x1'), ([a, b]) => {
       a.text('Ano', 'q');
       b.text('Kdo tam je?', 'q');
     });
