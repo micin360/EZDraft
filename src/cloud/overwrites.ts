@@ -1394,9 +1394,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const now = fieldOf(where, t.v, fieldAt(p));
           if (now === undefined || now === x) continue;
           if (now.length > CONFLICT_LIMITS.value) continue; // (its record has only a part of it)
-          // (That version has the other side's text, written on: this one was shown again there, nothing continues it – #695.)
-          const merge = ownMerges.has(t.id) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === t.id);
-          if (now === opposite && merge) continue;
+          // (A merge since then may have put the other side's text there: then nothing continues this one, which is in
+          // the record only – #695.)
+          const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
+          const before = closureOf(hk ? kv : ov).set;
+          const merge = [...t.set].some((v) => !before.has(v) && (ownMerges.has(v) || made.has(v) || merged(v).length > 0));
+          if (merge && lettersApart(now, opposite) <= lettersApart(now, x)) continue;
           if (ownForm(where, fieldAt(p), { text: now, v: t.id }, { text: opposite, v: ver })) continue;
           out.gone.add(id);
           if (now === opposite) break;
