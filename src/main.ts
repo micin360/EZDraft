@@ -155,7 +155,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
-import { guardReload, unsentNames, watchForms, WindowClosing } from './closing';
+import { guardReload, lossText, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -2850,6 +2850,20 @@ const cloud = new CloudController({
     void hub.show();
   },
   mayCloseShared: async (uid, stored, seen) => {
+    // What is written and not sent goes with the project (#758).
+    const texts = unsentTexts();
+    if (texts.length) {
+      const lost = await chooseAction(
+        'Zavřít projekt s rozepsaným textem?',
+        lossText(texts, 'Odhlášením se projekt kolegy zavře a rozepsaný text se ztratí'),
+        [
+          { value: 'keep', label: 'Nechat otevřený' },
+          { value: 'close', label: 'Zahodit a odhlásit' },
+        ],
+        null,
+      );
+      if (lost !== 'close') return false;
+    }
     if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
     if (await stored()) return true;

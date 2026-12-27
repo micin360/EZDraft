@@ -13,7 +13,7 @@ if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTM
   if (value !== undefined) o.value = value;
   return o;
 };
-const { guardReload, lossQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
+const { guardReload, lossQuestion, lossText, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
 const { installLastWords } = await import('../src/lastwords');
 const { ChatApp } = await import('../src/chatapp');
 const { WorkApp } = await import('../src/workapp');
@@ -193,6 +193,12 @@ for (const [name, said, open, end] of kinds) {
   eq('two texts: one question about both', [await cross(false), await cross(true)], [[false, [both, LABELS, 'refused']], [true, [both, LABELS, ...CLOSED]]]);
   eq('… it says what and that it is lost', both, 'Zavřením okna se ztratí rozepsaný text:\n• okno „Nová ScriptNote“\n• neodeslaná zpráva v chatu\n\nOpravdu chcete okno zavřít?');
 
+  eq('… signing out with a colleague’s project says it likewise', lossText(['neodeslaný komentář'], 'Rozepsaný text se ztratí'), 'Rozepsaný text se ztratí:\n• neodeslaný komentář');
+  // Left and entered again: what is written is not taken for what was there
+  again.blur();
+  again.focus();
+  eq('the field left and entered again: still asked about', unsent().length, 2);
+
   // The Bible asks by itself; it or a later question refused: what is written is still there
   bible = false;
   eq('the Bible’s own question after it, refused: nothing is finished', await cross(true), [false, [both, LABELS, 'bible', 'refused']]);
@@ -255,6 +261,7 @@ for (const [name, said, open, end] of kinds) {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = main.slice(main.indexOf('new WindowClosing({'));
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0\)/.test(at)], [true, true, true, true, true]);
+  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

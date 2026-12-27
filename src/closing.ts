@@ -18,14 +18,14 @@ function dialogName(d: Element): string {
 
 /** Watches the dialogs whose text would be lost: the names of the open ones the user wrote in (not yet confirmed). */
 export function watchForms(doc: Document): () => string[] {
-  /** Fields the user wrote in, and what was in a field before. */
+  /** Fields the user wrote in, and what was in a field before (never what they wrote, coming back to it). */
   const written = new WeakSet<EventTarget>();
   const before = new WeakMap<EventTarget, string>();
   doc.addEventListener(
     'focusin',
     (e) => {
       const f = e.target as Field | null;
-      if (f?.matches?.('input, textarea') && !before.has(f)) before.set(f, f.value);
+      if (f?.matches?.('input, textarea') && !written.has(f) && !before.has(f)) before.set(f, f.value);
     },
     true,
   );
@@ -58,8 +58,10 @@ export function unsentNames(is: { comment: boolean; message: boolean; item: bool
   ];
 }
 
+/** What will be lost and by what. */
+export const lossText = (names: string[], intro = 'Zavřením okna se ztratí rozepsaný text'): string => `${intro}:\n${names.map((n) => `• ${n}`).join('\n')}`;
 /** The one question about all of it. */
-export const lossQuestion = (names: string[]): string => `Zavřením okna se ztratí rozepsaný text:\n${names.map((n) => `• ${n}`).join('\n')}\n\nOpravdu chcete okno zavřít?`;
+export const lossQuestion = (names: string[]): string => `${lossText(names)}\n\nOpravdu chcete okno zavřít?`;
 
 export interface ClosingHost {
   /** „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225). */
