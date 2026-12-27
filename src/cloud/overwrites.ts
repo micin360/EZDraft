@@ -495,7 +495,7 @@ interface Settled {
   records: Map<string, { rec: string; of?: string[]; about?: string }>;
   /** Records of an earlier version of a series still arriving. */
   gone: Set<string>;
-  writes: { map: Y.Map<unknown>; key: string; value: unknown; holds: string[]; item?: string; blind?: boolean; typing?: string }[];
+  writes: { map: Y.Map<unknown>; key: string; value: unknown; holds: string[]; item?: string; blind?: boolean; typing?: string; renew?: string }[];
   /** Records that came, not decided yet (the item does not have the right value so far). */
   again: Set<string>;
   /** Items to delete again: only a silent change (a position) was made to them when they were deleted. */
@@ -1387,6 +1387,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             }
             if (value !== undefined) out.writes.push({ map, key, value, holds: got.slice(1) });
           }
+          if (where.col === 'bmark') {
+            // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
+            const back = others.find((id) => renewed.has(id) && !isCleared(where, id));
+            if (back) {
+              out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
+              continue;
+            }
+            // (Only moved: nobody's edit of it.)
+            for (const id of [...others]) if (((b) => b !== undefined && placeless(b) === placeless(r.others.get(id)))(baseOf(r, got, id)?.value ?? last)) others.splice(others.indexOf(id), 1);
+          }
           if (CLEARED.has(where.col) && (where.col === 'f' || (where.col === 'scenenums' ? blockIds().has(where.item) : true))) {
             for (const id of others) {
               const other = r.others.get(id);
@@ -1789,6 +1799,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       w.map.set(w.key, w.value);
       const now = versionId(w.map, w.key)!;
       ownMerges.add(now);
+      if (w.renew) mv().set(`n:${w.renew}|${doc.clientID}`, now);
       // (The user's text put back over a version that has it already: a merge all the same.)
       hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);
       if (w.typing !== undefined && burst) [burst.v, burst.own] = [now, w.typing];
@@ -2069,9 +2080,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (doc.getMap(col).has(key)) writeAbout(told, col, key, by, now);
       return told;
     },
-    silentEdit: (col, was, now) => {
+    silentEdit: (col, key, was, now) => {
       const [w, n] = [parse(was), parse(now)];
-      if (col === 'bmark') return placeless(was) === placeless(now); // (its text was moved, #782)
+      if (col === 'bmark') {
+        // (Its text was moved, #782; one only written over by a version still to come, or by an older app: written.)
+        const it = doc.getMap(col)._map.get(key);
+        return placeless(was) === placeless(now) && !!it?.deleted && isCleared({ col, item: key, json: true }, idKey(verId(it)));
+      }
       return TOLD.has(col) && w !== undefined && n !== undefined && !movedPart(col, w, n) && !editedFields(col, '', w, n).length;
     },
     moved: (col, was, there) => {
@@ -2132,12 +2147,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (key === null || !cur) continue;
           const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
           if (!where || cur.deleted || (where.json && !CLEARED.has(where.col))) continue;
-          // (Back with its item, whose deletion is taken back: nothing typed.)
-          if (WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
+          const o = overDeleted(cur);
+          // (Back with its item, whose deletion is taken back: nothing typed. A breakdown mark deleted by itself before
+          // is taken back all the same.)
+          if (!(where.col === 'bmark' && o && isCleared(where, idKey(o))) && WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
             const it = doc.getMap(x.slice(0, x.indexOf('/')))._map.get(x.slice(x.indexOf('/') + 1));
             return !!returned?.has(x) || (!!it && !it.deleted && !!overDeleted(it));
           })) continue;
-          const o = overDeleted(cur);
           if (!o) continue;
           if (isAway(where, idKey(o))) {
             continues(where, type as unknown as Y.AbstractType<unknown>, key, cur, idKey(o), isNew);

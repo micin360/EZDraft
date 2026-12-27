@@ -144,6 +144,32 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     eq(`${name}: taken back${seen ? '' : ', the other one does not know'}, deleted again while its text is moved: gone`, shown(all), everywhere(all, [OTHER]));
   }
   {
+    // Deleted by itself, its entity deleted later, both back in one step.
+    const all = start(ids);
+    const bible = JSON.parse(JSON.stringify(all[deletes].p.bible)) as Project['bible'];
+    all[deletes].mark(null);
+    sync(all);
+    all[deletes].p.bible.entities = all[deletes].p.bible.entities.filter((x) => x.id !== 'e1');
+    all[deletes].push();
+    sync(all);
+    all[deletes].p.bible = bible;
+    all[deletes].push();
+    sync(all);
+    eq(`${name}: deleted, then its entity too, both back in one step: there`, shown(all), everywhere(all, ['m1 a1 e1', OTHER]));
+  }
+  {
+    // Taken back after the other one has got the deletion and before the move of its text comes.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(Y.encodeStateAsUpdate(a.e.doc, Y.encodeStateVector(b.e.doc)));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    sync(all);
+    eq(`${name}: taken back before the move of its text comes: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+  }
+  {
     // Its entity deleted (the mark goes with it) and taken back.
     const all = start(ids);
     const bible = JSON.parse(JSON.stringify(all[deletes].p.bible)) as Project['bible'];

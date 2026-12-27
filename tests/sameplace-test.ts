@@ -238,6 +238,7 @@ for (const first of [0, 1]) {
 // ------------------------------------------------------------------ what is written after a writing that is over (#782)
 const after = () => {
   const x = setup();
+  x.type(text(' a za '));
   x.type(text(' a za barem'));
   x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
   eq('a record of the writing going on: not over', x.p.mergeConflicts!.map((c) => x.s.isOver(c.id)), [false]);
@@ -291,9 +292,27 @@ const FIRST = [text(' a za barem'), text(' i okno')];
 {
   const x = after();
   x.rest(6_000);
-  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} Tma.`, text(' a za')]);
+  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} Tma.`, text(' a za ')]);
   x.rest();
   eq('a late record of a text that is all in the place: taken out, the first one as it was', x.open(), [FIRST]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i'), [text(' i'), text(' a za barem')]);
+  x.rest(6_000);
+  // (The collaborator's device put its record right, and they write elsewhere already: all of it comes at once.)
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.remote(`${text(' i okno')} Tma.`, [text(' i okno'), text(' a za barem')]);
+  x.rest();
+  eq('the record put right by the other one comes with what they write next: left as it is, nothing more said', [x.open(), x.t.said], [[[text(' i okno'), text(' a za barem')]], [CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.remote(text(' i okno'));
+  x.type(`${text(' i okno')} T`);
+  x.rest();
+  eq('the collaborator\'s version gets there and the user writes on at once: said all the same, the record as it was', [x.open(), x.t.said], [[FIRST], [CLASH_MSG, CLASH_THEIRS_MSG]]);
 }
 // Changed otherwise than by typing (a step back) once it is over: another writing as well.
 for (const wait of [0, 6_000]) {
