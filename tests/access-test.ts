@@ -21,6 +21,7 @@ const tauriScript: Record<string, unknown[]> = {};
   async invoke(cmd: string, args: { paths?: string[] }) {
     if (cmd === 'plugin:path|join') return args.paths!.join('/');
     if (cmd === 'plugin:path|basename') return String((args as { path?: string }).path).split('/').pop();
+    if (cmd === 'plugin:path|dirname') return String((args as { path?: string }).path).split('/').slice(0, -1).join('/');
     if (cmd in tauriScript) {
       tauriLog.push(`${cmd} ${JSON.stringify(args)}`);
       return tauriScript[cmd].shift();
