@@ -4,6 +4,7 @@
  * the logic is in pagelayout.ts. Not modal for the data: the numbers follow the script while it is open.
  */
 import { sameProjectStill } from './projectturn';
+import { OTHER_PROJECT } from './askdelete';
 import { announce } from './announce';
 import {
   describeGeometry,
@@ -124,6 +125,7 @@ export class PageTargetView {
       e.preventDefault(); // not the form's submit (it would close the dialog)
       this.commit();
     });
+    this.input.addEventListener('input', () => (this.still = sameProjectStill()));
     this.input.addEventListener('change', () => this.commit());
     // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside the number field: Zpět / Znovu of the changes made in this
     // dialog only (#338, as the colours' #306); the field keeps its own. On the dialog itself, not only its
@@ -157,7 +159,11 @@ export class PageTargetView {
   /** The target the field was last brought up to (undefined = none). */
   private base: number | undefined;
 
+  /** Whether the project the number is written for is still the open one (#775). */
+  private still: () => boolean = () => true;
+
   open() {
+    this.still = sameProjectStill();
     this.err.hidden = true;
     this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
@@ -208,6 +214,13 @@ export class PageTargetView {
 
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
   private commit() {
+    if (!this.still()) {
+      this.still = sameProjectStill();
+      this.err.textContent = OTHER_PROJECT;
+      this.err.hidden = false;
+      announce(OTHER_PROJECT);
+      return this.shown();
+    }
     const raw = this.input.value.trim();
     // Text the number field can't read ("-", "1e") gives an empty value: said, never a cleared target (G4).
     if (!raw && !this.input.validity?.badInput) return this.setTarget(null, true);

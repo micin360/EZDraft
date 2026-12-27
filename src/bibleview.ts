@@ -676,7 +676,9 @@ export class BibleView {
     for (const n of unknown.slice(0, 12)) {
       const c = btn('bible-chip add', `+ ${n}`, `Přidat ${n} do Bible`);
       c.addEventListener('click', async () => {
+        const here = holdsHere(notify, () => this.host.readOnly());
         if (!(await this.confirmLeave())) return;
+        if (!here()) return this.render(); // (#775)
         // Added by a collaborator, or read-only, while the question was open (#655).
         if (this.host.readOnly() || !unknownInScript(this.host.scenes(), this.bible, kind).includes(n)) return this.render();
         const e = newEntity(kind, titleCase(n), { aliases: [n] });
@@ -764,7 +766,9 @@ export class BibleView {
   }
 
   private async create(name: string) {
-    if (this.host.readOnly() || !(await this.confirmLeave()) || this.host.readOnly()) return;
+    if (this.host.readOnly()) return;
+    const here = holdsHere(notify, () => this.host.readOnly());
+    if (!(await this.confirmLeave()) || !here()) return;
     const e = newEntity(this.tab, name || BIBLE_LABELS[this.tab].add, this.category ? { category: this.category } : {});
     this.bible.entities.push(e);
     this.selected = e.id;
@@ -789,6 +793,9 @@ export class BibleView {
     const d = h('div');
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;
+    // Written in a project no longer open, and this one has no such entry: gone, never without a word (#775).
+    const lost = this.draft && this.draftOf !== this.host.project() && !this.entityOf(this.draft) && this.isDirty();
+    if (lost) void notify(OTHER_PROJECT);
     if (!e) {
       this.keepGoneDraft();
       this.draft = this.orig = null;

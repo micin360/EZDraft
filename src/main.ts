@@ -2739,7 +2739,7 @@ async function cmdTakeOver() {
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
-      if (store.editKey !== key) return;
+      if (store.editKey !== key) return showNotice(OTHER_PROJECT, 0);
       r = await store.forceTakeOver();
     }
     if (!r.ok) {
@@ -4542,7 +4542,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     });
     if (!leaveGuest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
-    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
+    if (store.newer === 'opened' && (!(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' })) || !here()) return;
     const fromKey = versionProj();
     const saved = await saveAsStep({
       save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
@@ -4566,7 +4566,8 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       }
     }
   } catch (e) {
-    if (e instanceof StaleOpen) return void here();
+    // (The same project loaded again, or an opening that came to nothing: not saved, never without a word.)
+    if (e instanceof StaleOpen) return void (here() && showNotice('Uložit jako se nedokončilo – projekt se mezitím načítal. Zkuste to znovu.', 0));
     void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
   }
 }

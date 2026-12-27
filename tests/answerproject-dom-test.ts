@@ -139,7 +139,7 @@ async function place(name: string, begin: () => Place | Promise<Place>, more: Mo
     for (let i = 0; i < 6; i++) await settle(4);
     const kept = JSON.stringify(x.state()) === was;
     const words = [...said, x.text?.() ?? ''].join('\n');
-    if (how === 'other') eq(`${name}: another project meanwhile – nothing changed, said`, [times > 0, kept, words.includes(OTHER_PROJECT)], [true, true, true]);
+    if (how === 'other') eq(`${name}: another project meanwhile – nothing changed, said`, [times > 0, kept, words.includes(OTHER_PROJECT), said.filter((s) => s.includes(OTHER_PROJECT)).length < 2], [true, true, true, true]);
     if (how === 'same') eq(`${name}: the same project loaded again – done in it`, [times > 0, kept, words.includes(OTHER_PROJECT)], [true, false, false]);
     if (how === 'ro') eq(`${name}: read-only meanwhile – nothing changed, said`, [times > 0, kept, words.includes(more.ro ?? NOW_READONLY)], [true, true, true]);
     x.done?.();
@@ -325,6 +325,34 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
       done: () => root.remove(),
     };
   }, { ro: null });
+
+  // … and thrown away: the new entry asked for goes into the project it was asked for.
+  for (const what of ['a new entry', 'a name of the script'] as const)
+    await place(`${what} of the Bible, after the text being written is thrown away`, async () => {
+      p.blocks.push({ id: 'c1', type: 'character', text: 'PETR' }, { id: 'd1', type: 'dialogue', text: 'Ahoj.' });
+      const jana = newEntity('character', 'JANA');
+      p.bible.entities.push(jana);
+      const root = div();
+      const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => ro });
+      v.setVisible(true);
+      await v.focus(jana.id);
+      await settle();
+      (v as unknown as { draft: { description: string } }).draft.description = 'rozepsané';
+      return {
+        act: async () => {
+          root.querySelector<HTMLButtonElement>(what === 'a new entry' ? '.bible-tools .btn.primary' : '.bible-chip.add')!.click();
+          await settle();
+          during();
+          await confirmDialog('dialog.choose-dialog', 'button[value="discard"]');
+        },
+        state: () => p.bible.entities.length,
+        load: (same, was) => {
+          if (same) v.loadedAgain(was);
+          v.refresh();
+        },
+        done: () => root.remove(),
+      };
+    });
 
   // Sources from a file; then what to do with those already there.
   const { addRef } = await import('../src/research');
@@ -587,6 +615,21 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
         });
         return { act: () => (kind === 'episode' ? v.openEpisode(eid, null) : v.openSeason(null)), state: () => opened, text: () => v.el.textContent, done: () => v.el.remove() };
       }, { ro: null });
+  {
+    // Another project after the first of three files: the rest is not made, and it is said once, without „nothing changed“.
+    p = newSeason('Hotel', 3);
+    let n = 0;
+    let at2 = 'local:serie';
+    const v = new SeasonView({
+      project: () => p, shown: () => p, locKey: () => at2, refused: () => false, readKey: async () => '', openKey: async () => false, pickFile: async () => null,
+      createNear: async () => (n++, (at2 = 'local:jiny'), { key: 'local:nova' }), apply: () => {}, showBeat: () => {}, author: () => '', say, confirm: async () => true,
+    });
+    said = [];
+    await v.createEpisodes();
+    const words = said.join(' ') || (v.el.textContent ?? '');
+    eq('episodes: another project after the first – the rest not made, said', [n, words.includes('Vytvořen 1 scénář epizody'), words.includes('Další se nevytvořily'), words.includes('nic se nezměnilo'), words.includes('otevřete je tady')], [1, true, true, false, false]);
+    v.el.remove();
+  }
   let made = 0;
   await place('an episode whose script can\'t be read', async () => {
     made = 0;
@@ -627,7 +670,46 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
   eq('the target: another project – its own shown, not said to be a colleague\'s change', [input.value, said.includes(TARGET_CHANGED)], ['9', false]);
   v.dlg.remove();
 
+  // The dialogs left open over another project: what is written there is not for it.
+  await place('the target written in the open dialog', () => {
+    const w = new PageTargetView({
+      project: () => p, pages: () => 1, locked: () => null, say, openSettings: () => {}, flush: () => {}, undo: () => {}, redo: () => {},
+      step: () => (stepped++, true),
+    });
+    let stepped = 0;
+    w.open();
+    const field = w.dlg.querySelector<HTMLInputElement>('input[name="target"]')!;
+    field.value = '7';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    return { act: () => (during(), w.dlg.querySelector<HTMLButtonElement>('[data-act="set"]')!.click()), state: () => stepped, text: () => w.dlg.textContent, done: () => w.dlg.remove() };
+  }, { ro: null });
   const { TitlePageView } = await import('../src/titlepageview');
+  await place('the title page written in the open dialog', async () => {
+    const d = document.body.appendChild(make('dialog')) as HTMLDialogElement;
+    let saves = 0;
+    const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: () => (saves++, true) });
+    t.open('title');
+    await settle();
+    d.querySelector<HTMLInputElement>('[name="title"]')!.value = 'Napsané v tom prvním';
+    return { act: () => (during(), (t as unknown as { save(): void }).save()), state: () => saves, text: () => d.textContent, done: () => d.remove() };
+  }, { ro: null });
+  const { ScriptNotes } = await import('../src/scriptnotes');
+  await place('a note written in the open dialog', () => {
+    const wrap = div();
+    const ed = new ScriptEditor(wrap.appendChild(make('div')), { change: () => {}, caret: () => {} });
+    ed.load(p.blocks);
+    const panel = div();
+    const v = new ScriptNotes({ editor: ed, paperWrap: wrap, panel, project: () => p, change, showPanel: () => {}, count: () => {} });
+    const dlg = (v as unknown as { noteDlg: HTMLDialogElement }).noteDlg;
+    (v as unknown as { openNoteDialog(n: null, a: unknown): void }).openNoteDialog(null, { blockId: 'a1', start: 0, end: 4, quote: 'Jana' });
+    dlg.querySelector('textarea')!.value = 'Pozn';
+    dlg.querySelector<HTMLInputElement>('[name="author"]')!.value = 'Eva';
+    return {
+      act: () => (during(), dlg.querySelector('form')!.onsubmit!({ submitter: { value: 'save' }, preventDefault: () => {} } as never)),
+      state: () => p.notes.length,
+      done: () => (wrap.remove(), panel.remove(), dlg.remove()),
+    };
+  }, { ro: null });
   for (const other of [true, false]) {
     const d = document.body.appendChild(make('dialog')) as HTMLDialogElement;
     const t = new TitlePageView(d, { project: () => p, locked: () => null, pages: () => ({ pageCount: 1 }), save: async () => (await settle(), other && anotherProject(), false) });
@@ -671,10 +753,11 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
     ['a copy of a locked project', fn('async function workOnCopy()'), /Přesto pokračovat[\s\S]*?if \(!here\(\)\) return;[\s\S]*?JSON\.parse/],
     ['a damaged file replaced', fn('async function askReplaceDamaged('), /cancel: 'Zrušit' \}\) && here\(\)\) await cmdSaveAs[\s\S]*?if \(!yes \|\| !here\(\)\) return;[\s\S]*?else if \(r\.kind === 'stale'\) here\(\);/],
     ['the project renamed', fn(/async function rename(Project|Now)\(/.exec(main)![0]), /flush\(\);\s+if \(!here\(\)\) return;[\s\S]*?if \(!here\(\)\) return;\s+await store\.rename/],
-    ['saved as', fn('async function cmdSaveAs('), /if \(e instanceof StaleOpen\) return void here\(\);/],
+    ['saved as', fn('async function cmdSaveAs('), /if \(e instanceof StaleOpen\) return void \(here\(\) && showNotice\('Uložit jako se nedokončilo/],
+    ['taken over from another window', fn('async function cmdTakeOver('), /if \(store\.editKey !== key\) return showNotice\(OTHER_PROJECT, 0\);/],
   ];
   for (const [name, src, after] of waits) {
-    const taken = src.search(/holdsHere\(|sameProjectStill\(\)|\bholds\(\)/);
+    const taken = src.search(/const key = store\.editKey;|holdsHere\(|sameProjectStill\(\)|\bholds\(\)/);
     const wait1 = src.search(/await (ask|chooseAction|openScript|mayLose)\(|askLocked\(q\)|pick = await/);
     eq(`main.ts: ${name} – the project taken before the wait, asked about after it`, [taken >= 0 && (wait1 < 0 || taken < wait1), after.test(src)], [true, true]);
   }

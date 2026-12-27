@@ -429,8 +429,10 @@ function setup() {
     h.project = () => next;
     if (same) t.bv.loadedAgain(t.q);
     t.name.blur();
+    alerts.length = 0;
     t.bv.refresh();
     await settle(20);
+    eq(`#775 ${same ? 'loaded again: nothing said' : 'another project without the entry: said'}`, alerts.filter((a) => a.startsWith('Mezitím se otevřel jiný projekt')).length, same ? 0 : 1);
     eq(`#767 ${same ? 'loaded again without the entry: its edited text is kept in the conflicts' : 'another project: nothing of this one goes into it'}`, kept, same ? ['HANA B'] : []);
     t.root.remove();
   }
