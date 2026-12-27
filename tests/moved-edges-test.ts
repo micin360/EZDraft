@@ -286,6 +286,47 @@ for (const ids of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2,
     ends(n(`merged by the move, ${at} and ${other}`), r, x);
     eq(n(`… both in the scene, no record, ${at} and ${other}`), [field(r, 'synopsis'), open(r).length], ['Dnes Ráno je tma venku', 0]);
   }
+  // Merged by both at once (one of the two merges stays aside), then moved: what was merged is no news any more.
+  for (const who of [0, 1]) {
+    const start = () => {
+      const [a, x] = devices(ids);
+      const [one, two] = [a.edit(syn('Ráno je tma venku')), x.edit(syn('Dnes Ráno je tma'))];
+      a.get(two);
+      x.get(one);
+      a.read();
+      x.read();
+      converge(a, x);
+      return who ? [x, a] : [a, x];
+    };
+    {
+      const [a, x] = start();
+      a.edit(move(3));
+      a.edit((p) => void delete scene(p).synopsis);
+      x.get(all(a));
+      x.read();
+      ends(n(`merged by both, moved and cleared by ${who}`), a, x);
+      eq(n(`… it stays cleared, no record, ${who}`), [field(x, 'synopsis'), open(x).length], ['', 0]);
+    }
+    {
+      const [a, x] = start();
+      a.edit(syn('Nová'));
+      converge(a, x);
+      x.edit(move(3));
+      ends(n(`merged by both, written on by ${who}, moved`), a, x);
+      eq(n(`… the last text, no record, ${who}`), [field(x, 'synopsis'), open(x).length], ['Nová', 0]);
+      a.edit(move(1));
+      ends(n(`… moved back by ${who}`), a, x);
+      eq(n(`… the last text again, ${who}`), [field(x, 'synopsis'), open(x).length], ['Nová', 0]);
+    }
+    {
+      const [a, x] = start();
+      a.edit(syn('Nová'));
+      a.edit(move(1));
+      x.edit(move(3));
+      ends(n(`merged by both, written on by ${who}, moved by both`), a, x);
+      eq(n(`… the last text, no record, ${who}, moved by both`), [field(x, 'synopsis'), open(x).length], ['Nová', 0]);
+    }
+  }
   // Another one's text here unread; its next one comes together with the move by somebody who knew neither.
   {
     const [d, x, m] = devices(ids);

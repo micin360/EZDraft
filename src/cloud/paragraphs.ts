@@ -1431,7 +1431,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       if (counts && y !== shown) tops.push(`${client}:${to}`);
     }
-    const h = tops.filter((x) => !over.has(x) && !links.isCleared(id, key, x) && !(key === 'type' && isSwitchType(m, x)));
+    // (Merged by two devices at once: one of the two same merges stays aside, nothing in it is missing in the other.)
+    const v: Had = { now: '', ch: [], by };
+    const held = heldBy(v, verOf(shown));
+    const h = tops.filter((x) => !over.has(x) && !links.isCleared(id, key, x) && !(key === 'type' && isSwitchType(m, x)) && !(held && isOnlyMerge(v, x, (y) => held.has(y))));
     return { by, ...(h.length ? { h } : {}) };
   };
   /** What the version `id` was made from; null = not known. */
@@ -1451,6 +1454,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       for (const y of made) out.add(y);
     }
     return out;
+  };
+  /** Whether the version `id` is only a merge of ones `knows` says yes to. */
+  const isOnlyMerge = (v: Had, id: string, knows: (id: string) => boolean): boolean => {
+    const line = links.onlyMerge(id) ? heldBy(v, id, knows) : null;
+    return !!line && [...line].every((x) => knows(x) || links.onlyMerge(x));
   };
   const valueAt = (v: Had, id: string): string | null => {
     const [c, k] = id.split(':').map(Number);
@@ -1669,6 +1677,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const [c, k] = id.split(':').map(Number);
       if (!unread(e, c, k) && (!its || its.has(id) || !isOurs(v, its, id))) continue;
       const now = id === shown ? v.now : valueAt(v, id);
+      // (Only a merge of what the other one had and merged too: nothing new, whatever became of it there.)
+      if ((its || e.w) && isOnlyMerge(v, id, (x) => (its ? its.has(x) : !unread(e, ...idOf(x))))) continue;
       // (Written, and nothing changed by it since the version both know.)
       const base = commonValue(s, e, key, id, null, () => false);
       if (now && base?.value !== now) out.push({ now, id, base: null, free: false });
