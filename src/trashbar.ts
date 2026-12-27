@@ -11,9 +11,10 @@ export function trashText(s: TrashState): string {
   const what = s.folder
     ? 'Složka se souborem projektu je na Google Disku v koši. Google ji po 30 dnech smaže i s projektem.'
     : 'Soubor projektu je na Google Disku v koši. Google ho po 30 dnech smaže.';
+  const it = s.folder ? 'ji' : 'ho';
   return s.own
-    ? `${what} Obnovte ho, nebo projekt uložte jinam. Když ho obnovíte na webu Disku, hláška zmizí s dalším uložením.`
-    : `${what} Patří jinému účtu: požádejte vlastníka, ať ho obnoví, nebo projekt uložte jinam. Po obnovení hláška zmizí s dalším uložením.`;
+    ? `${what} Obnovte ${it}, nebo projekt uložte jinam. Když ${it} obnovíte na webu Disku, hláška zmizí s dalším uložením.`
+    : `${what} Patří jinému účtu: požádejte vlastníka, ať ${it} obnoví, nebo projekt uložte jinam. Po obnovení hláška zmizí s dalším uložením.`;
 }
 export const trashShort = (s: TrashState): string => (s.kind === 'gone' ? '⚠ Soubor na Google Disku chybí' : '⚠ Na Google Disku v koši');
 
@@ -60,7 +61,7 @@ export class TrashBar {
     const id = this.host.file();
     const s = trashState(id);
     if (!id || !s) {
-      const had = this.bar.contains(document.activeElement);
+      const had = !this.bar.hidden && this.bar.contains(document.activeElement);
       this.bar.hidden = this.status.hidden = true;
       this.said = '';
       if (this.why && this.why.id === id) this.why = null;

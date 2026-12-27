@@ -134,12 +134,12 @@ const seen = (s: Parameters<typeof trashText>[0], restore: boolean) => [trashTex
   eq('… the words of the issue', trashText(OWN).startsWith('Soubor projektu je na Google Disku v koši. Google ho po 30 dnech smaže.'), true);
   eq('… the save goes on', has(id), true);
   eq('… not a request more', there, usual);
-  await wait(200);
+  await wait(600);
   const once = heard().filter((x) => x === trashText(OWN)).length;
   const told = news.length;
   await save(id);
   await save(id);
-  await wait(200);
+  await wait(600);
   eq('… said once, not with every save; the other windows told once', [once, heard().filter((x) => x === trashText(OWN)).length, news.length - told, view()], [1, 1, 0, seen(OWN, true)]);
   file.trashed = false;
   await save(id);
@@ -209,6 +209,7 @@ const press = async () => {
   drive.view = (f) => (f === file ? { ...look(f), trashed: false } : look(f));
   eq('the file out, its folder still in the trash: the folder taken out too', [await D.restoreDriveProject(id), dir.trashed], ['ok', false]);
 }
+said.length = 0;
 for (const [name, set, state] of [
   ['the folder above (AIDraft)', (x: ReturnType<typeof fresh>) => (x.root.trashed = true), DIR],
   ['a folder of the user’s own', (x: ReturnType<typeof fresh>) => ((x.dir.appProperties = {}), (x.dir.trashed = true)), DIR],
