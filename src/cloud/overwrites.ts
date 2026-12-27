@@ -564,6 +564,28 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    * cleared (the same text typed again is an edit too). By the mark and by the version.
    */
   const renewedBy = new Map<string, string>();
+  /**
+   * `c:<place>|<client>` = "<version> [<version>…]": the last versions of a field of the script or a metadata field (a
+   * setting) the user cleared, and all they held. Without it a version gone with nothing in its place was written over by
+   * one still to come (#748).
+   */
+  const isField = (where: Where) => where.col === 'blocks' || (where.col === 'f' && (where.item !== 'meta' || where.metaField !== undefined));
+  const isCleared = (where: Where, id: string): boolean => {
+    const prefix = `c:${placeKey(where)}|`;
+    for (const client of doc.store.clients.keys()) {
+      const raw: unknown = mv().get(prefix + client);
+      if (typeof raw === 'string' && raw.length <= 1_000 && raw.split(' ').some((v) => VERSION.test(v) && (v === id || closure([v]).set.has(id)))) return true;
+    }
+    return false;
+  };
+  /** Versions gone since the document is open with no word of who deleted them (`c`, of an item `g`). */
+  const away = new Set<string>();
+  /** … of a field, still with no word (it may come later than the deletion). */
+  const isAway = (where: Where, id: string) => away.has(id) && isField(where) && !isCleared(where, id);
+  /** Records about a field that seemed deleted, by its place: taken back once the text written over it comes (#748). */
+  const untold = new Map<string, { r: Replaced; was: string; ids: Set<string> }>();
+  /** The version of a field the project here has, by its place – where the document has another one since the last read. */
+  const had = new Map<string, string>();
   const renewed = new Set<string>();
   let marks: Record<Mark, Map<string, Set<string>>> = { g: new Map(), b: new Map(), a: new Map() };
   /** Versions merges wrote on this device in this session (their marks are written over). */
@@ -769,6 +791,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const x of set) asked.add(x);
     }
     return out;
+  };
+  /** Whether `id` was written over `over`, straight or by more steps (whether it holds its content or not). */
+  const writtenAfter = (id: string, over: string): boolean => {
+    let n = 0;
+    for (let x: string | null = id; x && n < CHAIN_MAX; x = writtenOver(x), n++) if (x === over) return true;
+    return false;
   };
   /** Everything the versions `ids` hold, themselves too (never changed by the caller); `whole` = followed to the item's first versions. */
   const closure = (ids: readonly string[]): { set: ReadonlySet<string>; whole: boolean } => {
@@ -1291,9 +1319,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         return base !== undefined && !editedFields(col, key, base, v).length && !movedPart(col, base, v);
       });
     };
+    // (Nobody cleared that field: what was written over it is here.)
+    for (const { r, was, ids } of untold.values()) if (r.type._map.get(r.key)?.deleted === false && !isCleared(r.where, was)) for (const id of ids) if (recs.has(id) && !resolved.has(id)) out.gone.add(id);
+    const untrue = new Set(out.gone);
     for (const r of pending.values()) {
       const { type, key, where } = r;
       const cur = type._map.get(key);
+      // (Cleared by one who knew them: the word of it came later than they did.)
+      if (isField(where)) for (const id of [...r.others.keys()]) if (isCleared(where, id)) r.others.delete(id);
       if (!cur || (cur.deleted && !r.others.size)) continue;
       const curId = idKey(verId(cur));
       // (A collection's map is taken by its name: the one a transaction showed may be a plain type not opened yet.)
@@ -1412,7 +1445,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // value in place of the earlier one.
       const tips = [curId, ...others].map((id) => ({ id, set: closure([id]).set, v: id === curId ? shown : r.others.get(id) }));
       for (const [id, rec] of [...recordsAt(where.col, where.item), ...(where.col === 'alt' || where.col === 'sblk' || where.col === 'stash' ? noteRecords() : [])]) {
-        if (goneMap.has(id) || resolved.has(id)) continue;
+        if (goneMap.has(id) || resolved.has(id) || untrue.has(id)) continue;
         const p = rec.place;
         if (versionsOf(id).length < 2) continue;
         if (rec.kind !== 'value' || !p || typeof rec.kept !== 'string' || typeof rec.other !== 'string') continue;
@@ -1814,9 +1847,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return out;
     },
     settle: () => {
+      had.clear();
       readKeys();
       const script = paras.settle();
-      if (!pending.size && !revived.size && !parts.size && !arrived.size && !marked) return paras.tellCuts() || script;
+      if (!pending.size && !untold.size && !revived.size && !parts.size && !arrived.size && !marked) return paras.tellCuts() || script;
       const s = settle();
       // The versions merged stay known: they are a later concurrent edit's common versions.
       const keep: { id: string; k: string; v: unknown }[] = [];
@@ -1826,7 +1860,18 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (cur && !cur.deleted) keep.push({ id: idKey(verId(cur)), k, v: valueOf(cur) });
       }
       anc.keep(keep);
-      pending.clear();
+      for (const [k, w] of [...untold]) if (w.r.type._map.get(w.r.key)?.deleted === false) untold.delete(k);
+      // (A field only written over by a text still to come: its versions wait for it.)
+      for (const [k, r] of [...pending]) {
+        const cur = r.type._map.get(r.key);
+        if (!r.others.size || !cur?.deleted || !isAway(r.where, idKey(verId(cur)))) pending.delete(k);
+        else {
+          const w = untold.get(k) ?? { r, was: '', ids: new Set<string>() };
+          w.was = idKey(verId(cur));
+          for (const [id, { of }] of s.records) if (of?.includes(w.was)) w.ids.add(id);
+          untold.set(k, w);
+        }
+      }
       revived.clear();
       parts.clear();
       arrived.clear();
@@ -1870,6 +1915,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     clash: (m, id, field, local, there) => {
       const k = `blocks/${id}/${field}`;
+      const at = m._map.get(field);
+      if (at?.deleted && isAway({ col: 'blocks', item: id, field, json: false }, idKey(verId(at)))) return () => {}; // (nobody cleared it: the other text is still to come)
       const [tip, over] = [ownTip(k), versionId(m, field)];
       // (Only what this very session wrote was seen by the one writing: another window's version still waits, #600.)
       const own = tip?.startsWith(`${doc.clientID}:`) ? tip : null;
@@ -1947,9 +1994,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const [type, keys] of tr.changed) {
         for (const key of keys) {
           const cur = key === null ? undefined : (type as unknown as Y.AbstractType<unknown>)._map.get(key);
-          if (key === null || !cur || cur.deleted) continue;
+          if (key === null || !cur) continue;
           const where = placeOf(engine.blocks, names, type as unknown as Y.AbstractType<unknown>, key);
-          if (!where || (where.json && !CLEARED.has(where.col))) continue;
+          if (where && cur.deleted && isField(where)) {
+            const k = `c:${placeKey(where)}|${doc.clientID}`;
+            mv().set(k, [idKey(verId(cur)), ...(mv().get(k)?.split(' ') ?? [])].slice(0, 10).join(' '));
+          }
+          if (!where || cur.deleted || (where.json && !CLEARED.has(where.col))) continue;
           // (Back with its item, whose deletion is taken back: nothing typed.)
           if (WITH_ITEM.has(where.col) && itemsOf(where.col, key, String(valueOf(cur))).some((x) => {
             const it = doc.getMap(x.slice(0, x.indexOf('/')))._map.get(x.slice(x.indexOf('/') + 1));
@@ -1957,6 +2008,25 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           })) continue;
           const o = overDeleted(cur);
           if (!o) continue;
+          if (isAway(where, idKey(o))) {
+            // Not cleared: what is being written goes on from it – unless the project here has another version, or this
+            // device's one still waits (then from that one, and it has nothing of `o`: merged with it too).
+            const k = placeKey(where);
+            const own = ownTip(k);
+            const from = [had.get(k), own].filter((x): x is string => !!x && x !== idKey(o));
+            if (!from.length || had.get(k) === idKey(o)) continue;
+            let first = cur;
+            for (let x: Y.Item | null = cur; x?.origin && isNew(x.origin); ) if ((x = structAt(doc, x.origin))) first = x;
+            const now = idKey(first.id);
+            mv().set(`${now}!${idKey(o)}`, '1');
+            hold(now, from, '1');
+            const { others } = pending.get(k) ?? { others: new Map<string, unknown>() };
+            if (own) others.delete(own);
+            const v = rawAt(idKey(o));
+            if (v !== undefined) others.set(idKey(o), v); // (the text to come may have nothing of it either)
+            pending.set(k, { type: type as unknown as Y.AbstractType<unknown>, key, where, others });
+            continue;
+          }
           readKeys();
           const prefix = `n:${placeKey(where)}|`;
           const older = closure([idKey(o)]).set;
@@ -1964,6 +2034,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           mv().set(prefix + doc.clientID, idKey(verId(cur)));
         }
       }
+    },
+    awaited: (col, key) => {
+      const it = doc.getMap(col)._map.get(key);
+      const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };
+      return !!it?.deleted && isField(where) && !isCleared(where, idKey(verId(it))); // (also gone before the document was opened)
     },
     cleared: (col, key, seen, there) => {
       const out = new Map<string, string>();
@@ -1984,8 +2059,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /**
    * Versions replaced by one that waits for an earlier message (several of them come at once, in the order of their
-   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`) – in a synopsis or a
-   * metadata field it has none: such a text rather comes back than is lost.
+   * names, not of their making): for that moment they look deleted. A real deletion has its mark (`g`).
    */
   const early = new Set<string>();
 
@@ -2076,6 +2150,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const where = placeOf(blocks, names, x.parent, x.parentSub);
       if (!where) return;
       if (!tr.local && doc.store.pendingStructs) early.add(idKey(verId(x)));
+      if (!tr.local && (isField(where) || TOLD.has(where.col))) away.add(idKey(verId(x)));
+      if (!tr.local && isField(where) && !isNew(x) && !had.has(placeKey(where))) had.set(placeKey(where), idKey(verId(x)));
       if (where.json && TOLD.has(where.col)) goneItems.set(`${where.col}/${where.item}`, idKey(verId(x)));
       keep.push({ id: idKey(verId(x)), k: placeKey(where), v: valueOf(x) });
       if (tr.local && where.json) anc.deleted(idKey(verId(x)));
@@ -2116,14 +2192,20 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (!watched) continue;
         const cur = type._map.get(key);
         if (!cur) continue;
+        const curId = idKey(verId(cur));
         // The version shown before: the last one older than this transaction, if it was shown then.
         let prev: Y.Item | null = null;
         for (let it: Y.Item | null = cur; it; it = it.left) {
           if (isNew(it)) continue;
           const id = idKey(verId(it));
-          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id) || (early.has(id) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id))) prev = it;
+          // (… or it is gone, but nobody deleted it: written over by one that had not come yet.)
+          const lost = () => (isField(where) ? !writtenAfter(curId, id) : (early.has(id) || away.has(id)) && !marksOf('g', `${where.col}/${where.item}`).some((m) => m.v[0] === id));
+          const here = !it.deleted || Y.isDeleted(tr.deleteSet, it.id);
+          if (here && !tr.local && isField(where) && !had.has(k)) had.set(k, id);
+          if (here || lost()) prev = it;
           break;
         }
+        if (tr.local && had.has(k)) had.set(k, curId);
         const marked = pending.get(k);
         const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
@@ -2134,7 +2216,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           keep.push({ id: idKey(verId(prev)), k, v: rawAt(idKey(verId(prev))) });
           continue;
         }
-        const curId = idKey(verId(cur));
         const held = closure([curId]).set;
         let deletedVersion: [string, unknown] | null = null;
         if (!prev && !cur.deleted && where.json && TOLD.has(where.col)) {
@@ -2184,7 +2265,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const covered = new Set(held);
         for (const id of byPlace(type, key, cand.keys())) {
           const v = cand.get(id);
-          if (v !== undefined && !covered.has(id)) others.set(id, v);
+          if (v !== undefined && !covered.has(id) && !(isField(where) && isCleared(where, id))) others.set(id, v);
         }
         if (others.size > 1) {
           // One held by another of them is no edit of its own.
