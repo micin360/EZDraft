@@ -392,6 +392,7 @@ export class CloudController {
    */
   private newerKeepOwn = false;
   private newerCopyFailed = false;
+  private newerKeeping: Promise<void> | null = null;
   /**
    * The open document shows this session's shared content. Until it does (while the session is
    * being opened, or when opening failed) the local state belongs to another project or an older
@@ -1347,17 +1348,20 @@ export class CloudController {
 
   /**
    * The window closes (#787): waits until what the user changed in the colleague's project shown is on the device.
-   * 'stored' = it is, or nothing was changed; 'unstored' = it could not be (or nothing may be sent from here);
+   * 'stored' = it is, or nothing was changed; 'unstored' = it could not be (or a newer app writes the project now and
+   * what was not sent has no copy);
    * 'apart' = written while it was not joined, only the window's backup has it; null = no colleague's project to be
    * joined is shown. `typed`: the last keys wait in the editor.
    */
   async guestAtClose(typed: boolean): Promise<SharedAtClose | null> {
     await this.stopping; // (just left: its last edits are being stored)
     if (this.guestJoined && this.loaded) {
-      if (!this.canSend) return 'unstored';
-      if (typed) this.host.refresh?.();
-      this.sendData();
       const s = this.session!;
+      if (typed) this.host.refresh?.();
+      this.checkWriteLevel(s);
+      await this.newerKeeping; // (what was not sent is being saved as a copy)
+      if (this.newerKeepOwn) return 'unstored';
+      this.sendData();
       const ok = await s.onDevice();
       return this.session === s ? (ok ? 'stored' : 'unstored') : this.guestAtClose(typed); // (ended meanwhile)
     }
@@ -1367,9 +1371,9 @@ export class CloudController {
     return this.changedApart(pid) ? 'apart' : 'stored';
   }
 
-  /** Something written in the colleague's project shown is not on its way to the device's queue yet, or not there. */
-  guestWaits(typed: boolean): boolean {
-    if (!this.guestJoined || !this.loaded) return typed && !!this.rejoinPid;
+  /** Something written in the colleague's project shown isn't on the device yet. `backedUp`: the window's backup holds what is shown. */
+  guestWaits(typed: boolean, backedUp: () => boolean): boolean {
+    if (!this.guestJoined || !this.loaded) return !!this.rejoinPid && (typed || (!backedUp() && this.changedApart(this.rejoinPid)));
     return this.canSend && (typed || !!this.dataTimer || !!this.session?.storingEdits);
   }
 
@@ -1628,7 +1632,7 @@ export class CloudController {
     await left;
   }
 
-  /** The session left last is storing its last edits, or has. */
+  /** The colleague's session left last is storing its last edits, or has. */
   private stopping: Promise<void> | null = null;
 
   private async endSession() {
@@ -1690,7 +1694,9 @@ export class CloudController {
     this.statusDetail = '';
     this.errorSaid.reset();
     const left = guest ? this.leftPrint : null;
-    await (this.stopping = s.stop().catch(() => undefined));
+    const stopping = s.stop().catch(() => undefined);
+    if (guest) this.stopping = stopping;
+    await stopping;
     if (left && s.lost) left.print = ''; // no room on the device: only what is shown has it
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
@@ -2189,7 +2195,7 @@ export class CloudController {
     if (!unsent || !s.engine.differsFromRead(unsent)) return;
     // Shown as they are until kept in a copy; the copy failed = they stay shown (Save as).
     this.newerKeepOwn = true;
-    void this.host
+    this.newerKeeping = this.host
       .saveConflictCopy(unsent, NEWER_SHARED_COPY, this.user?.uid ?? null)
       .catch(() => false as const)
       .then((r) => {

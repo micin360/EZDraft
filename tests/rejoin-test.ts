@@ -425,7 +425,7 @@ for (const big of [false, true]) {
         placed: () => W.store.placed(),
         save: async () => !W.store.pending || W.store.saveCurrent(),
         unsaved: () => unsavedQuestion({ dirty: () => W.w.dirty, shared: () => W.cloud.guestAtClose(W.w.typed), backup: () => W.writer.settle() }),
-        busy: () => W.store.placing || W.store.pending || W.cloud.guestWaits(W.w.typed),
+        busy: () => W.store.placing || W.store.pending || W.cloud.guestWaits(W.w.typed, () => W.writer.settled),
         backup: () => W.writer.settle(),
         closing: () => W.backups.closing(),
         refused() {},
@@ -472,6 +472,7 @@ for (const big of [false, true]) {
   };
   const fullQueue = () => void (syncQueue.enqueueAll = async () => false);
   const copyFails = (W: Win) => void ((W.priv.session as unknown as { persist(): Promise<boolean> }).persist = async () => false);
+  const tailFails = (W: Win) => void ((W.priv.session as unknown as { storeNow(): void }).storeNow = () => undefined);
   const backupFails = (W: Win) => void (W.writer.settle = async () => false);
 
   for (const online of [true, false]) {
@@ -501,33 +502,95 @@ for (const big of [false, true]) {
     syncQueue.enqueueAll = enqueueAll;
     await W.end();
   }
+  // No room in the queue: the copy on the device has it, or what is written beside it – sent the next time
+  for (const copy of [true, false]) {
+    const pid = copy ? 'pCloseCopy' : 'pCloseTail';
+    const { W, tab } = await join(pid);
+    fullQueue();
+    if (!copy) copyFails(W);
+    word(W, 'nevešlo se');
+    eq(`#787 no room in the queue, ${copy ? 'the copy on the device has it' : 'nor in the copy, but beside it'}: not asked`, await cross(W), [true, []]);
+    syncQueue.enqueueAll = enqueueAll;
+    eq('#787 … the next window has the word once, no copy', await next(W, pid, tab), [['jejich', 'nevešlo se'], []]);
+  }
   {
-    // No room in the queue: the copy on the device has it – else only the window's backup, or nothing
+    // … nowhere of these: only the window's backup, or nothing
     const { W, tab } = await join('pCloseFull');
     fullQueue();
-    word(W, 'nevešlo se');
-    eq('#787 no room in the queue, the copy on the device has it: not asked', await cross(W), [true, []]);
     copyFails(W);
-    const [stays, asked] = await cross(W);
-    eq('#787 … nor in the copy: asked, says the backup has it', [stays, asked.length, asked[0]?.includes(KEPT)], [false, 1, true]);
-    eq('#787 … agreed: closed, asked once', [(await cross(W, true))[0]], [true]);
+    tailFails(W);
+    word(W, 'nikam');
+    const [closed, asked] = await cross(W);
+    eq('#787 no room for it but in the backup: asked, says so', [closed, asked.length, asked[0]?.includes(KEPT)], [false, 1, true]);
+    const [shut, once] = await cross(W, true);
+    eq('#787 … agreed: closed, asked once', [shut, once.length], [true, 1]);
     const settle = W.writer.settle;
     backupFails(W);
     const lost = await cross(W);
     eq('#787 … nor in the backup: asked, says it will be lost', [lost[0], lost[1].length, lost[1][0]?.includes(LOST)], [false, 1, true]);
     W.writer.settle = settle;
     syncQueue.enqueueAll = enqueueAll;
-    const [, copy] = await next(W, 'pCloseFull', tab);
-    eq('#787 … the backup’s words are in a copy, as said', copy, [['jejich', 'nevešlo se']]);
+    eq('#787 … the words are in a copy, never sent, as said', await next(W, 'pCloseFull', tab), [['jejich'], [['jejich', 'nikam']]]);
   }
   {
-    // Nothing may be sent from here: a change of a colleague could not be shown
+    // Nothing is sent from here any more
     const { W } = await join('pCloseSafe');
-    (W.cloud as unknown as { remoteApplyFailed: boolean }).remoteApplyFailed = true;
-    eq('#787 nothing is sent from here, nothing written: not asked', await cross(W), [true, []]);
-    W.w.dirty = true;
+    word(W, 'odeslané');
+    await W.cloud.guestAtClose(false);
+    const c = W.cloud as unknown as Record<string, unknown>;
+    c.remoteApplyFailed = true;
+    eq('#787 a colleague’s change could not be shown, the own words went before it: not asked', await cross(W), [true, []]);
+    c.remoteApplyFailed = false;
+    c.docTooNew = true;
+    eq('#787 a newer app writes the project, nothing unsent: not asked', await cross(W), [true, []]);
+    c.newerKeepOwn = true;
+    let kept = () => {};
+    c.newerKeeping = new Promise<void>((r) => (kept = r)).then(() => void (c.newerKeepOwn = false));
+    const waiting = cross(W);
+    await wait(10);
+    kept();
+    eq('#787 … what was not sent is being saved as a copy: waited for, not asked', await waiting, [true, []]);
+    c.newerKeepOwn = c.newerCopyFailed = true;
     const got = await cross(W);
-    eq('#787 … written: asked', [got[0], got[1].length], [false, 1]);
+    eq('#787 … it has no copy: asked', [got[0], got[1].length, got[1][0]?.includes(KEPT)], [false, 1, true]);
+    c.docTooNew = c.newerKeepOwn = c.newerCopyFailed = false;
+    await W.end();
+  }
+  // The session ends (to be joined again) with words that have no room: just before the closing, or while it waits
+  for (const when of ['before', 'meanwhile'] as const) {
+    const { W } = await join(when === 'before' ? 'pCloseEnds' : 'pCloseEnded');
+    syncQueue.enqueueAll = async () => (await wait(40), false);
+    copyFails(W);
+    tailFails(W);
+    word(W, 'konec relace');
+    if (when === 'before') {
+      void W.cloud.leaveForSwitch();
+      backupFails(W);
+      const got = await cross(W);
+      eq('#787 a session just left: what it could not store is known first', [got[0], got[1][0]?.includes(LOST)], [false, true]);
+    } else {
+      const closing = cross(W);
+      await wait(10);
+      void W.cloud.leaveForSwitch();
+      eq('#787 the session ends while it is waited for: decided as not joined, the backup has it', await closing, [true, []]);
+    }
+    syncQueue.enqueueAll = enqueueAll;
+    await W.end();
+  }
+  {
+    // What a further round waits for
+    const { W } = await join('pCloseWaits');
+    slowQueue(30);
+    const idle = W.cloud.guestWaits(false, () => false);
+    word(W, 'na cestě');
+    const under = [W.cloud.guestWaits(false, () => true), W.cloud.guestWaits(true, () => true)];
+    await W.cloud.guestAtClose(false);
+    const after = W.cloud.guestWaits(false, () => false);
+    syncQueue.enqueueAll = enqueueAll;
+    await W.cloud.leaveForSwitch();
+    const same = W.cloud.guestWaits(false, () => false);
+    W.w.shown = { ...W.w.shown, blocks: [...W.w.shown.blocks, { id: 'po', type: 'action', text: 'po odchodu' } as Block] };
+    eq('#787 waits: edits on their way; not joined – changed and not in the backup', [idle, under, after, same, W.cloud.guestWaits(false, () => false), W.cloud.guestWaits(false, () => true)], [false, [true, true], false, false, true, false]);
     await W.end();
   }
   {

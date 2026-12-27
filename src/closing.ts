@@ -239,8 +239,8 @@ export async function placedBefore(store: { readonly placing: boolean; placed():
 export type SharedAtClose = 'stored' | 'unstored' | 'apart';
 
 const NOT_SAVED = 'Projekt není uložený. Opravdu chcete okno zavřít?';
-const SHARED_KEPT = 'Poslední změny v projektu kolegy se nepodařilo připravit k odeslání. Zůstanou jen v záloze v tomto zařízení a kolegové je nedostanou. Po otevření projektu je najdete jako samostatnou kopii.\n\nPřesto okno zavřít?';
-const SHARED_LOST = 'Poslední změny v projektu kolegy se nepodařilo uložit do tohoto zařízení, úložiště je plné nebo nedostupné. Co kolegové ještě nemají, se zavřením okna ztratí. Projekt si můžete uložit přes Soubor → Uložit jako.\n\nPřesto okno zavřít?';
+const SHARED_KEPT = 'Poslední změny v projektu kolegy se nepodařilo připravit k odeslání. Zůstanou jen v záloze v tomto zařízení a kolegové je nedostanou. Po spuštění vám je aplikace ukáže, nebo je najdete na stránce Projekty.\n\nPřesto okno zavřít?';
+const SHARED_LOST = 'Poslední změny v projektu kolegy se nepodařilo uložit do tohoto zařízení. Úložiště je možná plné nebo nedostupné. Co kolegové ještě nemají, se zavřením okna ztratí. Projekt si můžete uložit přes Soubor → Uložit jako.\n\nPřesto okno zavřít?';
 
 /**
  * What to ask before the window closes, by where the work is (#787): a colleague's project has no file, its changes

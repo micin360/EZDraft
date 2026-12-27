@@ -6314,7 +6314,7 @@ if (isTauri()) {
     save: async () => !store.pending || store.saveCurrent(),
     placed: () => store.placed(),
     unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),
-    busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit),
+    busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => writer.settled),
     backup: () => writer.settle(),
     closing: async () => {
       // Closed by the user while another window runs: not restored at the next start (#369).
