@@ -123,7 +123,7 @@ interface Part {
   line: boolean;
   /** Only when something follows the part. */
   edge?: Edge;
-  /** Something the cuts do not allow: the whole texts have to be taken. */
+  /** Something the cuts do not allow: the whole texts have to be taken (a safeguard, no such text is known). */
   misfit: boolean;
   /** Whether a sentence of the part is one of those before it or after it too (then it is not there once). */
   elsewhere(key: string): boolean;
@@ -223,7 +223,9 @@ function onPart<T>(base: string, local: string, remote: string, f: (base: string
   const q = sameEnd(base, remote, sameEnd(base, local, n - from));
   const marks = wholeMarks && (base.includes('[[') || base.includes('[@'));
   // (A longer part when something depended on what follows, in the end all of it.)
-  for (let step = 0, least = 0; ; step++) {
+  // (A citation over a line break ends a sentence without white space after it: such a text is always taken whole.)
+  const broken = marks && /\[@[^[\]]*\n/.test(base);
+  for (let step = 0, least = 0; !broken; step++) {
     const { at, end } = step < 4 ? cutAfter(base, base.length - q, least) : { at: base.length, end: base.length };
     const rest = base.length - at;
     if (!from && !rest) break;
@@ -244,11 +246,13 @@ function onPart<T>(base: string, local: string, remote: string, f: (base: string
     if (part.misfit) break;
     if (part.edge?.reached) {
       least = at + 300 * 4 ** step;
+      work.longer++;
       continue;
     }
     work.parts++;
     return { out, head: base.slice(0, from), tail: base.slice(at) };
   }
+  work.whole++;
   return { out: f(base, local, remote), head: '', tail: '' };
 }
 
@@ -260,6 +264,8 @@ interface Kept {
   out: unknown;
 }
 const KEPT_MAX = 32;
+/** ... and at most this many characters of texts together. */
+const KEPT_CHARS = 600_000;
 const recent: Kept[] = [];
 type Answers = { check?: ConflictCheck; seen?: (kept: string, other: string) => boolean };
 
@@ -281,7 +287,9 @@ function remember<T>(name: string, texts: string[], fns: Answers | null, make: (
     return answer;
   });
   recent.push({ name, texts, asked, out });
-  if (recent.length > KEPT_MAX) recent.shift();
+  let chars = 0;
+  for (const x of recent) for (const t of x.texts) chars += t.length;
+  while (recent.length > KEPT_MAX || (chars > KEPT_CHARS && recent.length > 1)) for (const t of recent.shift()!.texts) chars -= t.length;
   return out;
 }
 
@@ -336,8 +344,8 @@ export function tokens(t: string): string[] {
 /** `tokens` of a whole text, a long one split once for all the steps of its merge (#756). Never changed by who asks. */
 const split = (t: string): readonly string[] => (t.length < 500 ? tokens(t) : remember('tokens', [t], null, () => tokens(t)));
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
-/** How many texts were split into tokens and how long they were together, merges done on a part (the tests count the work, not the time). */
-export const work = { split: 0, chars: 0, parts: 0 };
+/** How many texts were split into tokens and how long they were together, merges done on a part, parts made longer and texts taken whole (the tests count the work, not the time). */
+export const work = { split: 0, chars: 0, parts: 0, longer: 0, whole: 0 };
 /** Marks are whole pieces in this merge (set by mergeMarked for its call only – synchronous). */
 let wholeMarks = false;
 /** Runs `f` with citations and links as whole pieces (as a merge of such a field does). */
@@ -516,6 +524,7 @@ interface Seg {
 }
 
 /** The sentences of a token list with a word in them (and no marker); a line break ends one too. */
+/** `findSentences`, once for a list (so a list of tokens is never changed after it was asked about). */
 const sentencesOf = (t: readonly string[]): readonly Seg[] => {
   let out = foundSentences.get(t);
   if (!out) foundSentences.set(t, (out = findSentences(t)));
@@ -1294,8 +1303,7 @@ function mergeMarkedIn(base: string, local: string, remote: string, check: Confl
  */
 export function mergeShort(base: string, local: string, remote: string): { text: string; conflict?: { kept: string; other: string } } {
   const m = remember('short', [base, local, remote], null, () => {
-    const inPart = (b: string, l: string, r: string, part?: Part) => pieces(b, l, r, part);
-    const { out: ps, head, tail } = hasMark(base) || hasMark(local) || hasMark(remote) ? { out: pieces(base, local, remote), head: '', tail: '' } : onPart(base, local, remote, inPart);
+    const { out: ps, head, tail } = hasMark(base) || hasMark(local) || hasMark(remote) ? { out: pieces(base, local, remote), head: '', tail: '' } : onPart(base, local, remote, pieces);
     const side = (w: 'l' | 'r') => head + ps.map((p) => ('s' in p ? p.s : p[w])).join('') + tail;
     return { kept: side('l'), other: ps.every((p) => 's' in p) ? null : side('r') };
   });

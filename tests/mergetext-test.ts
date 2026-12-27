@@ -30,11 +30,11 @@ const pick = <T>(l: readonly T[]): T => l[int(l.length)];
 const times = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
 
 const FEW = ['a', 'i', 'Petr', 'jde', 'jde', 'okno', 'Ano', 'ne'];
-const WORDS = [...FEW, 'káva', 'káva'.normalize('NFD'), 'Žlutý', 'kůň'.normalize('NFD'), 'sedí', 'u', 'okna', 'např', 'dr', 'tj', 'atd', '3', '12', 'B', '😀', '👨‍👩‍👧', '🇨🇿', 'Dé', 'Řekl', '\u0301', 'slovo_dvě', '„ano', 'x-y', '(tak)', '[viz', 'dál]', '{', '}', '@', '|'];
+const WORDS = [...FEW, 'káva', 'káva'.normalize('NFD'), 'Žlutý', 'kůň'.normalize('NFD'), 'sedí', 'u', 'okna', 'např', 'dr', 'tj', 'atd', '3', '12', 'B', '😀', '👨‍👩‍👧', '🇨🇿', 'Dé', 'Řekl', '\u0301', 'slovo_dvě', '„ano', 'x-y', '\u0085', '\u0000', '(tak)', '[viz', 'dál]', '{', '}', '@', '|'];
 const MARKS = ['[@Novák 2020|src-1a2b]', '[@Novák|src-1a2b, s. 5]', '[@|src-9]', '[[Petr]]', '[[Dům u lesa. Starý]]', '[[', ']]', '[@', '[[ ]]', '[@Kdo. Co|src-1a2b,\n s. 1]', '[[Dům u lesa.]]', '[@Kdo ví.|src-3]'];
 const MARKERS = [' ⟦druhá verze: Petr jde.⟧', ' {{druhá verze: Ano. Ne.}}', ' ⟦druhá verze: ⟧', '⟦', '{{'];
 const ENDS = ['.', '.', '.', '.', '!', '?', '…', '...', '?!', '.“', '.)', '."', '', ',', ':'];
-const GAPS = [' ', ' ', ' ', ' ', ' ', ' ', '  ', '\n', '\n\n', ' \n', '\n ', '\u00a0', '\r\n', '', '\t'];
+const GAPS = ['\u2028', '\ufeff', '\u3000', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '  ', '\n', '\n\n', ' \n', '\n ', '\u00a0', '\r\n', '', '\t'];
 
 /** What texts are made of this time. */
 interface Kind {
@@ -50,7 +50,7 @@ const sentence = (k: Kind, said: string[]): string => {
   said.push(s);
   return s;
 };
-const make = (k: Kind, n: number, said: string[]): string => times(n, () => sentence(k, said) + pick(GAPS)).join('') + (rnd() < 0.5 ? sentence(k, said) : '');
+const make = (k: Kind, n: number, said: string[]): string => (rnd() < 0.05 ? pick(['\n', ' ']) : '') + times(n, () => sentence(k, said) + pick(GAPS)).join('') + (rnd() < 0.5 ? sentence(k, said) : '');
 
 /** One edit of a text near `at` (or anywhere). */
 const edit = (t: string, at: number, k: Kind, said: string[]): string => {
@@ -189,6 +189,60 @@ run('long texts', from, 40 * more, () => 150 + int(500));
 same('lines after a sentence:', 'Ano. Petr jde dál. Konec dne.', 'Ano. Pavel\nPetr jde dál. Konec dne.', 'Ano. Pan\nPetr jde dál. Konec dne.');
 same('lines at a line start:', 'Ano.\nPetr jde dál. Konec dne.', 'Ano.\nPavel\nPetr jde dál. Konec dne.', 'Ano.\nPan\nPetr jde dál. Konec dne.');
 
+// A citation over a line break and a sentence right after it, the same one written by both elsewhere.
+{
+  const cite = '[@N|x1,\n s. 5]';
+  const end = `Konec je tady. ${cite}Petr jde ven.`;
+  same('a citation over a line break:', `Petr jde domů. ${end}`, `Petr jde ven. Petr jde domů. ${end}`, `Petr jde ven. ${end}`);
+  same('... and a conflict:', `Petr jde domů. Jan tiše spí. ${end}`, `Petr jde ven. Petr jde domů. Jan tiše leží. ${end}`, `Petr jde ven. Jan tiše sedí. ${end}`);
+  const before = fails;
+  for (let s = from; s < from + 1500 * more; s++) {
+    seed = Math.imul(s, 15485863) + 3;
+    const pool = ['Petr jde ven.', 'Petr jde domů.', 'Jan spí.', 'Ano.'];
+    const item = () => (rnd() < 0.3 ? cite : pick(pool));
+    const list = times(3 + int(5), item);
+    const side = () => {
+      const x = [...list];
+      for (let i = int(3); i >= 0; i--) x.splice(int(x.length + 1), int(2), ...times(int(3), item));
+      return x;
+    };
+    // (No white space after a citation, now and then.)
+    const glue = (x: string[]) => x.map((y, i) => (i && !(x[i - 1] === cite && (i + x.length) % 3) ? ' ' : '') + y).join('');
+    same(`citations over line breaks, seed ${s}:`, glue(list), glue(side()), glue(side()));
+  }
+  check('citations over line breaks: 1500 random texts merge as before', fails === before, `${fails - before} differ`);
+}
+
+// One sentence again and again: the part has to grow, in the end to the whole text. And more than 500 changes.
+{
+  now.work.longer = now.work.whole = 0;
+  const say = 'Petr jde. ';
+  for (const n of [30, 1500]) {
+    const b = say.repeat(n) + 'Konec.';
+    const at = say.length * (n >> 1);
+    same(`one sentence ${n} times:`, b, b.slice(0, at) + b.slice(at + say.length), b.slice(0, at) + 'Petr běží. ' + b.slice(at + say.length));
+    same(`one sentence ${n} times, one more:`, b, b.slice(0, at) + say + b.slice(at), b.slice(0, at) + say + say + b.slice(at));
+  }
+  check('a part was made longer, and a text taken whole', now.work.longer > 4 && now.work.whole > 0, show(now.work));
+  const long = (w: string) => times(700, (i) => `${w}${i * 7}x`).join(' ');
+  same('more than 500 changes:', `Ano. ${long('a')}. Ne tak.`, `Ano. ${long('b')}. Ne tak.`, `Ano. ${long('c')}. Ne tak.`);
+}
+
+// `isMarker` says the same as the whole expression.
+{
+  const src = '⟦\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([^⟧]*?)\\s*⟧|\\{\\{\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([\\s\\S]*?)\\s*\\}\\}';
+  const slow = new RegExp(`^[ \\t]?(?:${src})$`, 'iu');
+  const bits = [' ', '⟦', '⟧', '{{', '}}', '}', 'druhá verze:', 'druhá verze: x', 'DRUHA  VERZE :', '\n', 'x', '\t'];
+  let bad = 0;
+  let yes = 0;
+  seed = 11;
+  for (let i = 0; i < 40_000; i++) {
+    const t = times(1 + int(5), () => pick(bits)).join('');
+    if (slow.test(t)) yes++;
+    if (isMarker(t) !== slow.test(t)) bad++;
+  }
+  check('markers known as by the whole expression', bad === 0 && yes > 100, `${bad} of ${yes}`);
+}
 eq('what is a marker', ['⟦druhá verze: x⟧', ' {{druhá verze: x}}', 'druhá verze: x⟧', '{{x}}', '}', '⟦druhá verze: x⟧ ', '⟦druhá verze: x⟧\n'].map(isMarker), [true, true, false, false, false, false, false]);
 
 // ---- formatting
@@ -273,12 +327,29 @@ eq('what is a marker', ['⟦druhá verze: x⟧', ' {{druhá verze: x}}', 'druhá
   eq('written at both ends of a long text: both kept', both, { text: all.replace('čeká.', 'čeká na Janu.').replace('Jana sedí.', 'Jana sedí doma.'), found: [] });
   check('... each version split once', now.work.chars - start < all.length * 5, `${now.work.chars - start} of ${all.length}`);
 
+  // Texts that count how they are read: by pieces, not by characters.
+  const counted = (t: string) => {
+    const n = { chars: 0, slices: 0 };
+    const text = { length: t.length, charCodeAt: (i: number) => (n.chars++, t.charCodeAt(i)), slice: (s: number, e?: number) => (n.slices++, t.slice(s, e)) };
+    return { n, text: text as unknown as string };
+  };
+  const x = counted(all);
+  eq('two long texts compared', textDiff(x.text, all.replace('sedí.', 'sedí doma.')), textDiff(all, all.replace('sedí.', 'sedí doma.')));
+  check('... by pieces', x.n.chars < 1200 && x.n.slices < 60, show(x.n));
+  const y = counted(all);
+  const bold: Span[] = [{ s: 5, e: 5000, k: 'bold' }];
+  eq('the format of a long text', mergeSpans(bold, [], bold, y.text), []);
+  eq('... changed by the other side', mergeSpans([], [], bold, y.text), bold);
+  check('... by pieces of one format', y.n.chars + y.n.slices < 20, show(y.n));
+
   // A remembered result is not given when the caller now says something else about it.
   const args = ['Petr jde domů.', 'Petr běží domů.', 'Petr letí domů.'] as const;
   const a = now.mergeMarked(...args, () => 'report');
   a.found[0].kept = 'changed by the caller';
   eq('the same conflict, resolved meanwhile', now.mergeMarked(...args, () => 'skip'), was.mergeMarked(...args, () => 'skip'));
   eq('... and reported again', now.mergeMarked(...args, () => 'report'), was.mergeMarked(...args, () => 'report'));
+  const three = ['Ano. Ne.', 'Ano. Petr jde. Ne.', 'Ano. Pavel spí. Ne.'] as const;
+  for (const seen of [false, true, false]) eq(`a record of it seen: ${seen}`, now.mergeMarked(...three, undefined, { narrow: true, seen: () => seen }), was.mergeMarked(...three, undefined, { narrow: true, seen: () => seen }));
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
