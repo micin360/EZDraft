@@ -10,6 +10,7 @@ import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSource } from './scriptimport';
 import { IMPORT_BUSY } from './importbusy';
 import { NO_CLOUD } from './cloud/nocloud';
+import { deviceHas, heldNow, noteHeld } from './cloud/heldstate';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy, hasProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StartOpen, StoreSnapshot } from './store';
@@ -321,6 +322,7 @@ export class BackupWriter {
     const pending = h.store.pending;
     // Taken with the content: the version of the local file it was made from (#490).
     const base = h.store.loc.kind === 'local' ? h.store.baseMark?.() : undefined;
+    const held = project.share || h.guestPid() ? heldNow.of?.() : null; // (#742)
     const data: BackupData = {
       project,
       loc: h.store.loc,
@@ -334,6 +336,7 @@ export class BackupWriter {
       at: Date.now(),
       pending,
       ...(base ? { base } : {}),
+      ...(held ? { held } : {}),
       ...(this.changes !== this.loadedAt && h.unsent?.() ? { unsent: true } : {}),
     };
     return { data, key: this.key(), pending };
@@ -971,6 +974,8 @@ export class ProjectOpener {
     } catch {
       /* told */
     }
+    const acc = currentAccount();
+    if (acc && (await deviceHas(acc, pid, t.data.held))) return null; // it got into the queue after all (#742)
     return { text: sharedKeptNote(t.data.name || t.info.title) + (t.data.older ? OLDER_NOTE : ''), backup: { id: t.info.id, at: t.info.at } };
   }
 
@@ -1348,14 +1353,18 @@ export class ProjectOpener {
     }
     try {
       const p = normalizeProject(data.project);
+      noteHeld(p, data.held);
       // #66: a copy of its own shared project, never its sharing (like „Pracovat s kopií“) – what it holds is
       // shown, never sent into the shared project or replaced by it.
       // A backup another window may still write (#66): the same – a copy.
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
       // A colleague's project is replaced by its shared version once joined: changes that may be in the backup only
-      // are kept as a copy of that account (#720). Never sent again – they could double.
-      if (data.unsent && owner && data.guestPid && !copy) {
+      // are kept as a copy of that account (#720). Never sent again – they could double. (Not when all of it got into the
+      // device's queue or shared copy after all, #742.)
+      const here = !!data.unsent && !!owner && !!data.guestPid && !copy && (await deviceHas(owner, data.guestPid, data.held));
+      if (!o.still()) return res('stale');
+      if (data.unsent && owner && data.guestPid && !copy && !here) {
         const { share: _s, ...rest } = p;
         const content = JSON.stringify(rest);
         copied = (await hasProjectCopy(owner, data.guestPid, content)) || (await addProjectCopy({ uid: owner, pid: data.guestPid, title: sanitizeName(name || p.meta.title || 'Sdílený projekt'), content, guest: true })) !== null;
