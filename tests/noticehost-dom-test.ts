@@ -189,7 +189,7 @@ host.disconnect();
   // Only on the dialog under it, never on the page: that would restyle all of it (#773).
   const varH = () => [document.documentElement, ...document.querySelectorAll<HTMLElement>('dialog')].map((d) => d.style.getPropertyValue('--notice-h') && `${d.id} ${d.style.getPropertyValue('--notice-h')}`).filter(Boolean);
   const under = () => [...document.querySelectorAll('.under-notice')].map((d) => d.id);
-  eq('#645 the height of the bar for the styles', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, [], []]);
+  eq('#645 no dialog under the bar: its height written nowhere', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, [], []]);
   const x = dialog('dlg-x');
   x.showModal();
   await settle();

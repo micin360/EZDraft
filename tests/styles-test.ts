@@ -3,6 +3,7 @@
 // identical, colours only through tokens, no CSS the build targets (Chrome 105 / Safari 15) lack,
 // and the style index imports every part exactly once.
 import { between, contrast, declMap, readProjectFile, readStyle, resolve, rules, stripComments, styleFiles } from './css-util';
+import { readdirSync } from 'node:fs';
 import { HL_IN } from '../src/highlights';
 
 let fails = 0;
@@ -203,9 +204,10 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('… each used only by the element it is written on', [users('--tail'), users('--app-h')], [['.script'], ['#app']]);
   const main = readProjectFile('src/main.ts');
   eq('… there', [/writeStyle\(\$\('#app'\), '--app-h'/.test(main), /writeStyle\(this\.root, '--tail'/.test(readProjectFile('src/editor.ts'))], [true, true]);
+  eq('… the Nástěnka is drawn by the refresh alone, once', [main.split('board.render(').length, main.split('board.update(').length], [1, 2]);
   // A bare ::highlight() is worked out for every element of the page.
   const code = (s: string) => s.replace(/\/\*[^]*?\*\//g, '').replace(/\/\/.*/g, '');
-  const sources = ['findbar', 'revisions', 'scriptnotes', 'breakdownmarks', 'citeview', 'conflictmarks', 'spell/spellview'].map((f) => readProjectFile(`src/${f}.ts`));
+  const sources = (readdirSync('src', { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).map((f) => readProjectFile(`src/${f}`));
   const befores = [...styleFiles().map(readStyle), ...sources].flatMap((s) => code(s).split('::highlight(').slice(0, -1));
   const bare = befores.filter((b) => !b.endsWith(HL_IN) && !b.endsWith('${HL_IN}')).map((b) => b.slice(-40));
   eq('a mark in the text is styled only where there is one', [befores.length > 25, bare], [true, []]);

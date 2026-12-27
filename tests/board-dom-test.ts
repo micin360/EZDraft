@@ -107,5 +107,87 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   eq('…text written under it: an ordinary scene again', [card('s9').classList.contains('omitted'), !!card('s9').querySelector('.omit-tag')], [false, false]);
 }
 
+// Drawn only when something on it differs (#773) – or may: a card dragged, a name typed that the app refused, another
+// width of the paper. A real drag by the handle (the places are made up: 100 px a card).
+{
+  const PointerEv = (window as unknown as { PointerEvent?: typeof MouseEvent }).PointerEvent ?? MouseEvent;
+  Element.prototype.animate ??= (() => ({})) as never;
+  Element.prototype.getAnimations ??= (() => []) as never;
+  const h = document.body.appendChild(document.createElement('div'));
+  let ro = false;
+  let list = getScenes([1, 2, 3, 4].map((i) => ({ id: `k${i}`, type: 'scene', text: `INT. MÍSTO ${i} - DEN` }) as Block));
+  const moves: string[] = [];
+  const b = new Board(h, {
+    open: noop, synopsis: noop, color: noop, renamePlotLine: noop, addPlotLine: () => 'x', insert: noop, removePlotLine: noop, setPlotLineColor: noop, remove: noop,
+    readOnly: () => ro,
+    move: (id: string, to: string, after: boolean) => void moves.push(`${id} ${after ? 'za' : 'před'} ${to}`),
+  });
+  const grid = h.querySelector<HTMLElement>('.board-grid')!;
+  const cards = () => [...h.querySelectorAll<HTMLElement>('.card')];
+  const shown = () => cards().map((c) => c.querySelector('.card-title')!.textContent!.slice(5, 12)).join(' ');
+  const rect = (x: number) => ({ left: x, right: x + 90, top: 0, bottom: 90, width: 90, height: 90, x, y: 0 }) as DOMRect;
+  const place = (e: Element) => Math.max(0, [...grid.children].filter((x) => x.matches('.sort-placeholder, .card:not(.drag-floating)')).indexOf(e)) * 100;
+  const HP = HTMLElement.prototype;
+  Object.defineProperty(HP, 'offsetLeft', { configurable: true, get(this: HTMLElement) { return place(this); } });
+  for (const k of ['offsetWidth', 'offsetHeight']) Object.defineProperty(HP, k, { configurable: true, get: () => 90 });
+  HP.getBoundingClientRect = function (this: HTMLElement) {
+    return rect(place(this));
+  };
+  const update = () => b.update(list, lines);
+  update();
+  const first = cards()[0];
+  update();
+  eq('nothing changed: the same cards stay', cards()[0] === first, true);
+  const send = (t: EventTarget, type: string, x: number) => t.dispatchEvent(new PointerEv(type, { bubbles: true, cancelable: true, clientX: x, clientY: 45, button: 0 }));
+  const drag = async (i: number, to: number) => {
+    send(cards()[i].querySelector('.drag-handle')!, 'pointerdown', i * 100 + 45);
+    send(window, 'pointermove', i * 100 + 55);
+    send(window, 'pointermove', to);
+    const during = cards()[1];
+    b.update(list, lines);
+    const kept = cards()[1] === during;
+    send(window, 'pointerup', to);
+    await new Promise((r) => setTimeout(r, 400));
+    return kept;
+  };
+  const order = shown();
+  const kept = await drag(0, 260);
+  eq('a move the app refused: the card is back at once, during the drag nothing is drawn', [moves.length, kept, shown()], [1, true, order]);
+  const before = cards()[0];
+  await drag(0, 45);
+  const same = cards()[0] === before;
+  update();
+  eq('dragged and brought back: drawn again with the next change of anything', [moves.length, same, cards()[0] === before, shown()], [1, true, false, order]);
+  // The name of a line typed: in all that says it, and nothing is drawn again.
+  const name = () => h.querySelector<HTMLInputElement>('.board-legend input')!;
+  const said = (sel: string) => h.querySelector(`${sel}[data-plot="${lines[0].id}"]`)!.getAttribute('aria-label');
+  const was = lines[0].name;
+  const typedIn = name();
+  name().value = lines[0].name = 'Áčko';
+  name().dispatchEvent(new Event('input', { bubbles: true }));
+  update();
+  eq('a line renamed: its chips and buttons say it at once', [said('.chip'), h.querySelector<HTMLElement>(`.chip[data-plot="${lines[0].id}"]`)!.title, said('.swatch'), said('.legend-del'), name() === typedIn], ['Áčko', 'Áčko', 'Barva linky Áčko', 'Smazat linku Áčko', true]);
+  name().value = lines[0].name = was;
+  name().dispatchEvent(new Event('input', { bubbles: true }));
+  // A name the app doesn't take (read-only).
+  ro = true;
+  name().value = 'X';
+  name().dispatchEvent(new Event('input', { bubbles: true }));
+  update();
+  eq('a line’s name refused: the project’s one with the next update', [name().value, said('.chip')], [was, was]);
+  // Another paper: another number of cards in a row.
+  Object.defineProperty(grid, 'clientWidth', { configurable: true, get: () => 2000 });
+  const rows = () => h.querySelectorAll('.card-break').length;
+  document.body.style.setProperty('--page-w', '300px');
+  update();
+  const narrow = rows();
+  document.body.style.setProperty('--page-w', '900px');
+  update();
+  eq('a wider paper: more cards in a row', [narrow > 0, rows() < narrow], [true, true]);
+  list = [];
+  update();
+  h.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
