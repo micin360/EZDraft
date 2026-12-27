@@ -10,10 +10,8 @@ export interface MergeFailedHost {
   content(): Project;
   /** What is being written in a field goes into the project now (some fields write it only when left). */
   commit(): void;
-  /** The window has a text that is no part of the project (a comment or a chat message not sent). */
-  unsent(): boolean;
   saveAs(): Promise<unknown>;
-  /** Opens the project from Drive again (it asks `discard` before the window is left). */
+  /** Opens the project from Drive again (it asks `discard` before the window is left); what is written and not sent stays. */
   reopen(fileId: string, name: string): Promise<unknown>;
 }
 
@@ -93,10 +91,10 @@ export class MergeFailed {
 
   /**
    * Before an unsaved project is left: may its content be discarded? Not asked again when the user has just agreed
-   * to it, the window has not changed since the question (#680) and has nothing the question did not mention.
+   * to it and the window has not changed since the question (#680).
    */
   async discard(): Promise<boolean> {
-    if (!this.typed && !this.h.unsent() && this.unchanged(this.agreed)) return true;
+    if (!this.typed && this.unchanged(this.agreed)) return true;
     return this.h.ask('Projekt není uložený. Opravdu ho chcete zavřít?');
   }
 }

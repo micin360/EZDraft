@@ -100,6 +100,17 @@ export class SceneBreakdown {
   get unsent(): boolean {
     return this.newNames?.project === this.host.project() && [...this.newNames.of.values()].some((n) => !!n.trim());
   }
+  /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
+  projectChanged(same: boolean) {
+    if (same) return void (this.newNames &&= { ...this.newNames, project: this.host.project() });
+    this.newNames = null;
+    const field = this.panel.querySelector<HTMLInputElement>('.bd-add input');
+    if (!field) return;
+    field.blur(); // (written on in it, the name would go to a scene of the previous project)
+    this.anew = true;
+  }
+  /** The form drawn is the previous project's (its name too): drawn again, even if the scenes look the same. */
+  private anew = false;
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
   private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 
@@ -120,6 +131,7 @@ export class SceneBreakdown {
     this.host.showPanel(v);
     this.lastKey = '';
     if (!v) return;
+    this.anew = false;
     this.dropSugg();
     this.render();
   }
@@ -131,7 +143,7 @@ export class SceneBreakdown {
   /** Called on caret moves and data changes; re-renders only when something relevant changed. */
   refresh(force = false) {
     if (!this.isOpen) return;
-    if (force) return this.draw(true);
+    if (force || this.anew) return this.draw(true);
     // Typing in the panel is never disturbed: it is drawn around the field (#696); a button with the focus is no
     // reason to show what is no more (#653). Never under a click or a menu opened from the panel.
     this.pending = true;
@@ -153,7 +165,7 @@ export class SceneBreakdown {
   }
 
   private draw(force: boolean) {
-    this.pending = false;
+    this.pending = this.anew = false;
     const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = p.bible;

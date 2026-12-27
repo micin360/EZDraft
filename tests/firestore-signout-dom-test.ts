@@ -422,5 +422,22 @@ authApi.signInWithPopup = async () => {
 await c.doSignIn(A.uid);
 eq('… not to another account', [ctrl.user?.uid, alerts.splice(0)], ['uB', []]);
 
+// A shared project opened by its link goes the way of its card: the app asks and leaves the open one first (#761)
+{
+  const pid = 'abcdefghijKLMNOPQRST';
+  const went: string[] = [];
+  const real = ctrl.openCloud;
+  ctrl.openCloud = async (p: string) => (went.push(`at once ${p}`), true);
+  host.openShared = async (p: string) => void went.push(p);
+  ctrl.openSharedPrompt();
+  const input = dlg.querySelector('input')!;
+  input.value = `aidraft://project/${pid}`;
+  [...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Otevřít')!.click();
+  await wait();
+  delete host.openShared;
+  ctrl.openCloud = real;
+  eq('#761 the link of a shared project: the open project is left as by its card', went, [pid]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

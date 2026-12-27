@@ -13,12 +13,14 @@ if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTM
   if (value !== undefined) o.value = value;
   return o;
 };
-const { guardReload, lossQuestion, lossText, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
+const { Agreed, guardReload, lossQuestion, lossText, maySwitch, projectReplaced, switchQuestion, unsentNames, watchForms, WindowClosing } = await import('../src/closing');
 const { installLastWords } = await import('../src/lastwords');
 const { ChatApp } = await import('../src/chatapp');
 const { WorkApp } = await import('../src/workapp');
 const { ScriptNotes } = await import('../src/scriptnotes');
 const { SceneBreakdown } = await import('../src/breakdown');
+const { BeatBoard } = await import('../src/beatboard');
+const { newBeat } = await import('../src/story');
 const { clearDrafts, renderThread, unsentDraft } = await import('../src/thread');
 const { promptText } = await import('../src/promptdialog');
 const { pickSource } = await import('../src/citeview');
@@ -37,10 +39,16 @@ const eq = (name: string, a: unknown, b: unknown) => {
 setAuthor('Anna');
 document.body.innerHTML = '<button id="btn-chat"></button><span id="chat-count" hidden></span><button id="btn-notify"></button><span id="notify-count" hidden></span><div id="paper"></div><div id="notes"></div><div id="bd"></div><div id="thread"></div><textarea id="other"></textarea>';
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
-const project = newProject([
-  { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
-  { id: 'a1', type: 'action', text: 'Petr čeká.' },
-]);
+const film = () => {
+  const p = newProject([
+    { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'a1', type: 'action', text: 'Petr čeká.' },
+  ]);
+  p.notes.push({ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: '', text: 'Kdo je Petr?', author: 'Anna', created: '', draft: '', resolved: false, replies: [] });
+  newBeat(p.beatBoard, 'lane1', 1, { title: 'Karta' }).id = 'k1';
+  return p;
+};
+let project = film();
 const nothing = () => undefined;
 const chat = new ChatApp({ project: () => project, readOnly: () => null, user: () => null, guest: () => false, peers: () => [], changed() {}, recordSide() {}, notice() {}, prompt: async () => null, ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }), openNote() {}, openCard() {}, openTasks() {}, startSprint() {}, numbers: () => ({ pages: 1, scenes: 1, words: 10 }) });
 const work = new WorkApp({ project: () => project, scenes: () => [], readOnly: () => null, uid: () => null, peers: () => [], recordSide() {}, undo() {}, redo() {}, changed() {}, notice() {}, prompt: async () => null, locKey: () => 'drive:F1', openScene() {}, openCard() {} });
@@ -289,12 +297,212 @@ for (const [name, said, open, end] of kinds) {
   d.remove();
 }
 
+// ---- another project is opened (#761)
+{
+  const steps = (...ok: boolean[]) => ['bible', 'discard', 'leave'].map((s, i) => async () => (log.push(s), (document.activeElement as HTMLElement | null)?.blur(), ok[i] ?? true));
+  const SWITCH = 'Otevřít a zahodit/Zrušit';
+  /** The opening of a project: [goes on, what happened]. */
+  const opening = async (same: boolean, answer: boolean[], then = steps()): Promise<[boolean, string[]]> => {
+    log.length = 0;
+    answers = answer;
+    const ok = await maySwitch(
+      {
+        unsent,
+        ask: async (m, labels) => {
+          log.push(m, Object.values(labels!).join('/'));
+          (document.activeElement as HTMLElement | null)?.blur(); // (the system's message takes the focus)
+          return answers.shift() ?? false;
+        },
+      },
+      same,
+      then,
+    );
+    return [ok, [...log]];
+  };
+  const loaded = async (same: boolean) => {
+    project = film(); // (the same content: a new object, as every load makes)
+    projectReplaced(same, { clearDrafts, forms, views: [chat, bd, work.view, null] });
+    chat.chat.refresh();
+    bd.refresh();
+    work.view.refresh();
+    notes.refresh();
+    await settle();
+  };
+  const ALL = ['bible', 'discard', 'leave'];
+  eq('nothing written: another project opens without a question', await opening(false, []), [true, ALL]);
+  for (const [name, said, open, end] of kinds) {
+    const f = await open();
+    write(f, 'Rozepsané');
+    f.setSelectionRange?.(3, 3);
+    const q = switchQuestion([said]);
+    eq(`${name}, another project: asked before anything else; „Zrušit“ keeps the project`, await opening(false, [false]), [false, [q, SWITCH]]);
+    eq('… the text, the focus and the caret stay', [f.isConnected, f.value, document.activeElement === f, f.selectionStart], [true, 'Rozepsané', true, 3]);
+    eq('… the same project loaded again: nothing asked', await opening(true, []), [true, ALL]);
+    f.focus();
+    await loaded(true);
+    eq('… and what is written stays', unsent(), [said]);
+    eq('… agreed, but the Bible kept the project: the text stays', [await opening(false, [true], steps(false)), unsent()], [[false, [q, SWITCH, 'bible']], [said]]);
+    eq('… agreed: one question, then the rest', await opening(false, [true]), [true, [q, SWITCH, ...ALL]]);
+    await loaded(false);
+    eq('… the text went with its project', unsent(), []);
+    if (/breakdown/.test(name)) eq('… also from its field, which writes into the next project now', (() => {
+      const now = $<HTMLInputElement>('#bd .bd-add input');
+      const was = now.value;
+      write(now, 'Jiná');
+      const seen = [was, now === f, unsent()];
+      write(now, '');
+      return seen;
+    })(), ['', false, [said]]);
+    eq('… the next project opens without a question', await opening(false, []), [true, ALL]);
+    await end(f.isConnected ? f : await open());
+    await settle();
+  }
+  eq('the question says what is lost and by what', switchQuestion(['neodeslaný komentář', 'nepřidaný úkol']), 'Otevřením jiného projektu se ztratí rozepsaný text:\n• neodeslaný komentář\n• nepřidaný úkol\n\nOpravdu chcete jiný projekt otevřít?');
+  // Written in one project, never brought back in a third one
+  bd.open(true);
+  write([...$('#bd').querySelectorAll<HTMLInputElement>('input')].find((x) => /Přidat položku/.test(x.placeholder))!, 'Lampa');
+  await loaded(false);
+  await loaded(true);
+  eq('what went with a project does not come back when the next one is loaded again', unsent(), []);
+  // The task being written: shown again in its field after the same project was loaded, gone with another one
+  work.view.open('tasks');
+  const task = () => [...work.view.dlg.querySelectorAll<HTMLInputElement>('input')].find((x) => x.dataset.key === 'new-task' || x.closest('[data-key="new-task"]'))!;
+  write(task(), 'Zavolat');
+  await loaded(true);
+  const kept = task().value;
+  await loaded(false);
+  eq('the field of a new task: kept, then emptied', [kept, task().value, work.view.dlg.open], ['Zavolat', '', true]);
+  await shut(work.view.dlg);
+
+  // Written while a shared project is waited for (after the question, before it is shown)
+  {
+    chat.chat.open();
+    const f = $<HTMLTextAreaElement>('.chat-input');
+    const asked: boolean[] = [];
+    let yes = true;
+    const agreed = new Agreed(document, { unsent, ask: async () => (asked.push(yes), yes) });
+    const seen: unknown[] = [];
+    const waiting = async (written?: string) => {
+      asked.length = 0;
+      agreed.start();
+      if (!(await maySwitch(agreed.host, false, []))) return 'stays';
+      let may = false;
+      await agreed.during(async () => {
+        if (written !== undefined) write(f, written);
+        may = await agreed.mayReplace();
+      });
+      return [asked.length, may];
+    };
+    seen.push(await waiting()); // nothing written at all
+    seen.push(await waiting('Nová')); // written only while waiting
+    seen.push(await waiting()); // agreed, nothing more
+    seen.push(await waiting('Nová a delší')); // agreed, then more of the same
+    eq('written while the other project is waited for: asked about, what was agreed to is not asked twice', seen, [[0, true], [1, true], [1, true], [2, true]]);
+    yes = false;
+    asked.length = 0;
+    eq('… refused then: not replaced; the answer to an opening does not hold for the next', [await agreed.mayReplace(), asked.length, f.value], [false, 1, 'Nová a delší']);
+    yes = true;
+    agreed.start();
+    await maySwitch(agreed.host, false, []);
+    const older = agreed.during(() => new Promise((r) => setTimeout(r, 20)));
+    agreed.start();
+    await maySwitch(agreed.host, false, []);
+    asked.length = 0;
+    await older;
+    eq('… an older opening ending does not take the newer one’s answer', [await agreed.mayReplace(), asked.length], [true, 0]);
+    agreed.start();
+    await maySwitch(agreed.host, true, []);
+    eq('… the same project was not asked about: nothing was agreed to', [await agreed.mayReplace(), asked.length], [true, 1]);
+    write(f, '');
+  }
+  // The breakdown closed while its project went: opened again, a name is written undisturbed
+  bd.open(false);
+  await loaded(false);
+  bd.open(true);
+  const name = $<HTMLInputElement>('#bd .bd-add input');
+  write(name, 'Stůl');
+  bd.refresh();
+  await settle();
+  eq('the breakdown opened after another project was loaded is not drawn over the name', [name.isConnected, name.selectionStart], [true, 2]);
+  write(name, 'Lampa');
+  bd.open(false);
+  await loaded(false);
+  await loaded(true);
+  eq('a name left in the closed breakdown does not come to the next project, also when that one is loaded again', unsent(), []);
+  bd.open(true);
+  write($<HTMLInputElement>('#bd .bd-add input'), '');
+
+  // The real threads of a note and of a card: written on after the same project was loaded, sent into the one shown now
+  notes.open(true);
+  [...$('#notes').querySelectorAll<HTMLButtonElement>('[data-id="n1"] button')].find((b) => /Diskuse/.test(b.textContent!))!.click();
+  const reply = () => $<HTMLTextAreaElement>('#notes .thread-input');
+  write(reply(), 'Odpověď');
+  await loaded(true);
+  const [text, before] = [reply().value, project.notes[0].replies.length];
+  $<HTMLButtonElement>('#notes .thread-send').click();
+  eq('a reply to a note: stays, and goes into the project shown now', [text, before, project.notes[0].replies.map((c) => c.text), unsent()], ['Odpověď', 0, ['Odpověď'], []]);
+  write(reply(), 'Další');
+  await loaded(false);
+  eq('… another project: its field is empty', reply().value, '');
+  notes.open(false);
+
+  const host = document.body.appendChild(document.createElement('div'));
+  const board = new BeatBoard(host, { change() {}, openScene() {}, exportTeam() {}, toggleSplit() {}, createScene: () => null } as never, document.body.appendChild(document.createElement('div')));
+  board.load(project.beatBoard);
+  board.setVisible(true);
+  await settle();
+  const card = () => host.querySelector<HTMLTextAreaElement>('.thread-input');
+  (board as unknown as { select(s: unknown): void }).select({ kind: 'beat', id: 'k1' });
+  write(card()!, 'Ke kartičce');
+  const old = card();
+  await loaded(true);
+  board.load(project.beatBoard, true);
+  eq('a comment to a card: the card stays chosen, the text and the caret too', [card() !== old, card()?.value, document.activeElement === card(), card()?.selectionStart], [true, 'Ke kartičce', true, 2]);
+  host.querySelector<HTMLButtonElement>('.thread-send')!.click();
+  eq('… sent into the project shown now', project.beatBoard.beats[0].comments.map((c) => c.text), ['Ke kartičce']);
+  write(card()!, 'Další');
+  await loaded(true);
+  project.beatBoard.beats.length = 0;
+  board.load(project.beatBoard, true);
+  eq('… its card is not there any more: nothing chosen, the text still known (for the conflicts)', [card(), unsent()], [null, ['neodeslaný komentář']]);
+  await loaded(false);
+  board.load(project.beatBoard);
+  eq('… another project: nothing chosen, nothing written', [card(), unsent()], [null, []]);
+  (board as unknown as { select(s: unknown): void }).select({ kind: 'beat', id: 'k1' });
+  const chosen = !!card();
+  await loaded(false);
+  board.load(project.beatBoard);
+  eq('… also when it has a card of the same id (a branch)', [chosen, project.beatBoard.beats[0]?.id, card()], [true, 'k1', null]);
+  host.remove();
+}
+
 // main.ts can't run here: it gives the closing and the web the one rule, and leaves fields only in `finish`
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = main.slice(main.indexOf('new WindowClosing({'));
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0\)/.test(at)], [true, true, true, true, true]);
-  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
+  const fn = (from: string, to = '\n}') => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
+  eq('main.ts: every opening asks by the one rule, what is written first', [
+    /agreed\.start\(\);\n  return maySwitch\(agreed\.host, same, \[\n\s*\(\) => bibleView\.confirmLeave\(\),\n[^\n]*mergeFailed\.discard\(\),[\s\S]*?saveAndLeave\(/.test(fn('const beforeSwitch = ', '\n  ]);')),
+    main.includes('beforeSwitch: (same) => beforeSwitch(same),'),
+    main.includes('load: (p, same) => loadProject(p, same),'),
+    /^async function workOnCopy\(\) \{\n  if \(!\(await mayLose\(agreed\.host\)\)\) return;\n/.test(fn('async function workOnCopy')),
+    (main.match(/\bcloud\.openCloud\(/g) ?? []).length,
+    main.includes('  openShared: (pid) => openShared(pid),\n  mayReplace: () => agreed.mayReplace(),'),
+    main.includes('await agreed.during(() => cloud.openCloud(pid));'),
+  ], [true, true, true, true, 2, true, true]);
+  const load = fn('function loadProject(');
+  eq('main.ts: the project is replaced in one place, what is written stays with the same one', [
+    (main.match(/state\.project = (?!=)/g) ?? []).length,
+    load.indexOf('discussed(state.project)') < load.indexOf('state.project = p;') && load.includes('const had = same ? discussed(state.project) : null;'),
+    load.indexOf('state.project = p;') < load.indexOf('projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });'),
+    load.includes('if (!had) remoteGone.clear();') && load.includes('if (had) followGone(had);'),
+  ], [1, true, true, true]);
+  eq('main.ts: a colleague’s project closed without a question (signed out elsewhere) says what was lost with it', [
+    main.includes("lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
+    (main.match(/lostSentence\(\)/g) ?? []).length,
+  ], [true, 2]);
+  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

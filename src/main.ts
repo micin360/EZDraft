@@ -155,7 +155,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, unjoinedNote, unkeptMessage } from './opening';
-import { guardReload, lossText, unsentNames, watchForms, WindowClosing } from './closing';
+import { Agreed, guardReload, lossText, mayLose, maySwitch, projectReplaced, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -849,6 +849,16 @@ const draftItemThere = (key: string) => {
   const { col, id } = draftItem(key);
   return (col === 'beats' ? state.project.beatBoard.beats : state.project.notes).some((x) => x.id === id);
 };
+
+const discussed = (p: Project) => new Set([...p.beatBoard.beats.map((b) => `beat:${b.id}`), ...p.notes.map((n) => `note:${n.id}`)]);
+/** What was there before the project shown was replaced by a newer version of it, and is not any more. */
+function followGone(had: Set<string>) {
+  const pr = state.project;
+  const has = discussed(pr);
+  for (const key of had) if (!has.has(key)) remoteGone.add(key);
+  for (const key of has) remoteGone.delete(key); // brought back
+  if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
+}
 
 /** Comments being written to a card or a note a collaborator deleted; one still written in waits for its field to be left. */
 function keepGoneDrafts() {
@@ -2513,6 +2523,7 @@ const store: ProjectStore = new ProjectStore({
   // A merge with Drive could not be shown (D-096): what is shown is an unsaved project now; the merged
   // version goes to Drive (nothing of the other device is overwritten).
   mergeFailed: (fileId, differs) => {
+    failedMerge = state.project;
     state.dirty = true;
     writer.changed();
     updateTitle();
@@ -2588,6 +2599,7 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
  * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
  */
 async function workOnCopy() {
+  if (!(await mayLose(agreed.host))) return;
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
@@ -2759,10 +2771,13 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  loadShared: (p, title) => {
+  openShared: (pid) => openShared(pid),
+  mayReplace: () => agreed.mayReplace(),
+  lostWith: () => lostSentence(),
+  loadShared: (p, title, same) => {
     const tell = copiedTell;
     const waits = restoredNote !== null;
-    opener.loadShared(p, title);
+    opener.loadShared(p, title, same);
     copiedTell = null;
     // Where the last changes are (#720): said over the shared version too, which replaced them.
     if (tell && waits) restoredNote = { text: tell, stay: true };
@@ -2834,13 +2849,16 @@ const cloud = new CloudController({
   currentFile: () => store.currentFile() ?? writer.file(),
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
-  keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
+  keepUnsaved: (p, title, replace, same) => keepUnsaved(p, title, replace, same),
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
-  finishEditing: () => finishEditing(),
+  finishEditing: () => {
+    lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
+    finishEditing();
+  },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
-      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.`,
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostSentence()}`,
     ),
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
@@ -2850,6 +2868,7 @@ const cloud = new CloudController({
     void hub.show();
   },
   mayCloseShared: async (uid, stored, seen) => {
+    agreedLoss = [];
     // What is written and not sent goes with the project (#758).
     const texts = unsentTexts();
     if (texts.length) {
@@ -2863,6 +2882,7 @@ const cloud = new CloudController({
         null,
       );
       if (lost !== 'close') return false;
+      agreedLoss = texts;
     }
     if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
@@ -3085,16 +3105,7 @@ const hub = new ProjectsHub({
     await openFromPath(await join(p.dir, p.file)).catch(() => undefined);
   },
   openDrive: (f) => openFromDrive(f),
-  openShared: async (pid) => {
-    if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
-    const uid = cloud.user?.uid;
-    if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
-    if (!(await beforeSwitch()) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
-    await cloud.openCloud(pid);
-    if (cloud.isGuest) afterOpen();
-    // Its shared content shown now: the script status remembered for its card (#566).
-    if (cloud.guestPidShown) workApp?.remember();
-  },
+  openShared: (pid) => openShared(pid),
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {
     try {
@@ -3173,6 +3184,18 @@ if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed:
 // Nastavení → Zotero (#285, D-193): the read-only key, the local program on the desktop.
 registerSettingsSection(zoteroSettingsSection());
 
+/** A shared project opened by its card or its link. */
+async function openShared(pid: string): Promise<void> {
+  if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
+  const uid = cloud.user?.uid;
+  if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
+  if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
+  await agreed.during(() => cloud.openCloud(pid));
+  if (cloud.isGuest) afterOpen();
+  // Its shared content shown now: the script status remembered for its card (#566).
+  if (cloud.guestPidShown) workApp?.remember();
+}
+
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
 async function detachDamaged(fileId: string): Promise<boolean> {
   if (!(await store.detachDamaged(fileId))) return false;
@@ -3183,6 +3206,8 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   return true;
 }
 
+/** The project whose merge could not be shown: only over it is its file the same project again (#761). */
+let failedMerge: Project | null = null;
 /** A merge with Drive could not be shown (D-096): what to do with the window's version is asked. */
 const mergeFailed = new MergeFailed({
   ask,
@@ -3200,9 +3225,8 @@ const mergeFailed = new MergeFailed({
       }
     }
   },
-  unsent: () => unsentTexts().length > 0,
   saveAs: () => cmdSaveAs('local'),
-  reopen: (id, name) => openFromDrive({ id, name: `${name}.aidraft.json`, modifiedTime: '' }),
+  reopen: (id, name) => opener.openDrive({ id, name: `${name}.aidraft.json` }, state.project === failedMerge),
 });
 
 /**
@@ -3270,11 +3294,11 @@ async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
 /**
  * A colleague's shared project whose sharing ended (#60): its content stays open, unsaved (asked
  * before it is closed, kept by the window's backup) until the user saves it. `replace` = it is the
- * open project already (only marked unsaved), otherwise it is loaded.
+ * open project already (only marked unsaved), otherwise it is loaded (`same` = over another version of the same project).
  */
-function keepUnsaved(p: Project, title: string, replace: boolean) {
+function keepUnsaved(p: Project, title: string, replace: boolean, same = false) {
   if (!replace) {
-    opener.loadShared(p, title);
+    opener.loadShared(p, title, same);
     hub.hide();
     showView(state.view);
   }
@@ -3299,6 +3323,11 @@ const unsentTexts = (): string[] =>
     task: !!workApp?.view.unsent,
     forms: writtenForms(),
   });
+const agreed = new Agreed(document, { unsent: unsentTexts, ask });
+/** What the user agreed to lose by signing out, and what the project closed by another sign-in or sign-out took with it. */
+let agreedLoss: string[] = [];
+let lostTexts: string[] = [];
+const lostSentence = () => (lostTexts.length ? ` Co jste měli rozepsané, se nezachovalo: ${lostTexts.join(', ')}.` : '');
 
 /** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
 function finishEditing() {
@@ -3347,8 +3376,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   sameplace.before();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // All of them: a comment may be started after the card is gone (its inspector stays while written in).
-  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
-  const had = discussed();
+  const had = discussed(pr);
   // A footnote whose bubble is open removed by a collaborator (#359): the bubble goes too.
   footnotes.refresh();
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
@@ -3432,10 +3460,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
-  const has = discussed();
-  for (const key of had) if (!has.has(key)) remoteGone.add(key);
-  for (const key of has) remoteGone.delete(key); // brought back
-  if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
+  followGone(had);
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
@@ -3678,9 +3703,9 @@ const opener: ProjectOpener = new ProjectOpener({
   backups,
   attempts,
   writer,
-  load: (p) => loadProject(p),
+  load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
-  beforeSwitch: () => beforeSwitch(),
+  beforeSwitch: (same) => beforeSwitch(same),
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
@@ -3689,7 +3714,7 @@ const opener: ProjectOpener = new ProjectOpener({
   },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
-    cloud.pendingShared = pid;
+    cloud.restoredShared(pid);
   },
   setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
@@ -3803,7 +3828,9 @@ function currentProject(): Project {
   return out;
 }
 
-function loadProject(p: Project) {
+/** Shows a project; `same` = the open one again (a newer version of it): what is written and not sent stays (#761). */
+function loadProject(p: Project, same = false) {
+  const had = same ? discussed(state.project) : null;
   versionClock.reset();
   // A version on opening – also the project restored at start (if it differs from the last one), once
   // it is shown and bound to its location (#176).
@@ -3851,21 +3878,21 @@ function loadProject(p: Project) {
   state.project = p;
   forgetWritten();
   sameplace.reset();
-  chatApp?.projectChanged();
+  projectReplaced(same, { clearDrafts, forms: writtenForms, views: [chatApp, breakdown, workApp?.view] });
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
   knownScenes = editor.blockIds();
-  beatBoard.load(p.beatBoard);
+  beatBoard.load(p.beatBoard, same);
   shotView.load();
   researchView.load();
   translationView.load();
   altsView.load();
   stashView.load();
-  clearDrafts();
-  remoteGone.clear();
+  if (!had) remoteGone.clear();
   state.localEdit = false;
   setDirty(false);
+  if (had) followGone(had);
   refresh();
   spell.projectChanged();
   updateRevisionButton();
@@ -3947,18 +3974,20 @@ const errMsg = errText;
 
 /**
  * Before switching to another project: finish pending saves, leave a live session.
+ * What is written and not sent is asked about first (#761), unless the `same` project is only loaded again.
  * Only a never-saved project (plain browser) can lose changes – ask then.
  */
-async function beforeSwitch(): Promise<boolean> {
-  if (!(await bibleView.confirmLeave())) return false;
-  if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
-    if (!(await mergeFailed.discard())) return false;
-  }
-  // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
-  // storage full): asked, as when closing the app.
-  // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask });
-}
+const beforeSwitch = (same = false): Promise<boolean> => {
+  agreed.start();
+  return maySwitch(agreed.host, same, [
+    () => bibleView.confirmLeave(),
+    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) || mergeFailed.discard(),
+    // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
+    // storage full): asked, as when closing the app.
+    // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
+    () => saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
+  ]);
+};
 
 /** After a project was loaded from somewhere. */
 function afterOpen() {
