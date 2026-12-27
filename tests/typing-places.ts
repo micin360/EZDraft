@@ -80,6 +80,9 @@ class Device {
   private readonly watch: ReturnType<typeof watchOverwrites>;
   private readonly together: InstanceType<typeof SamePlace>;
   private cancel = () => {};
+  /** Without a connection from … to …: what goes out or comes meanwhile is there only after it. */
+  off: readonly [number, number] = [0, 0];
+  private online = (t: number) => (t >= this.off[0] && t < this.off[1] ? this.off[1] : t);
   /** The window stopped: what is to happen in it once it goes on. */
   private stopped: (() => void)[] | null = null;
   /** When its last message gets to the server, and the last one from there here. */
@@ -108,12 +111,12 @@ class Device {
   private send(delay: () => number) {
     const u = this.out.length === 1 ? this.out[0] : Y.mergeUpdates(this.out);
     this.out = [];
-    this.sent = Math.max(this.sent, this.clock.now + delay() / 2);
+    this.sent = Math.max(this.sent, this.online(this.clock.now + delay() / 2));
     this.sending = this.joins;
     this.clock.at(this.sent - this.clock.now, () => {
       // (On the server: from there everybody gets all the messages in the one order it has them.)
       for (const d of this.others) {
-        d.last = Math.max(d.last, this.clock.now + delay() / 2);
+        d.last = Math.max(d.last, d.online(this.clock.now + delay() / 2));
         this.clock.at(d.last - this.clock.now, () => d.does(() => d.receive(u)));
       }
       this.sending = false;
@@ -501,6 +504,67 @@ export const meeting = (n: number, old?: Old) => {
     eq(`two people at one place and the third one elsewhere${old ? `, an older record there, ${old}` : ''}, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
     eq(`… and few records (${records} in ${n} runs)`, records <= (old ? 12 : 10) * n || records, true);
   }
+};
+/** Words that end alike: the end of one may pass for the end of another (#800). */
+const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana', 'hrana', 'fontána', 'ozvěna', 'záclona', 'siréna', 'běžela', 'křičela', 'seděla', 'viděla', 'mlčela', 'spěchala'];
+/**
+ * One writes, another one goes on right after what they have just been shown of it – in the middle of a word –, the
+ * third one writes elsewhere; one of them is without a connection for a while (#800). Every word is whole at the end, in
+ * the text or in a record.
+ */
+export const following = (n: number, from = 0) => {
+  const bad: string[] = [];
+  let [lost, records] = [0, 0];
+  for (let k = from; k < from + n; k++) {
+    let seed = 29 + k * 7877;
+    const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
+    for (let i = 0; i < 5; i++) rnd(2);
+    const clock = new Clock();
+    const most = [60, 200, 600, 2_000][rnd(4)];
+    const ids = [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1], [1, 3, 2], [2, 1, 3]][rnd(6)];
+    const all = opened(ids.map((id) => new Device(clock, id, () => 20 + rnd(most), rnd(2) > 0, () => 0)), FIELDS[rnd(FIELDS.length)]);
+    const [a, b, c] = all;
+    const list = [...ALIKE];
+    const word = () => list.splice(rnd(list.length), 1)[0];
+    const [first, second] = [` ${word()}${rnd(2) ? ` a ${word()}` : ''}`, ` ${rnd(2) ? 'a ' : ''}${word()}`];
+    // (The one elsewhere before that place: what follows it stays as it is.)
+    const after = [' Vzadu stojí', ' a u okna', '.'][rnd(3)];
+    const rest = BASE.slice(after === '.' ? BASE.length - 1 : BASE.indexOf(after));
+    b.caret = BASE.length - rest.length;
+    let at = 0;
+    const times = [...first].map((ch) => {
+      at += 120 + rnd(130);
+      clock.at(at, () => b.key(ch));
+      return at;
+    });
+    // (A letter of the first word is there already.)
+    let t = times[1 + rnd(times.length - 1)] + PUSH_MS + rnd(most + 100);
+    clock.at(t, () => void (c.caret = c.text.length - rest.length));
+    for (const ch of second) clock.at((t += 120 + rnd(130)), () => c.key(ch));
+    a.caret = 'Kavárna'.length;
+    if (rnd(2)) [...' Praha'].forEach((ch, i) => clock.at(300 + i * 190, () => a.key(ch)));
+    if (rnd(4)) {
+      const off = rnd(at + 1_500);
+      [b, b, c, a][rnd(4)].off = [off, off + 500 + rnd(rnd(4) ? 5_000 : 90_000)];
+    }
+    let error = '';
+    try {
+      clock.run();
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    const words = `${first}${second}`.split(' ').filter((w) => w.length > 1);
+    const gone = all.map((d) => {
+      const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])].map((x) => x.split(/[^\p{L}]+/u));
+      return words.filter((w) => !has.some((x) => x.includes(w)));
+    });
+    records += a.open.length;
+    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
+    lost++;
+    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
+  }
+  eq(`one goes on right after a word half written, words that end alike, ${n} random runs: every word whole in the text or in a record, the same everywhere`, [lost, bad], [0, []]);
+  eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

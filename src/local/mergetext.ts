@@ -1393,6 +1393,20 @@ export function allIn(was: string, now: string): boolean {
   });
 }
 
+/** Whether the words put into `base` in `was` are all in `now`, whatever became of the rest of the text (#800). */
+export function addedIn(base: string, was: string, now: string): boolean {
+  const count = (t: string, part: string) => {
+    let n = 0;
+    for (let i = t.indexOf(part); i >= 0; i = t.indexOf(part, i + 1)) {
+      const e = i + part.length;
+      if (!(inWord(t, i - 1) && inWord(t, i)) && !(inWord(t, e - 1) && inWord(t, e))) n++;
+    }
+    return n;
+  };
+  // (The same words may be there more than once.)
+  return wordEdits(base, was).every(({ put }) => !put.trim() || count(now, put.trim()) >= count(was, put.trim()));
+}
+
 /** How many letters are not the same in two texts, their words matched (#695). */
 export function lettersApart(a: string, b: string): number {
   return wordEdits(a, b).reduce((n, h) => {

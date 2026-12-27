@@ -436,6 +436,54 @@ for (const [base, own, there, rec] of [
   eq('… with a record: the parted one is the last text, no other record', x.open(), [['Vázne spolu práce všude', 'Vázne stroj']]);
 }
 
+// A record taken out here, all of it being in the place, while the other one writes on from their text not knowing it.
+const takenOut = () => {
+  const x = setup('Rybář stojí. Vchází');
+  x.type('Rybář stojí. Vchází žena');
+  x.remote('Rybář stojí. Vchází žena', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
+  x.rest();
+  eq('the other one has a part of the word only: no record', x.open(), []);
+  return x;
+};
+{
+  const x = takenOut();
+  x.rest(300_000); // (without a connection)
+  x.remote('Rybář stojí. Vchází žen a');
+  x.remote('Rybář stojí. Vchází žen a Jana');
+  x.rest();
+  eq('… they wrote on after it: the user\'s text is told, once', x.open(), [['Rybář stojí. Vchází žen a Jana', 'Rybář stojí. Vchází žena']]);
+}
+{
+  const x = takenOut();
+  x.remote('Rybář sedí. Vchází žena');
+  x.rest(100_000);
+  x.remote('Rybář sedí. Vchází muž');
+  x.rest();
+  eq('… they changed another word, and the user\'s one long after: ordinary edits', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = takenOut();
+  x.type('Rybář stojí. Vchází');
+  x.remote('Rybář stojí. Vchází muž');
+  x.rest();
+  eq('… the user took it out: nothing to tell', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = takenOut();
+  x.p.research!.notes[0].text = 'Rybář stojí. Vchází';
+  x.remote('Rybář stojí. Vchází muž');
+  x.rest();
+  eq('… also by a step back', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = takenOut();
+  x.type('Rybář stojí. Vchází žena.');
+  x.rest(100_000);
+  x.remote('Rybář stojí. Vchází žen a Jana.');
+  x.rest();
+  eq('… the user wrote on elsewhere: told all the same', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+
 // ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();
