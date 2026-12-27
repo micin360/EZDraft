@@ -1385,6 +1385,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const other = at1(id);
           const base = baseOf(r, got, id);
           const m = inWhole(where, !base ? null : b || base.other === undefined ? meet(where, b, base, value, other, !!b && putBack(id, closure(got).set), (x, y, z) => mergeVersions(where, x, y, z)) : crossed(where, base, value, other, closure(got).set, closureOf(id).set), value, other);
+          (globalThis as any).LOGM?.(`   ${doc.clientID} MERGE [${got.join(' ')}] + ${id}${b ? ' burst' : ''} base ${base ? JSON.stringify([base.value, base.other]) : 'none'} | ${JSON.stringify(value)} | ${JSON.stringify(other)} -> ${m ? JSON.stringify(m.value) : '-'} (${m?.found.length}) from ${from(id)?.join(' ')}`); // TEMP
           for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id, ...(m ? [] : ['?'])] });
           // Not merged (their common version not known here): only told, never written as holding it – a device that
           // knows it merges them.
@@ -1831,6 +1832,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
         w.map.set(w.key, w.value);
         const now = versionId(w.map, w.key)!;
+        (globalThis as any).LOGM?.(`   ${doc.clientID} WRITE ${now} holds ${w.holds.join(' ')} ${w.typing === undefined ? '' : 'typing'} ${String(w.value)}`); // TEMP
         ownMerges.add(now);
         // (The user's text put back over a version that has it already: a merge all the same.)
         hold(now, w.typing !== undefined && burst && !w.holds.length ? [burst.v] : w.holds);

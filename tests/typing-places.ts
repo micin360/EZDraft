@@ -152,6 +152,7 @@ class Device {
     this.cancel = this.clock.at(PUSH_MS, () => this.does(() => this.push()));
   }
   push() {
+    LOG?.push(`${Math.round(this.clock.now)} PUSH ${this.e.doc.clientID} ${this.text}`);
     this.e.pushBlocks(this.p.blocks);
     this.e.pushData(this.p);
     dropReplaced?.(this.p, this.watch.replaced());
@@ -178,6 +179,7 @@ class Device {
     this.together.look();
     this.caret = movedCaret(was, this.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.text).length);
+    LOG?.push(`${Math.round(this.clock.now)} READ ${this.e.doc.clientID} ${this.text} REC ${this.open.map((c) => `[${c.id.slice(-4)} ${c.kept}|${c.other}]`).join(' ')}`);
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
@@ -331,6 +333,16 @@ export const meeting = (n: number) => {
     eq(`two people at one place and the third one elsewhere, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
     eq(`… and few records (${records} in ${n} runs)`, records <= 8 * n || records, true);
   }
+};
+// TEMP
+let LOG: string[] | null = null;
+(globalThis as any).LOGM = (x: string) => LOG?.push(x);
+export const traced = (seed: number, people: number, kind: Kind, together: boolean) => {
+  LOG = [];
+  const r = run(seed, people, kind, together);
+  for (const x of LOG) console.log(`FAIL T ${x}`);
+  console.log(`FAIL T END ${r.say}`);
+  LOG = null;
 };
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
