@@ -360,6 +360,8 @@ export interface NoteContext {
   now?: () => ReadonlySet<string>;
   /** The footnotes the user removed in this step (`removeNote`); the others gone went with their paragraph. */
   removed?: Set<string>;
+  /** A footnote removed (`removeNote`), `text` = what the user saw of it (#791). */
+  dropped?: (key: string, text: string) => void;
   /** A footnote removed (`removeNote`) with a collaborator's new text the user had not seen yet (#631). */
   unread?: (block: string, n: FootNote) => void;
 }
@@ -537,6 +539,7 @@ export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
   if (!known(doc, key)) return false; // deleted by a collaborator already
   const text = textOf(doc, key);
   if (text && text !== n.text) ctx.unread?.(blockOf(yt), { id: n.id, text });
+  ctx.dropped?.(key, n.text);
   gone(doc).set(key, '1');
   for (const k of [key, key + BASE]) {
     anchors(doc).delete(k);

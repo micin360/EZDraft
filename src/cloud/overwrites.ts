@@ -41,7 +41,7 @@ import { CONFLICT_LIMITS, type ConflictPlace } from '../types';
 import { samePlace } from '../writingplace';
 import { textDiff } from '../textdiff';
 import { REF_COLLECTIONS } from './doclayout';
-import { convertedText, goneNotes, isNoteGone, liveKey, NOTE_TEXTS, noteOfText, noteTextNow, placedNotes } from './noterecords';
+import { convertedText, isNoteGone, liveKey, NOTE_TEXTS, noteOfText, noteTextNow, placedNotes } from './noterecords';
 import { watchParagraphs } from './paragraphs';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
@@ -2064,6 +2064,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     },
     settleAt,
     mergeNotes,
+    noteDeleted: (key, text) => {
+      const where = noteAt(key);
+      const r = where && pending.get(placeKey(where));
+      for (const [id, v] of r ? [...r.others] : []) if (isOwn(id) && v === text) r!.others.delete(id);
+    },
     waits: (place) => pending.has(place) && pending.get(place)!.others.size > 0,
     mergeText: (m, id, field, seen, local, there) => {
       const where: Where = { col: 'blocks', item: id, field, json: false };
@@ -2155,13 +2160,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const over = o ? idKey(o) : returned?.has(item) ? marksOf('g', item).find((m) => m.client === String(doc.clientID))?.v[0] : undefined;
           if (over) setMark('b', item, `${idKey(verId(cur))} ${over}`);
         }
-      }
-      // (A footnote deleted: this session's own text still waiting to be merged was deleted knowingly too – not one with
-      // a collaborator's words not read yet.)
-      for (const key of tr.changed.get(goneNotes(doc).maps[0] as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
-        const where = key === null ? null : noteAt(key);
-        const r = where && pending.get(placeKey(where));
-        if (where && r) for (const id of [...r.others.keys()]) if (isOwn(id) && !merged(id).length) r.others.delete(id);
       }
       markCleared(tr);
       // A value typed again where it was cleared (a metadata field, a setting, a synopsis): a new one, not the old one kept.
