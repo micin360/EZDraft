@@ -268,7 +268,7 @@ export class SamePlace {
     const c = recs.find((x) => x.kept === now || x.other === now) ?? recs[recs.length - 1];
     const rest = c.kept === now ? c.other! : c.kept!;
     const last = w.texts[w.texts.length - 1];
-    const own = (t: string) => w.texts.some((x) => x.forms.has(valueHash(t)) || this.inside(w, x.last, t));
+    const own = (t: string) => w.texts.some((x) => x.forms.has(valueHash(t)) || (x.last !== w.base && this.inside(w, x.last, t)));
     const text = !last ? CLASH_MSG : own(now) ? (own(rest) ? CLASH_OTHER_MSG : CLASH_MSG) : CLASH_THEIRS_MSG;
     const had = this.said.get(key);
     const ago = had ? this.host.now() - had.at : 0;

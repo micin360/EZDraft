@@ -693,6 +693,7 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
     if (left) el.blur();
     remote((q) => void (q.budget.items[0][key] = 3000 + k), () => v.refresh());
     if (!left) el.blur();
+    await settle(); // (a field just left: drawn once the focus is where it goes)
     eq(`… the ${key} written another way, ${left ? 'left' : 'the caret in it'}: the collaborator's shows`, [nums()[i].value.replace(/\s/g, ' '), it()[key]], [`3 00${k}`, 3000 + k]);
   }
   root.remove();
