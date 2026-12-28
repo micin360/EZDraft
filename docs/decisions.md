@@ -868,7 +868,7 @@ Formát projektu se mění (nový typ prvku, `Block.img`, `Project.scriptImages`
 - **Beze změny obsahu položky** (změny jinde, přesun, barva) – provede se.
 - **Kolega mezitím změnil to, co by se smazáním ztratilo** (text, obrázek, diskuse, vazby, značky …) – jedna další otázka s upozorněním „Kolega to mezitím upravil“. Změní-li se to i během ní, nic se neprovede a řekne se to. Ubylo-li jen něco z toho, co se mělo smazat, znovu se neptá.
 - **Položka zmizela, otevřel se jiný projekt nebo je projekt jen pro čtení** – nic se neprovede a řekne se to.
-- **Natáčení:** před smazáním dne bez scén, který má poznámky nebo oddělovače, se aplikace zeptá stejně jako u dne se scénami; otázka je zmíní (Natáčení nemá Zpět).
+- **Natáčení:** před smazáním dne bez scén, který má poznámky nebo oddělovače, se aplikace zeptá stejně jako u dne se scénami; otázka je zmíní (platí i s vlastním Zpět, D-273).
 **Proč:** smazání scény zapisovalo odstavce načtené před otázkou, a tím smazalo, co kolega mezitím napsal; nabídka scény podle pořadí mohla smazat jinou scénu (#575).
 **Limity:** vymazání všech revizí a celého překladu maže i to, co přibylo během otázky (jedno Zpět vše vrátí).
 **Formát:** ne.
@@ -1295,6 +1295,12 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Zavření okna** po „Uložit jako…“, u nového projektu v síťové složce a u větve čeká už od potvrzení složky v dialogu, ne až od zápisu; otevřený nebo zrušený dialog nic nezdržuje (`afterPick`).
 **Cesta po přejmenování** zůstává zapsaná stejně jako před ním. Dřív ji Windows vrátily v dlouhém tvaru (`\\?\C:\…`, u síťového disku `\\?\UNC\…`) a po otevření ze stránky Projekty se nenašly verze.
 **Složku** aplikace sama nikdy nepřejmenuje; dokončuje jen název souboru v ní. Zápisy ze starších verzí údaj `going` nemají, takové projekty jen dostanou kartu. **Formát:** ne.
+
+**D-273 – Natáčení má vlastní Zpět a Znovu** · 2026-12-28 · platí (issue #830, rozhodl koordinátor za vlastníka; **doplňuje D-081 a upřesňuje D-201**) · `src/schedulehistory.ts`, `src/stripboard.ts`, `src/workspaces.ts`, `src/main.ts`
+**Kroky** jsou všechny úpravy plánu: přidání, smazání a posunutí dne, jeho pole, přesun a pořadí scén, oddělovače a délka scény. Platí pro Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z i tlačítka v horní liště, jen když je Natáčení otevřené. Jiných pracovišť se netýkají. V textovém poli platí Zpět toho pole; datum a čas vlastní nemají, tam platí Zpět Natáčení. Text se vrací po celých úpravách. Datum psané po číslicích je jeden krok, dokud se pole neopustí.
+**Aplikace řekne, co vrátila** („Zpět: přesun scény 12 na 2. den“), a když krok vrátit nejde, řekne proč. Takový krok se spotřebuje a další Zpět vrátí ten před ním. V projektu jen ke čtení se nic nezmění a krok zůstane.
+**Změny kolegy** Zpět nepřepíše. Porovnává se po polích: jiné pole téhož dne kroku nevadí, stejné ho zastaví. Krok se provede celý, nebo vůbec. Výjimkou je smazaný den: vrátí se i tehdy, když kolega některou jeho scénu mezitím zařadil jinam nebo smazal ze scénáře. Taková scéna se vynechá a aplikace to řekne; scéna v Odkladišti pruh dostane zpět (D-173). Znovu nesmaže den, do kterého kolega mezitím něco přidal.
+**Dotaz před smazáním dne** (D-201) zůstává. **Meze:** kroky platí do zavření projektu, nejvýš 200. Přesunul-li kolega tutéž scénu nebo den, náš přesun vrátit nejde; co přesunul nebo přidal vedle, zůstane. U dnů se nepozná, který ze dvou sousedních kolega posunul, a krok se pak raději odmítne. **Formát:** ne; krok zpět je pro sdílení běžná úprava.
 
 **D-266 – Místo značky za toho, komu aplikace spadla, zapíše po čase jiné připojené zařízení** · 2026-12-28 · platí (issue #817, rozhodla relace v mezích issue; **doplňuje D-285**) · `src/markfollow.ts` (`takeOver`), `src/cloud/controller.ts`
 **Dřív** zapisoval nové místo poznámky, citace a značky rozpisu jen ten, kdo psal. Spadla-li mu aplikace mezi odesláním textu a zápisem místa, zůstalo ve sdíleném projektu staré.

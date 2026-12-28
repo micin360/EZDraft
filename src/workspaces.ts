@@ -108,9 +108,10 @@ export function scenePanelSetting(l: Layout): 'scenePanelEditor' | 'scenePanelBo
  * Whose history ↶ ↷ use; null = nothing to undo here. The Nástěnka uses the editor's history:
  * deleting and moving scenes there goes through it (D-081).
  */
-export function historyOwner(l: Layout): 'editor' | 'beatBoard' | 'shots' | 'research' | 'translation' | null {
+export function historyOwner(l: Layout): 'editor' | 'beatBoard' | 'schedule' | 'shots' | 'research' | 'translation' | null {
   if (l === 'beats') return 'beatBoard';
   if (l === 'translation') return 'translation';
+  if (l === 'schedule') return 'schedule';
   if (l === 'shots') return 'shots';
   if (l === 'research') return 'research';
   if (l === 'editor' || l === 'board' || l === 'beats+script') return 'editor';
@@ -137,7 +138,7 @@ export const TOOLS = [
   { id: 'hub', bar: 'global', show: 'all' },
   { id: 'file', bar: 'global', show: 'all' },
   { id: 'workspaces', bar: 'global', show: 'all' },
-  { id: 'history', bar: 'global', show: 'all', enable: ['editor', 'board', 'beats', 'beats+script', 'shots', 'research', 'translation'] },
+  { id: 'history', bar: 'global', show: 'all', enable: ['editor', 'board', 'beats', 'beats+script', 'schedule', 'shots', 'research', 'translation'] },
   { id: 'sidebar', bar: 'status', show: ['editor', 'board', 'beats', 'beats+script'] },
   { id: 'elements', bar: 'context', show: SCRIPT },
   { id: 'zoom', bar: 'context', show: SCRIPT },
