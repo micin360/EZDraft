@@ -510,8 +510,8 @@ export const meeting = (n: number, old?: Old) => {
 const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana', 'hrana', 'fontána', 'ozvěna', 'záclona', 'siréna', 'běžela', 'křičela', 'seděla', 'viděla', 'mlčela', 'spěchala'];
 /**
  * One writes, another one goes on right after what they have just been shown of it – in the middle of a word –, the
- * third one writes elsewhere; one of them is without a connection for a while (#800). Every word is whole at the end, in
- * the text or in a record.
+ * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
+ * two pieces that are its own (both wrote into one word), in the text or in a record.
  */
 export const following = (n: number, from = 0) => {
   const bad: string[] = [];
@@ -575,7 +575,7 @@ export const following = (n: number, from = 0) => {
     lost++;
     if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
   }
-  eq(`one goes on right after a word half written, words that end alike, ${n} random runs: every word whole in the text or in a record, the same everywhere`, [lost, bad], [0, []]);
+  eq(`one goes on right after a word half written, words that end alike, ${n} random runs: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
   eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {

@@ -198,6 +198,8 @@ export class SamePlace {
 
   /** The user's own change: what they take out themselves is not to be told. */
   private own(place: ConflictPlace, value: string): void {
+    // (Written on where the place had nothing but the user's text: that is their last one now.)
+    for (const t of this.taken) if (samePlace(t.place, place) && t.seen === t.text.last && writtenOn(t.seen, value) === 'whole') t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false };
     this.taken = this.taken.filter((t) => !samePlace(t.place, place) || this.still(t, value));
     for (const t of this.taken) if (samePlace(t.place, place)) t.seen = value;
   }
@@ -210,7 +212,9 @@ export class SamePlace {
     for (const t of [...this.taken]) {
       const v = this.valueAt(t.place);
       if (v === t.seen) continue;
-      if (v !== undefined && (t.until === undefined || now <= t.until)) {
+      // (Somebody decided about it.)
+      const decided = (this.host.project().mergeConflicts ?? []).some((c) => c.state === 'resolved' && samePlace(c.place, t.place) && [c.kept, c.other].some((x) => x !== undefined && this.inside(t, t.text.last, x)));
+      if (v !== undefined && !decided && (t.until === undefined || now <= t.until)) {
         t.until ??= now + RECENT_MS;
         t.seen = v;
         if (this.still(t, v)) continue;

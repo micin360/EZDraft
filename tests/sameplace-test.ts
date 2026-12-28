@@ -401,6 +401,8 @@ for (const [base, own, there, rec] of [
   ['Vchází', 'Vchází žena', 'Dnes Vchází žen a Jana', 'Vchází žen'],
   ['Vchází', 'Vchází žena', 'Vchází žen, Jana', 'Vchází žen'],
   ['Zní', 'Zní ozvěna', 'Zní ozvěnhrana', 'Zní ozvěn'],
+  ['Cena', 'Cena 100', 'Cena 1500', 'Cena 10'],
+  ['Sraz v', 'Sraz v 12:30', 'Sraz v 12 a 15:30', 'Sraz v 12'],
 ]) {
   const x = setup(base);
   x.type(rec);
@@ -461,6 +463,31 @@ const takenOut = () => {
   x.remote('Rybář sedí. Vchází muž');
   x.rest();
   eq('… they changed another word, and the user\'s one long after: ordinary edits', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = takenOut();
+  x.type('Rybář stojí. Vchází žena stará');
+  x.rest(100_000);
+  x.remote('Rybář stojí. Vchází žen a Jana');
+  x.rest();
+  eq('… the user wrote on: their last text is told', x.open(), [['Rybář stojí. Vchází žen a Jana', 'Rybář stojí. Vchází žena stará']]);
+}
+{
+  const x = takenOut();
+  x.p.mergeConflicts = [...x.p.mergeConflicts!, { id: 'x-res', state: 'resolved', kind: 'value', place: PLACE, kept: 'Rybář stojí. Vchází žena', other: 'Rybář stojí. Vchází muž', at: '2026-01-05T08:00:00Z' }];
+  x.remote('Rybář stojí. Vchází muž');
+  x.rest();
+  eq('… somebody decided about that text: not told again', [x.open(), x.t.said], [[], []]);
+}
+{
+  // The same word is in the note already.
+  const x = setup('Mlčí žena. Vchází');
+  x.type('Mlčí žena. Vchází žena');
+  x.remote('Mlčí žena. Vchází žena', ['Mlčí žena. Vchází žena', 'Mlčí žena. Vchází žen ']);
+  x.rest();
+  x.remote('Mlčí žena. Vchází žen a Jana');
+  x.rest();
+  eq('… a word that is there twice: told', x.open(), [['Mlčí žena. Vchází žen a Jana', 'Mlčí žena. Vchází žena']]);
 }
 {
   const x = takenOut();

@@ -1371,11 +1371,12 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
   return words === 0 ? 'whole' : words === 1 ? 'word' : null;
 }
 
-const inWord = (t: string, i: number): boolean => i >= 0 && i < t.length && /[\p{L}\p{M}\p{N}]/u.test(t[i]);
+/** (Also what is between two digits: „12:30“, „1,5“.) */
+const inWord = (t: string, i: number): boolean => i >= 0 && i < t.length && (/[\p{L}\p{M}\p{N}]/u.test(t[i]) || /^\d[.,:]\d$/.test(t.slice(Math.max(0, i - 1), i + 2)));
 /** Whether what `now` has more than `was` (`d`) begins and ends inside one word of `was`: that word is in two pieces. */
 function partsWord(was: string, now: string, d: { p: number; newEnd: number }): boolean {
   // (One or two letters put into it are a correction; more may be another word begun there: „ozvěna“ and „ozvěnhrana“.)
-  if (d.newEnd - d.p < 3 && !/[^\p{L}\p{M}\p{N}]/u.test(now.slice(d.p, d.newEnd))) return false;
+  if (/^[\p{L}\p{M}]{1,2}$/u.test(now.slice(d.p, d.newEnd))) return false;
   // (The same text comes out with it put in sooner where the letters repeat: „žena“ and „žen a žena“.)
   for (let p = d.p; inWord(was, p - 1) && inWord(was, p); p--) if (now[p - 1 + d.newEnd - d.p] !== was[p - 1]) return true;
   return false;
