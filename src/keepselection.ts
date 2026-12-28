@@ -4,7 +4,7 @@
  */
 import { lis } from './lis';
 import { movedCaret, movedRange } from './livefield';
-import { inPair, sameStart, textDiff } from './textdiff';
+import { inPair, sameEnd, sameStart, textDiff } from './textdiff';
 
 export interface Place<T> {
   el: T;
@@ -52,13 +52,19 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
   };
   /** The end of paragraph `k` is in a new one under it now (split): how its places move there, and from which one on. */
   const split = (k: number): { el: T; by: number; from: number; to: number } | null => {
-    const text = textNow(was[k]);
-    if (text.length >= texts[k].length || !texts[k].startsWith(text)) return null;
-    const rest = texts[k].slice(text.length).replace(/^ +/, '');
-    if (!rest) return null;
+    const [old, text] = [texts[k], textNow(was[k])];
+    if (text === old) return null;
+    const lost = old.startsWith(text) ? old.slice(text.length).trimStart() : '';
     for (let n = now.indexOf(was[k]) + 1; n < now.length && !was.includes(now[n]); n++) {
       const t = textNow(now[n]);
-      if (t.endsWith(rest)) return { el: now[n], by: t.length - texts[k].length, from: text.length, to: t.length - rest.length };
+      let rest = lost && t.endsWith(lost) ? lost : '';
+      if (!rest) {
+        // Written into at the same time: the whole words at the end of both.
+        const same = old.slice(old.length - sameEnd(old, t));
+        rest = same.length === old.length || /\s$/.test(old.slice(0, old.length - same.length)) ? same.trimStart() : same.replace(/^\S*\s*/, '');
+        if (!rest || text.endsWith(rest)) continue;
+      }
+      return { el: now[n], by: t.length - old.length, from: old.slice(0, old.length - rest.length).trimEnd().length, to: t.length - rest.length };
     }
     return null;
   };
@@ -80,7 +86,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
 
   const [a, b] = part;
   let from: Place<T> = { el: was[a], offset: 0 };
-  let to: Place<T> = { el: was[b], offset: textNow(was[b]).length };
+  let to: Place<T> = { el: was[b], offset: 0 };
   if (a === i) {
     const [old, text, o] = [texts[i], textNow(was[i]), s.offset];
     const cut = split(i);
@@ -97,9 +103,12 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const cut = split(j);
     if (cut && o > cut.from) to = { el: cut.el, offset: Math.max(cut.to, o + cut.by) };
     else to.offset = movedRange(old, text, i === j ? s.offset : 0, o)[1];
-  } else if (!place!.has(was[j])) {
-    const up = joined(j, e.offset);
+  } else {
+    const up = place!.has(was[j]) ? null : joined(j, e.offset);
+    const cut = split(b);
     if (up?.el === was[b]) to = up;
+    else if (cut) to = { el: cut.el, offset: textNow(cut.el).length };
+    else to.offset = movedRange(texts[b], textNow(was[b]), 0, texts[b].length)[1];
   }
   if (from.el === to.el && to.offset < from.offset) to = from;
   return { s: from, e: to };

@@ -100,6 +100,9 @@ const CASES: Case[] = [
   ['its paragraph joined to the one above', [['a3', 6], ['a3', 10]], join('a3'), ['a2', 29], ['a2', 33], 'letí'],
   ['the paragraph with the end joined to the one above', [['a2', 5], ['a3', 5]], join('a3'), ['a2', 5], ['a2', 28]],
   ['the paragraph with the start joined to the one above', [['a3', 6], ['s3', 4]], join('a3'), ['a2', 29], ['s3', 4]],
+  ['written into and split at once', ONE, (l) => split('a1', 6)(l).map((b) => (b.id === 'new' ? { ...b, text: 'Pomalu ' + b.text } : b.id === 'a1' ? { ...b, text: 'Dvoje hodiny' } : b)), ['new', 7], ['new', 13], 'tikají'],
+  ['the paragraph with the end deleted, the one before it split', [['a2', 5], ['a3', 5]], (l) => split('a2', 11)(without('a3')(l)), ['a2', 5], ['new', 11]],
+  ['the next one joined to it, selected from its end', [['a2', 23], ['s3', 4]], join('a3'), ['a2', 23], ['s3', 4]],
   ['whole lines up to the next paragraph, which is written into', [['s1', 0], ['s2', 0]], write('s2', (t) => 'X' + t), ['s1', 0], ['s2', 0]],
 ];
 for (const [what, [a, f], edit, na, nf, text] of CASES)
