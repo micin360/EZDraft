@@ -509,13 +509,14 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
       clock.run();
     }
     const before = x.records();
-    const slip = (t: string) => {
+    // (A letter of each: the same one alone, of both at once, may be anybody's – a record more.)
+    const slip = (t: string, wrong: string) => {
       const at = 2 + rnd(t.length - 3);
-      return [...t].map((c, i) => c + ((slips === 'one' ? i === at : slips === 'more' && rnd(6) === 0) ? 'x<' : '')).join('');
+      return [...t].map((c, i) => c + ((slips === 'one' ? i === at : slips === 'more' && rnd(6) === 0) ? `${wrong}<` : '')).join('');
     };
     x.caret = x.text.length;
     y.caret = 'Ranní mlha'.length;
-    for (const [d, t] of [[x, slip(A)], [y, slips === 'one' ? B : slip(B)]] as const) {
+    for (const [d, t] of [[x, slip(A, 'x')], [y, slips === 'one' ? B : slip(B, 'q')]] as const) {
       let at = rnd(400);
       for (const c of t) clock.at((at += 110 + rnd(120)), () => d.key(c));
     }
@@ -535,7 +536,7 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
     const both = last.some((w) => ![C, D].some((t) => t.trim().startsWith(w)));
     mixed += Number(both);
     const words = (both ? [A, B] : [A, B, C, D]).flatMap((t) => t.trim().split(' '));
-    const wrong = between.length > 0 || texts.some((t) => t.includes('x')) || all.some((d) => added(d).length < 1 || added(d).length > (both ? 2 : 1));
+    const wrong = between.length > 0 || texts.some((t) => /[xq]/.test(t)) || all.some((d) => added(d).length < 1 || added(d).length > (both ? 2 : 1));
     const gone = all.flatMap((d) => words.filter((w) => ![d.text, ...added(d)].join(' ').includes(w)));
     lost += Number(gone.length > 0 || x.text !== y.text);
     more += Number(wrong);
