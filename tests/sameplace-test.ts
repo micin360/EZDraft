@@ -548,6 +548,56 @@ for (const [name, seen, other, end, now] of [
   eq(`… beside the user's words, ${name}, corrected: nothing`, [x.open(), x.t.said], [[], []]);
 }
 {
+  // The text comes back whole where a collaborator put a word into it; then they take a part of it out.
+  const x = setup('Vchází');
+  x.type('Vchází stará');
+  x.type('Vchází stará žena');
+  x.remote('Vchází stará moc žena', ['Vchází stará', 'Vchází stará moc']);
+  x.rest();
+  eq('a word put among the user\'s: taken out', x.open(), []);
+  x.remote('Vchází stará moc tiše');
+  x.rest();
+  eq('… one of the user\'s gone after that: told', x.open().some((c) => c.some((t) => t?.includes('stará žena'))), true);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází Jana', ['Vchází Jana', 'Vchází že']);
+  x.remote('Vchází žena Jana');
+  x.rest();
+  eq('the user\'s word gone and back: taken out', x.open(), []);
+  x.remote('Vchází Jana sama');
+  x.rest();
+  eq('… gone again: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází žena Jsna');
+  x.remote('Vchází žena J');
+  x.remote('Vchází žena Jana', ['Vchází že', 'Vchází Jana']);
+  x.type('Vchází žena Jana.');
+  x.rest();
+  x.remote('Vchází žena Jany.');
+  x.rest();
+  eq('a collaborator takes letters of their own back beside the user\'s word: nothing', [x.open(), x.t.said], [[], []]);
+}
+for (const [name, put, now] of [
+  ['a comma and a word', 'Vchází žena, Jana sem', 'Vchází žena, Jana tam'],
+  ['a word before it that begins alike', 'Vchází žen a žena sem', 'Vchází žen a žena tam'],
+] as const) {
+  const x = setup('Vchází sem');
+  x.type('Vchází že sem');
+  x.type('Vchází žena sem');
+  x.remote(put, ['Vchází že sem', 'Vchází Jana sem']);
+  x.rest();
+  x.remote(now);
+  x.rest();
+  eq(`${name} beside the user's in the middle, then another word changed: nothing`, [x.open(), x.t.said], [[], []]);
+}
+{
   // … after a step back.
   const x = after();
   const was = x.p.research!.notes[0].text;

@@ -47,15 +47,24 @@ const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
 
 /** The text `rest` (`shown` without the user's words) with what a collaborator changed in `shown` to get `v`. */
 function restWith(shown: string, rest: string, v: string): string {
-  const m = mergeTyped(shown, rest, v);
   const d = textDiff(shown, v);
-  if (m.other === undefined || d.oldEnd > d.p) return m.text;
-  // (Put in right beside the user's words, before them or after them: there.)
   const u = textDiff(shown, rest);
+  const put = (at: number, s: number, e: number) => rest.slice(0, at) + v.slice(s, e) + rest.slice(at + d.oldEnd - d.p);
+  // (The space beside the user's words may be the one before them or after them: „žena “ is „ žena“ as well.)
+  let end = u.oldEnd;
+  if (u.newEnd === u.p) for (let p = u.p; p > 0 && end > d.p && shown[p - 1] === shown[end - 1]; p--) end--;
+  // Before the user's words or after them: there.
+  if (d.oldEnd <= u.p) return put(d.p, d.p, d.newEnd);
+  if (d.p >= end) return put(d.p - u.oldEnd + u.newEnd, d.p, d.newEnd);
+  const m = mergeTyped(shown, rest, v);
+  if (m.other === undefined || d.oldEnd > d.p) return m.text;
+  // (Before them too, where the letters repeat: „žena“ and „žen a žena“.)
   let [s, e] = [d.p, d.newEnd];
-  if (s < u.oldEnd) while (s > u.p && v[s - 1] === v[e - 1]) s--, e--;
-  const at = s <= u.p ? s : s >= u.oldEnd ? s - u.oldEnd + u.newEnd : u.newEnd;
-  return rest.slice(0, at) + v.slice(s, e) + rest.slice(at);
+  while (s > u.p && v[s - 1] === v[e - 1]) s--, e--;
+  if (s === u.p) return put(s, s, e);
+  // Among them: beside the rest, as words of its own.
+  const [left, mid, right] = [rest.slice(0, u.newEnd), v.slice(d.p, d.newEnd).trim(), rest.slice(u.newEnd)];
+  return left + (/\S$/.test(left) && /^[\p{L}\p{N}]/u.test(mid) ? ' ' : '') + mid + (/^[\p{L}\p{N}]/u.test(right) ? ' ' : '') + right;
 }
 
 /** What the user wrote in one go: its last text and the hashes of all it was before (`open`: the place still has it). */
@@ -81,6 +90,9 @@ interface Round {
  */
 interface Taken {
   place: ConflictPlace;
+  /** What was there before the text, … */
+  from?: string;
+  /** … and with what the collaborators changed in it since (`Writing.rest`). */
   base?: string;
   text: Text;
   theirs?: boolean;
@@ -225,7 +237,7 @@ export class SamePlace {
   }
   /** Whether what the user wrote is in `v`, whatever became of the rest of the text. */
   private still(t: Taken, v: string): boolean {
-    return this.inside(t, t.text.last, v) || (t.base !== undefined && addedIn(t.base, t.text.last, v));
+    return this.inside(t, t.text.last, v) || this.inside({ place: t.place, base: t.from }, t.text.last, v) || (t.base !== undefined && addedIn(t.base, t.text.last, v));
   }
   /** The texts whose record was taken out here and that a collaborator's version took out of the place: told again. */
   private lookTaken(now: number): void {
@@ -297,8 +309,10 @@ export class SamePlace {
       // (Taken out elsewhere, and no other one instead: the same as taken out here.)
       if (gone.length && !list.some((c) => c.state === 'open' && samePlace(c.place, w.place))) this.take(w, w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, base: r.base, rest: r.rest, theirs: r.theirs }))), v);
       if (v === w.shown && !gone.length) continue;
-      if (v !== w.shown && w.shown !== undefined && w.rest !== undefined) w.rest = restWith(w.shown, w.rest, v);
       const last = w.texts[w.texts.length - 1];
+      // (The user's text back in the place is no change of the collaborator's.)
+      const back = !!last && this.inside(w, last.last, v) && !this.inside(w, last.last, w.shown ?? '');
+      if (v !== w.shown && w.shown !== undefined && w.rest !== undefined && !back) w.rest = restWith(w.shown, w.rest, v);
       if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
       w.shown = v;
       if (ids.length || gone.length) {
@@ -439,12 +453,12 @@ export class SamePlace {
 
   /** A record `c` was taken out, all of it being in the place (`now`): the user's texts are remembered, and its own. */
   private take(w: Writing, past: (Text & { base?: string; rest?: string; theirs?: boolean })[], now: string, c?: MergeConflict): void {
-    const own = [...w.texts.map((x) => ({ ...x, base: w.rest ?? w.base })), ...past.filter((x) => !x.theirs).map((x) => ({ ...x, base: x.rest ?? x.base }))];
+    const own = [...w.texts.map((x) => ({ ...x, from: w.base, base: w.rest ?? w.base })), ...past.filter((x) => !x.theirs).map((x) => ({ ...x, from: x.base, base: x.rest ?? x.base }))];
     // (An earlier form of theirs too, with what a collaborator put elsewhere meanwhile – unless the text has it without them.)
     // (Of the user's own conflict the other side is left to its writer. Of two others its writer's window may be closed or away; what the two texts differ in is what may be lost.)
     const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && !(x.base !== undefined && allIn(t, x.base)))));
-    for (const { base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...(sides.length === 2 ? sides : []).map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, base, theirs: true }))]) {
-      const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false }, theirs, seen: now };
+    for (const { from, base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...(sides.length === 2 ? sides : []).map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, from: base, base, theirs: true }))]) {
+      const x: Taken = { place: w.place, from, base, text: { forms: t.forms, last: t.last, open: false }, theirs, seen: now };
       if (t.last === base || !isTextPlace(w.place, !isNumber(t.last)) || !this.still(x, now)) continue;
       this.taken = [...this.taken.filter((y) => !samePlace(y.place, w.place) || y.text.last !== t.last), x];
     }
