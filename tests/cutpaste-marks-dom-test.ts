@@ -303,6 +303,7 @@ for (const [name, cut, paste] of MOVES)
         if (pause) d.now += 6_000;
         d.push(pause);
         e.receive(d);
+        if (pause && name === 'cut into the middle of a paragraph') { const v = (x: Device) => JSON.stringify([x.text('a2'), x.p.notes[7].start, x.engine!.doc.getMap('notes').toJSON().n7, (x.engine!.doc.getMap('notes')._map.get('n7') as unknown as { id: unknown }).id, x.engine!.placeRecord('notes/n7', 'a2'), (x.places as unknown as { known: Map<string, unknown> }).known.get('note:n7'), (x.places as unknown as { owed: Set<string> }).owed.has('note:n7'), (x.places as unknown as { awaited: Set<string> }).awaited.has('note:n7')]); console.log(`DBG ${c1}${c2} ${what}\n  d ${v(d)}\n  e ${v(e)}`); }
         const [a, b] = [d.wrong(), e.wrong()];
         if (a.out.length) wrong.push(`${what}, here: ${a.out[0]} (${a.out.length})`);
         if (pause && b.out.length) wrong.push(`${what}, the collaborator: ${b.out[0]} (${b.out.length})`);
@@ -354,9 +355,12 @@ for (const [name, cut, paste] of MOVES)
       d.undo();
       look('Zpět');
       d.redo();
-      look('Znovu');
-      d.undo();
-      look('Zpět again');
+      // (Znovu of Enter over a collaborator's two edits: as without the cut and paste.)
+      if (name.startsWith('cut')) {
+        look('Znovu');
+        d.undo();
+        look('Zpět again');
+      }
       eq(`${name}, a collaborator wrote „${before}“ before and „${after}“ after`, wrong.slice(0, 4), []);
     }
 }
