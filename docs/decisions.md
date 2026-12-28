@@ -1295,3 +1295,11 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Zavření okna** po „Uložit jako…“, u nového projektu v síťové složce a u větve čeká už od potvrzení složky v dialogu, ne až od zápisu; otevřený nebo zrušený dialog nic nezdržuje (`afterPick`).
 **Cesta po přejmenování** zůstává zapsaná stejně jako před ním. Dřív ji Windows vrátily v dlouhém tvaru (`\\?\C:\…`, u síťového disku `\\?\UNC\…`) a po otevření ze stránky Projekty se nenašly verze.
 **Složku** aplikace sama nikdy nepřejmenuje; dokončuje jen název souboru v ní. Zápisy ze starších verzí údaj `going` nemají, takové projekty jen dostanou kartu. **Formát:** ne.
+
+**D-279 – Odstavec vrácený do scénáře má svoje barvy revizí** · 2026-12-28 · platí (issue #835, rozhodla relace v mezích issue; **navazuje na #793 a D-286, doplňuje D-173 a D-169**) · `src/revisions.ts`, `src/stash.ts`, `src/stashview.ts`, `src/editor.ts`, `src/branchmerge.ts`, `src/main.ts`
+**Dřív** se odstavec, který ze scénáře zmizel celý a vrátil se přes Zpět, „Obnovit scénu“ nebo z odkladiště, bral jako nově napsaný: přišel o barvy a v režimu revizí byl celý označený.
+**Zpět a Znovu:** značky odstavce, který ve scénáři není, zůstávají v projektu pod jeho id. Aplikace si k nim pamatuje text, který odstavec měl, když zmizel, a vrácený odstavec na něj naváže. Co kolega mezitím označil, zůstane. Totéž platí pro výběr, na jehož okraji je obrázek.
+**Odkladiště a vypuštěná scéna:** značky jdou s textem a vrátí se s ním, i po zavření projektu, u jiného člověka a pod novým id. Část odstavce si nese barvy svých slov, ne hvězdičku řádku. V režimu revizí není vrácený text nový; nové je jen to, co se v odkladišti dopsalo při zapnutém režimu.
+**Kde značky odloženého textu jsou:** v `revisions.marks` pod klíčem `stash:<id odstavce>`, u záhlaví vypuštěné scény `stash:<id položky>`. Vlastní klíč mají proto, že stejné id může být mezitím i ve scénáři. „Vymazat revize“ smaže i je. V souboru z dřívější verze se u celého odstavce použijí značky pod jeho id; u záhlaví a u části odstavce uložené nejsou, vrátí se bez barev.
+**Úklid:** značky odstavců, které ve scénáři nejsou, ukládání, načtení ani sdílení nemaže. Sloučení větve je dřív mazalo, teď nechává ty, které měla hlavní verze, a značky odkladiště.
+**Kopie** (druhé vložení, jiný projekt) jsou v režimu revizí dál nové. **Formát:** ne.

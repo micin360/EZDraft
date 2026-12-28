@@ -167,7 +167,7 @@ const take = (id: string, from = 0, toId = id, to = from) => (select(id, from, t
 const item = () => p.stash!.items[p.stash!.items.length - 1].id;
 
 /** The edits, all taken back, made again, taken back – in both modes, with the app's refresh after every step or only at the end. */
-const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks = OLD) => {
+const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks = OLD, stays = false) => {
   for (const on of [false, true])
     for (const slow of [true, false]) {
       const m = `${name} (${on ? 'the revision mode' : 'the mode off'}${slow ? '' : ', at once'})`;
@@ -177,7 +177,7 @@ const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks 
       for (const f of edits) step(f);
       refresh();
       const done = now();
-      eq(`${m}: something went`, done.join() === start.join(), false);
+      eq(`${m}: something went`, done.join() === start.join(), stays);
       for (const _ of edits) step(() => ed.undo());
       refresh();
       same(`${m}, Zpět: exactly as before`, now(), start);
@@ -224,7 +224,7 @@ await both('a scene deleted, a word written elsewhere', [() => removeScene('s2')
 await both('a word written in a paragraph, then it goes with others', [() => type('b', 5, ' hodně'), () => (select('a', 5, 'c', 9), del())]);
 await both('split, then a part of it gone', [() => (select('b', 6), input('insertParagraph')), () => (select('a', 5, 'c', 9), del())]);
 await both('new paragraphs pasted, then deleted', [() => (select('e', 14), paste('EXT. LES - NOC\n\nTicho.\n\nSova houká.')), () => (all(), del())]);
-await both('a scene left out and restored', [() => view.omit('s2'), () => view.unomit('s2')]);
+await both('a scene left out and restored', [() => view.omit('s2'), () => view.unomit('s2')], SCRIPT, OLD, true);
 await both('put into the stash and back elsewhere', [() => take('a', 5, 'c', 9), () => (select('e', 14), view.returnItem(item()))]);
 
 // ---- the locked pages keep their numbers and starts
@@ -297,7 +297,6 @@ for (const on of [false, true]) {
   await load(on);
   take('b');
   refresh();
-  [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Upravit');
   (view as unknown as { openDoc(id: string): void }).openDoc(item());
   const doc = (view as unknown as { doc: { editor: InstanceType<typeof ScriptEditor> } }).doc.editor;
   doc.setBlock('b', 'action', 'Venku hodně prší a hřmí.');
@@ -455,7 +454,8 @@ for (const on of [false, true]) {
 
 {
   const main = readProjectFile('src/main.ts').replace(/\r/g, '');
-  const wired = main.slice(main.indexOf('const stashView: StashView = new StashView('), main.indexOf('  refused,\n  readOnly: isReadOnly,\n  sync: () => refresh(),'));
+  const at = main.indexOf('const stashView: StashView = new StashView(');
+  const wired = main.slice(at, main.indexOf('\n});', at));
   eq('main.ts: wired', [wired.includes('stashed: (x) => revisions.stashed(x)'), wired.includes('marked: () => void (marksMoved = true)'), main.includes('withMarks(editor.getBlocks(), editor.marksById(), state.project.revisions.marks)')], [true, true, true]);
 }
 
