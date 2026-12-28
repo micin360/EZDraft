@@ -956,6 +956,17 @@ d.push();
 f.receive(d);
 watch([f], ['f'], 300_000);
 eq('#817 not known at first: not written later either', f.records, 0);
+// The places written last by the one who only reads now.
+await both();
+e.type(0, 'Ano. ');
+e.push(true);
+d.receive(e);
+e.records = 0;
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+watch([e], ['e']);
+eq('#817 the last places were written here: known', [e.records, openedNow(e)], [3, [MID + 10, MID + 10, MID + 10]]);
 // A place of an older app, only near its words.
 await both();
 for (const m of [...e.p.notes, ...e.p.research!.cites, ...e.p.bible.marks!]) Object.assign(m, { start: MID + 2, end: MID + 7 });

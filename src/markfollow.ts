@@ -42,6 +42,8 @@ interface Known {
   since?: number;
   /** The place the shared document had when it was read last. */
   doc?: number;
+  /** The place this device wrote there last. */
+  wrote?: number;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
@@ -327,8 +329,8 @@ export class MarkFollower {
       // (Its element was deleted: the place is kept for the text it had.)
       const was = a.get(m.blockId) ?? now;
       const exact = was !== undefined && isAt(was, k.at);
-      const waited = this.awaited.has(key);
       const { start } = k.at;
+      const same = !this.awaited.has(key) && (start === k.doc || start === k.wrote);
       const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live);
       k.at = placeOf(to);
       followTo(m.id, k.at);
@@ -341,7 +343,7 @@ export class MarkFollower {
       } else if (this.owed.has(key)) owes = true;
       else this.awaited.add(key);
       // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
-      const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && !k.unsure && now !== undefined && isAt(now, to);
+      const sure = this.awaited.has(key) && (same || this.late.has(key)) && exact && !k.lost && !k.unsure && now !== undefined && isAt(now, to);
       if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
       else if (was !== now) {
         if (!this.late.size) this.looked = this.clock();
@@ -487,6 +489,7 @@ export class MarkFollower {
       this.owed.delete(key);
       const k = this.known.get(key);
       if (!k) continue;
+      k.wrote = k.at.start;
       delete k.unsure;
       delete k.alt;
       delete k.since;
