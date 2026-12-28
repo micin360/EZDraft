@@ -1,4 +1,4 @@
-import { movedCaret } from './livefield';
+import { movedRange } from './livefield';
 
 /**
  * The focus and the caret of a field, kept while a dialog (the command palette) has the focus and put back after it
@@ -129,9 +129,8 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
  * its caret at the start (#781). A value changed meanwhile (a collaborator's text taken in): between the same words.
  */
 function textBack(el: HTMLInputElement | HTMLTextAreaElement, t: NonNullable<FocusReturn['text']>): void {
-  const start = movedCaret(t.value, el.value, t.start, t.start !== t.end);
   try {
-    el.setSelectionRange(start, Math.max(start, movedCaret(t.value, el.value, t.end)), t.dir);
+    el.setSelectionRange(...movedRange(t.value, el.value, t.start, t.end), t.dir);
   } catch {
     /* no selection for this type */
   }

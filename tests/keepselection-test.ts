@@ -1,0 +1,106 @@
+// Where a selection is after a colleague's change (#823, D-270) – the pure part: random scripts of words that are all different,
+// random changes; no word that was there and not selected is ever selected, none selected and still in its place is lost.
+import './offline-setup';
+import { movedSelection, type Place } from '../src/keepselection';
+import { movedRange } from '../src/livefield';
+import { rndFrom } from './rnd';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- one text (the script and every text field)
+const at = (was: string, is: string, words: string) => {
+  const s = was.indexOf(words);
+  const [a, b] = movedRange(was, is, s, s + words.length);
+  return is.slice(a, b);
+};
+for (const [was, is, words, exp] of [
+  ['Petr jde domů.', 'Dnes Petr jde domů.', 'jde', 'jde'],
+  ['Petr jde domů.', 'Petr jjde domů.', 'jde', 'jde'],
+  ['Petr jde domů.', 'Petr jdee domů.', 'jde', 'jde'],
+  ['jde', '(jde)', 'jde', 'jde'],
+  ['Petr jde domů.', 'Pan Petr jde pomalu domů.', 'jde', 'jde'],
+  ['Petr jde domů.', 'Petr rychle běží domů.', 'jde', 'rychle běží'],
+  ['Petr jde domů.', 'Petr domů.', 'jde ', ''],
+  ['a 😀 b', 'a x😀 b', '😀', '😀'],
+]) eq(`„${words}“ selected in „${was}“, now „${is}“`, at(was, is, words), exp);
+eq('a caret stays between its words', movedRange('Petr jde.', 'Pan Petr jde.', 5, 5), [9, 9]);
+
+// ---- random changes
+interface P { t: string }
+let bad = 0;
+let kept = 0;
+for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
+  const n = rndFrom(seed);
+  let seq = 0;
+  const some = (tag: string) => Array.from({ length: 1 + n(4) }, () => `${tag}${seq++};`).join(' ');
+  const was: P[] = Array.from({ length: 2 + n(7) }, () => ({ t: n(8) ? some('w') : '' }));
+  const texts = was.map((p) => p.t);
+  const point = (k: number): Place<P> => ({ el: was[k], offset: n(was[k].t.length + 1) });
+  const i = n(was.length);
+  const j = i + n(was.length - i);
+  let [s, e] = [point(i), point(j)];
+  if (i === j && s.offset > e.offset) [s, e] = [e, s];
+  const full = (list: readonly P[], text: (p: P) => string, a: Place<P>, b: Place<P>): Set<string> => {
+    const [x, y] = [list.indexOf(a.el), list.indexOf(b.el)];
+    const out = new Set<string>();
+    for (let k = x; k <= y; k++) {
+      const t = text(list[k]);
+      for (const m of t.matchAll(/[wn]\d+;/g)) if ((k > x || m.index >= a.offset) && (k < y || m.index + m[0].length <= b.offset)) out.add(m[0]);
+    }
+    return out;
+  };
+  const before = full(was, (p) => p.t, s, e);
+  const now = [...was];
+  const text = new Map(was.map((p) => [p, p.t]));
+  const ops = 1 + (n(3) ? 0 : n(3));
+  const did: string[] = [];
+  let moved = false;
+  for (let o = 0; o < ops; o++) {
+    const k = n(now.length);
+    const p = now[k];
+    const t = text.get(p)!;
+    const cut = [...t.matchAll(/ /g)].map((m) => m.index);
+    const what = ['write', 'delete', 'split', 'join', 'move', 'insert'][n(6)];
+    did.push(`${what} ${k}`);
+    if (what === 'write') {
+      const c = [0, ...cut.map((x) => x + 1)][n(cut.length + 1)];
+      text.set(p, `${t.slice(0, c)}${some('n')} ${t.slice(c)}`);
+    } else if (what === 'delete' && now.length > 1) now.splice(k, 1);
+    else if (what === 'split' && cut.length) {
+      const c = cut[n(cut.length)];
+      const q = { t: '' };
+      text.set(p, t.slice(0, c)).set(q, t.slice(c + 1));
+      now.splice(k + 1, 0, q);
+    } else if (what === 'join' && k && t && text.get(now[k - 1])) {
+      text.set(now[k - 1], text.get(now[k - 1])! + t);
+      now.splice(k, 1);
+    } else if (what === 'move') {
+      now.splice(k, 1);
+      now.splice(n(now.length + 1), 0, p);
+      moved = true;
+    } else if (what === 'insert') {
+      const q = { t: '' };
+      text.set(q, some('n'));
+      now.splice(k, 0, q);
+    }
+  }
+  const to = movedSelection(was, texts, now, (p) => text.get(p)!, s, e);
+  const all = now.map((p) => text.get(p)!).join('|');
+  const ends = to && [to.s, to.e].every((p) => now.includes(p.el) && p.offset >= 0 && p.offset <= text.get(p.el)!.length) && now.indexOf(to.s.el) <= now.indexOf(to.e.el);
+  const after = ends ? full(now, (p) => text.get(p)!, to.s, to.e) : new Set<string>();
+  const extra = [...after].filter((x) => x[0] === 'w' && !before.has(x));
+  const lost = ops === 1 && !moved ? [...before].filter((x) => all.includes(x) && !after.has(x)) : [];
+  kept += after.size;
+  if (ends && !extra.length && !lost.length) continue;
+  bad++;
+  console.log(`seed ${seed}: ${did.join(', ')}\n  was ${JSON.stringify(texts)} ${i}:${s.offset}–${j}:${e.offset}\n  now ${JSON.stringify(now.map((p) => text.get(p)))} ${to && `${now.indexOf(to.s.el)}:${to.s.offset}–${now.indexOf(to.e.el)}:${to.e.offset}`}\n  more ${extra} lost ${lost}`);
+}
+eq('random changes: nothing more selected, nothing lost', [bad, kept > 5000], [0, true]);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

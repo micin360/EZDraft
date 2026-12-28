@@ -45,6 +45,22 @@ export function movedCaret(was: string, is: string, at: number, right = false): 
   return inPair(is, to) ? to - 1 : to; // never inside an emoji (#614)
 }
 
+/**
+ * Where a selection is after `was` became `is` (#823): at the same words. Where the two texts alone don't tell which of the
+ * repeated letters is the new one („aa“ → „aaa“), the selected words stay selected as they were.
+ */
+export function movedRange(was: string, is: string, s: number, e: number): [number, number] {
+  const from = movedCaret(was, is, s, s !== e);
+  const to = Math.max(from, movedCaret(was, is, e));
+  const words = was.slice(s, e);
+  if (was === is || !words || is.slice(from, to) === words) return [from, to];
+  if (is.startsWith(was.slice(0, e))) return [s, e];
+  if (is.endsWith(was.slice(s))) return [s + is.length - was.length, e + is.length - was.length];
+  const at = is.indexOf(words);
+  const once = at >= 0 && is.indexOf(words, at + 1) < 0 && was.indexOf(words) === s && was.indexOf(words, s + 1) < 0;
+  return once ? [at, at + words.length] : [from, to];
+}
+
 /** Where the text of a field is in the project (as in a conflict's record); unknown = the user is told the other version. */
 const places = new WeakMap<Element, ConflictPlace>();
 export function fieldPlace<T extends Element>(el: T, col: string, item: string, field: string): T {
@@ -156,8 +172,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     // Entered by Tab: the whole text is selected – it stays so (a number field doesn't say: selected too).
     if (el.type === 'number' || (entering && was && s === 0 && e === was.length)) el.select();
     else if (s !== null && e !== null) {
-      const from = movedCaret(was, v, s, s !== e);
-      el.setSelectionRange(from, Math.max(from, movedCaret(was, v, e)), dir ?? undefined);
+      el.setSelectionRange(...movedRange(was, v, s, e), dir ?? undefined);
     }
     el.scrollTop = top;
   };
