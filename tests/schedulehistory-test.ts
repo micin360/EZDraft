@@ -441,6 +441,16 @@ for (const [name, f, why] of [
     const [e] = meet((s) => shift(s, 'd1', 1), (s) => shift(s, 'd2', 2));
     eq('it is there already: nothing done, and nothing said as done', [e.step('undo'), e.p.schedule.days.map((d) => d.id)], [`Nejde vrátit: krok – ${WHY.changed}.`, ['d1', 'd3', 'd2']]);
   }
+  // Their strip stands at its old rank: it gets another one, and its earlier step knows it.
+  {
+    const [a, b] = pair();
+    a.do('první', (s) => moveStrip(s, 's5', 'd1', 1));
+    a.do('druhý', (s) => moveStrip(s, 's5', 'd2', 0));
+    sync(a, b);
+    b.do('kolega', (s) => moveStrip(s, 's6', 'd1', 1));
+    sync(a, b);
+    eq('another rank for its old place, the earlier step goes as well', [a.step('undo'), at(a.p.schedule, 'd1'), a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: druhý', ['s1', 's5', 's6', 's2', 'b1', 's3'], 'Zpět: první', ['s1', 's6', 's2', 'b1', 's3']]);
+  }
   // The same rank in two days: a new one in the second is no news for the step in the first.
   {
     const [a, b] = pair();
@@ -480,11 +490,78 @@ for (const [name, f, why] of [
   a.p = base();
   const d1 = day(a.p.schedule, 'd1')!;
   a.do('do banky', (s) => moveStrip(s, 's2', BANK, 0));
-  d1.items.find((x) => x.id === 'b1')!.rank = 1 + 2e-9;
+  d1.items.find((x) => x.id === 'b1')!.rank = 1 + 1e-9;
   day(a.p.schedule, 'd1')!.items.find((x) => x.id === 'x3')!.rank = 1.5;
   a.step('undo');
   const r = day(a.p.schedule, 'd1')!.items.map((x) => x.rank!);
-  eq('no room for the old place', [at(a.p.schedule, 'd1'), r.every((x, i) => !i || x > r[i - 1])], [['s1', 's2', 'b1', 's3'], true]);
+  eq('no room for the old place: the day is numbered anew', [at(a.p.schedule, 'd1'), r], [['s1', 's2', 'b1', 's3'], [1, 2, 3, 4]]);
+}
+
+// Alone, no step is ever refused: moved to the very same rank, the day numbered anew twice, any edits in a row.
+{
+  const a = new App();
+  a.p = base();
+  const l = day(a.p.schedule, 'd1')!.items;
+  [1, 1, 1.5, 2].forEach((r, i) => (l[i].rank = r));
+  a.do('krok', (s) => moveStrip(s, 'b1', 'd1', 1));
+  eq('the same rank after the day was numbered anew', [item(a.p.schedule, 'b1')!.rank, a.step('undo'), at(a.p.schedule, 'd1'), a.step('redo'), at(a.p.schedule, 'd1')], [1.5, 'Zpět: krok', ['s1', 's2', 'b1', 's3'], 'Znovu: krok', ['s1', 'b1', 's2', 's3']]);
+}
+{
+  const a = new App();
+  a.p = base();
+  const was = scheduleEntries(a.p.schedule);
+  const orders = () => a.p.schedule.days.map((d) => d.items.map((x) => x.sceneId ?? x.id));
+  const first = orders();
+  a.do('první', (s) => moveStrip(s, 's4', 'd1', 2));
+  const squeeze = () => {
+    for (let i = 0; i < 34; i++) a.do('střídání', (s) => moveStrip(s, i % 2 ? 's5' : 's6', 'd1', 1));
+  };
+  squeeze();
+  a.do('na začátek', (s) => addBanner(day(s, 'd1')!, 'note', '', 0));
+  squeeze();
+  let n = 0;
+  while (/^Zpět/.test(a.step('undo') ?? '')) n++;
+  eq('numbered anew twice: all undone', [n, orders(), was.size > 0], [70, first, true]);
+}
+{
+  let seed = 830;
+  const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const bad: unknown[] = [];
+  for (let run = 0; run < 150; run++) {
+    const a = new App();
+    a.push = () => {}; // (the shared document has its own tests above)
+    a.p = base();
+    for (const d of a.p.schedule.days) for (const x of d.items) {
+      if (run % 3 === 1) delete x.rank;
+      if (run % 3 === 2) x.rank = 1 + rnd(3) / 2;
+    }
+    const shape = () => JSON.stringify(a.p.schedule.days.map((d) => ({ ...d, items: d.items.map(({ rank: _r, ...x }) => x) })));
+    const states = [shape()];
+    for (let i = 0; i < 14; i++) {
+      const s = a.p.schedule;
+      const d = s.days[rnd(s.days.length)];
+      const kind = rnd(9);
+      a.do(`${kind}`, (x) => {
+        if (kind === 0) addDay(x);
+        else if (kind === 1 && x.days.length > 1) removeDay(x, d.id);
+        else if (kind === 2) shift(x, d.id, x.days.indexOf(d) ? -1 : Math.min(1, x.days.length - 1));
+        else if (kind === 3) addBanner(d, 'note');
+        else if (kind === 4 && d.items.length) drop(d.items[rnd(d.items.length)].id)(x);
+        else if (kind === 5) moveStrip(x, `s${1 + rnd(6)}`, BANK, 0);
+        else moveStrip(x, `s${1 + rnd(6)}`, d.id, rnd(d.items.length + 1));
+      });
+      if (shape() !== states[states.length - 1]) states.push(shape());
+    }
+    for (const dir of ['undo', 'redo', 'undo'] as const) {
+      const want = dir === 'undo' ? states.slice(0, -1).reverse() : states.slice(1);
+      want.forEach((w, i) => {
+        const said = a.step(dir);
+        if (!said || /^Nejde/.test(said) || shape() !== w) bad.push([run, dir, i, said]);
+      });
+      if (a.step(dir) !== null) bad.push([run, dir, 'one more']);
+    }
+  }
+  eq('any edits in a row: every one undone, redone and undone exactly', bad.slice(0, 5), []);
 }
 
 // Steps of the history: a group (a date saved with every digit) is one, sealed it is not; a new edit ends Znovu.

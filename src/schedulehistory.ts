@@ -62,18 +62,18 @@ export function scheduleEntries(s: ShootingSchedule): ScheduleEntries {
 const ids = (v: string | undefined): string[] => (v === undefined ? [] : (JSON.parse(v) as string[]));
 const strip = (v: string) => JSON.parse(v) as StripRec;
 
-/** What changed between two states; null = nothing (ranks alone are nothing: no strip moved). */
-export function diffSchedule(a: ScheduleEntries, b: ScheduleEntries, scenes: ReadonlySet<string>): ScheduleStep | null {
+/** What changed between two states (`moved` = the strip / day moved); null = nothing (ranks alone are nothing: no strip moved). */
+export function diffSchedule(a: ScheduleEntries, b: ScheduleEntries, scenes: ReadonlySet<string>, moved?: string): ScheduleStep | null {
   const before: Change = new Map();
   const after: Change = new Map();
   for (const k of new Set([...a.keys(), ...b.keys()])) {
-    if (a.get(k) === b.get(k)) continue;
+    if (k.startsWith('rank:') || a.get(k) === b.get(k)) continue;
     before.set(k, a.get(k));
     after.set(k, b.get(k));
   }
-  if (![...before.keys()].some((k) => !k.startsWith('rank:'))) return null;
-  // The rank a strip was put at is always known, also when it is the same number in the other day.
-  for (const k of [...before.keys()]) {
+  if (!before.size) return null;
+  // The ranks of the strips it is about, also when the number stayed the same; the others' are no part of it.
+  for (const k of [...before.keys(), `strip:${moved}`]) {
     if (!k.startsWith('strip:')) continue;
     const rank = `rank:${k.slice(6)}`;
     before.set(rank, a.get(rank));
@@ -84,7 +84,7 @@ export function diffSchedule(a: ScheduleEntries, b: ScheduleEntries, scenes: Rea
     const id = k.startsWith('strip:') && v !== undefined ? strip(v).sceneId : undefined;
     if (id && !scenes.has(id)) gone.add(id);
   }
-  return { before, after, gone };
+  return { before, after, gone, moved };
 }
 
 /** Why a step can't be made (a sentence's end: „Nejde vrátit: … – <why>.“). */
@@ -384,7 +384,8 @@ export class ScheduleHistory {
   /** After an edit: `before` = the entries before it (scheduleEntries), `moved` = what it moved. False = nothing changed. */
   record(before: ScheduleEntries, s: ShootingSchedule, label: string, scenes: ReadonlySet<string>, o: { group?: string; moved?: string } = {}): boolean {
     const { group, moved } = o;
-    const d = diffSchedule(before, scheduleEntries(s), scenes);
+    const cur = scheduleEntries(s);
+    const d = diffSchedule(before, cur, scenes, moved);
     if (!d) return false;
     this.redoStack = [];
     const top = this.undoStack[this.undoStack.length - 1];
@@ -394,11 +395,11 @@ export class ScheduleHistory {
       if ([...top.after].every(([k, v]) => top.before.get(k) === v)) this.undoStack.pop(); // back where it was
       return true;
     }
-    for (const [k, v] of d.before) {
-      const [id, now] = [k.slice(5), d.after.get(k)];
-      if (k.startsWith('rank:') && id !== moved && !d.before.has(`strip:${id}`) && v !== undefined && now !== undefined) reranked(this.undoStack, 'after', id, v, now);
+    for (const [k, v] of before) {
+      const now = cur.get(k);
+      if (k.startsWith('rank:') && !d.before.has(k) && now !== undefined && now !== v) reranked(this.undoStack, 'after', k.slice(5), v, now);
     }
-    this.undoStack.push({ ...d, label, group, moved });
+    this.undoStack.push({ ...d, label, group });
     if (this.undoStack.length > LIMIT) this.undoStack.shift();
     return true;
   }
