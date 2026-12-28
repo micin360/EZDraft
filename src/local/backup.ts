@@ -667,8 +667,15 @@ export class WindowBackups {
     return true;
   }
 
-  /** The journal of a backup newer than what the browser kept of it takes its place (its lock held); true = it did. */
-  private async recover(id: string): Promise<boolean> {
+  /** Backups whose journal took their place since this window started. */
+  private readonly recovered = new Set<string>();
+
+  /** The journal of a backup newer than what the browser kept of it takes its place (its lock held). */
+  private async recover(id: string): Promise<void> {
+    if (await this.fromLog(id)) this.recovered.add(id);
+  }
+
+  private async fromLog(id: string): Promise<boolean> {
     const big = this.o.big;
     if (!big?.readLog || id === LEGACY_ID) return false;
     const key = slotKey(id);
@@ -1347,7 +1354,8 @@ export class WindowBackups {
       const t = setTimeout(() => ctl.abort(), this.o.reloadWaitMs ?? 1000);
       const release = await this.hold(lockName.backup(hint), { signal: ctl.signal });
       clearTimeout(t);
-      const ended = !!release && (await this.recover(hint));
+      if (release) await this.recover(hint);
+      const ended = !!release && this.recovered.has(hint);
       const raw = release ? this.get(slotKey(hint)) : null;
       const data = parseBackup(raw);
       // A colleague's project of another account (signed out meanwhile, D-204): it waits for that account – this

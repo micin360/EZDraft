@@ -166,8 +166,8 @@ async function begin(id: string, place: Place, big: boolean, o: Parameters<typeo
     W.writer.projectLoaded();
     W.w.shown = JSON.parse(text) as Project;
     if (place === 'local') {
-      files.set(`${DIR}/${id}`, text);
-      await W.store.openLocal(`${DIR}/${id}`);
+      files.set(`${DIR}/${id}.aidraft.json`, text);
+      await W.store.openLocal(`${DIR}/${id}.aidraft.json`);
     } else W.w.dirty = place === 'memory';
   }
   await W.go(3000);
@@ -200,7 +200,7 @@ for (const place of ['memory', 'drive', 'local', 'shared'] as const) {
       desktop(false);
       const all = ['původní', ...(big ? ['velký'] : []), 'předtím', ...(ms > LOG_MS ? ['poslední'] : [])];
       got.push([r.r, texts(N.w.shown), N.store.locKey, N.store.pending, r.kept ?? null, opened, (place === 'drive' || place === 'local' ? /Doplnil jsem je ze zálohy/ : /Obnovena záloha/).test(r.note ?? '') || N.w.joins === 'pG']);
-      want.push([true, all, place === 'drive' ? `drive:${id}` : place === 'local' ? `local:${DIR}/${id}` : null, place === 'drive' || place === 'local', null, place === 'local' ? 1 : 0, true]);
+      want.push([true, all, place === 'drive' ? `drive:${id}` : place === 'local' ? `local:${DIR}/${id}.aidraft.json` : null, place === 'drive' || place === 'local', null, place === 'local' ? 1 : 0, true]);
       N.kill({});
     }
     eq(`ended 0.3 / 0.6 / 1 / 2 s after the last key, ${place}, ${big ? 'big' : 'usual'}: all but the last half a second, said`, got, want);
@@ -234,7 +234,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   W.type('moje');
   await W.go(700);
   W.kill(disk);
-  files.set(`${DIR}/${id}`, change(files.get(`${DIR}/${id}`)!));
+  files.set(`${DIR}/${id}.aidraft.json`, change(files.get(`${DIR}/${id}.aidraft.json`)!));
   const N = open(`${id}n`);
   desktop(true);
   const r = await N.opener.restoreLast();
@@ -255,7 +255,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   const N = open('LPn');
   await N.backups.start({ abandoned: false });
   desktop(true);
-  await N.opener.openPath(`${DIR}/LP`);
+  await N.opener.openPath(`${DIR}/LP.aidraft.json`);
   await wait(30);
   desktop(false);
   eq('local: the file opened by the user – its changes go on in it, nothing left beside it', [texts(N.w.shown), N.store.pending, await N.backups.list()], [['původní', 'moje'], true, []]);
