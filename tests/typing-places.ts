@@ -80,6 +80,9 @@ class Device {
   private readonly watch: ReturnType<typeof watchOverwrites>;
   private readonly together: InstanceType<typeof SamePlace>;
   private cancel = () => {};
+  /** Without a connection from … to …: what goes out or comes meanwhile is there only after it. */
+  off: readonly [number, number] = [0, 0];
+  private online = (t: number) => (t >= this.off[0] && t < this.off[1] ? this.off[1] : t);
   /** The window stopped: what is to happen in it once it goes on. */
   private stopped: (() => void)[] | null = null;
   /** When its last message gets to the server, and the last one from there here. */
@@ -95,6 +98,7 @@ class Device {
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
+      knew: (id, place, text) => this.watch.knew(id, place, text),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });
@@ -108,12 +112,12 @@ class Device {
   private send(delay: () => number) {
     const u = this.out.length === 1 ? this.out[0] : Y.mergeUpdates(this.out);
     this.out = [];
-    this.sent = Math.max(this.sent, this.clock.now + delay() / 2);
+    this.sent = Math.max(this.sent, this.online(this.clock.now + delay() / 2));
     this.sending = this.joins;
     this.clock.at(this.sent - this.clock.now, () => {
       // (On the server: from there everybody gets all the messages in the one order it has them.)
       for (const d of this.others) {
-        d.last = Math.max(d.last, this.clock.now + delay() / 2);
+        d.last = Math.max(d.last, d.online(this.clock.now + delay() / 2));
         this.clock.at(d.last - this.clock.now, () => d.does(() => d.receive(u)));
       }
       this.sending = false;
@@ -130,6 +134,10 @@ class Device {
     }
     this.out.push(u);
     if (!this.sending) this.send(delay);
+  }
+  /** What the window does about the records is left out. */
+  alone() {
+    Object.assign(this.together, { typed: () => {}, before: () => {}, look: () => {}, isOver: () => false });
   }
   /** Closed: nothing comes here any more. */
   closed = false;
@@ -501,6 +509,94 @@ export const meeting = (n: number, old?: Old) => {
     eq(`two people at one place and the third one elsewhere${old ? `, an older record there, ${old}` : ''}, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
     eq(`… and few records (${records} in ${n} runs)`, records <= (old ? 12 : 10) * n || records, true);
   }
+};
+/** Words that end alike: the end of one may pass for the end of another (#800). */
+const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana', 'hrana', 'fontána', 'ozvěna', 'záclona', 'siréna', 'běžela', 'křičela', 'seděla', 'viděla', 'mlčela', 'spěchala'];
+/**
+ * One writes, another one goes on right after what they have just been shown of it – in the middle of a word –, the
+ * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
+ * two pieces that are its own (both wrote into one word), in the text or in a record.
+ */
+export const following = (n: number, alone = false, from = 0) => {
+  const bad: string[] = [];
+  let [lost, records] = [0, 0];
+  for (let k = from; k < from + n; k++) {
+    let seed = 29 + k * 7877;
+    const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
+    for (let i = 0; i < 5; i++) rnd(2);
+    const clock = new Clock();
+    const most = [60, 200, 600, 2_000][rnd(4)];
+    const ids = [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1], [1, 3, 2], [2, 1, 3]][rnd(6)];
+    const all = opened(ids.map((id) => new Device(clock, id, () => 20 + rnd(most), rnd(2) > 0, () => 0)), FIELDS[rnd(FIELDS.length)]);
+    // (No window puts the records right: the shared document alone.)
+    if (alone) for (const d of all) d.alone();
+    const [a, b, c] = all;
+    const list = [...ALIKE];
+    const word = () => list.splice(rnd(list.length), 1)[0];
+    const [first, second] = [` ${word()}${rnd(2) ? ` a ${word()}` : ''}`, ` ${rnd(2) ? 'a ' : ''}${word()}`];
+    // (The one elsewhere before that place: what follows it stays as it is.)
+    const after = [' Vzadu stojí', ' a u okna', '.'][rnd(3)];
+    const rest = BASE.slice(after === '.' ? BASE.length - 1 : BASE.indexOf(after));
+    b.caret = BASE.length - rest.length;
+    let at = 0;
+    /** What each of the two saw there after their last letter. */
+    const saw = ['', ''];
+    const times = [...first].map((ch) => {
+      at += 120 + rnd(130);
+      clock.at(at, () => (b.key(ch), (saw[0] = b.text)));
+      return at;
+    });
+    // (A letter of the first word is there already.)
+    let t = times[1 + rnd(times.length - 1)] + PUSH_MS + rnd(most + 100);
+    clock.at(t, () => void (c.caret = c.text.length - rest.length));
+    for (const ch of second) clock.at((t += 120 + rnd(130)), () => (c.key(ch), (saw[1] = c.text)));
+    a.caret = 'Kavárna'.length;
+    if (rnd(2)) [...' Praha'].forEach((ch, i) => clock.at(300 + i * 190, () => a.key(ch)));
+    if (rnd(4)) {
+      const off = rnd(at + 1_500);
+      [b, b, c, a][rnd(4)].off = [off, off + 500 + rnd(rnd(4) ? 5_000 : 90_000)];
+    }
+    let error = '';
+    try {
+      clock.run();
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    // (Both wrote into one word: the text has all of the one's in the middle of all of the other's, not a letter less.)
+    const within = (t: string, x: string, y: string) => t.includes(x) || [...x].some((_, i) => t.includes(x.slice(0, i) + y + x.slice(i)));
+    const known = [...BASE.split(/[^\p{L}]+/u), 'Praha'];
+    const typed = `${first}${second}`.split(' ').filter((w) => w.length > 1);
+    /** The word whole, or in two pieces, none of them a part of another word written. */
+    const there = (has: readonly string[], w: string, own: string) => {
+      const list = has.flatMap((t) => t.split(/[^\p{L}]+/u)).filter((x) => x && !known.includes(x));
+      if (list.includes(w)) return true;
+      const pieces = list.flatMap((x) => typed.filter((y) => y !== w).reduce((l, y) => l.flatMap((z) => z.split(y)), [x])).filter(Boolean);
+      // (In more pieces only where its writer had it so before their eyes when they stopped.)
+      const seen = !own.split(/[^\p{L}]+/u).includes(w);
+      const all = () => {
+        let i = 0;
+        while (i < w.length) {
+          let e = w.length;
+          while (e > i && !pieces.some((x) => x.includes(w.slice(i, e)))) e--;
+          if (e === i) return false;
+          i = e;
+        }
+        return true;
+      };
+      return pieces.some((x) => x.includes(w)) || (seen && all()) || [...w].some((_, i) => i > 0 && pieces.some((x) => x.startsWith(w.slice(0, i))) && pieces.some((x) => x.endsWith(w.slice(i))));
+    };
+    const gone = all.map((d) => {
+      const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])];
+      return ([[first, second, saw[0]], [second, first, saw[1]]] as const).flatMap(([x, y, own]) =>
+        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w, own)));
+    });
+    records += a.open.length;
+    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
+    lost++;
+    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
+  }
+  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
+  eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

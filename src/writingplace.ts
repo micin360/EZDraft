@@ -46,5 +46,11 @@ export const onWritingOver = (f: typeof over): void => void (over = f);
 /** Whether the writing a record is about is over (#782): what is written there now is another one. */
 export const writingOver = (record: string): boolean => over(record);
 
+let knew: (record: string, place: ConflictPlace, text: string) => boolean = () => false;
+/** Calls `f` to ask whether both who wrote the two texts of a record had seen `text` there (cloud/overwrites.ts). */
+export const onKnew = (f: typeof knew): void => void (knew = f);
+/** Whether both of them wrote over `text` of this device knowing it (#800): false = not known for certain. */
+export const bothKnew = (record: string, place: ConflictPlace, text: string): boolean => knew(record, place, text);
+
 /** Another project: nothing was written in it yet. */
 export const forgetWritten = (): void => void (last = []);
