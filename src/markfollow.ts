@@ -396,12 +396,14 @@ export class MarkFollower {
       k.alt = to.alt;
       k.since = this.clock();
     }
-    const by = record?.(this.shared(key), m.blockId) ?? null;
+    // (Asked for only when needed: it goes through the script.)
+    const recordOf = () => record?.(this.shared(key), m.blockId) ?? null;
     if (m.start === to.start && m.end === to.start + m.quote.length) {
       // (Never when the same words stand side by side: the other one may have only guessed as well.)
-      if (live && by === 'fresh' && m.start !== before && k.alt === undefined) k.confirmed = true;
+      if (live && k.unsure && k.alt === undefined && m.start !== before && recordOf() === 'fresh') k.confirmed = true;
       return m;
     }
+    const by = recordOf();
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
     const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || k.unsure || k.alt === m.start) : !told;
     if (shared && theirs) {
