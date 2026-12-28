@@ -214,6 +214,13 @@ body.hub-open #app {
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+.hub-own .hub-open {
+  padding-right: 14px;
+}
+.hub-save {
+  min-height: 44px;
+  margin: 0 14px 14px;
+}
 .hub-open:disabled {
   opacity: 0.55;
   cursor: default;

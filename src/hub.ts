@@ -60,6 +60,8 @@ export interface HubHost {
   openLocal(p: LocalProject): Promise<void>;
   openDrive(f: DriveFile): Promise<void>;
   openShared(pid: string): Promise<void>;
+  /** „Uložit jako…“ of the own shared project without a file (#831): opened, then the place is asked for. */
+  saveShared?(pid: string): Promise<void>;
   trashDrive(f: DriveFile): Promise<boolean>;
   openRecent(r: RecentFile): Promise<void>;
   recent(): RecentFile[];
@@ -1241,10 +1243,18 @@ export class ProjectsHub {
       out.push(sec);
     }
 
+    // The own ones without a file (#831): nothing else leads to them.
+    const isMine = (p: CloudProjectInfo) => !!this.account && p.owner === this.account;
+    const searched = !!this.query.trim() || !!this.statusQ;
+    const own = this.shared.filter(isMine);
+    const ownShown = own.filter((p) => this.matches(p.title, `share:${p.id}`));
+    if (showCloud && (ownShown.length || (searched && own.length))) out.push(this.section('Vaše sdílené projekty bez souboru', ownShown.map((p) => this.ownCard(p)), 'Nic nenalezeno.'));
+
     // Shared with me
-    const shared = this.shared.filter((p) => this.matches(p.title, `share:${p.id}`));
+    const theirs = this.shared.filter((p) => !isMine(p));
+    const shared = theirs.filter((p) => this.matches(p.title, `share:${p.id}`));
     // Searched and none matches: the section says so (#566) – not hidden as if nothing were shared.
-    if (showCloud && (shared.length || ((this.query.trim() || this.statusQ) && this.shared.length))) {
+    if (showCloud && (shared.length || (searched && theirs.length))) {
       out.push(
         this.section(
           'Sdíleno se mnou',
@@ -2214,6 +2224,28 @@ export class ProjectsHub {
       await this.reload();
     }
     this.body.querySelector<HTMLElement>('.hub-invites h2')?.focus();
+  }
+
+  /** An own shared project without a file (#831): opened as the owner's, or saved somewhere. */
+  private ownCard(p: CloudProjectInfo): HTMLElement {
+    const what = p.ended ? 'Sdílení skončilo – projekt je jen v tomto zařízení. Otevřete ho a uložte.' : p.filed === false ? 'Sdílený, zatím bez souboru' : 'Sdílený, soubor odsud není vidět';
+    // Still here after it (the opening failed or was cancelled): the lists are read again.
+    const uid = this.account;
+    const run = (go: (pid: string) => Promise<void>) => {
+      if (this.account !== uid) return;
+      void go(p.id).then(() => {
+        if (this.visible) void this.reload();
+      });
+    };
+    const card = this.card(p.title, what, () => run((pid) => this.host.openShared(pid)), `share:${p.id}`);
+    card.classList.add('shared', 'hub-own');
+    const { saveShared } = this.host;
+    if (!p.ended && saveShared) {
+      const save = btn('btn hub-save', 'Uložit jako…', `Uložit jako – ${p.title}`);
+      save.addEventListener('click', () => run(saveShared));
+      card.append(save);
+    }
+    return card;
   }
 
   /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */

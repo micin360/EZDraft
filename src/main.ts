@@ -1662,7 +1662,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
   const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
-  return { key: sprintKey(p), title: cloud.copyOwner ? 'Projekt kolegy' : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: cloud.copyOwner ? (p.share ? 'Sdílený projekt' : 'Projekt kolegy') : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2945,9 +2945,17 @@ const cloud = new CloudController({
     return true;
   },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
-  sharedClosed: (joined) =>
+  endWithoutFile: async () => {
+    const r = await saveSomewhere(
+      'Ukončit sdílení?',
+      'Kolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt zatím nemáte v žádném souboru, proto si ho nejdřív uložte. Bez uložení zůstane jen otevřený v tomto okně a v jeho záloze v tomto zařízení.',
+      'Ukončit bez uložení',
+    );
+    return r !== null;
+  },
+  sharedClosed: (joined, own) =>
     hub.tell(
-      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostSentence()}`,
+      own ? `Váš sdílený projekt bez souboru se odhlášením zavřel. Až se přihlásíte stejným účtem, najdete ho tady v Projektech.${lostSentence()}` : `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostSentence()}`,
     ),
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
@@ -2959,12 +2967,13 @@ const cloud = new CloudController({
   beforeSignOut: (signal) => placedBefore(store, signal),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
+    const whose = state.project.share ? 'sdílený projekt' : 'projekt kolegy'; // (the own one without a file, #831)
     // What is written and not sent goes with the project (#758).
     const texts = unsentTexts();
     if (texts.length) {
       const lost = await chooseAction(
         'Zavřít projekt s rozepsaným textem?',
-        lossText(texts, 'Odhlášením se projekt kolegy zavře a rozepsaný text se ztratí'),
+        lossText(texts, `Odhlášením se ${whose} zavře a rozepsaný text se ztratí`),
         [
           { value: 'keep', label: 'Nechat otevřený' },
           { value: 'close', label: 'Zahodit a odhlásit' },
@@ -2984,7 +2993,7 @@ const cloud = new CloudController({
       async () =>
         (await chooseAction(
           'Zavřít projekt bez uložení v tomto zařízení?',
-          'Projekt kolegy se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
+          'Projekt se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
           [
             { value: 'keep', label: 'Nechat otevřený' },
             { value: 'close', label: 'Zavřít a odhlásit' },
@@ -3159,7 +3168,9 @@ const hub = new ProjectsHub({
     if (!state.project.blocks.some((b) => b.text.trim()) && store.loc.kind === 'memory') return null;
     const where = cloud.isGuest
       ? `Sdílený projekt (${cloud.info?.ownerName || 'kolega'})`
-      : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
+      : store.loc.kind === 'memory' && state.project.share
+        ? '👥 Sdíleno živě, zatím bez souboru' // (its card is on this page, #831)
+        : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
   sampleShown: () => writer.showingSample && !state.dirty,
@@ -3198,6 +3209,11 @@ const hub = new ProjectsHub({
   },
   openDrive: (f) => openFromDrive(f),
   openShared: (pid) => openShared(pid),
+  saveShared: async (pid) => {
+    await openShared(pid);
+    // (Not opened, or it is somebody else's or in a file: nothing to save.)
+    if (state.project.share?.pid === pid && store.loc.kind === 'memory') await saveSomewhere('Uložit sdílený projekt', 'Kolegové v něm píšou dál. Vy budete mít i svůj soubor.');
+  },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (at) => {
     const r = { ...at, path: await store.nowAt(at.path) };
@@ -3282,9 +3298,11 @@ async function openShared(pid: string): Promise<void> {
   if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
+  // The own one is open here already, also from its file (#831): never a second time without it.
+  if (uid && state.project.share?.pid === pid && state.project.share.owner === uid) return hub.goOn();
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
   await agreed.during(() => cloud.openCloud(pid, false, false, true));
-  if (cloud.isGuest) afterOpen();
+  if (cloud.isGuest || cloud.info?.pid === pid) afterOpen(); // (also the own one, #831)
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
 }
@@ -4527,6 +4545,7 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
   });
   // The voices of its table read on this device go too (D-163).
   if (done) forgetVoicesAt(loc);
+  if (done) void cloud.fileGone(loc).catch(() => undefined); // still shared: its card without a file (#831)
   return done;
 }
 
@@ -4610,8 +4629,24 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   }
 }
 
+/**
+ * Where to save the open project, then „Uložit jako“ (#831). True = it is saved (in a browser maybe downloaded), false =
+ * `without` was chosen, null = neither.
+ */
+async function saveSomewhere(title: string, text: string, without?: string): Promise<boolean | null> {
+  const here = sameProjectStill();
+  const local = { value: 'local', label: isTauri() ? 'Uložit do počítače…' : 'Stáhnout soubor' };
+  const drive = cloudConfig && cloud.hasDrive ? [{ value: 'drive', label: 'Uložit na Google Disk' }] : [];
+  const to = await chooseAction(title, text, [...(isTauri() ? [local, ...drive] : [...drive, local]), ...(without ? [{ value: 'without', label: without }] : [])]);
+  if (!to || !here()) return null;
+  if (to === 'without') return false;
+  let saved = false;
+  await cmdSaveAs(to as 'local' | 'drive', () => (saved = true));
+  return saved || null;
+}
+
 /** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
-async function cmdSaveAs(target: 'local' | 'drive') {
+async function cmdSaveAs(target: 'local' | 'drive', done?: () => void) {
   if (target === 'drive' && !cloudConfig) return cloud.explainNoCloud(); // #668
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
@@ -4641,6 +4676,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       downloaded: () => writer.downloaded(),
     });
     if (saved) {
+      done?.();
       setDirty(false);
       // The window's backup says where the project is from this step on: closed right away, the next start would open
       // the file it was saved away from (#731: one in the Drive trash).

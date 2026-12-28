@@ -1260,5 +1260,44 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   host.backups = was;
 }
 
+// #831 (D-274): the own shared projects without a file – a card of their own, opened and saved from it; another account sees none.
+{
+  hub.hide();
+  const C = cloud as unknown as { user: unknown; listShared: () => Promise<unknown[]> };
+  const was = { user: C.user, list: C.listShared, open: host.openShared, save: host.saveShared };
+  C.user = { uid: 'uO', name: 'Já', email: 'ja@example.com' };
+  const p = (id: string, owner: string, more = {}) => ({ id, title: `Film ${id}`, owner, ownerName: 'Eva', link: 'edit', updatedAt: 1, people: [], member: null, ...more });
+  C.listShared = async () => [p('o1', 'uO', { filed: false }), p('o2', 'uO'), p('o3', 'uO', { filed: false, ended: true }), p('k1', 'uK')];
+  const went: string[] = [];
+  host.openShared = async (pid) => void went.push(`open ${pid}`);
+  host.saveShared = async (pid) => void went.push(`save ${pid}`);
+  await hub.show();
+  await settle(30);
+  const own = () => [...document.querySelectorAll<HTMLElement>('.hub-own')];
+  eq('#831 the own ones: what is known of each', own().map((c) => [c.querySelector('.hub-title')?.textContent, c.querySelector('.hub-path')?.textContent, c.querySelector('.hub-save')?.getAttribute('aria-label') ?? null]), [
+    ['Film o1', 'Sdílený, zatím bez souboru', 'Uložit jako – Film o1'],
+    ['Film o2', 'Sdílený, soubor odsud není vidět', 'Uložit jako – Film o2'],
+    ['Film o3', 'Sdílení skončilo – projekt je jen v tomto zařízení. Otevřete ho a uložte.', null],
+  ]);
+  const colleagues = [...document.querySelectorAll('.hub-section')].find((s) => s.querySelector('h2')?.textContent === 'Sdíleno se mnou');
+  eq('#831 … never among the colleagues’', texts(colleagues ?? null, '.hub-title'), ['Film k1']);
+  own()[0].querySelector<HTMLButtonElement>('.hub-open')!.click();
+  await settle(30);
+  own()[0].querySelector<HTMLButtonElement>('.hub-save')!.click();
+  await settle(30);
+  eq('#831 … opened, saved', went, ['open o1', 'save o1']);
+  const stale = own()[0].querySelector<HTMLButtonElement>('.hub-open')!;
+  C.user = { uid: 'uX', name: 'Jiný', email: 'x@example.com' };
+  C.listShared = async () => [];
+  stale.click();
+  const reading = hub['reload']();
+  eq('#831 another account: gone at once', [own().length, document.body.textContent!.includes('Film o1'), went.length], [0, false, 2]);
+  await reading;
+  C.user = was.user;
+  C.listShared = was.list;
+  host.openShared = was.open;
+  host.saveShared = was.save;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

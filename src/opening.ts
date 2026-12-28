@@ -611,7 +611,7 @@ export function copiedNote(title: string, kept = true): string {
 export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
 
 /** A backup opened with its content: of a colleague's project without a sharing to join, not a file (#767). */
-export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && (o.data.loc?.kind ?? 'memory') === 'memory';
+export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && !(o.data.project as Project | null | undefined)?.share && (o.data.loc?.kind ?? 'memory') === 'memory';
 
 /** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
 export const unjoinedCopyNote = (title: string): string =>
