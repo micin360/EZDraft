@@ -101,7 +101,7 @@ const drop = (id: string) => (s: S) => s.days.forEach((d) => (d.items = d.items.
 const KINDS: Kind[] = [
   { name: 'přidání dne', f: (s) => (addDay(s).id = 'dN'), other: note('d1'), stays: noteOf('d1'), clash: (s) => moveStrip(s, 's5', 'dN', 0), why: WHY.added },
   { name: 'smazání dne', f: (s) => removeDay(s, 'd1'), other: note('d2'), stays: noteOf('d2'), clash: () => {}, why: '' },
-  { name: 'pořadí dnů', f: (s) => shift(s, 'd3', -2), other: note('d3'), stays: noteOf('d3'), clash: (s) => shift(s, 'd3', 2), why: WHY.order },
+  { name: 'pořadí dnů', f: (s) => shift(s, 'd3', -2), other: note('d3'), stays: noteOf('d3'), clash: (s) => shift(s, 'd3', 1 - s.days.findIndex((d) => d.id === 'd3')), why: WHY.order },
   { name: 'datum', f: (s) => (day(s, 'd1')!.date = '2027-02-02'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.date = '2027-03-03'), why: WHY.changed },
   { name: 'název dne', f: (s) => (day(s, 'd1')!.title = 'Nový'), other: note('d1'), stays: noteOf('d1'), clash: (s) => removeDay(s, 'd1'), why: WHY.dayGone },
   { name: 'sraz', f: (s) => (day(s, 'd1')!.callTime = '05:00'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.callTime = '06:00'), why: WHY.changed },
