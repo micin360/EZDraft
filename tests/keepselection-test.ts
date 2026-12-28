@@ -26,9 +26,14 @@ for (const [was, is, words, exp] of [
   ['Petr jde domů.', 'Pan Petr jde pomalu domů.', 'jde', 'jde'],
   ['Petr jde domů.', 'Petr rychle běží domů.', 'jde', 'rychle běží'],
   ['Petr jde domů.', 'Petr domů.', 'jde ', ''],
+  ['Petr jde. Pavel jde!', 'Petr jde.', 'jde!', ''],
+  ['Ano. Ne, ne, ne.', 'Ano. Ne, ne.', 'ne.', 'ne.'],
+  ['Vítr fouká mezi stromy.', 'Studený vítr fouká silně mezi starými stromy.', 'mezi stromy', 'mezi starými stromy'],
   ['a 😀 b', 'a x😀 b', '😀', '😀'],
 ]) eq(`„${words}“ selected in „${was}“, now „${is}“`, at(was, is, words), exp);
 eq('a caret stays between its words', movedRange('Petr jde.', 'Pan Petr jde.', 5, 5), [9, 9]);
+
+eq('a word deleted, the same one elsewhere is not selected instead', movedRange('Petr jde. Pavel jde.', 'Petr jde.', 16, 20), [9, 9]);
 
 // ---- random changes
 interface P { t: string }
@@ -67,7 +72,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
     const p = now[k];
     const t = text.get(p)!;
     const cut = [...t.matchAll(/ /g)].map((m) => m.index);
-    const what = ['write', 'delete', 'split', 'join', 'move', 'insert'][n(6)];
+    const what = ['write', 'delete', 'split', 'join', 'move', 'insert', 'erase'][n(7)];
     did.push(`${what} ${k}`);
     if (what === 'write') {
       const c = [0, ...cut.map((x) => x + 1)][n(cut.length + 1)];
@@ -86,6 +91,15 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
       now.splice(k, 1);
       now.splice(n(now.length + 1), 0, p);
       moved = true;
+    } else if (what === 'erase' && k) {
+      // From inside a paragraph into a later one: the start of the first with the end of the last.
+      const u = Math.max(0, k - 1 - n(3));
+      const head = text.get(now[u])!;
+      const [c, x] = [n(head.length + 1), n(t.length + 1)];
+      const word = (y: string, z: number) => (z && z < y.length ? y.lastIndexOf(' ', z) + 1 : z);
+      text.set(now[u], head.slice(0, word(head, c)) + t.slice(word(t, x)));
+      now.splice(u + 1, k - u);
+      mixed ||= moved;
     } else if (what === 'insert') {
       const q = { t: '' };
       text.set(q, some('n'));

@@ -104,6 +104,10 @@ const CASES: Case[] = [
   ['the paragraph with the end deleted, the one before it split', [['a2', 5], ['a3', 5]], (l) => split('a2', 11)(without('a3')(l)), ['a2', 5], ['new', 12]],
   ['the last selected paragraph joined to the one above, selected to its end', [['a2', 5], ['a3', 18]], join('a3'), ['a2', 5], ['a2', 41]],
   ['the next one joined to it, selected from its end', [['a2', 23], ['s3', 4]], join('a3'), ['a2', 23], ['s3', 4]],
+  ['deleted from the first selected paragraph into the unselected rest of the last', [['a2', 5], ['a3', 5]], (l) => without('a3')(write('a2', () => 'Vítr fouká na jih.')(l)), ['a2', 5], ['a2', 11], 'fouká '],
+  ['a whole paragraph selected, deleted from its middle into the next one', [['a2', 0], ['a2', 23]], (l) => without('a3')(write('a2', () => 'Vítr fouká na jih.')(l)), ['a2', 0], ['a2', 11], 'Vítr fouká '],
+  ['joined and written into at once', [['a2', 5], ['a3', 5]], (l) => write('a2', (t) => t.replace('fouká', 'silně fouká'))(join('a3')(l)), ['a2', 11], ['a2', 34], 'fouká mezi stromy.Ptáci'],
+  ['split twice at once', [['a2', 7], ['a2', 15]], (l) => split('new', 5, 'new2')(split('a2', 5)(l)), ['new', 2], ['new2', 4], 'uká|mezi'],
   ['whole lines up to the next paragraph, which is written into', [['s1', 0], ['s2', 0]], write('s2', (t) => 'X' + t), ['s1', 0], ['s2', 0]],
 ];
 for (const [what, [a, f], edit, na, nf, text] of CASES)
@@ -214,6 +218,9 @@ const button = document.body.appendChild(document.createElement('button'));
 button.focus();
 theirs(write('a1', (t) => 'Staré ' + t));
 eq('the focus on a button: the same words selected, the focus stays', [words(), document.activeElement === button], ['tikají', true]);
+theirs(write('a1', (t) => 'Moje ' + t));
+root.focus();
+eq('… and backwards again when the focus is back', sel(), ['a1', 24, 'a1', 18]);
 
 // ---- a menu or a panel comes back to a range kept meanwhile
 for (const back of [false, true]) {
@@ -225,6 +232,18 @@ for (const back of [false, true]) {
   theirs(write('d1', (t) => 'No ' + t));
   getSelection()!.removeAllRanges();
   eq(`the range kept for a menu${back ? ', backwards' : ''}`, [ed.restoreSelection(range), sel(), document.activeElement === root], [true, back ? ['d1', 6, 'a1', 13] : ['a1', 13, 'd1', 6], true]);
+}
+
+// ---- „Jen piš dál“: the first writable paragraph, selected, deleted by a colleague
+{
+  await load();
+  select(['s2', 0]);
+  ed.setWriteLock(true);
+  select(['s2', 0], ['a3', 5]);
+  theirs(without('s2'));
+  document.dispatchEvent(new Event('selectionchange'));
+  eq('the lock stays, what is selected too', [ed.writeLocked, sel()], [true, ['a2', 0, 'a3', 5]]);
+  ed.setWriteLock(false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

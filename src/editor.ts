@@ -276,6 +276,14 @@ const offsetIn = (el: HTMLElement, m: Node): number => {
 const isOwn = (n: Node): boolean => n.nodeType === Node.TEXT_NODE || n.nodeName === 'BR' || isSplitMark(n) || (isFmSpan(n) && Array.from(n.childNodes).every((x) => x.nodeType === Node.TEXT_NODE));
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
+/** A range kept for a menu, with the nodes its ends were put in (others now: its text was drawn again). */
+interface KeptRange {
+  range: Range;
+  from: Node;
+  to: Node;
+  backward: boolean;
+}
+
 /** Spans without footnotes (a working note never has one – #359). */
 const withoutNotes = (spans: readonly Span[]): Span[] => spans.filter((m) => m.k !== 'footnote');
 
@@ -340,6 +348,7 @@ export class ScriptEditor {
       this.composing = false;
       this.heldKey = null;
     });
+    root.addEventListener('focus', () => this.turnBack());
     root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
@@ -864,10 +873,10 @@ export class ScriptEditor {
     if (!r || !this.root.contains(r.startContainer) || !this.root.contains(r.endContainer)) return null;
     const range = r.cloneRange();
     // (Nobody says when a menu is done with it: the last few, one may be open over another.)
-    this.ranges = [...this.ranges.slice(-3), { range, from: r.startContainer, to: r.endContainer, backward: isBackward(sel!) }];
+    this.ranges = [...this.ranges.slice(-3), { range, from: r.startContainer, to: r.endContainer, backward: this.isBack(sel!) }];
     return range;
   }
-  private ranges: { range: Range; from: Node; to: Node; backward: boolean }[] = [];
+  private ranges: KeptRange[] = [];
 
   /**
    * Back to a saved selection (the script's context menu closed by Esc / „Kopírovat“, D-099): the
@@ -1292,7 +1301,7 @@ export class ScriptEditor {
 
   /** An element drawn anew from its pieces of text; the marks of page breaks and the selection stay where they were. */
   private redrawRuns(el: HTMLElement, runs: Run[]) {
-    const saved = this.endsIn(el);
+    const back = this.holdIn(el);
     const marks = Array.from(el.children)
       .filter(isSplitMark)
       .map((m) => ({ m, at: offsetIn(el, m) }));
@@ -1301,7 +1310,7 @@ export class ScriptEditor {
     if (runs.some((r) => STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight || r.f.fn)) this.drawn = true;
     if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
     for (const { m, at } of marks) this.insertAt(el, at, m);
-    if (saved) this.putBack(saved.a, saved.f);
+    back();
   }
 
   /** The selected pieces of the elements (one collapsed piece = the caret); null = no selection in the script. */
@@ -1627,8 +1636,11 @@ export class ScriptEditor {
     const els = this.els();
     let i = els.findIndex((el) => el.dataset.id === this.lockFrom);
     if (i < 0) {
-      const c = this.getCaret();
-      i = c ? els.indexOf(c.el) : -1;
+      // (Of a selection its start: what is selected was writable.)
+      const sel = window.getSelection();
+      const ends = sel?.rangeCount ? [this.pointFor(sel.anchorNode, sel.anchorOffset), this.pointFor(sel.focusNode, sel.focusOffset)] : [];
+      i = Math.min(...ends.map((c) => (c ? els.indexOf(c.el) : -1)), els.length);
+      if (i === els.length) i = -1;
       if (i < 0) i = els.length - 1;
       if (i < 0) return -1;
       if (!els[i].dataset.id) els[i].dataset.id = uid();
@@ -2064,7 +2076,7 @@ export class ScriptEditor {
     if (have.length === want.length && have.every((m, k) => m.dataset.key === want[k].key && offsetIn(el, m) === want[k].s.offset)) return;
 
     // The selection by text offsets: kept where it was.
-    const saved = this.endsIn(el);
+    const back = this.holdIn(el);
     for (const m of have) m.remove();
     el.normalize();
     const len = textOf(el).length;
@@ -2073,7 +2085,7 @@ export class ScriptEditor {
       if (s.offset < 0 || (s.offset > 0 && s.offset >= len)) continue;
       this.insertAt(el, s.offset, this.splitMark(s, key, !!el.dataset.dual));
     }
-    if (saved) this.putBack(saved.a, saved.f);
+    back();
   }
 
   /**
@@ -2103,13 +2115,27 @@ export class ScriptEditor {
     }
   }
 
-  /** The selection (its anchor and focus) when an end of it is in `el`, which is to be drawn again. */
-  private endsIn(el: HTMLElement): { a: Point; f: Point } | null {
+  /** The selection and the ranges kept for a menu with an end in `el`, which is to be drawn again with the same text: a function that puts them back. */
+  private holdIn(el: HTMLElement): () => void {
+    const inEl = (...n: (Node | null)[]) => n.some((x) => el.contains(x));
     const sel = window.getSelection();
-    if (!sel?.rangeCount || !(el.contains(sel.anchorNode) || el.contains(sel.focusNode))) return null;
-    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
-    const f = this.pointFor(sel.focusNode, sel.focusOffset);
-    return a && f && { a, f };
+    const live = !!sel?.rangeCount && inEl(sel.anchorNode, sel.focusNode);
+    const [a, f] = live ? [this.pointFor(sel!.anchorNode, sel!.anchorOffset), this.pointFor(sel!.focusNode, sel!.focusOffset)] : [null, null];
+    const ranges = this.ranges.flatMap((k) => {
+      const { startContainer: n, endContainer: m } = k.range;
+      const [s, e] = n === k.from && m === k.to && inEl(n, m) ? [this.pointFor(n, k.range.startOffset), this.pointFor(m, k.range.endOffset)] : [null, null];
+      return s && e ? [() => this.putRange(k, s, e)] : [];
+    });
+    return () => {
+      for (const put of ranges) put();
+      if (a && f) this.putBack(a, f);
+    };
+  }
+
+  private putRange(k: KeptRange, s: Point, e: Point) {
+    k.range.setStart(...this.nodeAt(s.el, s.offset));
+    k.range.setEnd(...this.nodeAt(e.el, e.offset));
+    [k.from, k.to] = [k.range.startContainer, k.range.endContainer];
   }
 
   /** The selection back at its places after the page changed under it – not touched when it is there, and never taking the focus. */
@@ -2130,6 +2156,20 @@ export class ScriptEditor {
     const r = sel.getRangeAt(0);
     r.setStart(...(back ? ([fn, fo] as const) : ([an, ao] as const)));
     r.setEnd(...(back ? ([an, ao] as const) : ([fn, fo] as const)));
+    // (A range has no direction: selected backwards again once the script has the focus.)
+    this.turned = back ? { an, ao, fn, fo } : null;
+  }
+  private turned: { an: Node; ao: number; fn: Node; fo: number } | null = null;
+
+  /** The selection was made from its end – also one moved while the focus was elsewhere. */
+  private isBack(sel: Selection): boolean {
+    const [t, r] = [this.turned, sel.getRangeAt(0)];
+    return isBackward(sel) || (!!t && !r.collapsed && r.startContainer === t.fn && r.startOffset === t.fo && r.endContainer === t.an && r.endOffset === t.ao);
+  }
+  private turnBack() {
+    const [t, sel] = [this.turned, window.getSelection()];
+    if (t && sel?.rangeCount && this.isBack(sel) && !isBackward(sel)) sel.setBaseAndExtent(t.an, t.ao, t.fn, t.fo);
+    this.turned = null;
   }
 
   /**
@@ -2140,13 +2180,15 @@ export class ScriptEditor {
   private holdSelections(): (skip?: boolean) => void {
     const sel = window.getSelection();
     const live = sel?.rangeCount && this.root.contains(sel.anchorNode) && this.root.contains(sel.focusNode) && (document.activeElement === this.root || !sel.isCollapsed) ? sel : null;
-    const own = live && { an: live.anchorNode, ao: live.anchorOffset, fn: live.focusNode, fo: live.focusOffset, back: isBackward(live) };
+    const own = live && { an: live.anchorNode, ao: live.anchorOffset, fn: live.focusNode, fo: live.focusOffset, back: this.isBack(live) };
     const ranges = this.ranges.map((k) => ({ k, sc: k.range.startContainer, so: k.range.startOffset, ec: k.range.endContainer, eo: k.range.endOffset }));
     if (!own && !ranges.length) return () => {};
     const was = this.els();
     const texts = was.map((el) => this.held(el).text);
     const point = (n: Node | null, o: number): Place<HTMLElement> | null => this.pointFor(n, o);
-    const [a, f] = own ? [point(own.an, own.ao), point(own.fn, own.fo)] : [null, null];
+    const ends = own ? [point(own.an, own.ao), point(own.fn, own.fo)] : [null, null];
+    // (Moved while the focus was elsewhere, it lost its direction: `isBack`.)
+    const [a, f] = live && own?.back && !isBackward(live) ? [ends[1], ends[0]] : ends;
     const places = ranges.map((r) => [point(r.sc, r.so), point(r.ec, r.eo)] as const);
     const is = (p: Point | null, q: Point) => p?.el === q.el && p.offset === q.offset;
     const now = (s: Place<HTMLElement> | null, e: Place<HTMLElement> | null) => (s && e ? movedSelection(was, texts, this.els(), textOf, s, e) : null);
@@ -2155,16 +2197,15 @@ export class ScriptEditor {
         const to = now(...places[i]);
         const r = k.range;
         if (!to || (r.startContainer === sc && r.startOffset === so && r.endContainer === ec && r.endOffset === eo && is(this.pointFor(sc, so), to.s) && is(this.pointFor(ec, eo), to.e))) return;
-        r.setStart(...this.nodeAt(to.s.el, to.s.offset));
-        r.setEnd(...this.nodeAt(to.e.el, to.e.offset));
-        [k.from, k.to] = [r.startContainer, r.endContainer];
+        this.putRange(k, to.s, to.e);
       });
       if (skip || !own || !sel) return;
       const to = own.back ? now(f, a) : now(a, f);
       if (!to) return;
       const [na, nf] = own.back ? [to.e, to.s] : [to.s, to.e];
       const same = sel.anchorNode === own.an && sel.anchorOffset === own.ao && sel.focusNode === own.fn && sel.focusOffset === own.fo;
-      if (!same || !is(this.pointFor(own.an, own.ao), na) || !is(this.pointFor(own.fn, own.fo), nf)) this.putBack(na, nf);
+      const [pa, pf] = a === ends[0] ? [na, nf] : [nf, na];
+      if (!same || !is(this.pointFor(own.an, own.ao), pa) || !is(this.pointFor(own.fn, own.fo), pf)) this.putBack(na, nf);
     };
   }
 

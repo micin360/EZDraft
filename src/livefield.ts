@@ -46,16 +46,46 @@ export function movedCaret(was: string, is: string, at: number, right = false): 
 }
 
 /**
- * Where a selection is after `was` became `is` (#823): at the same words. Where the two texts alone don't tell which of the
- * repeated letters is the new one („aa“ → „aaa“), the selected words stay selected as they were.
+ * Where a selection is after `was` became `is` (#823): at the words of it that stayed, with what was written among them. It
+ * never takes in a word that was there and not selected; all of it gone = a caret there.
  */
 export function movedRange(was: string, is: string, s: number, e: number): [number, number] {
-  const from = movedCaret(was, is, s, s !== e);
-  const to = Math.max(from, movedCaret(was, is, e));
+  if (was === is) return [s, e];
+  if (s === e) return [movedCaret(was, is, s), movedCaret(was, is, s)];
+  const d = textDiff(was, is);
+  const by = is.length - was.length;
+  // (Written right before it: that is not in it.)
+  let from = s < d.p || (s === d.p && d.oldEnd > d.p) ? s : s >= d.oldEnd ? s + by : -1;
+  let to = e <= d.p ? e : e >= d.oldEnd ? e + by : -1;
+  if (from < 0 || to < 0) {
+    // An end inside the changed part: by the words that stayed.
+    const [a, b] = [tokens(was), tokens(is)];
+    const map = matchMap(a, b);
+    const starts = b.reduce<number[]>((l, x) => (l.push(l[l.length - 1] + x.length), l), [0]);
+    let [first, last, before] = [-1, -1, d.p];
+    for (let i = 0, at = 0; i < a.length && at < e; at += a[i++].length) {
+      if (map[i] < 0) continue;
+      const end = at + a[i].length;
+      if (end <= s) before = Math.max(before, starts[map[i]] + a[i].length);
+      else {
+        if (first < 0) first = starts[map[i]] + Math.max(0, s - at);
+        last = starts[map[i]] + Math.min(end, e) - at;
+      }
+    }
+    // What is the same at the start and at the end of both texts stayed too, also a part of a word.
+    if (to < 0) to = from >= 0 && from <= d.p ? Math.max(d.p, last) : last;
+    else first = first < 0 ? d.newEnd : Math.min(first, d.newEnd);
+    if (from < 0) from = first;
+    if (from < 0 || to < 0) from = to = Math.min(before, d.newEnd);
+    if (inPair(is, from)) from--;
+    if (inPair(is, to)) to--;
+    to = Math.max(from, to);
+  }
+  // Where the texts alone don't tell which of the repeated letters is the new one („aa“ → „aaa“): the same words selected.
   const words = was.slice(s, e);
-  if (was === is || !words || is.slice(from, to) === words) return [from, to];
+  if (is.slice(from, to) === words) return [from, to];
   if (is.startsWith(was.slice(0, e))) return [s, e];
-  if (is.endsWith(was.slice(s))) return [s + is.length - was.length, e + is.length - was.length];
+  if (by > 0 && is.endsWith(was.slice(s))) return [s + by, e + by];
   const at = is.indexOf(words);
   const once = at >= 0 && is.indexOf(words, at + 1) < 0 && was.indexOf(words) === s && was.indexOf(words, s + 1) < 0;
   return once ? [at, at + words.length] : [from, to];
