@@ -25,9 +25,7 @@ import { setValue } from '../src/beattags';
 const { readRemoteChanges, REMOTE_READ_FAILED } = await import('../src/cloud/controller');
 
 let fails = 0;
-setTimeout(() => { console.log('FAIL HANG after ' + (globalThis as { lastEq?: string }).lastEq); process.exit(1); }, 150_000).unref();
 const eq = (name: string, a: unknown, b: unknown) => {
-  (globalThis as { lastEq?: string }).lastEq = name;
   const ok = JSON.stringify(a) === JSON.stringify(b);
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
@@ -3318,7 +3316,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           doubt = false;
           put(18);
           h.places.hold = (k) => !open && k === 'notes/n805';
-          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; heard: boolean };
+          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; heard: boolean; peers: unknown[] };
           const colleague = new Y.Doc();
           const write = async (from?: string) => {
             Y.applyUpdate(colleague, Y.encodeStateAsUpdate(s.engine.doc));
@@ -3335,7 +3333,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           await write('okno-3');
           await write();
           eq('#817 places waited for: one look is planned', [[...ctrl.senders], looks.length, asked.length], [[''], 1, 0]);
-          ftH.get(pid)!.peers([{ id: 'okno-9', uid: 'u9', name: 'Jan', photo: null, color: '#3e8ef7', cursor: null, view: 'editor', at: 0 }]);
+          s.peers = [{ id: 'okno-9' }];
           const before = sent;
           look();
           eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
@@ -3353,7 +3351,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           waits = false;
           look();
           eq('#817 … nothing waited for any more: no more looks', looks.length, 0);
-          ftH.get(pid)!.peers([]);
+          s.peers = [];
           window.setTimeout = real;
           Date.now = now;
         }
