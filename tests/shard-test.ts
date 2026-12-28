@@ -31,7 +31,7 @@ eq('the order of the files does not matter', split([...suites].reverse(), 4), sp
 eq('a new suite gets a part by itself', split([...suites, { name: 'brand-new-test.ts', size: 10 }], 4).flat().includes('brand-new-test.ts'), true);
 {
   // A weight of a suite that is gone, and suites without a weight, change nothing about who runs.
-  const table = SECONDS as Record<string, number>;
+  const table = SECONDS;
   const before = { ...table };
   table['gone-test.ts'] = 100_000;
   table[names[0]] = 100_000;
