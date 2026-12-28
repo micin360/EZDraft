@@ -59,6 +59,8 @@ const onServer = (pid: string, title: string, more: Record<string, unknown> = {}
 
 let open: Project = newProject();
 let loc: string | null = null;
+let written: string | null = null;
+const onDisk = new Set<string>();
 let endWith: boolean | 'none' = true;
 const asks: string[] = [];
 const kept: string[] = [];
@@ -87,7 +89,8 @@ const host = {
   },
   saveConflictCopy: async () => true,
   locKey: () => loc,
-  currentFile: () => null,
+  currentFile: () => (written && loc ? { loc, content: written } : null),
+  localFile: async (l: string) => onDisk.has(l),
   fileChanged() {},
   saveCurrent: async () => true,
   endWithoutFile: async () => {
@@ -249,6 +252,38 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   eq('… its older file into the trash: it still has one', [doc('pPC')?.filed, await seen()], [true, false]);
   await ctrl.fileGone('local:C:/P/PC/PC.aidraft.json');
   eq('… this one deleted too: the card', [doc('pPC')?.filed, await seen()], [false, true]);
+  // „Uložit jako“ from a file on Drive, nothing written after it, the old file into the trash; then on another device
+  await putDoc({ key: 'synced:pPC', content: 'x', version: 'drive:stary' });
+  await ctrl.openCloud('pPC', false, false, true);
+  await settle(20);
+  loc = 'local:C:/P/PC/PC.aidraft.json';
+  written = JSON.stringify(open);
+  ctrl.inFile();
+  await ctrl.fileGone('drive:stary');
+  await ctrl.synced();
+  await settle(20);
+  const openNow = doc('pPC')?.filed;
+  const place = (await getDoc('synced:pPC'))?.version;
+  await another();
+  written = null;
+  eq('saved elsewhere, the old file into the trash: it still has one, its place is known', [openNow, place, await ctrl.fileGone('drive:stary'), await seen()], [true, 'local:C:/P/PC/PC.aidraft.json', false, false]);
+  onDisk.add('local:C:/P/PC/PC.aidraft.json');
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: false }); // (the other device knew only the old file)
+  const still = await seen();
+  await settle(30);
+  eq('… the old file into the trash on another device: told again that it has one', [still, doc('pPC')?.filed, await seen()], [false, true, false]);
+  // Never opened here, the server doesn't answer: told with the next list
+  onServer('pNikdy', 'Nikdy tady', { filed: true });
+  await ctrl.listShared();
+  await settle(20);
+  network(false);
+  await ctrl.fileGone('drive:nikdy', async () => ({ pid: 'pNikdy', owner: 'uA' }));
+  network(true);
+  const late = (await list()).some(([id]) => id === 'pNikdy');
+  await settle(30);
+  eq('the file of a project never opened here, the server not answering: the card, told later', [late, doc('pNikdy')?.filed], [true, false]);
+  store.delete('projects/pNikdy');
+  await db.docs.delete(shareKey('uA', 'pNikdy'));
   // The server not told (its limit): the card is there at once, told with the next list
   await ctrl.openCloud('pPC', false, false, true);
   await another();

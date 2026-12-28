@@ -163,6 +163,8 @@ export interface CloudHost {
   claimShared?(): Promise<boolean>;
   /** Its sharing is to end and it has no file (#831): saved first, or the user ends it without; false = it goes on. */
   endWithoutFile?(): Promise<boolean>;
+  /** The local file `loc` (`local:…`) is there on this computer (#831). */
+  localFile?(loc: string): Promise<boolean>;
   /** The lock `claimShared` took is still this window's (D-203). Missing = true. */
   holdsShared?(): boolean;
   /** The sharing was not turned on after all. */
@@ -1334,18 +1336,25 @@ export class CloudController {
 
   /** What the server says of the own projects' files stays known without it – and what it wasn't told goes again (#831). */
   private async noteServer(uid: string, list: CloudProjectInfo[]): Promise<void> {
-    this.filedThere = { uid, any: list.some((p) => p.owner === uid && p.filed !== false) };
+    this.filedThere = { uid, list: list.filter((p) => p.owner === uid && p.filed !== false) };
     for (const p of list) {
       if (p.owner !== uid) continue;
       const known = (await this.cachedShare(uid, p.id))?.info;
       if (p.filed === undefined && !known?.untold) continue;
       if (known?.untold && !!known.filed !== p.filed) await this.sayFiled(uid, p.id, !!known.filed);
+      // Another device put an older file into the trash: the project still has the one here.
+      else if (known?.filed && p.filed === false && (await this.fileHere(p.id))) await this.sayFiled(uid, p.id, true);
       else if (known && p.filed !== undefined && (known.filed !== p.filed || known.untold)) await this.keepFiled(uid, p.id, p.filed);
     }
   }
 
-  /** Of the last list: some own project may have a file somewhere (#831). */
-  private filedThere: { uid: string; any: boolean } | null = null;
+  /** The own projects of the last list that may have a file somewhere (#831). */
+  private filedThere: { uid: string; list: CloudProjectInfo[] } | null = null;
+
+  private async fileHere(pid: string): Promise<boolean> {
+    const loc = (await getDoc(`synced:${pid}`))?.version;
+    return !!loc?.startsWith('local:') && !!(await this.host.localFile?.(loc).catch(() => false));
+  }
 
   /** Known here at once; the server told now, or with the next list when that fails. */
   private async sayFiled(uid: string, pid: string, filed: boolean): Promise<void> {
@@ -1391,17 +1400,21 @@ export class CloudController {
   async fileGone(loc: string, sharing?: () => Promise<Project['share']>): Promise<boolean> {
     const uid = this.user?.uid;
     if (!uid) return false;
+    // Only an older or a copied file: the project shown is saved elsewhere since.
+    const shown = isFile(this.host.locKey()) && this.host.locKey() !== loc ? this.host.project().share?.pid : null;
     const rows = await db.docs.where('key').startsWith(shareKey(uid, '')).toArray().catch(() => []);
     for (const r of rows) {
       const { info, role } = (r.info ?? {}) as { info?: CloudProjectInfo; role?: Role };
-      if (info && role === 'owner' && (await getDoc(`synced:${info.id}`))?.version === loc) return this.sayFiled(uid, info.id, false).then(() => true);
+      if (info && role === 'owner' && info.id !== shown && (await getDoc(`synced:${info.id}`))?.version === loc) return this.sayFiled(uid, info.id, false).then(() => true);
     }
-    if (this.filedThere?.uid === uid && !this.filedThere.any) return false; // no content is read for nothing
+    const there = this.filedThere?.uid === uid ? this.filedThere.list : null;
+    if (there && !there.length) return false; // no content is read for nothing
     const share = await sharing?.();
     if (share?.owner !== uid || !SHARED_PID.test(share.pid)) return false;
-    // Only an older or a copied file (saved elsewhere since): the project still has its own.
-    if (isFile((await getDoc(`synced:${share.pid}`))?.version)) return false;
-    if (this.host.project().share?.pid === share.pid && isFile(this.host.locKey())) return false;
+    if (share.pid === shown || isFile((await getDoc(`synced:${share.pid}`))?.version)) return false;
+    // Never opened here: known from now on, so that the server is told also when it doesn't answer now.
+    const info = there?.find((p) => p.id === share.pid);
+    if (info && !(await this.cachedShare(uid, share.pid))) await putDoc({ key: shareKey(uid, share.pid), info: { info, role: 'owner' } });
     await this.sayFiled(uid, share.pid, false);
     return true;
   }

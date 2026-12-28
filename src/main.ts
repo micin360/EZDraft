@@ -2945,6 +2945,11 @@ const cloud = new CloudController({
     return true;
   },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
+  localFile: async (loc) => {
+    if (!isTauri()) return false;
+    const { exists } = await import('@tauri-apps/plugin-fs');
+    return exists(pathOfKey(loc));
+  },
   endWithoutFile: async () => {
     const r = await saveSomewhere(
       'Ukončit sdílení?',
