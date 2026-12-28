@@ -952,8 +952,16 @@ for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) {
   e.receive(f);
   e.type(e.text().length, ' Ano.');
   e.push();
+  // (The one who knows was offline: hears the others first, then writes.)
+  d.receive(e);
+  d.now += 6_000;
   d.push(true);
-  for (let i = 0; i < 3; i++) for (const x of [d, e, f]) for (const y of [d, e, f]) if (x !== y) (x.now += 6_000), x.receive(y) && x.push(true);
+  for (let i = 0; i < 4; i++)
+    for (const x of [e, f, d]) {
+      for (const y of [d, e, f]) if (x !== y) x.receive(y);
+      x.now += 6_000;
+      x.push(true);
+    }
   eq(`#817 a guess written by one, the right place by another later (${ids}): the right one stays`, [d.where(), e.where(), f.where(), openedNow(d)], [MID + 11, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
 }
 // Once in doubt, then written by the one who wrote: known again.

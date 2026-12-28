@@ -56,7 +56,7 @@ export const GONE_MS = 60_000;
 export const LOOK_GAP_MS = 30_000;
 /** … in a hidden window, which looks only once a minute. */
 export const LOOK_GAP_HIDDEN_MS = 90_000;
-/** … the devices one after another: each waits this much longer than the one before it. */
+/** The devices write one after another: each waits this much longer than the one before it. */
 export const TURN_MS = 20_000;
 /** A device knows the places only after such a time: when it opened the project, the shared ones may have just been waiting for that. */
 export const SETTLED_MS = 300_000;
