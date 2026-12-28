@@ -1975,11 +1975,11 @@ export class SyncEngine {
    * `keepCanvas`: canvas collections whose local section is known but may be incomplete – the owner's
    * file was loaded without the canvas (saved by an older app version) and cards were moved / typed
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
-   * `hold`: marks of the text whose new place is not to be written now (#805).
+   * `heldPlace`: marks of the text whose new place is not to be written now (#805).
    */
-  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>, hold?: (k: string) => boolean) {
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>, heldPlace?: (k: string) => boolean) {
     let cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
-    if (hold) cur = this.holdPlaces(cur, hold);
+    if (heldPlace) cur = this.holdPlaces(cur, heldPlace);
     // #419: the old `f/meta` is converted to field items only along with a real edit (opening, collaborators'
     // updates and leaving write nothing); then all of it in this transaction.
     const join = this.metaJoin;

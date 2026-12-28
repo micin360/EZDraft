@@ -368,8 +368,8 @@ eq('an old place: the nearest word, from then on it stays on it', d.where(), MID
 {
   const wrong: string[] = [];
   for (let seed = 1; seed <= 60; seed++) {
-    const rnd = rndFrom(seed);
-    const int = (n: number) => Math.floor(rnd() * n);
+    const int = rndFrom(seed);
+    const rnd = () => int(1000) / 1000;
     const words = ['ano ', 'ne ', 'ano, ', 'a ', 'aa ', 'ano ano '];
     let text = '';
     while (text.length < 40) text += words[int(words.length)];
