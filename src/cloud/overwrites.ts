@@ -2158,6 +2158,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (end - at > WRITING_AGE_MS) return [...out.values()];
         if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
         const [there, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
+        ((globalThis as any).DBG ??= []).push(`${v} over ${over} ${there === undefined ? 'UNDEF' : ''} now ${now === undefined ? 'UNDEF' : String(now).slice(-60)} merged ${merged(v).map((h) => `${h}:${mv().get(`${v}>${h}`)}`)} overmerged ${over ? merged(over) : ''}`);
         // (Written over a version not read yet: made of the one the window had, and merged with that one.)
         const seen = merged(v).filter((h) => mv().get(`${v}>${h}`) === '1' && rawAt(h) !== undefined).sort((x, y) => Number(anc.isMine(x)) - Number(anc.isMine(y)) || Number(x.split(':')[1]) - Number(y.split(':')[1])).pop();
         const was = seen === undefined ? there : rawAt(seen);
