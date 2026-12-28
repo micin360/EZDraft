@@ -584,18 +584,68 @@ for (const [name, seen, other, end, now] of [
   x.rest();
   eq('a collaborator takes letters of their own back beside the user\'s word: nothing', [x.open(), x.t.said], [[], []]);
 }
-for (const [name, put, now] of [
-  ['a comma and a word', 'Vchází žena, Jana sem', 'Vchází žena, Jana tam'],
-  ['a word before it that begins alike', 'Vchází žen a žena sem', 'Vchází žen a žena tam'],
+for (const [name, put, other, now] of [
+  ['a comma and a word', 'Vchází žena, Jana sem', 'Vchází Jana sem', 'Vchází žena, Jana tam'],
+  ['a word before it that begins alike', 'Vchází žen a žena sem', 'Vchází žen a sem', 'Vchází žen a žena tam'],
 ] as const) {
   const x = setup('Vchází sem');
   x.type('Vchází že sem');
   x.type('Vchází žena sem');
-  x.remote(put, ['Vchází že sem', 'Vchází Jana sem']);
+  x.remote(put, ['Vchází že sem', other]);
   x.rest();
   x.remote(now);
   x.rest();
   eq(`${name} beside the user's in the middle, then another word changed: nothing`, [x.open(), x.t.said], [[], []]);
+}
+{
+  // The user's words come back one after the other, an earlier text of theirs beside a later one.
+  const x = setup('Vchází');
+  x.type('Vchází stará');
+  x.type('Vchází stará žena');
+  x.remote('Vchází Jana', ['Vchází Jana', 'Vchází stará']);
+  x.remote('Vchází stará Jana');
+  x.remote('Vchází stará žena Jana');
+  x.rest();
+  eq('the user\'s words back one by one: taken out', x.open(), []);
+  x.remote('Vchází žena Jana');
+  x.rest();
+  eq('… one of them gone: told', x.open().some((c) => c.some((t) => t?.includes('stará žena'))), true);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází Jana', ['Vchází Jana', 'Vchází že']);
+  x.type('Vchází Jana stojí');
+  x.remote('Vchází žena Jana stojí');
+  x.rest();
+  eq('the earlier of two texts of the user back: taken out', x.open(), []);
+  x.remote('Vchází Jana stojí');
+  x.rest();
+  eq('… gone again: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+{
+  const x = setup('Jana');
+  x.type('Jana žen');
+  x.type('Jana žena');
+  x.remote('Jana žen');
+  x.remote('Jana žena', ['Jana žena', 'Jana žen']);
+  x.rest();
+  x.remote('Hana žena');
+  x.rest();
+  eq('a word before the user\'s that ends alike, changed: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází Jana', ['Vchází Jana', 'Vchází že']);
+  x.remote('Vchází žena Jana sem');
+  x.type('Vchází žena Jana sem.');
+  x.rest();
+  x.remote('Vchází žena Jana tam.');
+  x.rest();
+  eq('a collaborator changes a word that came with the user\'s: nothing', [x.open(), x.t.said], [[], []]);
 }
 {
   // … after a step back.
