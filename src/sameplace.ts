@@ -426,8 +426,9 @@ export class SamePlace {
   /** A record `c` was taken out, all of it being in the place (`now`): the user's texts are remembered, and its own. */
   private take(w: Writing, past: (Text & { base?: string; rest?: string; theirs?: boolean })[], now: string, c?: MergeConflict): void {
     const own = [...w.texts.map((x) => ({ ...x, base: w.rest ?? w.base })), ...past.filter((x) => !x.theirs).map((x) => ({ ...x, base: x.rest ?? x.base }))];
+    // (An earlier form of theirs too, with what a collaborator put elsewhere meanwhile – unless the text has it without them.)
     // (Of the user's own conflict the other side is left to its writer. Of two others its writer's window may be closed or away; what the two texts differ in is what may be lost.)
-    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t))));
+    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && !(x.base !== undefined && allIn(t, x.base)))));
     for (const { base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...(sides.length === 2 ? sides : []).map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, base, theirs: true }))]) {
       const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false }, theirs, seen: now };
       if (t.last === base || !isTextPlace(w.place, !isNumber(t.last)) || !this.still(x, now)) continue;
