@@ -1124,6 +1124,30 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   [host.isDesktop, host.recent, host.openRecent, host.openLocal, s.listLocal] = was;
 }
 
+// ---- a folder with more projects (#822): only the open one is „otevřený“, the other is opened; the folder is said
+{
+  const s = store as unknown as { loc: unknown; listLocal(): Promise<unknown[]> };
+  const was = [host.isDesktop, host.recent, host.openLocal, s.listLocal] as const;
+  const opened: string[] = [];
+  host.isDesktop = () => true;
+  host.recent = () => ['D:/Moje/Dva/a.aidraft.json', 'D:/Moje/Dva dalsi/z.aidraft.json'].map((path) => ({ path, name: `nedávný ${path.includes('dalsi') ? 'z' : 'a'}`, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  host.openLocal = async (p) => void opened.push(p.name);
+  s.listLocal = async () => [...['a', 'b'].map((name) => ({ name, dir: 'D:/Moje/Dva', file: `${name}.aidraft.json`, modified: 0 })), { name: 'Celý', dir: 'D:/Moje/Celý', file: 'Celý.aidraft.json', modified: 0 }];
+  s.loc = { kind: 'local', dir: 'D:\\Moje\\Dva', file: 'a.aidraft.json' };
+  hub.hide();
+  await hub.show();
+  await settle();
+  const card = (n: string) => [...document.querySelectorAll<HTMLElement>('.hub-project')].find((c) => c.querySelector('.hub-title')!.textContent === n);
+  const says = (n: string) => [/otevřený/.test(card(n)!.textContent!), /složka/.test(card(n)!.textContent!) && card(n)!.textContent!.includes('Dva')];
+  eq('#822 two projects of one folder: which one is open, their folder', [says('a'), says('b'), says('Celý')], [[true, true], [false, true], [false, false]]);
+  card('b')!.querySelector<HTMLButtonElement>('.hub-open')!.click();
+  await settle();
+  eq('#822 … the other one is opened', opened, ['b']);
+  eq('#822 a recent file is hidden only in a folder listed, not in one whose name begins the same', [!!card('nedávný a'), !!card('nedávný z')], [false, true]);
+  s.loc = { kind: 'memory' };
+  [host.isDesktop, host.recent, host.openLocal, s.listLocal] = was;
+}
+
 // #706: the changes of a backup were sent (or it was taken over) elsewhere: the card goes without coming back here
 {
   hub.hide();
