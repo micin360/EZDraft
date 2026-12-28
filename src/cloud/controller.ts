@@ -2105,6 +2105,7 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      this.watchPlaces();
       if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {

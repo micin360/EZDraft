@@ -1230,6 +1230,17 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
 
 // ---- a long script
 {
+  // Whose version of a mark is shared is found by going through the script (`placeRecord`): not asked for marks as they are there.
+  await both();
+  d.type(LINE.length, ' Ano.');
+  d.push();
+  const real = e.engine!.placeRecord.bind(e.engine!);
+  let asked = 0;
+  e.engine!.placeRecord = (k, b) => (asked++, real(k, b));
+  e.receive(d);
+  eq('#817 text written behind the marks: nothing is looked up for them', asked, 0);
+}
+{
   const many = Array.from({ length: 2700 }, (_, i) => B(`b${i}`, `Odstavec ${i}: Petr jde a Petr stojí, pak Petr mluví o tom, co se stalo včera v lese za městem.`));
   d.engine = null;
   await d.load(project(...many));
