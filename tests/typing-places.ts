@@ -210,10 +210,7 @@ class Device {
     const now = `${short(this.text)}${this.open.map((c) => `\n        ${c.id.slice(-6)} [${short(c.kept)} | ${short(c.other)}]`).join('')}`;
     type W = { done?: number; waits: boolean; had: boolean; tidied: number; ids: Set<string>; texts: { last: string }[]; rounds: { ids: Set<string>; texts: { last: string; told: boolean }[] }[] };
     const w = [...(this.together as unknown as { writing: Map<string, W> }).writing.values()].map((x) => `${x.done} ${x.waits} ${x.had} ${x.tidied} ${[...x.ids].map((i) => i.slice(-6))} (${x.texts.map((t) => short(t.last).slice(9, 25))}) ${x.rounds.map((r) => `<${[...r.ids].map((i) => i.slice(-6))} (${r.texts.map((t) => `${t.told} ${short(t.last).slice(9, 25)}`)})>`).join('')}`).join();
-    const s8 = (t: string) => t.replace('Ranní mlha', '').replace(' leží nad řekou a rybář čeká u starého mostu', '~');
-    const w8 = [...(this.together as unknown as { writing: Map<string, { shown: string; base?: string; done?: number; texts: { last: string; open: boolean; words?: Map<string, number> }[]; rounds: { texts: { last: string; told: boolean }[] }[] }> }).writing.values()].map((x) => `base ${s8(x.base ?? '-')} ${x.texts.map((t) => `(${t.open} ${s8(t.last)} ${[...(t.words ?? [])].map((q) => q.join(':')).join(',')})`).join('')} R ${x.rounds.map((r) => r.texts.map((t) => `${t.told} ${s8(t.last)}`).join()).join('/')}`);
-    trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why} ${s8(this.text)} ${w8} #${this.open.length}`);
-    if (now === '-') trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: {${w}} ${now}`);
+    if (now !== this.logged || why === 'over') trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: {${w}} ${now}`);
     this.logged = now;
   }
   private logged = '';
@@ -501,7 +498,6 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
     const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
     for (let i = 0; i < 5; i++) rnd(2);
     const clock = new Clock();
-    trace = [];
     const most = [60, 200, 500, 1_200][rnd(4)];
     const all = opened((rnd(2) ? [1, 2] : [2, 1]).map((id) => new Device(clock, id, () => 20 + rnd(most), rnd(2) > 0, () => 0)), FIELDS[0]);
     const [x, y] = all;
@@ -531,15 +527,13 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
       let at = 3_000;
       for (const c of t) clock.at((at += 130 + (c === ' ' ? 0 : rnd(60))), () => d.key(c));
     }
-    clock.run();
-    const steps810 = trace ?? [];
     trace = null;
+    clock.run();
     const added = (d: Device) => d.records().filter((r) => !before.includes(r));
     const words = [A, B, C, D].flatMap((t) => t.trim().split(' '));
     const gone = all.flatMap((d) => words.filter((w) => ![d.text, ...added(d)].join(' ').includes(w)));
     lost += Number(gone.length > 0 || x.text !== y.text);
     more += Number(between.length > 0 || all.some((d) => added(d).length !== 1));
-    if (slips === 'more' && !first && k === 18) for (const l of steps810.slice(-400)) console.log(`FAIL @ ${l}`);
     if ((gone.length || x.text !== y.text || between.length || all.some((d) => added(d).length !== 1)) && bad.length < 3) bad.push(`${k} (${most} ms): ${JSON.stringify(x.text)}${gone.length ? ` lost ${gone.join()}` : ''} between ${between.length}, ${added(x).join(' ¶ ')}`);
   }
   eq(`two people elsewhere, slips put right: ${slips}${first ? ', a conflict before' : ''}, then at one place, ${n} random runs: with a word lost or two texts, with other records than the one`, [lost, more, bad], [0, 0, []]);

@@ -45,33 +45,35 @@ const LATE_MS = 5_000;
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
 
-/** The words of a text (a time or a number is one, a sign for itself, no punctuation), each with how many times it is there. */
+/** A word of a text (a time or a number is one, a sign for itself, no punctuation). */
+const WORD = /(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu;
+/** The words of a text, each with how many times it is there. */
 function wordsOf(t: string): Map<string, number> {
   const out = new Map<string, number>();
-  for (const [w] of t.matchAll(/(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu)) out.set(w, (out.get(w) ?? 0) + 1);
+  for (const [w] of t.matchAll(WORD)) out.set(w, (out.get(w) ?? 0) + 1);
   return out;
+}
+/** The words of `t` by twos, as they stand beside one another (also its beginning and its end), with how many times. */
+function pairsOf(t: string): Map<string, number> {
+  const out = new Map<string, number>();
+  const words = ['', ...[...t.matchAll(WORD)].map(([w]) => w), ''];
+  for (let i = 1; i < words.length; i++) out.set(`${words[i - 1]} ${words[i]}`, (out.get(`${words[i - 1]} ${words[i]}`) ?? 0) + 1);
+  return out;
+}
+/**
+ * Whether `v` may have again something the user took out when they made `last` of `base`: words stand there beside one
+ * another as they did before (the same word alone, „a“, may be anybody's new one). Only a sign taken out: it cannot be told.
+ */
+function cameBack(base: string, last: string, v: string): boolean {
+  const [had, has, now] = [pairsOf(base), pairsOf(last), pairsOf(v)];
+  if ([...now].some(([x, n]) => n > (has.get(x) ?? 0) && (had.get(x) ?? 0) > (has.get(x) ?? 0))) return true;
+  return lostIn(base, last).some(({ gone, put }) => fewer(gone, put).length === 0);
 }
 /** The words of `gone` that are not in `put`. */
 function fewer(gone: string, put: string): string[] {
   const has = wordsOf(put);
   return [...wordsOf(gone)].filter(([w, n]) => (has.get(w) ?? 0) < n).map(([w]) => w);
 }
-/** The words of `base` taken out of their places when `last` was made of it; null = a sign only: that it came back cannot be told. */
-function takenOut(base: string, last: string): Set<string> | null {
-  const out = new Set<string>();
-  for (const { gone, put } of lostIn(base, last)) {
-    const words = fewer(gone, put);
-    if (!words.length) return null;
-    for (const w of words) out.add(w);
-  }
-  return out;
-}
-/** Whether `v` has again what was taken out (`out`) – not a common word only („a“) among others newly written. */
-const cameBack = (out: ReadonlySet<string>, last: string, v: string) =>
-  out.size > 0 && lostIn(v, last).some(({ gone, put }) => {
-    const more = fewer(gone, put);
-    return more.length > 0 && more.filter((w) => out.has(w)).length * 2 >= more.length;
-  });
 /** `words` with those the user put in and took out when they made `now` of `was`. */
 function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string, now: string): Map<string, number> {
   const out = new Map(words);
@@ -399,12 +401,10 @@ export class SamePlace {
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words = t.words): boolean {
     if (this.inside(w, t.last, v)) return true;
     if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
-    const out = takenOut(w.base, t.last);
-    if (!out || cameBack(out, t.last, v)) return false;
+    if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string) => x.match(/\p{P}/gu)?.length ?? 0;
     return lostIn(t.last, v).every(({ gone, put }) => {
-      const has = wordsOf(put);
-      return signs(gone) <= signs(put) && [...wordsOf(gone)].every(([x, n]) => (has.get(x) ?? 0) >= n || ((words.get(x) ?? 0) === 0 && !out.has(x)));
+      return signs(gone) <= signs(put) && fewer(gone, put).every((x) => (words.get(x) ?? 0) === 0);
     });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
