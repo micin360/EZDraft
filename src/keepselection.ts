@@ -79,7 +79,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // that looks like it, or one that was not selected, is never taken for it.
     const under = before.slice(h < 0 ? 0 : texts[h].length + 1);
     const joined = h >= 0 && after.startsWith(texts[h]) && after.endsWith(under) && after.length >= before.length - 1;
-    if (!joined && m - from > 1 && i >= from && i < m && (i > h || x === texts[h].length)) {
+    if (!same && !joined && m - from > 1 && i >= from && i < m && (i > h || x === texts[h].length)) {
       const f = Math.max(x, leftFrom(before, after, x));
       if (f < y) [a, b] = [f, y].map((o) => after.length - before.length + o);
       // Nothing: from the text below on – or still from the end of the one above, when it was selected from there.
