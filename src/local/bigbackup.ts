@@ -67,8 +67,9 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
     keys: () => within(keysWithPrefix(BIG_PREFIX), waitMs),
     log(id, entry, base) {
       return new Promise<boolean>((r) => {
+        let tx: IDBTransaction | null = null;
         try {
-          const tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
+          tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
           tx.oncomplete = () => r(true);
           tx.onabort = () => r(false);
           const docs = tx.objectStore('docs');
@@ -76,7 +77,13 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
           docs.put({ key: LOG_PREFIX + id, content: entry.content, info: { n: entry.n }, updatedAt: entry.at });
           tx.commit?.();
         } catch {
-          r(false); // not open (yet), closing
+          // Not open (yet), closing; never one of the two rows alone.
+          try {
+            tx?.abort();
+          } catch {
+            /* over already */
+          }
+          r(false);
         }
       });
     },

@@ -122,7 +122,7 @@ const project = (n: number): Any => {
   const nfc = String.prototype.normalize;
   String.prototype.normalize = function (this: string, ...a) {
     asked++;
-    return nfc.apply(this, a as []);
+    return nfc.apply(this, a as unknown as []);
   };
   const got = contentHash(big);
   String.prototype.normalize = nfc;
