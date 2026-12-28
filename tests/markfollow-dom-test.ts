@@ -683,9 +683,14 @@ await both();
   d.push('all');
   eq('a file with an older place opened: the shared one is not written over', await opened(MID), [0, MID + 6]);
   await both();
-  d.type(0, 'Ano. ');
+  d.type(0, FILL.slice(0, 13));
   d.push();
-  eq('… the one who wrote did not get to write the places: written from the file', await opened(MID + 5), [3, MID + 5]);
+  eq('… the one who wrote did not get to write the places: written from the file', await opened(MID + 13), [3, MID + 13]);
+  await both();
+  e.type(0, 'Ano. ');
+  e.push();
+  d.receive(e);
+  eq('… nor did a collaborator who did not make the marks', await opened(MID + 5), [3, MID + 5]);
 }
 await both();
 {
