@@ -121,6 +121,13 @@ function windowOf(locks?: InstanceType<typeof ProjectLocks>) {
   return Object.assign(w, { store, open, type, send });
 }
 type Win = ReturnType<typeof windowOf>;
+/** A window is done with: its outbox (one for the whole device) sends nothing for the others any more. */
+const done = (...list: Win[]) =>
+  list.forEach((w) =>
+    w.queue.register('drive-save', async () => {
+      throw new NotReady('test');
+    }),
+  );
 /** The requests something took. */
 const asked = async (f: () => Promise<unknown>) => {
   const from = drive.log.length;
@@ -313,15 +320,28 @@ for (const low of [false, true]) {
   await other(f, add(2, 'Odjinud.'));
   f.appProperties = { ...mine, ...f.appProperties };
   await A.store.checkNewer();
-  meanwhile(async () => {
+  // (Drive's marks and content are read, then the newer save goes: the answer is from before it.)
+  const [read, was] = [f.content!, JSON.stringify(drive.view(f))];
+  D.scaleDriveTimeouts(1);
+  const head = L.parseMarks(f.appProperties)?.head?.h === (await L.contentId(read));
+  let media = 0;
+  drive.intercept = async (m, url) => {
+    if (m !== 'GET' || !url.pathname.endsWith(`/${f.id}`)) return undefined;
+    const content = url.searchParams.get('alt') === 'media';
+    if (content) media++;
+    // The last thing it asks: the content, or the marks once more when they name another one.
+    if (content !== head || media !== 1) return content ? new Response(read) : undefined;
     drive.intercept = null;
     A.type(1, 'Moje druhá.');
     await A.send(f.id);
-  });
+    return new Response(content ? read : was, content ? {} : { headers: { 'Content-Type': 'application/json' } });
+  };
   await A.store.loadNewer();
+  const raced = !drive.intercept;
   drive.intercept = null;
+  D.scaleDriveTimeouts(0.01);
   await A.send(f.id);
-  eq('an own save overwritten there and newer work sent meanwhile: an older content never goes over it', texts(f.content!), ['Jedna. Moje první.', 'Dva. Moje druhá.', 'Tři. Odjinud.']);
+  eq('an own save overwritten there and newer work sent meanwhile: an older content never goes over it', [raced, texts(f.content!)], [true, ['Jedna. Moje první.', 'Dva. Moje druhá.', 'Tři. Odjinud.']]);
 }
 {
   // The device couldn't store what it opened: it is shown all the same, so it is not newer.
@@ -405,6 +425,7 @@ for (const low of [false, true]) {
   B.queue.retryRefused(0);
   await B.send(f.id);
   eq('… room again: both on Drive', texts(f.content!), ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']);
+  done(B);
 }
 {
   // Saved again while „Načíst“ merges what was unsent: it goes on with that, no error said
@@ -539,6 +560,7 @@ for (const low of [false, true]) {
   await R.store.checkNewer();
   await R.store.loadNewer();
   eq('… which the reading window gets too', texts(R.shown), ['Jedna. Odjinud.', 'Dva. Z prvního okna.', 'Tři.']);
+  done(E, R);
 }
 
 {
@@ -578,6 +600,7 @@ for (const low of [false, true]) {
     await R2.send(g.id);
     await E2.store.checkNewer();
     eq('… its save sent by the window that took over: not news', [t2.ok, E2.store.readOnly, texts(g.content!)[0], news(E2)], [true, true, 'Jedna. Uloženo, neodesláno.', null]);
+    done(E2, R2);
   }
   // Work this window lost editing with and that couldn't be kept: never replaced
   await E.store.checkNewer();
@@ -587,6 +610,7 @@ for (const low of [false, true]) {
   E.copyOk = false;
   const e = await E.store.loadNewer().catch((x: Error) => x.message);
   eq('unsaved work that can’t be kept as a copy: not replaced', [typeof e === 'string' && e.includes('kopii'), texts(E.shown)[0].endsWith('Neuloženo.')], [true, true]);
+  done(E, R);
 }
 
 // ------------------------------------------------------------------ 6. the bar
