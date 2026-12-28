@@ -221,6 +221,112 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     sync(all);
     eq(`${name}: taken back by both devices, deleted again: gone`, shown(all), everywhere(all, [OTHER]));
   }
+  {
+    // The move comes before its device reads the deletion, and that device deletes it before it reads it was taken back.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    const from = (d: Device) => Y.encodeStateAsUpdate(d.e.doc);
+    a.mark(null);
+    const gone = from(a);
+    b.mark(MOVED);
+    const moved = from(b);
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    a.take(moved);
+    b.take(gone);
+    sync(all);
+    eq(`${name}: taken back and merged with the move the other one has just deleted: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+    b.mark(null);
+    sync(all);
+    eq(`${name}: … deleted on purpose: gone`, shown(all), everywhere(all, [OTHER]));
+  }
+  {
+    // … its entity deleted by the other one before it reads that the mark is back, then taken back.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(Y.encodeStateAsUpdate(a.e.doc));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    const entities = b.p.bible.entities;
+    b.p.bible.entities = entities.filter((x) => x.id !== 'e1');
+    b.push();
+    sync(all);
+    b.p.bible.entities = entities;
+    b.push();
+    sync(all);
+    eq(`${name}: taken back while its entity is deleted, the entity taken back too: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+  }
+  if (ids.length > 2) {
+    // Taken back by one, given another entity by the second, moved and deleted by the third: everything read at once.
+    const all = start(ids);
+    const [a, b, c] = [all[deletes], all[moves], all[2]];
+    const from = (d: Device) => Y.encodeStateAsUpdate(d.e.doc);
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(from(a));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    c.mark({ entityId: 'e2' });
+    const states = all.map(from);
+    for (const d of all) {
+      for (const [n, u] of states.entries()) if (all[n] !== d) Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
+      d.push();
+      d.read();
+    }
+    sync(all);
+    eq(`${name}: taken back, given another entity by one and moved by another, read at once: both edits are there`, [all.map((d) => [d.marks.length, d.marks[0]?.split(' ')[2]]), new Set(all.map((d) => d.marks.join())).size], [all.map(() => [2, 'e2']), 1]);
+  }
+  {
+    // Any order: one deletes the mark and takes it back, the others move its text, each state comes to anybody any time.
+    const bad: string[] = [];
+    for (let seed = 1; seed <= 200; seed++) {
+      let s = seed * 7919;
+      const rnd = (n: number) => ((s = (s * 1103515245 + 12345) % 2147483648), Math.floor((s / 2147483648) * n));
+      const all = start(ids);
+      const log: string[] = [];
+      const states: Uint8Array[] = [];
+      const steps = [2, ...all.slice(1).map(() => 1)]; // (of the one who deletes, of each other one)
+      let back = false;
+      const who = [all[deletes], ...all.filter((d) => d !== all[deletes])];
+      while (steps.some((n) => n)) {
+        const i = rnd(who.length);
+        const d = who[i];
+        const kind = rnd(3);
+        if (kind === 0 && steps[i]) {
+          steps[i]--;
+          if (i) d.mark({ blockId: 'a2', start: 3 + i, end: 8 + i });
+          else if (steps[0]) d.mark(null);
+          else if (!d.marks.some((m) => m.startsWith('m1'))) {
+            d.p.bible.marks = [{ ...MARK }, ...(d.p.bible.marks ?? [])];
+            d.push();
+            back = true;
+          }
+          log.push(`${i}!`);
+        } else if (kind === 1) {
+          states.push(Y.encodeStateAsUpdate(d.e.doc));
+          log.push(`${i}>${states.length - 1}`);
+        } else if (kind === 2 && states.length) {
+          const n = rnd(states.length);
+          d.take(states[n]);
+          log.push(`${i}<${n}`);
+        }
+      }
+      for (let n = rnd(6); n > 0; n--) {
+        const [to, by] = [who[rnd(who.length)], who[rnd(who.length)]];
+        if (to !== by) to.take(Y.encodeStateAsUpdate(by.e.doc));
+      }
+      sync(all);
+      // (Moved by two at once and come back by itself before its device knew all of it: there was nothing to take back.)
+      const there = all.every((d) => d.marks.length === (back ? 2 : all[0].marks.length)) && new Set(all.map((d) => d.marks.join())).size === 1;
+      who[rnd(who.length)].mark(null);
+      sync(all);
+      const gone = all.every((d) => d.marks.join() === OTHER);
+      if (!there || !gone) bad.push(`${seed} ${there ? 'not deleted' : 'lost or different'}: ${log.join(' ')}`);
+    }
+    eq(`${name}: any order: taken back = there, the same everywhere; deleted on purpose = gone`, [bad.length, ...bad.slice(0, 3)], [0]);
+  }
   if (ids.length > 2) {
     // Taken back while two others, who know only of the deletion, have moved its text: their words of it come one by one.
     const all = start(ids);

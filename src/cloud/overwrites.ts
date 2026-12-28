@@ -1247,6 +1247,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
    */
   const goesOnFrom = (where: Where, id: string): { back: boolean; gone: string | null; path: string[] } => {
     const path: string[] = [];
+    // (Whatever the way to it: a merge may have been written over a move that was deleted for that very deletion.)
+    const all = closure([id]).set;
+    if ([...renewedBy].some(([k, x]) => k.startsWith(`n:${placeKey(where)}|`) && all.has(x) && !onlyMerge(x) && !isCleared(where, x))) return { back: true, gone: null, path };
     let v: string | null = id;
     let by = false;
     for (let n = 0; v && !isCleared(where, v) && n < CHAIN_MAX; n++) {
@@ -1257,7 +1260,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       by = back;
       if (v) path.push(v);
     }
-    return { back: false, gone: v === id ? null : v, path };
+    return { back: false, gone: v && v !== id && isCleared(where, v) ? v : null, path };
   };
   /** The version of a breakdown mark deleted by somebody that `id` (`value`) only moved to another place; null = none (#782). */
   const onlyMoved = (where: Where, id: string, value: unknown): string | null => {
@@ -1430,9 +1433,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (where.col === 'bmark') {
             // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
             const back = others.find((id) => goesOnFrom(where, id).back);
+            // (Also with its entity gone: it is not shown, and it is back with it.)
             if (back) {
-              out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
-              continue;
+              value = r.others.get(back);
+              got.push(back);
+              // An edit of it by somebody else is merged with it as into a mark that is there.
+              for (const id of others) {
+                if (id === back || closure([back]).set.has(id) || isCleared(where, id) || onlyMoved(where, id, r.others.get(id))) continue;
+                const other = r.others.get(id);
+                const base = baseOf(r, got, id);
+                const m = base ? mergeVersions(where, base.value, value, other) : null;
+                for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id] });
+                if (m) value = m.value;
+                got.push(id);
+              }
+              out.writes.push({ map, key, value, holds: got.slice(1), renew: placeKey(where) });
+              others.length = 0;
             }
             // (Only moved: nobody's edit of it.)
             for (const id of [...others]) if (isCleared(where, id) || onlyMoved(where, id, r.others.get(id))) others.splice(others.indexOf(id), 1);
