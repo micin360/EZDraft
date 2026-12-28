@@ -103,11 +103,11 @@ export class WorkView {
   private done = 0;
   private undone = 0;
   private shown = '';
-  /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
+  /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change) and when it closes (#819); it goes with its project. */
   private newText = '';
   /** Whether a new task is written and not added. */
   get unsent(): boolean {
-    return this.dlg.open && !!this.newText.trim();
+    return !!this.newText.trim();
   }
   /** The dialog is being drawn again. */
   private drawing = false;
@@ -174,7 +174,6 @@ export class WorkView {
     this.done = 0;
     this.undone = 0;
     this.shown = '';
-    this.newText = '';
     this.render();
     if (!this.dlg.open) openModal(this.dlg);
     this.focus(tab === 'tasks' ? 'new-task' : 'add-status');
@@ -274,7 +273,7 @@ export class WorkView {
     // A day or a colour just being picked: drawn again, its picker would close (#636).
     const picks = arrived && (field?.type === 'date' || field?.type === 'color');
     const stays = !force && field && (this.writing(field) || composingIn(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
-    const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
+    const caret = field?.type === 'text' ? ([field.selectionStart ?? 0, field.selectionEnd ?? 0, field.selectionDirection ?? undefined] as const) : null;
     this.shown = sig;
     const why = this.host.locked();
     showNote(this.lock, why);
@@ -358,7 +357,7 @@ export class WorkView {
     if (!focusKey) return;
     this.focus(focusKey);
     const again = document.activeElement;
-    if (caret && again instanceof HTMLInputElement && again.dataset.key === focusKey) again.setSelectionRange(caret[0], caret[1]);
+    if (caret && again instanceof HTMLInputElement && again.dataset.key === focusKey) again.setSelectionRange(...caret);
   }
 
   private renderTasks(panel: HTMLElement, w: ProjectWork, ro: boolean) {

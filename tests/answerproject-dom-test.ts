@@ -762,7 +762,7 @@ const confirmDialog = async (sel: string, button = '.btn.primary') => {
     ['a version from a file', fn('async function importVersionFile()'), /if \(!f\) return '';\s+if \(!still\(\)\) return OTHER_PROJECT;/],
     ['a copy of a locked project', fn('async function workOnCopy()'), /Přesto pokračovat[\s\S]*?if \(!here\(\)\) return;[\s\S]*?JSON\.parse/],
     ['a damaged file replaced', fn('async function askReplaceDamaged('), /cancel: 'Zrušit' \}\) && here\(\)\) await cmdSaveAs[\s\S]*?if \(!yes \|\| !here\(\)\) return;[\s\S]*?else if \(r\.kind === 'stale'\) here\(\);/],
-    ['the project renamed', fn(/async function rename(Project|Now)\(/.exec(main)![0]), /flush\(\);\s+if \(!here\(\)\) return;[\s\S]*?if \(!here\(\)\) return;\s+await store\.rename/],
+    ['the project renamed', fn(/async function rename(Project|Now)\(/.exec(main)![0]), /flush\(\);\s+if \(!here\(\)\) return false;[\s\S]*?if \(!here\(\)\) return false;\s+await store\.rename/],
     ['saved as', fn('async function cmdSaveAs('), /\|\| !here\(\)\)\) return;[\s\S]*?if \(e instanceof StaleOpen\) return void \(here\(\) && showNotice\('Uložit jako se nedokončilo/],
     ['taken over from another window', fn('async function cmdTakeOver('), /if \(store\.editKey !== key\) return showNotice\(OTHER_PROJECT, 0\);/],
   ];

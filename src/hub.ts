@@ -16,8 +16,9 @@ import { menuButton, showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, sameProject, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
-import { armDownload, ask, notify, sizeLabel, type ArmedDownload, type Prepared } from './fileio';
+import { armDownload, ask, baseName, notify, sizeLabel, type ArmedDownload, type Prepared } from './fileio';
 import { within } from './libraries';
+import { localLockKey } from './local/projectlock';
 import { imageBlob, showableImage } from './imagedata';
 import { NO_CLOUD, NO_CLOUD_LAST } from './cloud/nocloud';
 import { errText, isForbidden } from './local/access';
@@ -138,6 +139,11 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 
 // A raw file system error in Czech (#485).
 const errMsg = errText;
+/** Its folder, when it is named otherwise than the project's file (#822): two cards of one name are told apart. */
+const inFolder = (p: LocalProject): string => {
+  const folder = baseName(p.dir);
+  return folder.toLowerCase() === p.name.toLowerCase() ? '' : ` · složka „${iso(folder)}“`;
+};
 
 /** What a colleague's shared project allows the account: its role by e-mail (D-183), otherwise the link. */
 function sharedAccess(p: CloudProjectInfo): string {
@@ -1130,7 +1136,7 @@ export class ProjectsHub {
             .map((p) => {
               return this.card(
                 p.name,
-                `${formatDate(new Date(p.modified).toISOString())}${this.isOpen(p) ? ' · otevřený' : ''}`,
+                `${formatDate(new Date(p.modified).toISOString())}${inFolder(p)}${this.isOpen(p) ? ' · otevřený' : ''}`,
                 () => this.openLocal(p),
                 locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
               );
@@ -1266,8 +1272,11 @@ export class ProjectsHub {
 
     // Other recent files (outside Documents/AIDraft and the network folders)
     if (this.host.isDesktop() && (this.filter === 'all' || this.filter === 'local')) {
-      const known = new Set([...this.local, ...this.network, ...this.libProjects].map((p) => p.dir));
-      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && ![...known].some((d) => r.path.startsWith(d)));
+      // Hidden with what has its card: the whole folder of a project, or (a folder named otherwise, #822) only the file.
+      const listed = [...this.local, ...this.network, ...this.libProjects];
+      const folders = new Set(listed.filter((p) => !inFolder(p)).map((p) => p.dir));
+      const files = new Set(listed.map((p) => localLockKey(p.dir, p.file)));
+      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && !files.has(localLockKey(r.path, '')) && ![...folders].some((d) => within(r.path, d)));
       if (recent.length) {
         out.push(
           this.section(
@@ -1416,7 +1425,7 @@ export class ProjectsHub {
     head.id = 'hub-rescued-h';
     sec.append(
       head,
-      h('p', 'muted small hub-recovery-lead', 'Sdílení těchto projektů skončilo. Vaše verze včetně neodeslaných úprav zůstala v zařízení – otevřete ji a uložte, nebo ji zahoďte.'),
+      h('p', 'muted small hub-recovery-lead', 'Sdílení těchto projektů skončilo. Vaše verze včetně případných neodeslaných úprav zůstala v zařízení – otevřete ji a uložte, nebo ji zahoďte.'),
     );
     const grid = h('div', 'hub-grid');
     grid.append(...this.rescued.map((r) => this.rescuedCard(r)));
@@ -1456,7 +1465,7 @@ export class ProjectsHub {
     discard.addEventListener('click', () => {
       const ask = h('div', 'hub-backup-actions hub-backup-confirm');
       ask.setAttribute('role', 'group');
-      const q = h('p', 'small hub-confirm-text', 'Zahodit zachráněnou verzi? Neodeslané úpravy v ní nepůjde vrátit. Můžete ji nejdřív otevřít a uložit.');
+      const q = h('p', 'small hub-confirm-text', 'Zahodit zachráněnou verzi? Případné neodeslané úpravy v ní nepůjde vrátit. Můžete ji nejdřív otevřít a uložit.');
       q.id = `${id}-q`;
       ask.setAttribute('aria-labelledby', q.id);
       const yes = btn('btn hub-discard', 'Zahodit', `Opravdu zahodit zachráněnou verzi: ${r.title}`);
@@ -2266,9 +2275,10 @@ export class ProjectsHub {
   }
 
   /** The project open now – asked again by a click: the start may have opened it since the card was drawn (#739). */
-  private isOpen(p: { dir: string } | { id: string }): boolean {
+  private isOpen(p: { dir: string; file: string } | { id: string }): boolean {
     const { loc } = this.host.store;
-    return 'id' in p ? loc.kind === 'drive' && loc.fileId === p.id : loc.kind === 'local' && loc.dir === p.dir;
+    // (The file too: a folder may hold more projects, #822.)
+    return 'id' in p ? loc.kind === 'drive' && loc.fileId === p.id : loc.kind === 'local' && localLockKey(loc.dir, loc.file) === localLockKey(p.dir, p.file);
   }
   private openLocal(p: LocalProject) {
     if (this.isOpen(p)) this.host.continueCurrent();

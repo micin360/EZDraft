@@ -668,10 +668,11 @@ export type OpenedNote = { text: string; backup?: { id: string; at: number }; st
 export const sharedKeptNote = (title: string): string =>
   `Záloha sdíleného projektu „${title || 'Bez názvu'}“ obsahuje změny, které se před zavřením možná nestihly připravit k odeslání. Zálohu můžete otevřít jako neuložený projekt, stáhnout, nebo nechat na úvodní stránce.`;
 
+/** How the window ended isn't said: often it was closed as usual (a project saved nowhere, an access taken away – #819). */
 export function restoreMessage(t: Taken): string {
   return t.info.locKey
-    ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
-    : 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
+    ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“.`
+    : 'Obnovena záloha. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
 }
 
 /** What is told once a colleague's project could not be joined (#739), beside a message still waiting; saved somewhere meanwhile = only that one. */
@@ -1172,7 +1173,7 @@ export class ProjectOpener {
         : taken.foreign ? detachedMessage('foreign', title) + (o.older ? OLDER_NOTE : '')
         : o.copied !== undefined ? copiedNote(title, o.copied) + (o.older ? OLDER_NOTE : '')
         : o.ahead && taken.own && !o.older ? null // (the same tab again)
-        : apart ? (taken.own ? '' : 'Obnovena záloha po neočekávaném ukončení. ') + UNJOINED + (o.older ? OLDER_NOTE : '')
+        : apart ? (taken.own ? '' : 'Obnovena záloha. ') + UNJOINED + (o.older ? OLDER_NOTE : '')
         : o.used && joins ? (o.older ? OLDER_NOTE.trim() : null)
         : o.used ? (o.older || !taken.own ? restoreMessage(taken) + (o.older ? OLDER_NOTE : '') : null)
         : fileNote(o, title);
@@ -1720,6 +1721,11 @@ export class ProjectOpener {
   /** A new project from a template. False when not created here (cancelled, overtaken). */
   async newProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
     if (this.importRuns()) return false;
+    // Closing the window waits from the moment the folder is confirmed (#822).
+    return where === 'network' ? this.h.store.afterPick((chosen) => this.makeProject(p, name, where, chosen)) : this.makeProject(p, name, where, () => undefined);
+  }
+
+  private async makeProject(p: Project, name: string, where: NewProjectTarget, chosen: (on: boolean) => void): Promise<boolean> {
     const { store } = this.h;
     // A network project asks for its folder before anything is switched: cancelling changes nothing.
     let networkParent: string | null = null;
@@ -1728,7 +1734,7 @@ export class ProjectOpener {
         this.h.notify('Síťovou složku lze vybrat jen v desktopové aplikaci.');
         return false;
       }
-      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt');
+      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt', chosen);
       if (!networkParent) return false;
     }
     if (!(await this.h.beforeSwitch())) return false;

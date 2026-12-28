@@ -13,6 +13,7 @@ import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from 
 import { captureFocus, returnFocus, writtenIn, type FocusReturn } from './focusreturn';
 import { formatDate } from './identity';
 import { shortcutLetter } from './keys';
+import { afterClick } from './leftbehind';
 
 export interface ChatViewHost {
   messages(): readonly ChatMessage[];
@@ -41,6 +42,13 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   return e;
 }
 
+/** What moves the page's place in the window. */
+const BARS = ['main', 'lock-banner', 'trash-banner', 'notice'];
+/** What is written in is seen even when the bars and the keyboard of a small phone leave less: only then the panel lies over a bar. */
+const WRITING_H = 96;
+/** One suggested name. */
+const SUGG_MIN_H = 34;
+
 export class ChatView {
   readonly el: HTMLElement;
   private list: HTMLOListElement;
@@ -57,6 +65,8 @@ export class ChatView {
   private choice = 0;
   private returnTo: FocusReturn | null = null;
   private shownSig = '';
+  /** The bars around the page come and go (#819). */
+  private sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.place());
 
   constructor(private host: ChatViewHost) {
     const el = (this.el = h('aside', 'chat-panel'));
@@ -103,6 +113,8 @@ export class ChatView {
     });
     this.input.addEventListener('keydown', (e) => this.onInputKey(e));
     this.input.addEventListener('input', () => this.suggest());
+    this.input.addEventListener('focus', () => this.place());
+    this.input.addEventListener('blur', () => setTimeout(() => afterClick(() => this.place()), 0)); // (a tap on a button comes first)
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
     el.append(head, this.lock, this.list, this.empty, form);
     el.addEventListener('keydown', (e) => this.onKey(e));
@@ -123,6 +135,10 @@ export class ChatView {
       this.returnTo = this.el.contains(document.activeElement) ? null : captureFocus(document, false);
       this.place();
       this.el.hidden = false;
+      for (const id of BARS) {
+        const bar = document.getElementById(id);
+        if (bar) this.sizes?.observe(bar);
+      }
       document.body.classList.add('chat-open');
     }
     this.shownSig = '';
@@ -132,16 +148,25 @@ export class ChatView {
     if (focus) (this.input.disabled ? this.list : this.input).focus();
   }
 
-  /** Between the top bars and the status bar (their heights vary with the workspace and the window). */
+  /** Over the page only, never over the bars above it (another window edits, the Drive trash), the messages and the status bar (#819). */
   private place() {
-    const tb = document.getElementById('toolbar')?.getBoundingClientRect();
+    const page = document.getElementById('main')?.getBoundingClientRect();
+    if (!page) return;
+    // (In the focus mode the status bar lies over the page.)
     const sb = document.getElementById('statusbar')?.getBoundingClientRect();
-    if (tb && tb.height) this.el.style.top = `${Math.round(tb.bottom)}px`;
-    if (sb && sb.height) this.el.style.bottom = `${Math.max(0, Math.round(window.innerHeight - sb.top))}px`;
+    const end = sb?.height ? Math.min(page.bottom, sb.top) : page.bottom;
+    const writing = document.activeElement === this.input && !this.input.disabled;
+    const top = writing ? Math.min(page.top, Math.max(0, end - WRITING_H)) : page.top;
+    const at = [`${Math.round(top)}px`, `${Math.max(0, Math.round(window.innerHeight - end))}px`];
+    if (this.el.style.top === at[0] && this.el.style.bottom === at[1]) return;
+    [this.el.style.top, this.el.style.bottom] = at;
+    if (writing) this.input.scrollIntoView?.({ block: 'nearest' });
+    this.fitSugg();
   }
 
   close() {
     if (!this.isOpen) return;
+    this.sizes?.disconnect();
     this.el.hidden = true;
     document.body.classList.remove('chat-open');
     this.hideSugg();
@@ -391,8 +416,20 @@ export class ChatView {
       });
       this.sugg.append(li);
     });
+    this.fitSugg();
     if (this.choices.length) this.input.setAttribute('aria-activedescendant', `chat-sugg-${this.choice}`);
     else this.input.removeAttribute('aria-activedescendant');
+  }
+
+  /** The names stay inside the panel, the chosen one is seen. */
+  private fitSugg() {
+    if (!this.choices.length) return;
+    const form = this.sugg.parentElement!.getBoundingClientRect();
+    const room = Math.round(form.top - this.el.getBoundingClientRect().top);
+    // (Not even one name would be seen: Enter sends then, it never picks an unseen one.)
+    if (form.height && room < SUGG_MIN_H) return this.hideSugg();
+    this.sugg.style.maxHeight = `${Math.max(0, room)}px`;
+    this.sugg.children[this.choice]?.scrollIntoView?.({ block: 'nearest' });
   }
 
   private hideSugg() {

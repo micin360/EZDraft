@@ -65,7 +65,7 @@ export function unsentNames(is: { comment: boolean; message: boolean; item: bool
     ...(is.comment ? ['neodeslaný komentář'] : []),
     ...(is.message ? ['neodeslaná zpráva v chatu'] : []),
     ...(is.item ? ['nepřidaná položka v rozpisu scény'] : []),
-    ...(is.task ? ['nepřidaný úkol'] : []),
+    ...(is.task ? ['nepřidaný úkol v okně Úkoly a stavy'] : []),
   ];
 }
 
