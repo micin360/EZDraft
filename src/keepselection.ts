@@ -4,10 +4,12 @@
  */
 import { lis } from './lis';
 import { movedRange } from './livefield';
-import { inPair, textDiff } from './textdiff';
+import { inPair, sameEnd, textDiff } from './textdiff';
 
 /** The most text (in characters, before and after) looked through for the words of paragraphs that are gone. */
 const LONG = 40000;
+/** A letter or a digit. */
+const WORD = /[\p{L}\p{N}]/u;
 
 export interface Place<T> {
   el: T;
@@ -72,13 +74,19 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
-    // Selected in paragraphs that are gone, and what is left of it only looks so: a „.“, or words that were above it already.
+    // Selected from a paragraph that is gone: what is left of it is only what the text here still ends with, whole words that
+    // were not above it already. Anything else that looks like it was written or stood there before.
     const under = before.slice(h < 0 ? 0 : texts[h].length + 1);
     const joined = h >= 0 && after.endsWith(under) && after.length >= before.length - 1;
-    const gone = !joined && m - from > 1 && i >= from && i < m && x >= (h < 0 ? 0 : texts[h].length);
-    if (gone && after[a] !== before[x]) a = Math.min(b, a + /^[^\p{L}\p{N}]*/u.exec(after.slice(a))![0].length);
-    const left = after.slice(a);
-    if (gone && a < b && (!/[\p{L}\p{N}]/u.test(left) || after.split(left).length <= before.slice(0, x).split(left).length)) a = b = after.length;
+    if (!joined && i > h && i < m) {
+      let f = before.length - sameEnd(before, after);
+      if (WORD.test(before[f - 1] ?? '')) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
+      f = Math.max(x, f);
+      if (f > x) f += /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
+      const left = before.slice(f);
+      const none = f >= y || !WORD.test(left) || after.split(left).length <= before.slice(0, x).split(left).length;
+      [a, b] = none ? [after.length, after.length] : [f, y].map((o) => after.length - before.length + o);
+    }
     const find = (o: number): Place<T> => {
       let n = 0;
       for (; n < els.length - 1 && o > textNow(els[n]).length; n++) o -= textNow(els[n]).length + 1;

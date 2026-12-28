@@ -53,6 +53,24 @@ eq('a word deleted, the same one elsewhere is not selected instead', movedRange(
   eq('a full stop is no word that stayed', [to?.s.el === was[2], to?.s.offset, to?.e.offset], [true, 0, 4]);
 }
 
+for (const [what, above, gone, off, exp] of [
+  ['a comma is the same', 'Vítr fouká. Ne, spí.', 'Ano, jde.', 0, null],
+  ['the end of a word is the same', 'Vítr fouká. Je tu most.', 'Bylo mu dost.', 0, null],
+  ['… selected from inside that word', 'Vítr fouká. Je tu most.', 'Bylo mu dost.', 10, null],
+  ['a word further on is the same', 'Vítr fouká. Ano, spí.', 'Ano, jde.', 0, null],
+  ['its last words are left', 'Vítr jde domů.', 'Petr dnes jde domů.', 0, 5],
+] as [string, string, string, number, number | null][]) {
+  // The one with the start of the selection deleted, the one above written into at once.
+  const was = ['Vítr fouká.', gone, 'Prší.'].map((t) => ({ t }));
+  const text = (p: { t: string }) => (p === was[0] ? above : p.t);
+  const go = (el: number, offset: number) => {
+    const to = movedSelection(was, was.map((p) => p.t), [was[0], was[2]], text, { el: was[1], offset: off }, { el: was[el], offset });
+    return to && [was.indexOf(to.s.el), to.s.offset, was.indexOf(to.e.el), to.e.offset];
+  };
+  eq(`deleted, written above: ${what}`, go(2, 4), exp === null ? [2, 0, 2, 4] : [0, exp, 2, 4]);
+  eq(`… only it selected: ${what}`, go(1, gone.length), exp === null ? [2, 0, 2, 0] : [0, exp, 0, above.length]);
+}
+
 // ---- random changes
 interface P { t: string }
 let bad = 0;
