@@ -97,6 +97,7 @@ eq('W3 the import-only types are those of importcmd.ts', readFileSync('src/impor
   eq('W3b the user opened a project during the start: no Hub, the file in a new window', afterRestore(file, s({ restored: 'stale', showingSample: false })), { hub: false, open: file.open, newWindow: true });
   eq('W3b stale but still the sample: the Hub, the file here', afterRestore(file, s({ restored: 'stale' })), { hub: true, open: file.open, newWindow: false });
   eq('W3b the collaboration test mode: no Hub', afterRestore(none, s({ collab: true })).hub, false);
+  eq('#822 the file is the restored project itself, its rename just finished: that project, nothing opened again', afterRestore(file, s({ restored: true, showingSample: false, keep: true, here: true })), { hub: false, open: null, newWindow: false });
   eq('W3b keep without a file: nothing to open', afterRestore(none, s({ restored: true, keep: true })), { hub: true, open: null, newWindow: false });
 }
 

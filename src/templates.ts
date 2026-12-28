@@ -2,6 +2,7 @@
 import { Block, ElementType, emptyBoard, newProject, plotMirror, Project, uid } from './types';
 import { sampleBlocks } from './sample';
 import { newSeason } from './season';
+import { localKeyOfPath } from './newerseen';
 
 export type TemplateId = 'film' | 'game' | 'sample' | 'series';
 
@@ -64,6 +65,22 @@ export function addRecent(path: string, name: string) {
   const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => r.path !== path)].slice(0, 8);
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The project moved (renamed; `from`, `to` its location keys): the list names its new place (#822). */
+export function moveRecent(from: string, to: string) {
+  const list = recentFiles();
+  const r = list.find((x) => localKeyOfPath(x.path) === from);
+  if (!r) return;
+  const i = to.lastIndexOf('/');
+  const sep = r.path.includes('\\') ? '\\' : '/';
+  const path = to.slice('local:'.length, i).replace(/[\\/]$/, '') + sep + to.slice(i + 1);
+  const next = list.filter((x) => x === r || x.path !== path).map((x) => (x === r ? { ...x, path, name: to.slice(i + 1) } : x));
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {
     /* ignore */
   }

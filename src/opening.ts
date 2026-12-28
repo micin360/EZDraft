@@ -1721,6 +1721,11 @@ export class ProjectOpener {
   /** A new project from a template. False when not created here (cancelled, overtaken). */
   async newProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
     if (this.importRuns()) return false;
+    // Closing the window waits from the moment the folder is confirmed (#822).
+    return where === 'network' ? this.h.store.afterPick((chosen) => this.makeProject(p, name, where, chosen)) : this.makeProject(p, name, where, () => undefined);
+  }
+
+  private async makeProject(p: Project, name: string, where: NewProjectTarget, chosen: (on: boolean) => void): Promise<boolean> {
     const { store } = this.h;
     // A network project asks for its folder before anything is switched: cancelling changes nothing.
     let networkParent: string | null = null;
@@ -1729,7 +1734,7 @@ export class ProjectOpener {
         this.h.notify('Síťovou složku lze vybrat jen v desktopové aplikaci.');
         return false;
       }
-      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt');
+      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt', chosen);
       if (!networkParent) return false;
     }
     if (!(await this.h.beforeSwitch())) return false;
