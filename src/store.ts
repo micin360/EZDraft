@@ -54,7 +54,7 @@ import { connectivity, isNetworkError } from './local/connectivity';
 import { putImageCopies } from './local/devicecopies';
 import { dropHistory, freeHistory, pushHistory, readHistory, sweepHistory, type Known as KnownVersion } from './local/drivehistory';
 import { comesWith, contains, contentId, MAX_ANC, covers, joinSeen, named, type Line, type Lineage, lineageOf, type Marks, nextN, overwritten, parseMarks, readLine, type Seen, type Slot, writeMarks, writerId } from './local/drivelineage';
-import { moveKey, placeTaken, readMoves, sameLine, writeMoves, type Move } from './local/moves';
+import { moveDone, moveKey, placeTaken, readMoves, sameLine, surely, writeMoves, type Move } from './local/moves';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
@@ -4466,7 +4466,8 @@ export class ProjectStore {
 
   /**
    * Projects in a project folder (default Documents/AIDraft): each subfolder with
-   * <folder>.aidraft.json. A network folder uses the same layout.
+   * <folder>.aidraft.json. A network folder uses the same layout. A subfolder without that file (renamed in the file
+   * manager, a rename cut off – #822): every project file right in it, nothing guessed and nothing left out.
    */
   async listLocal(root?: string): Promise<LocalProject[]> {
     if (!isTauri()) return [];
@@ -4474,22 +4475,31 @@ export class ProjectStore {
     const { join } = await import('@tauri-apps/api/path');
     const base = root ?? (await this.localBase());
     if (!(await exists(base))) return [];
-    const out: LocalProject[] = [];
-    for (const e of await readDir(base)) {
-      if (!e.isDirectory) continue;
-      const dir = await join(base, e.name);
-      const file = e.name + PROJECT_EXT;
-      const path = await join(dir, file);
-      if (!(await exists(path))) continue;
+    const at = async (name: string, dir: string, file: string): Promise<LocalProject> => {
       let modified = 0;
       try {
-        modified = (await stat(path)).mtime?.getTime() ?? 0;
+        modified = (await stat(await join(dir, file))).mtime?.getTime() ?? 0;
       } catch {
         /* ignore */
       }
-      out.push({ name: e.name, dir, file, modified });
-    }
-    return out.sort((a, b) => b.modified - a.modified);
+      return { name, dir, file, modified };
+    };
+    const inFolder = async (name: string): Promise<LocalProject[]> => {
+      const dir = await join(base, name);
+      if (await exists(await join(dir, name + PROJECT_EXT))) return [await at(name, dir, name + PROJECT_EXT)];
+      // (A folder that can't be read is none of ours. „._name“ = what macOS leaves on a network disk.)
+      const files = (await readDir(dir).catch(() => [])).filter((f) => !f.isDirectory && !f.name.startsWith('.') && f.name.toLowerCase().endsWith(PROJECT_EXT));
+      return Promise.all(files.map((f) => at(projectNameFromFile(f.name), dir, f.name)));
+    };
+    const folders = (await readDir(base)).filter((e) => e.isDirectory);
+    const found: LocalProject[][] = [];
+    // A few folders at once: on a network disk most of the time is waiting for answers.
+    let next = 0;
+    const reader = async () => {
+      for (let i = next++; i < folders.length; i = next++) found[i] = await inFolder(folders[i].name);
+    };
+    await Promise.all(Array.from({ length: 8 }, reader));
+    return found.flat().sort((a, b) => b.modified - a.modified);
   }
 
   /** A file's content read without binding or recording anything (#229: checked before the open project is left). */
@@ -5091,7 +5101,48 @@ export class ProjectStore {
     if (this.readOnly) throw new Error(this.readOnlyWhy);
     const name = sanitizeName(newName);
     if (name === this.name) return;
+    const at = this.loc;
+    const cut = await this.unfinishedRename();
+    // What a rename cut off left is finished first (#822): the folder and the file go on together again.
+    if (cut && cut.name !== name) await this.renameStep(at, cut.name).catch(() => undefined);
+    const now = this.moves.get(locKeyOf(at) ?? '')?.loc ?? at;
+    if (cut && this.loc !== at && this.loc !== now) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
+    await this.renameStep(this.loc === at ? at : now, name);
+  }
+
+  /**
+   * The open project's folder was renamed by the app and its file not yet, because the app ended in between (#822): the
+   * name it was getting. Null = nothing to finish: no note about this very file, or the name is taken. Never the
+   * folder's: one the user named otherwise stays. `from` = the place it had; `own` = nothing else is there since.
+   */
+  async unfinishedRename(): Promise<{ name: string; from: Location & { kind: 'local' }; own: boolean } | null> {
     const loc = this.loc;
+    if (loc.kind !== 'local' || !isTauri() || !loc.file.toLowerCase().endsWith(PROJECT_EXT)) return null;
+    try {
+      const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
+      const { join, dirname, basename } = await import('@tauri-apps/api/path');
+      const was = loc.file.slice(0, -PROJECT_EXT.length);
+      if ((await basename(loc.dir)).toLowerCase() === was.toLowerCase()) return null;
+      const from: Location & { kind: 'local' } = { kind: 'local', dir: await join(await dirname(loc.dir), was), file: loc.file };
+      const m = (await readMoves(from)).reverse().find((x) => x.going && localLockKey(x.dir, '') === localLockKey(loc.dir, ''));
+      if (!m || (await exists(await join(loc.dir, m.file)))) return null;
+      const here = tryParse(await readTextFile(await join(loc.dir, loc.file)));
+      if (!here || !surely(here, m)) return null;
+      let own = !m.until;
+      const old = await join(from.dir, from.file);
+      if (await exists(old)) {
+        // The project itself there: this one is a copy of it.
+        const there = tryParse(await readTextFile(old));
+        if (!there || surely(there, m)) return null;
+        own = false;
+      }
+      return this.loc === loc ? { name: m.name, from, own } : null;
+    } catch {
+      return null; // (not readable now: it stays as it is)
+    }
+  }
+
+  private async renameStep(loc: Location, name: string): Promise<void> {
     if (loc.kind === 'local') {
       // Saves of this window wait (they then write to the new path); one already running finishes
       // first – never awaited under the lock (not reentrant, #52).
@@ -5153,7 +5204,7 @@ export class ProjectStore {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const was = tryParse(await readTextFile(await join(loc.dir, loc.file)).catch(() => ''));
     disk.noted = await readMoves(loc);
-    await writeMoves(loc, [...disk.noted.filter((m) => m.until), { dir: newDir, file: newFile, name, rev: was?.rev }]);
+    await writeMoves(loc, [...disk.noted.filter((m) => m.until), { dir: newDir, file: newFile, name, rev: was?.rev, ...(isProjectFolder ? { going: true } : {}) }]);
     let done = false;
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
@@ -5198,6 +5249,8 @@ export class ProjectStore {
     }
     // The sync base follows the file (this window's and the device's).
     const nl = at;
+    if (isProjectFolder && !half) await moveDone(loc, { dir: newDir, file: newFile });
+    if (!isProjectFolder) await this.cutOffDone(loc, newFile);
     await placeTaken(nl, was);
     const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
     this.bases.delete(`local:${loc.dir}/${loc.file}`);
@@ -5217,6 +5270,12 @@ export class ProjectStore {
       }
       throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
     }
+  }
+
+  /** The file has the name its folder has already: the rename that was cut off is finished (#822). */
+  private async cutOffDone(loc: Location & { kind: 'local' }, file: string) {
+    const { join, dirname } = await import('@tauri-apps/api/path');
+    await moveDone({ dir: await join(await dirname(loc.dir), projectNameFromFile(loc.file)), file: loc.file }, { dir: loc.dir, file });
   }
 
   /**
@@ -5264,6 +5323,7 @@ export class ProjectStore {
             unread ||= !there;
             if (!there || !ours(there)) continue; // another project came there: it went on
             const now: Location = { kind: 'local', dir: to.dir, file };
+            if (file === to.file) await moveDone(loc, to); // (ended right after it)
             // The owner's sync prints didn't get there with it (F6b).
             const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
             if (own && (await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, there.share?.pid).catch(() => undefined);

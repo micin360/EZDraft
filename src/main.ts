@@ -4097,6 +4097,7 @@ function afterOpen() {
   // Conflict copies another device made that this one doesn't know yet (taken over without a merge
   // shown here): told once (#29).
   void store.announceCopies(state.project);
+  void finishRename();
 }
 
 // ------------------------------------------------------------------ versions (#176, D-121)
@@ -4662,10 +4663,27 @@ async function cmdRename() {
 const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
 
 /** … with the question about access and what follows it (#765). */
-const renameProject = (name: string) => store.place(() => renameNow(name));
-async function renameNow(name: string) {
+const renameProject = (name: string, cutOff = false) => store.place(() => renameNow(name, cutOff));
+/**
+ * A rename the app ended in the middle of (#822) is finished once its project is open, the same way as a rename by the
+ * user. When it can't be, the project stays as it is, nothing is asked or said.
+ */
+async function finishRename() {
+  const still = sameProjectStill();
+  await store.placed(); // what is kept by the old place has come here first
+  const cut = await store.unfinishedRename();
+  if (!cut || !still() || isReadOnly()) return;
+  const here = store.locKey;
+  if (cut.own && here) {
+    carryVersions(locKeyOf(cut.from)!, here);
+    moveCheckIgnored(locKeyOf(cut.from)!, here);
+  }
+  await renameProject(cut.name, true);
+}
+/** `cutOff`: one the app ended in the middle of, finished by itself. */
+async function renameNow(name: string, cutOff = false) {
   const old = store.name;
-  const here = holdsHere((t) => showNotice(t, 0));
+  const here = holdsHere((t) => void (cutOff || showNotice(t, 0)));
   try {
     const still = sameProjectStill();
     await store.flush();
@@ -4675,7 +4693,7 @@ async function renameNow(name: string) {
       await store.rename(name);
     } catch (e) {
       // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-      if (!(e instanceof FileForbidden) || !access) throw e;
+      if (!(e instanceof FileForbidden) || !access || cutOff) throw e;
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
         return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
       }
@@ -4699,7 +4717,9 @@ async function renameNow(name: string) {
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
     scheduleAutosave();
+    if (cutOff) showNotice(`Dokončilo se přejmenování projektu na „${iso(store.name)}“, které přerušilo ukončení aplikace.`, 0);
   } catch (e) {
+    if (cutOff) return;
     void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
   }
 }
@@ -6499,6 +6519,7 @@ void (async () => {
 })().finally(() => {
   endStart();
   startOver();
+  void finishRename(); // (of the project the start opened)
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();
