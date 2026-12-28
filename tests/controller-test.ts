@@ -3335,7 +3335,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           await write('okno-3');
           await write();
           eq('#817 places waited for: one look is planned', [[...ctrl.senders], looks.length, asked.length], [[''], 1, 0]);
-          ftH.get(pid)!.peers([{ id: 'okno-9' } as never]);
+          ftH.get(pid)!.peers([{ id: 'okno-9', uid: 'u9', name: 'Jan', photo: null, color: '#3e8ef7', cursor: null, view: 'editor', at: 0 }]);
           const before = sent;
           look();
           eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
