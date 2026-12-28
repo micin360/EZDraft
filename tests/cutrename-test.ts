@@ -353,12 +353,25 @@ native = true;
   for (let i = 0; i < 5000; i++) fs.writeFileSync(`${BIG}/Archiv/s ${i}.txt`, '');
   const s = win().store;
   await s.listLocal(BIG);
+  // How the list was read before #822, to compare: one folder after another, only a file named as its folder.
+  const { exists, readDir, stat } = await import('@tauri-apps/plugin-fs');
+  const { join } = await import('@tauri-apps/api/path');
+  const before = async () => {
+    let n = 0;
+    for (const e of (await exists(BIG)) ? await readDir(BIG) : []) {
+      const path = e.isDirectory ? await join(await join(BIG, e.name), e.name + EXT) : '';
+      if (path && (await exists(path)) && (await stat(path)).mtime) n++;
+    }
+    return n;
+  };
   for (const ms of [0, 5]) {
     latency = ms;
+    const t0 = performance.now();
+    await before();
     calls = 0;
     const t = performance.now();
     const list = await s.listLocal(BIG);
-    console.log(`     measured: 300 projects, 100 other folders, one with 5000 files, answer ${ms} ms: ${Math.round(performance.now() - t)} ms, ${calls} calls`);
+    console.log(`NOTE 300 projects, 100 other folders, one with 5000 files, an answer of the disk takes ${ms} ms more: ${Math.round(performance.now() - t)} ms, ${calls} calls (before #822 ${Math.round(t - t0)} ms)`);
     eq(`a big folder (${ms} ms): every project; two calls for a project, two for another folder`, [list.length, calls <= 2 + 300 * 2 + 101 * 2], [300, true]);
   }
   latency = 0;
