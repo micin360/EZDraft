@@ -51,6 +51,27 @@ function wordsOf(t: string): Map<string, number> {
   for (const [w] of t.matchAll(/(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu)) out.set(w, (out.get(w) ?? 0) + 1);
   return out;
 }
+/** The words of `gone` that are not in `put`. */
+function fewer(gone: string, put: string): string[] {
+  const has = wordsOf(put);
+  return [...wordsOf(gone)].filter(([w, n]) => (has.get(w) ?? 0) < n).map(([w]) => w);
+}
+/** The words of `base` taken out of their places when `last` was made of it; null = a sign only: that it came back cannot be told. */
+function takenOut(base: string, last: string): Set<string> | null {
+  const out = new Set<string>();
+  for (const { gone, put } of lostIn(base, last)) {
+    const words = fewer(gone, put);
+    if (!words.length) return null;
+    for (const w of words) out.add(w);
+  }
+  return out;
+}
+/** Whether `v` has again what was taken out (`out`) – not a common word only („a“) among others newly written. */
+const cameBack = (out: ReadonlySet<string>, last: string, v: string) =>
+  out.size > 0 && lostIn(v, last).some(({ gone, put }) => {
+    const more = fewer(gone, put);
+    return more.length > 0 && more.filter((w) => out.has(w)).length * 2 >= more.length;
+  });
 /** `words` with those the user put in and took out when they made `now` of `was`. */
 function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string, now: string): Map<string, number> {
   const out = new Map(words);
@@ -377,11 +398,13 @@ export class SamePlace {
    */
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words = t.words): boolean {
     if (this.inside(w, t.last, v)) return true;
-    if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v))) || writtenOn(w.base, t.last) !== 'whole') return false;
+    if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
+    const out = takenOut(w.base, t.last);
+    if (!out || cameBack(out, t.last, v)) return false;
     const signs = (x: string) => x.match(/\p{P}/gu)?.length ?? 0;
     return lostIn(t.last, v).every(({ gone, put }) => {
       const has = wordsOf(put);
-      return signs(gone) <= signs(put) && [...wordsOf(gone)].every(([x, n]) => (has.get(x) ?? 0) >= n || (words.get(x) ?? 0) === 0);
+      return signs(gone) <= signs(put) && [...wordsOf(gone)].every(([x, n]) => (has.get(x) ?? 0) >= n || ((words.get(x) ?? 0) === 0 && !out.has(x)));
     });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
