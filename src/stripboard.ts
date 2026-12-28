@@ -3,7 +3,7 @@
  * Strips are dragged between the bank and the days and within a day; banners (lunch, company move,
  * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
  */
-import { BannerKind, pageGeometry, Project, ShootingDay, StripItem, type PageGeometry } from './types';
+import { BannerKind, pageGeometry, Project, ShootingDay, ShootingSchedule, StripItem, type PageGeometry } from './types';
 import { pageRules, type PageRules } from './paginate';
 import { scenePlotLine, type SceneInfo } from './scenes';
 import {
@@ -36,6 +36,8 @@ import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
+import { ScheduleHistory, scheduleEntries, stepText } from './schedulehistory';
+import { keyContext, undoKey } from './workspaces';
 
 export interface StripboardHost {
   project(): Project;
@@ -45,6 +47,8 @@ export interface StripboardHost {
   readOnly(): boolean;
   /** A message for the user (#571: what was typed into a day a collaborator deleted). */
   say?(text: string): void;
+  /** What Zpět / Znovu did, or why it could not (#830). */
+  stepped?(text: string): void;
   /** Opens the PDF export dialog (optionally with just this day ticked). */
   exportPdf(dayId?: string): void;
 }
@@ -66,6 +70,9 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
+/** Only for reading: Zpět / Znovu change nothing (the step stays). */
+const READONLY_STEP = 'Projekt je teď jen pro čtení – v Natáčení se nic nevrátilo ani nezopakovalo.';
+
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
 const TONE_LABELS: [string, string][] = [
@@ -82,6 +89,8 @@ const TONE_LABELS: [string, string][] = [
 const PARTS = '.sched-body, .sched-bank, .sched-bank-head, .strip-list, .sched-days, .sched-day, .sched-day-head';
 
 export class Stripboard {
+  /** Its own Zpět / Znovu (#830, D-273). */
+  readonly history = new ScheduleHistory();
   private visible = false;
   private query = '';
   private pending = false;
@@ -111,7 +120,7 @@ export class Stripboard {
       scrollers: () => [this.daysEl, this.bankEl].filter(Boolean),
       accepts: (item, list) => !this.host.readOnly() && !(item.classList.contains('banner') && list.dataset.list === BANK),
       onDrop: (item, _from, to, index) => {
-        if (this.place(item.dataset.id!, item.dataset.scene, to.dataset.list!, index)) this.host.change();
+        this.place(item.dataset.id!, item.dataset.scene, to.dataset.list!, index);
         this.render();
       },
     });
@@ -124,12 +133,68 @@ export class Stripboard {
       draw: () => this.render(),
       home: () => focusView(root, 'Natáčení'),
     });
-    // What waited for a field of a deleted day.
-    root.addEventListener('focusout', () => setTimeout(() => this.pending && this.refresh(), 0));
+    root.addEventListener('focusout', () => {
+      this.history.seal(); // (the field was saved by its `change` already)
+      // What waited for a field of a deleted day.
+      setTimeout(() => this.pending && this.refresh(), 0);
+    });
+    // A text field keeps its own Zpět; a date and a time have none: the workspace's.
+    root.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || !(e.target as Element).matches?.('input[type="date"], input[type="time"]')) return;
+      const dir = undoKey(e, keyContext(document, null), 'schedule');
+      if (!dir) return;
+      e.preventDefault();
+      this.step(dir);
+    });
   }
 
   private get schedule() {
     return this.host.project().schedule;
+  }
+
+  /** Another project: its own history. */
+  load() {
+    this.history.clear();
+  }
+
+  undo() {
+    this.step('undo');
+  }
+  redo() {
+    this.step('redo');
+  }
+
+  private step(dir: 'undo' | 'redo') {
+    if (this.dnd.isDragging()) return;
+    if (this.host.readOnly()) return this.host.stepped?.(READONLY_STEP);
+    const back = this.focusBack();
+    // What is being typed is saved first (↶ in the bar leaves the focus in the field): a step of its own.
+    const a = document.activeElement;
+    if (a instanceof HTMLInputElement && this.root.contains(a)) a.blur();
+    this.history.seal();
+    const res = this.history.step(dir, this.schedule, this.sceneIds());
+    if (res.r === 'ok') this.host.change();
+    if (res.r !== 'none') this.render();
+    back();
+    const text = stepText(dir, res, (id) => this.sceneName(id));
+    if (text) this.host.stepped?.(text);
+  }
+
+  /** Puts the focus back to the same control of the same day / strip after the view is drawn; gone = the view. */
+  private focusBack(): () => void {
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || !this.root.contains(a)) return () => {};
+    const item = a.closest<HTMLElement>('.strip, .sched-day');
+    const key = (x: HTMLElement) => x.dataset.id ?? x.dataset.day;
+    const all = (x: Element) => [...x.querySelectorAll<HTMLElement>('input, button')];
+    const nth = all(item ?? this.root).indexOf(a);
+    return () => {
+      if (a.isConnected && a !== this.root) return a.focus({ preventScroll: true });
+      const now = item ? [...this.root.querySelectorAll<HTMLElement>('.strip, .sched-day')].find((x) => key(x) === key(item) && x.classList.contains('strip') === item.classList.contains('strip')) : this.root;
+      const to = now && all(now)[nth];
+      if (to && to.classList[0] === a.classList[0] && !(to as HTMLInputElement).disabled) to.focus({ preventScroll: true });
+      else focusView(this.root, 'Natáčení');
+    };
   }
 
   setVisible(v: boolean) {
@@ -192,13 +257,45 @@ export class Stripboard {
     return this.schedule.days.find((x) => x.id === id);
   }
 
+  /** A change of the plan made here: a step of Zpět (`label` = what it does, `group`: see `HistStep`), saved. */
+  private edit(label: string, f: (s: ShootingSchedule) => unknown, group?: string) {
+    const s = this.schedule;
+    const before = scheduleEntries(s);
+    f(s);
+    if (this.history.record(before, s, label, this.sceneIds(), group)) this.host.change();
+  }
+
+  private sceneIds(): Set<string> {
+    return new Set(this.host.scenes().map((s) => s.id));
+  }
+
+  // --- what a step says („Zpět: přesun scény 12 na 2. den“)
+  private sceneName(id: string | undefined): string {
+    return this.host.scenes().find((s) => s.id === id)?.label ?? '';
+  }
+
+  private dayNum(id: string): number {
+    return this.schedule.days.findIndex((d) => d.id === id) + 1;
+  }
+
+  /** The strip in the genitive: „scény 12“, „oddělovače Oběd“. */
+  private stripName(it: StripItem | undefined, sceneId = it?.sceneId): string {
+    if (it?.isBanner) return `oddělovače ${BANNER_LABELS[it.bannerKind ?? 'note']}`;
+    const n = this.sceneName(sceneId);
+    return n ? `scény ${n}` : 'smazané scény';
+  }
+
   /**
    * Moves a strip. One a collaborator sent back to the bank meanwhile (#575) is its scene again; a banner they
    * deleted stays deleted – the id of a strip that is gone is never taken for a scene.
    */
-  private place(id: string, sceneId: string | undefined, to: string, index: number): boolean {
-    const what = this.stripNow(id) ? id : sceneId;
-    return !!what && moveStrip(this.schedule, what, to, index);
+  private place(id: string, sceneId: string | undefined, to: string, index: number) {
+    const it = this.stripNow(id);
+    const what = it ? id : sceneId;
+    if (!what) return;
+    const name = this.stripName(it, it ? it.sceneId : sceneId);
+    const same = this.schedule.days.some((d) => d.id === to && d.items.some((x) => x.id === what || x.sceneId === what));
+    this.edit(to === BANK ? `vrácení ${name} do banky` : same ? `pořadí ${name} (den ${this.dayNum(to)})` : `přesun ${name} na ${this.dayNum(to)}. den`, (s) => moveStrip(s, what, to, index));
   }
 
   private stripNow(id: string): StripItem | undefined {
@@ -222,12 +319,12 @@ export class Stripboard {
   /** Removes a strip from the day it is in now (#564: a collaborator may have moved it meanwhile). */
   private dropStrip(id: string) {
     const day = this.schedule.days.find((d) => d.items.some((y) => y.id === id));
-    if (day) day.items = day.items.filter((y) => y.id !== id);
+    if (day) this.edit(`odebrání ${this.stripName(this.stripNow(id))} (den ${this.dayNum(day.id)})`, () => (day.items = day.items.filter((y) => y.id !== id)));
+    this.redraw();
   }
 
-  private changed(rerender = true) {
-    this.host.change();
-    if (rerender) aroundField(() => this.render());
+  private redraw() {
+    aroundField(() => this.render());
   }
 
   // ------------------------------------------------------------------ render
@@ -271,9 +368,10 @@ export class Stripboard {
     if (!ro) {
       const add = btn('btn primary', '+ Natáčecí den');
       add.addEventListener('click', () => {
-        const d = addDay(this.schedule);
-        this.changed();
-        requestAnimationFrame(() => this.root.querySelector(`[data-day="${d.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+        let id = '';
+        this.edit(`přidání dne ${this.schedule.days.length + 1}`, (s) => (id = addDay(s).id));
+        this.redraw();
+        requestAnimationFrame(() => this.root.querySelector(`[data-day="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
       });
       top.append(add);
     }
@@ -398,9 +496,9 @@ export class Stripboard {
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'date', date.value);
-      day.date = date.value;
+      // (Saved with every digit written: one step until the field is left.)
+      this.edit(`datum dne ${this.dayNum(d.id)}`, () => (day.date = date.value), `date:${d.id}`);
       sayWeekday();
-      this.changed(false);
     });
     // Each field entered after a collaborator's change shows the day as it is now (#572).
     followProject(fieldPlace(date, 'sdays', d.id, 'date'), () => this.dayNow(d.id)?.date, sayWeekday);
@@ -411,8 +509,7 @@ export class Stripboard {
     title.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'title', stripInvisible(title.value).trim());
-      day.title = stripInvisible(title.value).trim(); // D-120
-      this.changed(false);
+      this.edit(`poznámka ke dni ${this.dayNum(d.id)}`, () => (day.title = stripInvisible(title.value).trim())); // D-120
     });
     followProject(fieldPlace(title, 'sdays', d.id, 'title'), () => this.dayNow(d.id)?.title);
     const call = h('input', 'bible-input sched-call');
@@ -424,8 +521,7 @@ export class Stripboard {
     call.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'callTime', call.value);
-      day.callTime = call.value;
-      this.changed(false);
+      this.edit(`sraz štábu dne ${this.dayNum(d.id)}`, () => (day.callTime = call.value), `call:${d.id}`);
     });
     followProject(fieldPlace(call, 'sdays', d.id, 'callTime'), () => this.dayNow(d.id)?.callTime);
     const notes = h('input', 'bible-input sched-day-title');
@@ -435,8 +531,7 @@ export class Stripboard {
     notes.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'notes', stripInvisible(notes.value).trim());
-      day.notes = stripInvisible(notes.value).trim();
-      this.changed(false);
+      this.edit(`poznámky pro call sheet dne ${this.dayNum(d.id)}`, () => (day.notes = stripInvisible(notes.value).trim()));
     });
     followProject(fieldPlace(notes, 'sdays', d.id, 'notes'), () => this.dayNow(d.id)?.notes);
     keepWith(date, wd);
@@ -454,8 +549,8 @@ export class Stripboard {
       lunch.addEventListener('click', () => {
         const day = this.dayNow(d.id);
         if (!day) return;
-        addBanner(day, 'lunch');
-        this.changed();
+        this.addBanner(day, 'lunch');
+        this.redraw();
         // The view is drawn again: the focus stays on the button pressed (#680 – it ended nowhere).
         [...this.root.querySelectorAll<HTMLElement>('[data-lunch]')].find((b) => b.dataset.lunch === d.id)?.focus({ preventScroll: true });
       });
@@ -467,8 +562,7 @@ export class Stripboard {
           action: () => {
             const day = this.dayNow(d.id);
             if (!day || this.host.readOnly()) return; // (switched under the open menu)
-            addBanner(day, kind);
-            this.changed(false);
+            this.addBanner(day, kind);
             // The focus stays: in the field written in, or on this button (#763).
             this.render(true);
             const gone = this.pending;
@@ -489,8 +583,8 @@ export class Stripboard {
         const days = this.schedule.days;
         const j = days.findIndex((x) => x.id === d.id);
         if (j < 1) return;
-        days.splice(j - 1, 0, ...days.splice(j, 1));
-        this.changed();
+        this.edit(`posunutí dne ${j + 1} dříve`, () => days.splice(j - 1, 0, ...days.splice(j, 1)));
+        this.redraw();
       });
       const down = btn('btn small-btn', '▼', 'Posunout den později');
       down.disabled = i === sched.days.length - 1;
@@ -498,13 +592,13 @@ export class Stripboard {
         const days = this.schedule.days;
         const j = days.findIndex((x) => x.id === d.id);
         if (j < 0 || j >= days.length - 1) return;
-        days.splice(j + 1, 0, ...days.splice(j, 1));
-        this.changed();
+        this.edit(`posunutí dne ${j + 1} později`, () => days.splice(j + 1, 0, ...days.splice(j, 1)));
+        this.redraw();
       });
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
       del.addEventListener('click', async () => {
         // Read again after the question (#575): what a collaborator wrote into the day meanwhile is never deleted unseen.
-        // Asked about whenever something would go with it (D-201) – Natáčení has no Zpět.
+        // Asked about whenever something would go with it (D-201), also now that Zpět brings the day back (D-273).
         const goes = () => {
           const x = this.dayNow(d.id) ?? d;
           const n = x.items.filter((it) => it.sceneId).length;
@@ -524,8 +618,8 @@ export class Stripboard {
           });
           if (!goesOn(answer, notify)) return;
         }
-        removeDay(this.schedule, d.id);
-        this.changed();
+        this.edit(`smazání dne ${this.dayNum(d.id)}`, (s) => removeDay(s, d.id));
+        this.redraw();
       });
       drawnFrom(del, d);
       head.append(lunch, more, up, down, del);
@@ -626,7 +720,7 @@ export class Stripboard {
         disabled: !!item && d.items.some((x) => x.id === item.id),
         action: () => {
           this.place(item ? item.id : s.id, s.id, d.id, d.items.length);
-          this.changed();
+          this.redraw();
         },
       }));
       items.push({ separator: true, label: '' });
@@ -635,8 +729,8 @@ export class Stripboard {
         items.push({
           label: 'Vrátit do banky',
           action: () => {
-            moveStrip(this.schedule, item.id, BANK, 0);
-            this.changed();
+            if (this.stripNow(item.id)) this.place(item.id, s.id, BANK, 0);
+            this.redraw();
           },
         });
         items.push({ separator: true, label: '' });
@@ -646,13 +740,17 @@ export class Stripboard {
             label: `Délka podle scénáře (${formatEighths(f.eighths)})`,
             action: () => {
               const now = this.stripNow(item.id);
-              if (now) delete now.pageCountEighths;
-              this.changed();
+              if (now) this.edit(`délka ${this.stripName(now)}`, () => delete now.pageCountEighths);
+              this.redraw();
             },
           });
       }
     }
     showContextMenu(x, y, items);
+  }
+
+  private addBanner(day: ShootingDay, kind: BannerKind) {
+    this.edit(`přidání oddělovače ${BANNER_LABELS[kind]} (den ${this.dayNum(day.id)})`, () => addBanner(day, kind));
   }
 
   /** Inline editing of a strip length ("1 3/8", "3/8", "2"). */
@@ -681,9 +779,12 @@ export class Stripboard {
         if (!now) {
           // Deleted meanwhile (#564): a length really changed is kept in the conflict list (#571).
           if (t && t !== formatEighths(item.pageCountEighths ?? f.eighths)) this.lost('strips', item, 'pageCountEighths', t);
-        } else if (!t || v === f.eighths) delete now.pageCountEighths;
-        else if (v && v > 0) now.pageCountEighths = v;
-        this.host.change();
+          this.host.change();
+        } else
+          this.edit(`délka ${this.stripName(now)}`, () => {
+            if (!t || v === f.eighths) delete now.pageCountEighths;
+            else if (v && v > 0) now.pageCountEighths = v;
+          });
         // Written over a length a collaborator set meanwhile (#688).
         if (now && theirs !== own && theirs !== now.pageCountEighths) tellOver(this.host.project(), { col: 'strips', item: item.id, field: 'pageCountEighths' }, String(now.pageCountEighths ?? ''), String(theirs ?? ''));
       }
@@ -729,8 +830,7 @@ export class Stripboard {
     label.addEventListener('change', () => {
       const now = this.stripNow(it.id);
       if (!now) return this.lost('strips', it, 'label', stripInvisible(label.value).trim());
-      now.label = stripInvisible(label.value).trim();
-      this.changed(false);
+      this.edit(`text ${this.stripName(now)}`, () => (now.label = stripInvisible(label.value).trim()));
     });
     followProject(fieldPlace(label, 'strips', it.id, 'label'), () => {
       const x = this.stripNow(it.id);
@@ -741,7 +841,6 @@ export class Stripboard {
       const x = btn('banner-del', '×', `Odebrat ${BANNER_LABELS[kind]}`);
       x.addEventListener('click', () => {
         this.dropStrip(it.id);
-        this.changed();
       });
       el.append(x);
     }
@@ -758,7 +857,6 @@ export class Stripboard {
       const x = btn('banner-del', '×', 'Odebrat z plánu');
       x.addEventListener('click', () => {
         this.dropStrip(it.id);
-        this.changed();
       });
       el.append(x);
     }

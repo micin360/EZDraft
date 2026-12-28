@@ -114,7 +114,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq(
     'undo keys: only where there is a history (else the WebView keeps the key)',
     LAYOUTS.map((l) => undoKey(k('KeyZ'), {}, l)),
-    ['undo', 'undo', 'undo', 'undo', null, null, null, null],
+    ['undo', 'undo', 'undo', 'undo', null, 'undo', null, null],
   );
   eq('paper zoom keys only where the paper is', LAYOUTS.map((l) => zoomKeyStep(k('Equal'), l)), [0.1, null, null, 0.1, null, null, null, null]);
   eq(
@@ -218,7 +218,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq(
     'history owner: Nástěnka undoes through the editor (deleting / moving scenes), the Beat Board alone has its own',
     LAYOUTS.map(historyOwner),
-    ['editor', 'editor', 'beatBoard', 'editor', null, null, null, null],
+    ['editor', 'editor', 'beatBoard', 'editor', null, 'schedule', null, null],
   );
 }
 
@@ -235,7 +235,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     hub: '                            V V V V V V V V',
     file: '                           V V V V V V V V',
     workspaces: '                     V V V V V V V V',
-    history: '                        V V V V Z Z Z Z',
+    history: '                        V V V V Z V Z Z',
     sidebar: '                        V V V V - - - -',
     elements: '                       V - - V - - - -',
     zoom: '                           V - - V - - - -',

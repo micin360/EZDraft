@@ -868,7 +868,7 @@ Formát projektu se mění (nový typ prvku, `Block.img`, `Project.scriptImages`
 - **Beze změny obsahu položky** (změny jinde, přesun, barva) – provede se.
 - **Kolega mezitím změnil to, co by se smazáním ztratilo** (text, obrázek, diskuse, vazby, značky …) – jedna další otázka s upozorněním „Kolega to mezitím upravil“. Změní-li se to i během ní, nic se neprovede a řekne se to. Ubylo-li jen něco z toho, co se mělo smazat, znovu se neptá.
 - **Položka zmizela, otevřel se jiný projekt nebo je projekt jen pro čtení** – nic se neprovede a řekne se to.
-- **Natáčení:** před smazáním dne bez scén, který má poznámky nebo oddělovače, se aplikace zeptá stejně jako u dne se scénami; otázka je zmíní (Natáčení nemá Zpět).
+- **Natáčení:** před smazáním dne bez scén, který má poznámky nebo oddělovače, se aplikace zeptá stejně jako u dne se scénami; otázka je zmíní (platí i s vlastním Zpět, D-273).
 **Proč:** smazání scény zapisovalo odstavce načtené před otázkou, a tím smazalo, co kolega mezitím napsal; nabídka scény podle pořadí mohla smazat jinou scénu (#575).
 **Limity:** vymazání všech revizí a celého překladu maže i to, co přibylo během otázky (jedno Zpět vše vrátí).
 **Formát:** ne.
@@ -1280,3 +1280,9 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **O neodeslaných úpravách** mluví zpráva o právu jen ke čtení, jen když nějaké jsou. Když se to do 1 s nezjistí, řekne „případné“. Stejně opatrné jsou zprávy o skončeném sdílení a část „Zachráněné ze sdílení“.
 **Obnovená záloha:** aplikace neříká, jak okno skončilo. Záloha zůstane i po běžném zavření a jistě se to pozná jen někdy.
 **Nedokončené převzetí úprav** se hlásí, jen když okno úpravy opravdu přebíralo. Otevírání projektu, který už má zámek a ještě se nenačetl, se nehlásí. Když se znovuotevření projektu, který je tu jen ke čtení, nepovede, okno zámek vrátí a dál nabízí „Pokračovat v úpravách“. **Formát:** ne.
+
+**D-273 – Natáčení má vlastní Zpět a Znovu** · 2026-12-28 · platí (issue #830, rozhodl koordinátor za vlastníka; **doplňuje D-081 a upřesňuje D-201**) · `src/schedulehistory.ts`, `src/stripboard.ts`, `src/workspaces.ts`, `src/main.ts`
+**Kroky** jsou všechny úpravy plánu: přidání, smazání a posunutí dne, jeho pole, přesun a pořadí scén, oddělovače a délka scény. Platí pro Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z i tlačítka v horní liště, jen když je Natáčení otevřené. Jiných pracovišť se netýkají. V textovém poli platí Zpět toho pole; datum a čas vlastní nemají, tam platí Zpět Natáčení. Text se vrací po celých úpravách. Datum psané po číslicích je jeden krok, dokud se pole neopustí.
+**Aplikace řekne, co vrátila** („Zpět: přesun scény 12 na 2. den“), a když krok vrátit nejde, řekne proč. Takový krok se spotřebuje a další Zpět vrátí ten před ním. V projektu jen ke čtení se nic nezmění a krok zůstane.
+**Změny kolegy** Zpět nepřepíše. Porovnává se po polích: jiné pole téhož dne kroku nevadí, stejné ho zastaví. Krok se provede celý, nebo vůbec. Výjimkou je smazaný den: vrátí se i tehdy, když kolega některou jeho scénu mezitím zařadil jinam nebo smazal ze scénáře. Taková scéna se vynechá a aplikace to řekne. Znovu nesmaže den, do kterého kolega mezitím něco přidal.
+**Dotaz před smazáním dne** (D-201) zůstává. **Meze:** kroky platí do zavření projektu, nejvýš 200. Přerovnal-li kolega týž den, pořadí v něm vrátit nejde. **Formát:** ne; krok zpět je pro sdílení běžná úprava.
