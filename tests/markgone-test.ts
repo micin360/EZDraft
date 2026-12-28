@@ -276,7 +276,9 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
       d.read();
     }
     sync(all);
-    eq(`${name}: taken back, given another entity by one and moved by another, read at once: both edits are there`, [all.map((d) => [d.marks.length, d.marks[0]?.split(' ')[2]]), new Set(all.map((d) => d.marks.join())).size], [all.map(() => [2, 'e2']), 1]);
+    eq(`${name}: taken back, given another entity by one and moved by another, read at once: there, the same everywhere`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+    // (The same mark made again, not taken over from the one deleted, has nothing in common with it: the other edit is told.)
+    eq(`${name}: … the entity given by the other one is there or told`, all.map((d) => (d.marks[0]?.split(' ')[2] === 'e2' ? 'e2' : (d.p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => JSON.stringify([c.kind, c.place, c.kept, c.other])).join())).map((x) => (x.includes('e2') || x.includes('svítilna') ? '' : `lost ${x}`)), all.map(() => ''));
   }
   {
     // Any order: one deletes the mark and takes it back, the others move its text, each state comes to anybody any time.
