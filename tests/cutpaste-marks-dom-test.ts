@@ -221,6 +221,8 @@ class Device {
   }
 }
 
+/** Both take in what the other one has, as they do all the time. */
+const both = (x: Device, y: Device) => (y.receive(x), x.receive(y));
 type Act = (d: Device) => void;
 const L = LINE.length;
 const MOVES: [string, Act, Act][] = [
@@ -253,7 +255,6 @@ for (const [name, cut, paste] of MOVES)
       await fresh();
       d.slow = slow;
       const wrong: string[] = [];
-      const dbg: string[] = [];
       const seen: number[] = [];
       const look = (what: string, gone?: number) => {
         const w = d.wrong();
@@ -297,15 +298,14 @@ for (const [name, cut, paste] of MOVES)
       d.share(c1);
       await e.load(clone(d.p));
       e.share(c2, d);
+      both(d, e);
       const wrong: string[] = [];
-      const dbg: string[] = [];
       const steps: [string, Act][] = [['written before', FIRST], ['cut', cut], ['pasted', paste], ['Zpět', (x) => x.undo()], ['Zpět twice', (x) => x.undo()], ['Znovu', (x) => x.redo()], ['Znovu twice', (x) => x.redo()]];
       for (const [what, act] of steps) {
         act(d);
         if (pause) d.now += 6_000;
         d.push(pause);
-        e.receive(d);
-        if (pause && name === 'cut into the middle of a paragraph') { const v = (x: Device) => JSON.stringify([x.text('a2'), x.p.notes[7].start, x.engine!.doc.getMap('notes').toJSON().n7, (x.engine!.doc.getMap('notes')._map.get('n7') as unknown as { id: unknown }).id, x.engine!.placeRecord('notes/n7', 'a2'), (x.places as unknown as { known: Map<string, unknown> }).known.get('note:n7'), (x.places as unknown as { owed: Set<string> }).owed.has('note:n7'), (x.places as unknown as { awaited: Set<string> }).awaited.has('note:n7')]); dbg.push(`${c1}${c2} ${what}\n  d ${v(d)}\n  e ${v(e)}`); }
+        both(d, e);
         const [a, b] = [d.wrong(), e.wrong()];
         if (a.out.length) wrong.push(`${what}, here: ${a.out[0]} (${a.out.length})`);
         if (pause && b.out.length) wrong.push(`${what}, the collaborator: ${b.out[0]} (${b.out.length})`);
@@ -321,7 +321,6 @@ for (const [name, cut, paste] of MOVES)
       const where = (x: Device) => [x.p.notes, x.p.research!.cites, x.p.bible.marks!].map((l) => l.map((m) => `${m.id} ${m.blockId} ${m.start}`).sort());
       if (JSON.stringify(where(d)) !== JSON.stringify(where(e))) wrong.push('the places differ');
       eq(`shared, clients ${c1} ${c2}${pause ? '' : ', one step right after another'}: ${name}`, wrong.slice(0, 4), []);
-      if (dbg.length && c1 === 1) eq("DBG", dbg.join(" @@ "), "");
     }
 }
 
@@ -338,17 +337,17 @@ for (const [name, cut, paste] of MOVES)
       d.share(1);
       await e.load(clone(d.p));
       e.share(2, d);
+      both(d, e);
       act(d);
       d.now += 6_000;
       d.push(true);
-      e.receive(d);
+      both(d, e);
       if (after) e.type('a2', e.text('a2')!.indexOf('dva') + 3, after);
       if (before) e.type('a2', 0, before);
       e.now += 6_000;
       e.push(true);
-      d.receive(e);
+      both(e, d);
       const wrong: string[] = [];
-      const dbg: string[] = [];
       const look = (what: string) => {
         const at = d.text('a2')!.indexOf('slovo dva');
         // (The marks on the middle one of the same words.)
