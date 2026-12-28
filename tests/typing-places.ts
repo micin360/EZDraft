@@ -523,8 +523,9 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
     const between = all.flatMap((d) => d.records()).filter((r) => !before.includes(r));
     for (const [d, t] of [[x, C], [y, D]] as const) {
       d.caret = d.text.indexOf(' mostu') + 6;
-      let at = 3_000 + rnd(200);
-      for (const c of t) clock.at((at += 130 + rnd(60)), () => d.key(c));
+      // (Both at once: who begins later writes into the other's word, and that one is mixed – not what is looked at here.)
+      let at = 3_000;
+      for (const c of t) clock.at((at += 130 + (c === ' ' ? 0 : rnd(60))), () => d.key(c));
     }
     trace = null;
     clock.run();
