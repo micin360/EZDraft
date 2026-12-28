@@ -420,8 +420,8 @@ export class SamePlace {
   }
   /**
    * Whether `v` has all the user wrote in `t`: what is missing there of the rest of that text – somebody's slip put right
-   * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: a word
-   * nothing came instead of may be a third one's, and one with the user's in it („ženax“ of „žena“) is theirs too.
+   * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: an old
+   * word nothing came instead of may be a third one's, and one with the user's in it („ženax“ of „žena“) is theirs too.
    * `words` = the user's by now: a word at 0 they took out again themselves.
    */
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words: Text['words']): boolean {
@@ -430,11 +430,11 @@ export class SamePlace {
     if ([w.base, t.last, v].some((x) => x.length > CONFLICT_LIMITS.value)) return false;
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
-    const there = wordsOf(t.last);
+    const [there, old] = [wordsOf(t.last), wordsOf(w.base)];
     const grown = [...(t.words ?? [])].filter(([x, n]) => n < Infinity && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
-      return signs(gone, put) && fewer(gone, put).every((x) => words.get(x) === 0 || (right && !words.has(x) && !grown.some((y) => x.includes(y))));
+      return signs(gone, put) && fewer(gone, put).every((x) => words.get(x) === 0 || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => x.includes(y))));
     });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {

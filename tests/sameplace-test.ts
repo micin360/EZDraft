@@ -922,6 +922,15 @@ for (const wait of [0, 200_000]) {
     eq('slips of two others put right: the one record', x.open(), [['Mlha hustá. Rybář čeká. Zvon', 'Mlha hustá. Rybář čeká. Zvon Tam.']]);
   }
   {
+    const x = setup('Stará věta.');
+    x.type('Mlha. Z');
+    x.remote('Mlha.x Z');
+    x.type('Mlha.x Zv');
+    x.remote('Mlha. Zv', ['Mlha. Zv', 'Mlha. Zv Tam.']);
+    x.rest();
+    eq('a slip of the other one only taken out: the one record', x.open(), [['Mlha. Zv', 'Mlha. Zv Tam.']]);
+  }
+  {
     // (A step back of the user brought the word in again: it is theirs.)
     const x = setup('Ranní mlha je. Rybář čeká.');
     x.type('Ranní mlha. Rybář čeká.');
