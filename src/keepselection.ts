@@ -74,18 +74,18 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
-    // Selected from a paragraph that is gone: what is left of it is only what the text here still ends with, whole words that
-    // were not above it already. Anything else that looks like it was written or stood there before.
+    // Selected from a paragraph that is gone (or from the end of the one above it): left of it is only what the text here still
+    // ends with, whole words that were not above it already. Anything else that looks like it was written or stood there before.
     const under = before.slice(h < 0 ? 0 : texts[h].length + 1);
     const joined = h >= 0 && after.endsWith(under) && after.length >= before.length - 1;
-    if (!joined && i > h && i < m) {
+    if (!joined && m - from > 1 && i >= from && i < m && (i > h || x === texts[h].length)) {
       let f = before.length - sameEnd(before, after);
       if (WORD.test(before[f - 1] ?? '')) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
-      f = Math.max(x, f);
-      if (f > x) f += /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
+      f = Math.max(x, f + /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length);
       const left = before.slice(f);
-      const none = f >= y || !WORD.test(left) || after.split(left).length <= before.slice(0, x).split(left).length;
-      [a, b] = none ? [after.length, after.length] : [f, y].map((o) => after.length - before.length + o);
+      if (f < y && WORD.test(left) && after.split(left).length > before.slice(0, x).split(left).length) [a, b] = [f, y].map((o) => after.length - before.length + o);
+      // Nothing: from the text below on – or still from the end of the one above, when it was selected from there.
+      else a = b = i > h ? after.length : movedRange(texts[h], after, x, x)[0];
     }
     const find = (o: number): Place<T> => {
       let n = 0;
