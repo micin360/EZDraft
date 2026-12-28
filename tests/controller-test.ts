@@ -3314,7 +3314,6 @@ async function colleagueChange(edit: (cp: Project) => void) {
           const asked: unknown[] = [];
           Object.assign(h.places, { waits: () => waits, takeOver: (peers: string[], me: string) => (asked.push([peers, me === clientId]), take) });
           doubt = false;
-          put(18);
           h.places.hold = (k) => !open && k === 'notes/n805';
           const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; heard: boolean; peers: unknown[] };
           const colleague = new Y.Doc();
@@ -3333,6 +3332,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           await write('okno-3');
           await write();
           eq('#817 places waited for: one look is planned', [[...ctrl.senders], looks.length, asked.length], [[''], 1, 0]);
+          put(18);
           s.peers = [{ id: 'okno-9' }];
           const before = sent;
           look();
@@ -3684,6 +3684,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud(pid);
     await until(() => alerts.some((a) => a.includes('nepodařilo zachránit')));
     docs.put = orig;
+    eq('R60f: … said without claiming there are unsent edits (#819)', alerts.some((a) => a.includes('Případné neodeslané úpravy se nepodařilo zachránit')), true);
     eq('R60f: keeping failed – queue, copy and share info kept', [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava F'), !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid)], [1, true, true, null]);
     await ctrl.leave();
     ftGate.delete(pid);
@@ -3785,6 +3786,55 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await until(() => readOnly && (priv.info as { role?: string } | null)?.role === 'viewer');
     eq('R6x: nothing sent under the old role', sent.get(pid) ?? 0, 0);
     eq('R6x: reopened read-only with the new role, cached role updated, user told, edit kept', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('jen čtení')), await outbox(pid)], [true, 'viewer', 'viewer', true, 1]);
+    eq('R6x: … and that the edits wait (#819)', alerts.filter((a) => a.includes('jen čtení')), ['Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.']);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R6v. The same with nothing unsent (#819): no word about unsent edits; not known, or only what a closed window left: „případné“.
+  for (const how of ['none', 'unread', 'tail', 'other']) {
+    const known = how === 'none' || how === 'other';
+    const pid = `pRole819${how}`;
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await cacheShare(pid, 'editor');
+    ftRole.set(pid, 'viewer');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    const c = ctrl as unknown as { queuedFor?: unknown };
+    if (how === 'unread') c.queuedFor = () => Promise.reject(new Error('test'));
+    if (how === 'tail') {
+      const { putTail, tailKey } = await import('../src/cloud/tails');
+      const e = new SyncEngine();
+      Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(S.doc));
+      const sv = Y.encodeStateVector(e.doc);
+      const mp = e.read(sharedProject());
+      mp.notes[0].text = 'poslední slova zavřeného okna';
+      e.pushData(mp);
+      putTail({ key: tailKey('u1', pid, 'w'), state: Y.encodeStateAsUpdate(e.doc, sv), bases: [], at: Date.now(), unqueued: true } as never);
+    }
+    let go: () => void = () => undefined;
+    let asked = 0;
+    const slow = new Promise<number>((r) => (go = () => r(0)));
+    if (how === 'other') c.queuedFor = () => (++asked > 1 ? slow : Promise.resolve(0)); // (the first opening goes on)
+    await ctrl.openCloud(pid);
+    if (how === 'other') {
+      await until(() => asked > 1 && readOnly);
+      await ctrl.leave();
+      showOtherProject();
+      ctrl.noteLoaded(local);
+      readOnly = true;
+      go();
+    }
+    const told = () => alerts.filter((a) => a.includes('jen čtení'));
+    await until(() => readOnly && told().length > 0);
+    if (how === 'other') eq('R6v: another project opened meanwhile – this one is named', [told().length, /^Vlastník vám u projektu „.*Sdílený film.*“ nechal jen čtení\.$/.test(told()[0] ?? '')], [1, true]);
+    else eq(`R6v: ${how} – ${known ? 'not a word about unsent edits' : '„případné“'}`, told(), [`Vlastník vám u tohoto projektu nechal jen čtení.${known ? '' : ' Případné neodeslané úpravy počkají, až vám úpravy znovu povolí.'}`]);
+    delete c.queuedFor;
     ftRole.delete(pid);
     await ctrl.leave();
     connectivity.report(false);

@@ -144,6 +144,8 @@ type Win = {
   leaves: number;
   /** Every lock state this window showed, in order (lockChanged). */
   states: string[];
+  /** … and as it was said to the user. */
+  said: string[];
   /** The window's lock timers (read when used: a step may shorten one, see `unanswered`). */
   times: LockTimes;
   queue: InstanceType<typeof SyncQueue>;
@@ -151,7 +153,7 @@ type Win = {
   store: InstanceType<typeof ProjectStore>;
 };
 function win(id: string, withCopies = false, api = hub.client(id)): Win {
-  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], times: { ...TIMES } } as unknown as Win;
+  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], said: [], times: { ...TIMES } } as unknown as Win;
   w.queue = new SyncQueue();
   w.locks = new ProjectLocks(api, bus.client(id), w.times);
   w.store = new ProjectStore(
@@ -167,7 +169,7 @@ function win(id: string, withCopies = false, api = hub.client(id)): Win {
       },
       lockChanged() {
         w.lockChanges++;
-        if (w.store) w.states.push(w.store.lockState);
+        if (w.store) w.states.push(w.store.lockState), w.said.push(w.store.lockSaid);
       },
       mergeNotice() {},
       prepareHandOver: () => w.veto,
@@ -522,6 +524,7 @@ onDrive('dA', proj('Začátek.'));
   eq('TO1: before loading, B writes nothing (its older content never saved)', [await B.store.save(), JSON.stringify(await rows('dA')) === JSON.stringify(beforeLoad)], [false, true]);
   const q = await queued('dA');
   eq('TO1: A saved what was typed before releasing (one snapshot with E1 and E2)', [q.length, has(q[0]?.payload as string, 'E1 uloženo.'), has(q[0]?.payload as string, 'E2 rozepsáno.')], [1, true, true]);
+  eq('TO1: … said as taking over', B.store.lockSaid, 'taking');
   const shown = await openIn(B, 'dA');
   eq('TO1: B loads what A saved – editing now', [has(shown, 'E1 uloženo.'), has(shown, 'E2 rozepsáno.'), B.store.lockState], [true, true, 'own']);
   const before = await rows('dA');
@@ -1118,6 +1121,125 @@ onDrive('dA', proj('Začátek.'));
   const { valueHash } = await import('../src/conflicts');
   await db.docs.put({ key: 'cache:drive:uT:dNW5', content: c1, info: { unq: valueHash(c1) }, updatedAt: 3 });
   eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', 3, async () => JSON.parse(c3)), false);
+}
+
+// ==================================================================== SW: a project only being opened (#819)
+{
+  onDrive('dSW1', proj('SW1.'));
+  onDrive('dSW2', proj('SW2.'));
+  const [S, T] = [win('SW'), win('SWt')];
+  await openIn(S, 'dSW1');
+  S.states.length = S.said.length = 0;
+  await openIn(S, 'dSW2');
+  eq('SW1: another project opened – held before it is loaded, never said as a take-over that did not finish', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
+  const { readFileSync } = await import('node:fs');
+  eq('SW1: … main.ts: the bar goes by what is said', /function renderLockBanner\(\) \{\r?\n  const s = store\.lockSaid;/.test(readFileSync('src/main.ts', 'utf8')), true);
+  // Taken over, but another project comes before it is loaded: that one isn't being taken over
+  await openIn(T, 'dSW2');
+  const r = await T.store.takeOver();
+  const unfinished = T.store.lockSaid;
+  T.said.length = 0;
+  await openIn(T, 'dSW1');
+  eq('SW2: taken over and not loaded – said; not with the next project', [r.ok, unfinished, T.said.includes('taking'), T.store.lockSaid], [true, 'taking', false, 'own']);
+  // Taken over and loaded, then only read, then opened again when free: an opening like any other
+  await openIn(S, 'dSW1');
+  await S.store.takeOver();
+  await openIn(S, 'dSW1');
+  await T.store.takeOver();
+  T.store.releaseLock('drive:dSW1');
+  await until('S learns that nobody edits', () => S.store.lockState === 'free');
+  S.states.length = S.said.length = 0;
+  await openIn(S, 'dSW1');
+  eq('SW3: the same project opened again long after it was taken over – not said', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
+  // Opened again when free, and that fails with the lock held: given up, offered again
+  await openIn(T, 'dSW1');
+  await S.store.openDrive('dSW2');
+  await until('T learns that nobody edits', () => T.store.lockState === 'free');
+  const held = () => hub.holder(lockName.edit('drive:dSW1')) === 'SWt';
+  let was = false;
+  const err = await T.store.openDrive('dSW1', '', () => !(was ||= held())).catch((e) => e);
+  await until('T offers to continue', () => T.store.lockState === 'free');
+  eq('SW4: opening the shown project again failed – its lock not kept, „Pokračovat v úpravách“ offered', [err instanceof StaleOpen, was, held(), T.store.lockSaid, T.store.readOnly], [true, true, false, 'free', true]);
+  // … not when somebody else in this window is just asking for it (a backup being bound)
+  const locks = T.locks as unknown as { learnGen(k: string): Promise<void> };
+  const learn = locks.learnGen.bind(locks);
+  let learned = null as (() => void) | null;
+  locks.learnGen = async (k) => {
+    await new Promise<void>((r) => (learned = r));
+    return learn(k);
+  };
+  const claim = T.store.claimLock();
+  await until('T is getting the lock', () => held() && !!learned);
+  (T.store as unknown as { notOpened(k: string): void }).notOpened('drive:dSW1');
+  learned!();
+  locks.learnGen = learn;
+  eq('SW4: … the lock being claimed meanwhile is kept', [await claim, T.store.lockState, held()], [true, 'own', true]);
+  await T.store.openDrive('dSW2');
+  // Taken over, taken back before it is loaded: a later opening is an opening like any other
+  await openIn(S, 'dSW1');
+  await openIn(T, 'dSW1');
+  await T.store.takeOver();
+  await S.store.takeOver();
+  await openIn(S, 'dSW1');
+  await S.store.openDrive('dSW2');
+  await until('T learns it again', () => T.store.lockState === 'free');
+  T.said.length = 0;
+  await openIn(T, 'dSW1');
+  eq('SW5: a take-over lost before it was loaded – not said later', [T.said.includes('taking'), T.store.lockSaid], [false, 'own']);
+  // Forced over: said as well
+  onDrive('dSW3', proj('SW3.'));
+  const [U, V] = [win('SWu', true), win('SWv', true)];
+  await openIn(U, 'dSW3');
+  await openIn(V, 'dSW3');
+  bus.mute('SWu');
+  await unanswered(V, () => V.store.takeOver());
+  eq('SW6: forced over, not loaded yet – said', [(await V.store.forceTakeOver()).ok, V.store.lockSaid], [true, 'taking']);
+  // Two openings of one project at once
+  onDrive('dSW4', proj('SW4.'));
+  const [X, Y] = [win('SWx'), win('SWy')];
+  const mine = () => hub.holder(lockName.edit('drive:dSW4')) === 'SWy';
+  type Read = (...a: unknown[]) => Promise<unknown>;
+  const reads = Y.store as unknown as { readDrive: Read };
+  const read = reads.readDrive.bind(reads);
+  /** The next reading of the project waits for the returned function. */
+  const holdRead = () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    let reading = false;
+    reads.readDrive = async (...a) => {
+      reads.readDrive = read;
+      reading = true;
+      await gate;
+      return read(...a);
+    };
+    return { go, reading: () => reading };
+  };
+  const failed = (e: unknown) => e instanceof StaleOpen;
+  await openIn(X, 'dSW4');
+  let hold = holdRead();
+  let first = Y.store.openDrive('dSW4', '', () => false).catch(failed);
+  await until('Y reads it (edited in X)', hold.reading);
+  await X.store.openDrive('dSW2');
+  const second = await Y.store.openDrive('dSW4', '', () => false).catch(failed);
+  const kept = mine();
+  hold.go();
+  eq('SW7: the later opening got the lock, both failed – not kept', [second, kept, await first, mine()], [true, true, true, false]);
+  // Taken over, opened again before that is loaded, and the first loading ends
+  for (const ok of [true, false]) {
+    await openIn(X, 'dSW4');
+    await openIn(Y, 'dSW4');
+    const over = (await Y.store.takeOver()).ok;
+    hold = holdRead();
+    first = Y.store.openDrive('dSW4', '', () => ok).then(() => false, failed);
+    await until('Y reads it again', hold.reading);
+    Y.store.releaseLock('drive:dSW4');
+    const still = mine();
+    hold.go();
+    const err = await first;
+    if (!ok) await until('Y offers to continue', () => Y.store.lockState === 'free' && !mine()); // (learning that it is free takes it for a moment)
+    eq(`SW8: opened again meanwhile (${ok ? 'loaded' : 'failed'}) – the lock is decided by that opening`, [over, still, err, mine(), Y.store.readOnly], [true, true, !ok, ok, !ok]);
+    await Y.store.openDrive('dSW2');
+  }
 }
 
 // ==================================================================== NL: no Web Locks (as before)

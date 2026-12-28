@@ -2106,6 +2106,8 @@ export class ProjectStore {
   lostCopy: 'copy' | 'none' | 'failed' = 'none';
   /** The shown project was loaded while holding its lock (only then may it be written, D-071). */
   private loadedOwn = false;
+  /** Editing was taken over from another window and the project not loaded since. */
+  private takenOver = false;
   /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
   private openingKeys = new Map<string, number>();
   /** This Drive project is being opened here (not bound yet). */
@@ -2326,6 +2328,12 @@ export class ProjectStore {
     this.lockChanged();
   }
 
+  /** The lock's state for the user: held only until the project being opened is loaded is no take-over that did not finish (#819). */
+  get lockSaid(): LockState {
+    const s = this.lockState;
+    return s === 'taking' && !this.takenOver ? 'none' : s;
+  }
+
   get lockState(): LockState {
     const k = this.editKey;
     if (!this.locks || !k) return 'none';
@@ -2490,6 +2498,7 @@ export class ProjectStore {
     if (r.ok) {
       this.lockFree = false;
       this.lockNote = 'opened';
+      this.takenOver = true;
     } else this.watchLock();
     this.lockChanged();
     return r;
@@ -2528,6 +2537,7 @@ export class ProjectStore {
     if (r.ok) {
       this.lockFree = false;
       this.lockNote = 'opened';
+      this.takenOver = true;
     } else this.watchLock();
     this.lockChanged();
     return r;
@@ -2576,7 +2586,7 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     if (this.locks?.holds(key)) this.locks.release(key);
-    this.loadedOwn = false;
+    this.loadedOwn = this.takenOver = false;
     this.handing = false;
     this.lockFree = false;
     this.lockNote = 'lost';
@@ -2608,6 +2618,8 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     this.pending = false;
+    this.takenOver = false;
+    if (this.openingKeys.has(k)) return; // opened again meanwhile, counting on the lock: decided when that ends (`notOpened`)
     this.locks.release(k);
     this.watchLock();
     this.lockChanged();
@@ -2639,7 +2651,7 @@ export class ProjectStore {
     this.handing = false;
     if (this.editKey !== key) return;
     this.endKey = null;
-    this.loadedOwn = false;
+    this.loadedOwn = this.takenOver = false;
     this.lockNote = 'handed';
     this.lockFree = false;
     this.watchLock();
@@ -2688,7 +2700,7 @@ export class ProjectStore {
     if (prevKey !== nextKey) {
       this.lockFree = false;
       this.lockNote = 'opened';
-      this.loadedOwn = false;
+      this.loadedOwn = this.takenOver = false;
       this.lastQueued = null;
       this.refusedNewest = null;
     }
@@ -2747,7 +2759,7 @@ export class ProjectStore {
       // The other project's state belongs to it: this one's comes back with its own lock.
       this.lockFree = false;
       this.lockNote = 'opened';
-      this.loadedOwn = false;
+      this.loadedOwn = this.takenOver = false;
       // It was edited here: its lock (given up when the other project was bound) taken again when
       // free – the content shown is still its own. Read-only before: stays read-only (what is shown
       // may be older than what the other window saved).
@@ -4617,6 +4629,7 @@ export class ProjectStore {
       this.fileOpened(content);
       if (sharedKey) {
         this.loadedOwn = own && L!.holds(sharedKey);
+        this.takenOver = false;
         if (own) this.lockFree = false;
         this.lockChanged();
       }
@@ -4627,9 +4640,22 @@ export class ProjectStore {
       else {
         this.openingKeys.delete(key);
         // Not bound to it (failed, declined, overtaken) or not shared any more: the lock is given up.
-        if (L && this.editKey !== key) L.release(key);
+        if (L) this.notOpened(key);
       }
     }
+  }
+
+  /**
+   * An opening of `key` ended and no other one of it runs: its lock is given up unless the project is edited here. Also
+   * when it is the project shown (only to be read, and opening it again failed – #819): nobody could edit it otherwise.
+   */
+  private notOpened(key: string) {
+    const L = this.locks!;
+    if (this.editKey !== key) return L.release(key);
+    if (this.loadedOwn || this.takenOver || !L.holds(key) || L.isAcquiring(key)) return; // (taken over: `releaseLock`)
+    L.release(key);
+    this.watchLock();
+    this.lockChanged();
   }
 
   // ------------------------------------------------------------------ Google Drive
@@ -4763,45 +4789,43 @@ export class ProjectStore {
     try {
       const had = L.holds(key);
       if (!had && !(await L.acquire(key, 250))) return await bind(await this.readDrive(fileId, nameHint, false));
-      try {
-        // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
-        // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
-        const busy = () => new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
-        const read = (ms: number) =>
-          L.withIo(key, () => (start?.reading?.(), this.readDrive(fileId, nameHint, true)), ms, start?.left);
-        for (const until = Date.now() + this.driveIoWaitMs; start; ) {
-          const got = await read(this.startIoWaitMs).catch((e) => {
-            if (e instanceof IoBusy) return null;
-            throw e;
-          });
-          if (got) return await bind(got);
-          if (start.left.aborted) throw new StaleOpen();
-          const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
-          if (own) {
-            const content = await bind(own);
-            void this.catchUp(fileId, own.uid).catch(() => undefined); // (failed: the next save finds it, D-096)
-            return content;
-          }
-          // Not yet: looked for again (its upload may begin meanwhile).
-          if (Date.now() >= until) throw busy();
-          start.sending();
-        }
-        const got = await read(this.driveIoWaitMs).catch((e) => {
-          throw e instanceof IoBusy ? busy() : e;
+      // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
+      // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
+      const busy = () => new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
+      const read = (ms: number) =>
+        L.withIo(key, () => (start?.reading?.(), this.readDrive(fileId, nameHint, true)), ms, start?.left);
+      for (const until = Date.now() + this.driveIoWaitMs; start; ) {
+        const got = await read(this.startIoWaitMs).catch((e) => {
+          if (e instanceof IoBusy) return null;
+          throw e;
         });
-        // Bound only after the io lock (#36): between its release and here the previous project is
-        // still shown – the store must not be bound to this one yet (a backup or a delivery would
-        // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
-        return await bind(got);
-      } catch (e) {
-        // Not bound to it and no other opening of it running here: the lock is given up.
-        if (this.editKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
-        throw e;
+        if (got) return await bind(got);
+        if (start.left.aborted) throw new StaleOpen();
+        const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
+        if (own) {
+          const content = await bind(own);
+          void this.catchUp(fileId, own.uid).catch(() => undefined); // (failed: the next save finds it, D-096)
+          return content;
+        }
+        // Not yet: looked for again (its upload may begin meanwhile).
+        if (Date.now() >= until) throw busy();
+        start.sending();
       }
+      const got = await read(this.driveIoWaitMs).catch((e) => {
+        throw e instanceof IoBusy ? busy() : e;
+      });
+      // Bound only after the io lock (#36): between its release and here the previous project is
+      // still shown – the store must not be bound to this one yet (a backup or a delivery would
+      // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
+      return await bind(got);
     } finally {
       const n = (this.openingKeys.get(key) ?? 1) - 1;
       if (n > 0) this.openingKeys.set(key, n);
-      else this.openingKeys.delete(key);
+      else {
+        this.openingKeys.delete(key);
+        // Not bound to it and no other opening of it running here: the lock is given up (also one an overtaken opening got, #819).
+        this.notOpened(key);
+      }
     }
   }
 
@@ -4859,6 +4883,7 @@ export class ProjectStore {
   private loadedFor(fileId: string, write: boolean) {
     const k = `drive:${fileId}`;
     this.loadedOwn = write && !!this.locks?.holds(k);
+    this.takenOver = false;
     if (this.loadedOwn) this.lockFree = false;
     this.host.lockChanged?.();
     this.host.changed();

@@ -238,7 +238,20 @@ for (const colleague of [false, true]) {
   v.dlg.close();
   const closed = v.unsent;
   v.open('tasks');
-  eq('Úkoly: a new task written and not added is known (#720)', [before, during, closed, v.unsent], [false, true, false, false]);
+  const field = () => v.dlg.querySelector<HTMLInputElement>('[data-key="new-task"]')!;
+  eq('Úkoly: a new task written and not added is known (#720), and stays when the dialog closes (#819)', [before, during, closed, v.unsent, field().value, p.work!.tasks.length], [false, true, true, true, 'Rozepsaný', 2]);
+  v.dlg.close();
+  v.open('statuses');
+  v.dlg.close();
+  v.open('tasks');
+  eq('… also when the statuses were opened meanwhile', field().value, 'Rozepsaný');
+  v.dlg.close();
+  v.projectChanged(true);
+  const same = v.unsent;
+  v.projectChanged(false);
+  const other = v.unsent;
+  v.open('tasks');
+  eq('… goes with its project, stays when that is only loaded again', [same, other, field().value], [true, false, '']);
   v.dlg.close();
   for (const press of [true, false]) {
     const how = press ? 'click' : 'Tab';

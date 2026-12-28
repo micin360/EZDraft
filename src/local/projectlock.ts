@@ -214,6 +214,10 @@ export class ProjectLocks {
   private holderProto = new Map<string, number>();
   /** Edit locks being requested by this window (a second request of the same key joins it). */
   private acquiring = new Map<string, Promise<boolean>>();
+  /** Somebody in this window is asking for the lock right now: whether it is kept is theirs to decide (#819). */
+  isAcquiring(key: string): boolean {
+    return this.acquiring.has(key);
+  }
   private seq = 0;
   private readonly id = Math.random().toString(36).slice(2, 10);
   /** This window among the holders `query()` tells ('' = the browser doesn't say). */

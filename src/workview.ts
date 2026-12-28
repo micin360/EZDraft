@@ -103,11 +103,11 @@ export class WorkView {
   private done = 0;
   private undone = 0;
   private shown = '';
-  /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
+  /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change) and when it closes (#819); it goes with its project. */
   private newText = '';
   /** Whether a new task is written and not added. */
   get unsent(): boolean {
-    return this.dlg.open && !!this.newText.trim();
+    return !!this.newText.trim();
   }
   /** The dialog is being drawn again. */
   private drawing = false;
@@ -174,7 +174,6 @@ export class WorkView {
     this.done = 0;
     this.undone = 0;
     this.shown = '';
-    this.newText = '';
     this.render();
     if (!this.dlg.open) openModal(this.dlg);
     this.focus(tab === 'tasks' ? 'new-task' : 'add-status');
