@@ -307,6 +307,10 @@ native = true;
   await open(u, back);
   eq('the same project at the old place too: both stay', [await finish(u), tree('Kopie'), tree('Kopie nova')], [null, { [`Kopie${EXT}`]: 'Moje.' }, { [`Kopie${EXT}`]: 'Moje.' }]);
 
+  brought = [];
+  await open(win(), `${BASE}/Kopie/Kopie${EXT}`);
+  eq('… the one at the old place opened: what is kept there stays', brought, []);
+
   // A new project made at the old place meanwhile
   const moved = await cutOff('Misto', 'Misto nove', project('Moje.'));
   const t = win();
@@ -336,6 +340,9 @@ native = true;
   brought = [];
   await open(win(), put(`Holy/Holy${EXT}`, project('Jiný.')));
   eq('without a stamp: another file opened at the old place first', [brought, tree('Holy nove')], [[['Holy/Holy', 'Holy nove/Holy']], { [`Holy${EXT}`]: 'Stará verze.' }]);
+  brought = [];
+  await open(win(), `${BASE}/Holy/Holy${EXT}`);
+  eq('… opened again: nothing more', brought, []);
   void path8;
 
   // A project of an old version, without its stamp
@@ -473,6 +480,19 @@ native = true;
   await writeMoves({ dir: `${BASE}/Snad`, file: `Snad${EXT}` }, [{ dir: `${BASE}/Snad nove`, file: `Snad nove${EXT}`, name: 'Snad nove', rev: bareRev(3).rev, going: true }]);
   await open(win(), put(`Snad/Snad${EXT}`, bareRev(4)));
   eq('maybe the very project at the old place, no other one found: everything stays', brought, []);
+  // … the one that was being renamed found: it is that one, the other is another project
+  put(`Snad2 nove/Snad2 nove${EXT}`, bareRev(3));
+  await writeMoves({ dir: `${BASE}/Snad2`, file: `Snad2${EXT}` }, [{ dir: `${BASE}/Snad2 nove`, file: `Snad2 nove${EXT}`, name: 'Snad2 nove', rev: bareRev(3).rev, going: true }]);
+  brought = [];
+  await open(win(), put(`Snad2/Snad2${EXT}`, bareRev(4)));
+  eq('… the renamed one found: it gets it, the note says another one is here', [brought, (await note('Snad2')).map((m) => !!m.until)], [[['Snad2/Snad2', 'Snad2 nove/Snad2 nove']], [true]]);
+  // Somebody else's project under the new name
+  put(`Cil2/Cil2${EXT}`, project('Cizí.'));
+  await writeMoves({ dir: `${BASE}/Od2`, file: `Od2${EXT}` }, [{ dir: `${BASE}/Cil2`, file: `Cil2${EXT}`, name: 'Cil2', rev: p.rev, going: true }]);
+  brought = [];
+  await open(win(), put(`Od2/Od2${EXT}`, project('Jiný.')));
+  eq('another project under the new name gets nothing', brought, [['Od2/Od2', null]]);
+  brought = zustal;
   eq('a file opened at the old place: another project, the renamed one not found; the very project', [lost, brought, await note('Zustal')], [[['Nikde/Nikde', null]], [], []]);
 }
 
