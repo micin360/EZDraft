@@ -440,7 +440,7 @@ export class SamePlace {
     if (this.inside(w, t.last, v)) return true;
     // (The latest one may be of another writing, more than a minute later: it knows nothing of these words.)
     const words = new Map([...(t.words ?? []), ...(now?.words ?? [])]);
-    if ( ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
+    if (![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
     if ([w.base, t.last, v].some((x) => x.length > CONFLICT_LIMITS.value)) return false;
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
