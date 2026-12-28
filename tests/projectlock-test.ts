@@ -1236,6 +1236,7 @@ onDrive('dA', proj('Začátek.'));
     const still = mine();
     hold.go();
     const err = await first;
+    if (!ok) await until('Y offers to continue', () => Y.store.lockState === 'free' && !mine()); // (learning that it is free takes it for a moment)
     eq(`SW8: opened again meanwhile (${ok ? 'loaded' : 'failed'}) – the lock is decided by that opening`, [over, still, err, mine(), Y.store.readOnly], [true, true, !ok, ok, !ok]);
     await Y.store.openDrive('dSW2');
   }
