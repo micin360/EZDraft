@@ -1130,7 +1130,7 @@ for (const how of ['put right', 'only read', 'written on'] as const) {
   if (how === 'only read') readOnly = true;
   if (how === 'written on') {
     time = 1_000;
-    p.research!.notes[0].text = `${now} a`;
+    (p.research as unknown as { notes: { text: string }[] }).notes[0].text = `${now} a`;
     s.typed(PLACE, `${now} a`, now);
   }
   for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());

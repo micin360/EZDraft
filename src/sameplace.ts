@@ -207,7 +207,7 @@ export class SamePlace {
     this.writing.clear();
     this.said.clear();
     this.taken = [];
-    this.closed = [];
+    [this.closed, this.leftAt] = [[], []];
     this.known = new Set(this.host.project().mergeConflicts?.map((c) => c.id));
   }
 
@@ -425,7 +425,7 @@ export class SamePlace {
   opened(): void {
     if (this.host.readOnly?.()) return;
     const { clients, at } = this.host.left?.() ?? { clients: [], at: [] };
-    this.closed = clients;
+    [this.closed, this.leftAt] = [clients, at];
     for (const { place } of at) {
       const v = this.valueAt(place);
       if (v === undefined) continue;
@@ -437,16 +437,17 @@ export class SamePlace {
     this.looked();
   }
   private closed: string[] = [];
+  private leftAt: LeftAt[] = [];
   private looked(): void {
     if (!this.closed.length || [...this.writing.values()].some((w) => w.left)) return;
     this.host.looked?.(this.closed);
-    this.closed = [];
+    [this.closed, this.leftAt] = [[], []];
   }
   /** What the closed windows wrote at a place, as they would have it, joins this writing as one before it. */
   private recover(w: Writing, value: string): void {
     const now = this.host.now();
     const list = (this.host.project().mergeConflicts ?? []).filter((c) => c.kind === 'value' && !isBesides(c.id) && samePlace(c.place, w.place));
-    for (const l of this.host.left?.().at ?? []) {
+    for (const l of this.leftAt) {
       // (Too long for a record: nothing would be put right.)
       if (!samePlace(l.place, w.place) || [value, ...l.edits.map((e) => e.now)].some((x) => x.length > CONFLICT_LIMITS.value)) continue;
       const t = Object.assign(blank(w.place), { base: l.base, shown: l.base });
@@ -646,7 +647,7 @@ export class SamePlace {
     if (w.left && now !== undefined) this.recover(w, now);
     w.left = false;
     // (Nothing can be put right now: looked at when it is opened again.)
-    if (this.host.readOnly?.()) return void (this.closed = []);
+    if (this.host.readOnly?.()) return void ([this.closed, this.leftAt] = [[], []]);
     if (now === undefined || !w.had) return this.looked();
     if (now !== w.shown && w.texts.length) this.stepped(w, now);
     w.done = undefined;

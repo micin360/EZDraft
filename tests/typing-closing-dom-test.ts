@@ -105,6 +105,7 @@ for (const minutes of [0, 2, 15]) {
     type(all[1], minutes * 60_000 + 1_000, ' a pára', 'Ranní');
     clock.run();
     const back = all[0].reopen(11);
+    // (Taken into its document, not merged yet.)
     const was = 'Ranní mlha hodiny leží nad řekou';
     eq(`written ${minutes} min after what was there, opened ${minutes} min later${lossy ? ', the last rows lost' : ''}: all the window wrote last`, back.left, [[`${was}.`, `${was} zvon zní dál.`]]);
     clock.run();

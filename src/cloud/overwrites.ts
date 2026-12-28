@@ -2191,7 +2191,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const last = had ? had.by : end;
           if (last && last < Infinity && last - til > LEFT_MS) continue;
           if (clock < Number((anc.keptAt(k) as Record<string, number> | undefined)?.[client] ?? 0)) continue;
-          out.set(k, { place, base: texts[0], edits: [{ v, was: texts[0], now: texts[1] }, ...(had?.edits ?? [])], records: [], first: over ?? '', from: own ? til : (kept ?? 0) || til, by: til });
+          out.set(k, { place, base: texts[0], edits: had?.edits ?? [], records: [], first: over ?? '', from: own ? til : (kept ?? 0) || til, by: til });
+          out.get(k)!.edits.push({ v, was: texts[0], now: texts[1] }); // (the last one first, turned round at the end)
         }
       }
     }
@@ -2200,12 +2201,20 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const left: Watch['left'] = (running) => {
     const clients = anc.notLooked().filter((c) => c !== String(doc.clientID) && !running?.has(c));
     const at = clients.flatMap(leftBy) as (LeftAt & { first: string })[];
+    for (const l of at) l.edits.reverse();
     if (at.length) for (const [id, raw] of mergeRecords(doc)) {
       const rec = recordOf(raw) ?? noteRecordOf(raw);
       if (rec?.kind !== 'value' || doc.getMap('cgone').has(id) || doc.getMap('cres').has(id)) continue;
       for (const l of at) if (samePlace(rec.place, l.place) && versionsOf(id).slice(0, 2).some((v) => !l.first || !closureOf(l.first).set.has(v))) l.records.push(id);
     }
-    return { clients, at };
+    // (There as it was written, and nobody's version to be merged with it: nothing to put right.)
+    const there = (l: LeftAt) => {
+      const where = l.place.col === 'footnote' ? undefined : whereOf(l.place);
+      const map = where && mapOf(where);
+      const tip = map && versionId(map, keyOf(where));
+      return !!tip && !pending.get(placeKey(where))?.others.size && fieldOf(where, rawAt(tip), fieldAt(l.place)) === l.edits[l.edits.length - 1].now;
+    };
+    return { clients, at: at.filter((l) => l.records.length || !there(l)) };
   };
   const ordinary: Watch['ordinary'] = (place, v, has) => {
     const where = place.col === 'footnote' ? noteOf(v) : whereOf(place);

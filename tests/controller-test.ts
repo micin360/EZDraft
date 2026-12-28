@@ -158,6 +158,8 @@ let failApply = false;
 let breakBase = false;
 let failLoad = false;
 const notCarried: string[] = [];
+/** host.leftOver calls (#809). */
+let leftOvers = 0;
 let readOnly = false;
 const conflictCopies: Project[] = [];
 /** The account each conflict copy was kept under (#115). */
@@ -257,6 +259,7 @@ const host = {
     editorBlocks = clone(local.blocks);
   },
   notCarried: (what: readonly { id: string; field: string }[]) => void notCarried.push(...what.map((x) => `${x.field} ${x.id}`)),
+  leftOver: () => void leftOvers++,
   setReadOnly: (ro: boolean) => {
     readOnly = ro;
   },
@@ -387,6 +390,29 @@ const project = () => {
   eq('controller: the showing error is thrown on (not swallowed)', uncaught.some((e) => e instanceof Error && e.message === 'vykreslení selhalo'), true);
   failApply = false;
   await ctrl.leave();
+}
+
+// 6b (#809). Closed windows of this device wrote something last: the app is told once, when it shows what the others wrote.
+{
+  const o = await open('editor', project());
+  const s = priv.session!;
+  const say = () => (ctrl as unknown as { events(m: () => CollabSession | null): { leftOver(): void } }).events(() => s).leftOver();
+  leftOvers = 0;
+  say();
+  eq('controller: what closed windows left is told to the app', leftOvers, 1);
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy'));
+  eq('controller: … once', leftOvers, 1);
+  // (What the others wrote can't be read: later.)
+  breakBase = true;
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy 2'));
+  say();
+  eq('controller: … not while their changes can\'t be read', leftOvers, 1);
+  breakBase = false;
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy 3'));
+  eq('controller: … but once they are shown', leftOvers, 2);
+  await ctrl.leave();
+  say();
+  eq('controller: … never of a project left', leftOvers, 2);
 }
 
 // 6a (#624). A plot line set here on a line a colleague deleted meanwhile: said, and in the list.

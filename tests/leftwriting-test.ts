@@ -171,7 +171,8 @@ for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alo
   }
   eq(`${how}: opened again, it is said that there is something to look at`, await until(() => left.get(b) === 1), true);
   const last = b.leftWritings().at;
-  eq(`${how}: what the closed window wrote last`, last.map((x) => [x.place, x.base, x.edits[x.edits.length - 1].now.includes('starý')]), [[place, BASE, true]]);
+  if (how === 'alone') eq('alone: all of it is there, nothing to look at', last, []);
+  else eq(`${how}: what the closed window wrote last`, last.map((x) => [x.place, x.base, x.edits[x.edits.length - 1].now.includes('starý')]), [[place, BASE, true]]);
   const w = windowOf(b);
   if (how === 'decided') {
     w.together.decided(place);
