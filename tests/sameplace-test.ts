@@ -1071,8 +1071,12 @@ for (const wait of [0, 200_000]) {
   for (const [name, keys] of [['sám', [' s', ' sá', ' sám']], ['a pes', [' a', ' a p', ' a pes']]] as const) {
     const one = name === 'sám' ? t1 : t1.replace(' s ', ' a ');
     const x = setup('Mlha.');
-    for (const k of keys) x.type(`Mlha.${k}`);
-    const all = one.replace(' Mlha.', ` Petr. Mlha. ${name}`);
+    // (The user sees the others' words there while writing on.)
+    const both = one.replace(' Mlha.', ' Petr. Mlha.');
+    x.type(`Mlha.${keys[0]}`);
+    x.remote(`${both}${keys[0]}`);
+    for (const k of keys.slice(1)) x.type(`${both}${k}`);
+    const all = `${both} ${name}`;
     x.remote(all, [one, t2]);
     x.rest();
     eq(`„${name}“ by letters, the two others' texts are both there: no record`, x.open(), []);
