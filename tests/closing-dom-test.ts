@@ -154,7 +154,7 @@ const kinds: [string, string, () => Field | Promise<Field>, (f: Field) => unknow
       work.view.open('tasks');
       return [...work.view.dlg.querySelectorAll<HTMLInputElement>('input')].find((x) => x.dataset.key === 'new-task' || x.closest('[data-key="new-task"]'))!;
     },
-    () => shut(work.view.dlg),
+    (f) => (write(f, ''), shut(work.view.dlg)),
   ],
   [
     'an item of the breakdown',
@@ -538,7 +538,11 @@ for (const [name, said, open, end] of kinds) {
   const kept = task().value;
   await loaded(false);
   eq('the field of a new task: kept, then emptied', [kept, task().value, work.view.dlg.open], ['Zavolat', '', true]);
+  write(task(), 'Zavolat zítra');
   await shut(work.view.dlg);
+  eq('a new task in the closed dialog: still asked about (#819)', [unsent(), await cross(false)], [['nepřidaný úkol'], [false, [lossQuestion(['nepřidaný úkol']), LABELS, 'refused']]]);
+  work.view.projectChanged(false);
+  eq('… not in another project', unsent(), []);
 
   // Written while a shared project is waited for (after the question, before it is shown)
   {

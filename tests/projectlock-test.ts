@@ -144,6 +144,8 @@ type Win = {
   leaves: number;
   /** Every lock state this window showed, in order (lockChanged). */
   states: string[];
+  /** … and as it was said to the user. */
+  said: string[];
   /** The window's lock timers (read when used: a step may shorten one, see `unanswered`). */
   times: LockTimes;
   queue: InstanceType<typeof SyncQueue>;
@@ -151,7 +153,7 @@ type Win = {
   store: InstanceType<typeof ProjectStore>;
 };
 function win(id: string, withCopies = false, api = hub.client(id)): Win {
-  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], times: { ...TIMES } } as unknown as Win;
+  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], said: [], times: { ...TIMES } } as unknown as Win;
   w.queue = new SyncQueue();
   w.locks = new ProjectLocks(api, bus.client(id), w.times);
   w.store = new ProjectStore(
@@ -167,7 +169,7 @@ function win(id: string, withCopies = false, api = hub.client(id)): Win {
       },
       lockChanged() {
         w.lockChanges++;
-        if (w.store) w.states.push(w.store.lockState);
+        if (w.store) w.states.push(w.store.lockState), w.said.push(w.store.lockSaid);
       },
       mergeNotice() {},
       prepareHandOver: () => w.veto,
@@ -522,6 +524,7 @@ onDrive('dA', proj('Začátek.'));
   eq('TO1: before loading, B writes nothing (its older content never saved)', [await B.store.save(), JSON.stringify(await rows('dA')) === JSON.stringify(beforeLoad)], [false, true]);
   const q = await queued('dA');
   eq('TO1: A saved what was typed before releasing (one snapshot with E1 and E2)', [q.length, has(q[0]?.payload as string, 'E1 uloženo.'), has(q[0]?.payload as string, 'E2 rozepsáno.')], [1, true, true]);
+  eq('TO1: … said as taking over', B.store.lockSaid, 'taking');
   const shown = await openIn(B, 'dA');
   eq('TO1: B loads what A saved – editing now', [has(shown, 'E1 uloženo.'), has(shown, 'E2 rozepsáno.'), B.store.lockState], [true, true, 'own']);
   const before = await rows('dA');
@@ -1118,6 +1121,34 @@ onDrive('dA', proj('Začátek.'));
   const { valueHash } = await import('../src/conflicts');
   await db.docs.put({ key: 'cache:drive:uT:dNW5', content: c1, info: { unq: valueHash(c1) }, updatedAt: 3 });
   eq('NW7: a save on its way to the outbox -> not', await driveHas('uT', 'dNW5', 3, async () => JSON.parse(c3)), false);
+}
+
+// ==================================================================== SW: a project only being opened (#819)
+{
+  onDrive('dSW1', proj('SW1.'));
+  onDrive('dSW2', proj('SW2.'));
+  const [S, T] = [win('SW'), win('SWt')];
+  await openIn(S, 'dSW1');
+  S.states.length = S.said.length = 0;
+  await openIn(S, 'dSW2');
+  eq('SW1: another project opened – held before it is loaded, never said as a take-over that did not finish', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
+  // Taken over, but another project comes before it is loaded: that one isn't being taken over
+  await openIn(T, 'dSW2');
+  const r = await T.store.takeOver();
+  const unfinished = T.store.lockSaid;
+  T.said.length = 0;
+  await openIn(T, 'dSW1');
+  eq('SW2: taken over and not loaded – said; not with the next project', [r.ok, unfinished, T.said.includes('taking'), T.store.lockSaid], [true, 'taking', false, 'own']);
+  // Taken over and loaded, then only read, then opened again when free: an opening like any other
+  await openIn(S, 'dSW1');
+  await S.store.takeOver();
+  await openIn(S, 'dSW1');
+  await T.store.takeOver();
+  T.store.releaseLock('drive:dSW1');
+  await until('S learns that nobody edits', () => S.store.lockState === 'free');
+  S.states.length = S.said.length = 0;
+  await openIn(S, 'dSW1');
+  eq('SW3: the same project opened again long after it was taken over – not said', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
 }
 
 // ==================================================================== NL: no Web Locks (as before)

@@ -3630,6 +3630,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud(pid);
     await until(() => alerts.some((a) => a.includes('nepodařilo zachránit')));
     docs.put = orig;
+    eq('R60f: … said without claiming there are unsent edits (#819)', alerts.some((a) => a.includes('Případné neodeslané úpravy se nepodařilo zachránit')), true);
     eq('R60f: keeping failed – queue, copy and share info kept', [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava F'), !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid)], [1, true, true, null]);
     await ctrl.leave();
     ftGate.delete(pid);
@@ -3731,6 +3732,31 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await until(() => readOnly && (priv.info as { role?: string } | null)?.role === 'viewer');
     eq('R6x: nothing sent under the old role', sent.get(pid) ?? 0, 0);
     eq('R6x: reopened read-only with the new role, cached role updated, user told, edit kept', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('jen čtení')), await outbox(pid)], [true, 'viewer', 'viewer', true, 1]);
+    eq('R6x: … and that the edits wait (#819)', alerts.filter((a) => a.includes('jen čtení')), ['Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.']);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R6v. The same with nothing unsent (#819): no word about unsent edits; not known: „případné“.
+  for (const known of [true, false]) {
+    const pid = known ? 'pRole819' : 'pRole819b';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await cacheShare(pid, 'editor');
+    ftRole.set(pid, 'viewer');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    const c = ctrl as unknown as { queuedFor?: unknown };
+    if (!known) c.queuedFor = () => Promise.reject(new Error('test'));
+    await ctrl.openCloud(pid);
+    const told = () => alerts.filter((a) => a.includes('jen čtení'));
+    await until(() => readOnly && told().length > 0);
+    eq(`R6v: ${known ? 'nothing unsent – not a word about it' : 'not known – „případné“'}`, told(), [`Vlastník vám u tohoto projektu nechal jen čtení.${known ? '' : ' Případné neodeslané úpravy počkají, až vám úpravy znovu povolí.'}`]);
+    delete c.queuedFor;
     ftRole.delete(pid);
     await ctrl.leave();
     connectivity.report(false);
