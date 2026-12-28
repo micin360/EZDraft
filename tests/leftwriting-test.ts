@@ -44,23 +44,24 @@ const first = new SyncEngine();
 first.seed(p0);
 const seed = Y.encodeStateAsUpdate(first.doc);
 
+/** As the real one: all the updates one by one – what was written over is there, too. */
 class Server {
-  doc = new Y.Doc();
-  constructor() {
-    Y.applyUpdate(this.doc, seed);
+  log = [seed];
+  get state() {
+    return Y.mergeUpdates(this.log);
   }
   transport(): Transport {
     return {
       queued: true,
       start: async (h: TransportHandlers) => {
-        h.update(Y.encodeStateAsUpdate(this.doc));
+        h.update(this.state);
         h.status('online');
       },
       send() {},
       presence() {},
       async stop() {},
       sendBatch: async (items: { id: string; update: Uint8Array }[], sent?: (ids: string[]) => unknown) => {
-        for (const i of items) Y.applyUpdate(this.doc, i.update);
+        this.log.push(...items.map((i) => i.update));
         await sent?.(items.map((i) => i.id));
       },
     } as unknown as Transport;
@@ -146,13 +147,13 @@ for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alo
   if (how !== 'alone') {
     const e = new SyncEngine();
     e.doc.clientID = theirs; // (whose version is the later one in the document)
-    Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(server.doc));
+    Y.applyUpdate(e.doc, server.state);
+    e.doc.on('update', (u: Uint8Array) => void server.log.push(u));
     const p = e.read(p0);
     for (const t of ['ma', 'malý']) {
       synopsis(p, `U cesty stojí ${t} dům.`);
       e.pushBlocks(p.blocks);
     }
-    Y.applyUpdate(server.doc, Y.encodeStateAsUpdate(e.doc));
   }
   for (const t of ['s', 'st', 'starý']) write(a, `U cesty stojí ${t} dům.`);
   eq(`${how}: the queue gets it`, await until(async () => a.stored && (await until(async () => (await queued(pid)) === 0))), true);
@@ -172,14 +173,12 @@ for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alo
   const last = b.leftWritings().at;
   eq(`${how}: what the closed window wrote last`, last.map((x) => [x.place, x.base, x.edits[x.edits.length - 1].now.includes('starý')]), [[place, BASE, true]]);
   const w = windowOf(b);
-  console.log(`NOTE ${how} ${theirs} ${JSON.stringify(w.texts)} ${JSON.stringify(last.map((x) => x.edits))}`);
   if (how === 'decided') {
     w.together.decided(place);
     eq('the user decided about it: nothing to look at any more', b.leftWritings().at, []);
   }
   w.settle();
   const all = w.texts.join(' ');
-  console.log(`NOTE then ${JSON.stringify(w.texts)}`);
   eq(`${how}: every word is there or in a record`, [all.includes('starý'), how === 'alone' || all.includes('malý')], [true, true]);
   if (how === 'alone') eq('alone: no record, nothing said', [w.texts, w.told], [['U cesty stojí starý dům.'], []]);
   eq(`${how}: looked at`, await until(async () => (await rows(pid)).filter((r) => r.id === kept[0].id).every((r) => r.v === 1)), true);
