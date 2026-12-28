@@ -162,7 +162,7 @@ host.disconnect();
   eq('a message that stays is marked (its close waits for the dialog)', /noticeBar\.classList\.toggle\('keep', sticky\(n\)\)/.test(m), true);
   eq('in a dialog: at the bottom of the window, out of the dialog’s layout (#645); the actions for the app wait; one that stays can’t be closed there', [/\.notice\.in-dialog \{[^}]*position: fixed;\s*inset: auto 0 0;/.test(css) && !/\.notice\.in-dialog \{[^}]*margin:/.test(css), /\.notice\.in-dialog \.btn:not\(#notice-close\),\s*\.notice\.in-dialog\.keep #notice-close \{\s*display: none;/.test(css)], [true, true]);
   const html = readProjectFile('index.html');
-  for (const id of ['notice', 'lock-banner', 'trash-banner']) {
+  for (const id of ['notice', 'lock-banner', 'trash-banner', 'news-banner']) {
     const tag = html.match(new RegExp(`<div id="${id}"[^>]*>`))![0];
     eq(`#${id}: a named group, not a live region (hidden before its message it is never read, #598)`, [/role="group"/.test(tag), /aria-label="[^"]+"/.test(tag), /aria-live|role="(status|alert)"/.test(tag)], [true, true, false]);
   }

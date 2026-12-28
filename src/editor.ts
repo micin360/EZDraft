@@ -1588,7 +1588,7 @@ export class ScriptEditor {
     const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
     const top = el?.getBoundingClientRect().top ?? 0;
     f();
-    if (!view || !el) return;
+    if (!view || !el?.isConnected) return; // (removed by a merge: nothing to hold on to)
     if (!el.getBoundingClientRect().height) {
       if (caret) this.showCaret(caret);
       return;

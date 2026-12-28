@@ -35,12 +35,33 @@
   opacity: 0.6;
   cursor: default;
 }
+/* A newer version of the project on Google Drive (D-272). */
+.notice.news-banner {
+  padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  border-top: 0;
+  border-bottom: 2px solid var(--accent);
+}
+.news-banner .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+.news-banner .btn[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+@media (max-width: 600px) {
+  #news-close {
+    order: 2;
+    align-self: flex-start;
+  }
+}
 body.lock-read-only .script {
   cursor: default;
 }
 @media print {
   #lock-banner,
-  #trash-banner {
+  #trash-banner,
+  #news-banner {
     display: none !important;
   }
 }

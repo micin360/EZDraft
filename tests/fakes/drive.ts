@@ -27,6 +27,8 @@ export interface FakeFile {
   noChecksum?: boolean;
   /** The revision of its content (+1 with every content written). */
   rev?: number;
+  /** Drive's `modifiedTime` (ISO). */
+  modified?: string;
 }
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -126,7 +128,7 @@ export class FakeDrive {
       headRevisionId: folder ? undefined : `rev${f.rev ?? 0}`,
       ownedByMe: f.ownedByMe,
       createdTime: new Date(this.epoch + f.created).toISOString(),
-      modifiedTime: new Date(0).toISOString(),
+      modifiedTime: f.modified ?? new Date(0).toISOString(),
     };
   }
 

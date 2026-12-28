@@ -1,0 +1,443 @@
+// #828 (D-272): a project on Google Drive saved by another device while it is open here. The real store, outbox, drive.ts
+// and the bar against a Drive with state (tests/fakes/drive.ts): one small question, nothing loaded until asked for,
+// nothing uploaded by loading, unsent work merged as a save merges it, nothing of either device lost.
+import './offline-setup';
+import { settle } from './dom-setup';
+import { readProjectFile } from './css-util';
+import { FakeDrive, type FakeFile } from './fakes/drive';
+import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import type { Project } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { db, setCurrentAccount } = await import('../src/local/db');
+const { connectivity, isNetworkError } = await import('../src/local/connectivity');
+const { SyncQueue, NotReady, syncQueue } = await import('../src/local/syncqueue');
+const { ProjectStore } = await import('../src/store');
+const { ProjectLocks } = await import('../src/local/projectlock');
+const { newProject, normalizeProject } = await import('../src/types');
+const { merge3, sameContent } = await import('../src/local/merge');
+const D = await import('../src/cloud/drive');
+const L = await import('../src/local/drivelineage');
+const { trashState } = await import('../src/cloud/drivetrash');
+const { BackCheck, NewsBar, newsText } = await import('../src/drivenews');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+syncQueue.register('drive-save', async () => {
+  throw new NotReady('test');
+});
+const signIn = (uid: string | null) => {
+  if (uid) localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid }));
+  setCurrentAccount(uid);
+};
+signIn('u1');
+const alerts: string[] = [];
+window.alert = (t?: unknown) => void alerts.push(String(t));
+D.scaleDriveTimeouts(0.01);
+
+const html = readProjectFile('index.html');
+document.body.innerHTML = `${html.match(/<div id="news-banner"[\s\S]*?<\/div>/)![0]}<button id="elsewhere">x</button>`;
+const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+
+const drive = new FakeDrive();
+drive.install();
+let n = 0;
+let minute = 0;
+const file = (texts = ['Jedna.', 'Dva.', 'Tři.']): FakeFile => {
+  const p = newProject(texts.map((text, i) => ({ id: `b${i}`, type: 'action' as const, text })));
+  p.meta.title = 'Film';
+  p.rev = { updatedAt: 1_700_000_000_000, version: 1 };
+  return drive.add({ id: `film${++n}`, name: 'Film.aidraft.json', appProperties: { aidraft: 'project' }, content: JSON.stringify(p) });
+};
+/** The other device: loads what Drive has, writes and saves with its marks (D-230). */
+async function other(f: FakeFile, change: (p: Project) => void, marked = true) {
+  const p = normalizeProject(JSON.parse(f.content!));
+  change(p);
+  p.rev = { ...(p.rev ?? {}), updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+  const content = JSON.stringify(p);
+  if (marked) {
+    const marks = L.parseMarks(f.appProperties);
+    const was = await L.contentId(f.content!);
+    const line = L.lineageOf(marks, was);
+    const w = L.writerId('other-device', 'u1');
+    const h = await L.contentId(content);
+    const no = L.nextN(w, marks);
+    for (const [k, v] of Object.entries(L.writeMarks(marks, w, { h, n: no, size: content.length, seen: L.joinSeen({ [w]: { n: no, h } }, line.seen), anc: [was, ...line.anc] })))
+      if (v === null) delete f.appProperties[k];
+      else f.appProperties[k] = v;
+  }
+  f.content = content;
+  f.version += 2;
+  f.rev = (f.rev ?? 0) + 1;
+  f.modified = new Date(Date.UTC(2026, 11, 28, 12, ++minute)).toISOString();
+}
+const add = (i: number, t: string) => (p: Project) => void (p.blocks[i].text += ` ${t}`);
+const texts = (p: Project | string) => (typeof p === 'string' ? normalizeProject(JSON.parse(p)) : p).blocks.map((b) => b.text);
+
+/** A window: its store and what it shows (merged as main.ts does it). */
+function windowOf(locks?: InstanceType<typeof ProjectLocks>) {
+  const w = {
+    shown: newProject(),
+    merges: 0,
+    notices: [] as string[],
+    copies: 0,
+    queue: new SyncQueue({ locks: null, busyMs: () => 5 }),
+    changed: () => undefined as void,
+  };
+  const store = new ProjectStore(
+    {
+      project: () => JSON.parse(JSON.stringify(w.shown)) as Project,
+      changed: () => w.changed(),
+      setRev: (rev) => void (w.shown.rev = rev),
+      applyMerged: (snapshot, merged) => {
+        w.merges++;
+        const res = sameContent(w.shown, snapshot) ? null : merge3(snapshot, w.shown, merged);
+        w.shown = res ? res.project : merged;
+        return res?.report;
+      },
+      mergeNotice: (t) => void w.notices.push(t),
+      saveConflictCopy: async () => (w.copies++, true),
+    },
+    undefined,
+    { queue: w.queue, verifyMs: 1_000_000, ...(locks ? { locks } : {}) },
+  );
+  const open = (id: string) => store.openDrive(id, '', undefined, (c) => void (w.shown = normalizeProject(JSON.parse(c))));
+  const type = (i: number, t: string) => {
+    w.shown.blocks[i].text += ` ${t}`;
+    store.changed();
+  };
+  const send = async (id: string) => {
+    for (let i = 0; i < 20 && (store.pending || (await w.queue.pendingFor('drive-save', id, 'u1')).length); i++) {
+      if (store.pending) await store.save();
+      await w.queue.flush();
+      await wait(5);
+    }
+  };
+  return Object.assign(w, { store, open, type, send });
+}
+type Win = ReturnType<typeof windowOf>;
+/** The requests something took. */
+const asked = async (f: () => Promise<unknown>) => {
+  const from = drive.log.length;
+  await f();
+  return drive.log.slice(from);
+};
+const uploads = (log: string[]) => log.filter((x) => !x.startsWith('GET')).length;
+const news = (w: Win) => (w.store.driveNews ? [w.store.driveNews.at, w.store.driveNews.unsent] : null);
+
+const A = windowOf();
+
+// ------------------------------------------------------------------ 1. no own changes
+{
+  const f = file();
+  await A.open(f.id);
+  eq('nothing newer: one question, nothing said', [await asked(() => A.store.checkNewer()), news(A)], [[`GET /drive/v3/files/${f.id}`], null]);
+  await other(f, add(0, 'Odjinud.'));
+  const media: string[] = [];
+  drive.intercept = (_m, url) => (url.searchParams.get('alt') === 'media' ? (media.push('content'), undefined) : undefined);
+  const log = await asked(() => A.store.checkNewer());
+  eq('saved elsewhere: known by one question, its content not downloaded, nothing changed here', [log.length, media, news(A), texts(A.shown)], [1, [], [Date.parse(f.modified!), false], ['Jedna.', 'Dva.', 'Tři.']]);
+  drive.intercept = null;
+  const load = await asked(async () => eq('„Načíst“', await A.store.loadNewer(), 'loaded'));
+  await wait(20);
+  eq('… it is shown, nothing newer any more', [texts(A.shown), news(A), A.store.pending], [['Jedna. Odjinud.', 'Dva.', 'Tři.'], null, false]);
+  eq('… nothing uploaded or queued (the devices would offer each other their loading for ever)', [uploads(load), (await A.queue.pendingFor('drive-save', f.id, 'u1')).length, A.notices, A.copies], [0, 0, [], 0]);
+  await A.store.checkNewer();
+  eq('… asked again: nothing', news(A), null);
+  A.type(1, 'Moje.');
+  await A.send(f.id);
+  eq('the next own save has both, no conflict', [texts(f.content!), A.shown.mergeConflicts ?? []], [['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.'], []]);
+  await A.store.checkNewer();
+  eq('the own save is not news', news(A), null);
+  f.version += 3; // renamed or shared there: the version grows, the content stays
+  await A.store.checkNewer();
+  eq('… nor a change of the file without its content', news(A), null);
+  await other(f, add(2, 'Bez značek.'), false);
+  await A.store.checkNewer();
+  eq('written by something that leaves no marks: known too', !!news(A), true);
+  await A.store.loadNewer();
+  eq('… and loaded', [texts(A.shown), news(A)], [['Jedna. Odjinud.', 'Dva. Moje.', 'Tři. Bez značek.'], null]);
+}
+
+// ------------------------------------------------------------------ 2. own unsent work
+{
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  A.type(1, 'Moje.');
+  await A.store.checkNewer();
+  eq('unsaved work here: said', news(A)?.[1], true);
+  eq('„Načíst“', await A.store.loadNewer(), 'loaded');
+  await A.send(f.id);
+  const both = ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.'];
+  eq('… both merged, here and on Drive', [texts(A.shown), texts(f.content!), news(A)], [both, both, null]);
+}
+{
+  // The same place changed on both: a conflict, never a silent loss.
+  const f = file();
+  await A.open(f.id);
+  await other(f, (p) => void (p.blocks[0].text = 'Zcela jiná věta z druhého zařízení.'));
+  A.shown.blocks[0].text = 'Moje nová věta.';
+  A.store.changed();
+  await A.store.checkNewer();
+  await A.store.loadNewer();
+  await A.send(f.id);
+  const all = f.content!;
+  eq('the same sentence rewritten on both: both texts are in the project', [all.includes('Moje nová věta'), all.includes('druhého zařízení')], [true, true]);
+}
+{
+  // What is queued can't be sent: said why, nothing changed, both texts safe.
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  A.type(1, 'Moje.');
+  await A.store.checkNewer();
+  drive.intercept = (_m, url) => (url.searchParams.get('alt') === 'media' ? new Response('{}', { status: 500 }) : undefined);
+  const e = await A.store.loadNewer().catch((x: Error) => x.message);
+  drive.intercept = null;
+  eq('unsent work that can’t be sent now: said, it stays', [String(e).includes('nepodařilo odeslat'), texts(A.shown)[1], !!news(A)], [true, 'Dva. Moje.', true]);
+  await A.store.loadNewer();
+  await A.send(f.id);
+  eq('… the next try: both', texts(f.content!), ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.']);
+}
+
+// ------------------------------------------------------------------ 3. changes while it goes on
+{
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'První.'));
+  await A.store.checkNewer();
+  await other(f, add(0, 'Druhá.'));
+  await A.store.loadNewer();
+  eq('two quick changes elsewhere: the newest one is loaded', [texts(A.shown)[0], news(A)], ['Jedna. První. Druhá.', null]);
+}
+for (const saved of [false, true]) {
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  let once = true;
+  drive.intercept = async (_m, url) => {
+    if (once && url.searchParams.get('alt') === 'media') {
+      once = false;
+      A.type(1, 'Při stahování.');
+      if (saved) await A.store.save();
+    }
+    return undefined;
+  };
+  await A.store.loadNewer();
+  drive.intercept = null;
+  await A.send(f.id);
+  const both = ['Jedna. Odjinud.', 'Dva. Při stahování.', 'Tři.'];
+  eq(`written${saved ? ' and saved' : ''} while it is downloaded: both stay`, [texts(A.shown), texts(f.content!)], [both, both]);
+}
+{
+  // An own save on its way while Drive is asked: the old answer says nothing.
+  const f = file();
+  await A.open(f.id);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let first = true;
+  drive.intercept = async (m) => {
+    if (m === 'GET' && first) {
+      first = false;
+      const answer = new Response(JSON.stringify(drive.view(f)), { headers: { 'Content-Type': 'application/json' } });
+      await held;
+      return answer;
+    }
+    return undefined;
+  };
+  D.scaleDriveTimeouts(1);
+  const check = A.store.checkNewer();
+  await wait(5);
+  A.type(0, 'Moje.');
+  await A.send(f.id);
+  release();
+  await check;
+  D.scaleDriveTimeouts(0.01);
+  drive.intercept = null;
+  eq('an answer from before an own save: not taken for a newer version', [news(A), texts(f.content!)[0]], [null, 'Jedna. Moje.']);
+  // Sent by itself (the autosave) before „Načíst“: merged as always, the news go
+  await other(f, add(1, 'Odjinud.'));
+  await A.store.checkNewer();
+  const before = !!news(A);
+  A.type(2, 'Další.');
+  await A.send(f.id);
+  eq('saved without „Načíst“: merged as before, the news are gone', [before, news(A), texts(f.content!)], [true, null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři. Další.']]);
+}
+
+// ------------------------------------------------------------------ 4. no network, no access, the trash, another project
+{
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  drive.intercept = () => Promise.reject(new TypeError('Failed to fetch'));
+  const e = await A.store.loadNewer().catch((x: unknown) => x);
+  eq('no network: not loaded, the news and the text stay', [isNetworkError(e), !!news(A), texts(A.shown)[0]], [true, true, 'Jedna.']);
+  drive.intercept = () => new Response('{}', { status: 401 });
+  const q = await A.store.checkNewer().catch((x: Error) => x.constructor.name);
+  eq('access to Drive gone: only an error for who asked, no window', [q, alerts.length], ['DriveAuthError', 0]);
+  drive.intercept = null;
+  f.trashed = true;
+  await A.store.checkNewer();
+  const t = await A.store.loadNewer().catch((x: Error) => x.constructor.name);
+  eq('in the trash: the question tells it (its own bar), it is not loaded', [trashState(f.id)?.kind, t, texts(A.shown)[0]], ['trash', 'DriveGone', 'Jedna.']);
+  f.trashed = false;
+  const g = file();
+  await A.open(g.id);
+  eq('another project: nothing about the one before', news(A), null);
+  await other(g, (p) => void (p.share = { pid: 'p1', owner: 'u1' } as unknown as Project['share']));
+  await A.store.checkNewer();
+  eq('shared live meanwhile: opened anew', await A.store.loadNewer(), 'reopen');
+  A.shown.share = { pid: 'p1', owner: 'u1' } as unknown as Project['share'];
+  signIn('u2');
+  eq('another account: nothing asked or said', [await asked(async () => eq('…', await A.store.checkNewer(), false)), news(A), await A.store.loadNewer()], [[], null, 'left']);
+  signIn('u1');
+  g.content = 'useknutý {';
+  g.rev!++;
+  A.shown.share = undefined;
+  const d = await A.store.loadNewer().catch((x: Error) => x.constructor.name);
+  eq('damaged on Drive: not loaded', [d, texts(A.shown)[0]], ['DriveDamaged', 'Jedna.']);
+}
+
+// ------------------------------------------------------------------ 5. a window that only reads
+{
+  const [tabs, bus] = [new FakeLockHub(), new FakeBusHub()];
+  const [E, R] = ['edit', 'read'].map((w) => windowOf(new ProjectLocks(tabs.client(w), bus.client(w))));
+  const f = file();
+  await E.open(f.id);
+  await R.open(f.id);
+  eq('the second window only reads', [E.store.readOnly, R.store.readOnly], [false, true]);
+  await R.store.checkNewer();
+  eq('nothing newer', news(R), null);
+  await other(f, add(0, 'Odjinud.'));
+  await R.store.checkNewer();
+  const rows = JSON.stringify(await db.docs.toArray());
+  const log = await asked(async () => eq('read-only: offered and loaded the same', [news(R)?.[1], await R.store.loadNewer()], [false, 'loaded']));
+  eq('… shown; nothing written on the device or Drive', [texts(R.shown)[0], news(R), uploads(log), JSON.stringify(await db.docs.toArray()) === rows], ['Jedna. Odjinud.', null, 0, true]);
+  await R.store.checkNewer();
+  eq('… asked again: nothing', news(R), null);
+  await E.store.checkNewer();
+  eq('the window that edits still has it to load', !!news(E), true);
+  await E.store.loadNewer();
+  E.type(1, 'Z prvního okna.');
+  await E.send(f.id);
+  eq('… and saves both', texts(f.content!), ['Jedna. Odjinud.', 'Dva. Z prvního okna.', 'Tři.']);
+  await R.store.checkNewer();
+  await R.store.loadNewer();
+  eq('… which the reading window gets too', texts(R.shown), ['Jedna. Odjinud.', 'Dva. Z prvního okna.', 'Tři.']);
+}
+
+// ------------------------------------------------------------------ 6. the bar
+{
+  const said: string[] = [];
+  new MutationObserver((list) => {
+    for (const m of list) for (const x of m.addedNodes) if ((m.target as HTMLElement).dataset?.say) said.push(x.textContent ?? '');
+  }).observe(document.body, { childList: true, subtree: true });
+  const heard = async () => {
+    await wait(400);
+    return said.splice(0);
+  };
+  let left = 0;
+  const bar = new NewsBar({ news: () => A.store.driveNews, load: async () => void (await A.store.loadNewer()), errText: (e) => (e as Error).message, left: () => void left++ });
+  A.changed = () => bar.render();
+  const f = file();
+  await A.open(f.id);
+  await A.store.checkNewer();
+  eq('nothing newer: no bar', $('news-banner').hidden, true);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  const text = newsText(A.store.driveNews!);
+  eq('newer: the bar with the time', [$('news-banner').hidden, $('news-text').textContent, /novější verze projektu \(.*2026.*\)\.$/.test(text)], [false, text, true]);
+  A.type(1, 'Moje.');
+  eq('… something written here: it says it will be merged', $('news-text').textContent!.includes('sloučí'), true);
+  await A.store.checkNewer();
+  eq('read once', await heard(), [text]);
+  $('news-close').focus();
+  $('news-close').click();
+  eq('closed: gone, the focus handed back', [$('news-banner').hidden, left], [true, 1]);
+  await A.store.checkNewer();
+  eq('… the same version is not offered again', [$('news-banner').hidden, await heard()], [true, []]);
+  await other(f, add(0, 'Znovu.'));
+  await A.store.checkNewer();
+  eq('… a newer one is', [$('news-banner').hidden, (await heard()).length], [false, 1]);
+  drive.intercept = () => Promise.reject(new TypeError('Failed to fetch'));
+  $('news-load').click();
+  eq('loading: said on the button, not disabled', [$('news-load').textContent, $('news-load').getAttribute('aria-disabled')], ['Načítám…', 'true']);
+  for (let i = 0; i < 100 && $('news-load').getAttribute('aria-disabled') === 'true'; i++) await wait(5);
+  eq('… failed: says why, can be tried again', [$('news-text').textContent!.startsWith('Načíst se nepodařilo: '), $('news-load').textContent], [true, 'Načíst']);
+  drive.intercept = null;
+  connectivity.report(true);
+  await heard();
+  $('news-load').focus();
+  $('news-load').click();
+  for (let i = 0; i < 200 && !$('news-banner').hidden; i++) await wait(5);
+  await A.send(f.id);
+  await settle();
+  eq('… loaded: gone, both texts there, the focus handed back', [$('news-banner').hidden, texts(f.content!), left], [true, ['Jedna. Odjinud. Znovu.', 'Dva. Moje.', 'Tři.'], 2]);
+  const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  $('news-load').dispatchEvent(ev);
+  eq('the mouse on it leaves the caret in the script', ev.defaultPrevented, true);
+  A.changed = () => undefined;
+}
+
+// ------------------------------------------------------------------ 7. when it asks
+{
+  let now = 1000;
+  let asks = 0;
+  let answer: () => Promise<'asked' | 'skipped' | 'offline'> = async () => 'asked';
+  let front = true;
+  const online: (() => void)[] = [];
+  const GAP = 60;
+  const c = new BackCheck({ ask: () => (asks++, answer()), lost: () => true, whenOnline: (fn) => (online.push(fn), () => undefined), inFront: () => front }, GAP, () => now);
+  const took = async (f: () => void, ms = 0) => {
+    const was = asks;
+    f();
+    await wait(ms + 5);
+    return asks - was;
+  };
+  eq('a return asks once (focus and visibilitychange come together)', await took(() => (c.back(), c.back())), 1);
+  eq('nothing is asked by itself later', await took(() => (now += 1000), GAP * 2), 0);
+  await took(() => c.back());
+  eq('sooner than in a minute: not at once', await took(() => (c.back(), c.back())), 0);
+  now += GAP;
+  eq('… but once the minute is over', await took(() => undefined, GAP + 20), 1);
+  c.back();
+  front = false;
+  now += GAP;
+  eq('… not when the window was left meanwhile', await took(() => undefined, GAP + 20), 0);
+  eq('not in front: nothing', await took(() => c.back()), 0);
+  front = true;
+  answer = async () => 'skipped';
+  now += GAP;
+  await took(() => c.back());
+  eq('nothing to ask about does not use the minute up', await took(() => c.back()), 1);
+  answer = async () => 'offline';
+  await took(() => c.back());
+  answer = async () => 'asked';
+  eq('without a connection: once it is back', await took(() => online.pop()!()), 1);
+  answer = () => Promise.reject(new Error('Failed to fetch'));
+  now += GAP;
+  await took(() => c.back());
+  now += GAP;
+  const again = await took(() => undefined, GAP + 20);
+  now += GAP;
+  eq('no answer: once more, not again and again', [again, await took(() => undefined, GAP * 2)], [1, 0]);
+}
+
+// ------------------------------------------------------------------ 8. how the app uses it
+{
+  const m = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
+  eq('main.ts: not without access to Drive, not for a live shared project', m.includes("if (!openDriveFile() || state.project.share || !hasDriveAccess()) return 'skipped';"), true);
+  eq('main.ts: a project in the trash or shared: no bar', m.includes('return id && !state.project.share && !trashState(id) ? store.driveNews : null;'), true);
+  eq('main.ts: only a return asks', [(m.match(/backCheck\.back\(\)/g) ?? []).length, (m.match(/checkNewer\(/g) ?? []).length], [2, 1]);
+  eq('main.ts: a merge keeps the place on the page', m.includes('editor.keepPlace(() => applyRemoteProject(result, true));'), true);
+}
+await db.delete();
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
