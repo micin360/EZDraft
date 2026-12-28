@@ -31,7 +31,7 @@ import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, devic
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { ConflictPlace, MergeConflict } from './types';
-import { ScriptEditor, type StepSide } from './editor';
+import { ScriptEditor, type CutTies, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
@@ -78,7 +78,7 @@ import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
-import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
+import { orphanMode, applyShotStep, deleteGoneScenesShots, type ShotStep } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
@@ -95,6 +95,7 @@ import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { moveMarks } from './anchormove';
+import { cutTies, DeletedShots, pointedTo } from './cutpaste';
 import { MarkFollower } from './markfollow';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
@@ -315,6 +316,20 @@ const editor = new ScriptEditor($('#script'), {
       },
     };
   },
+  // Paragraphs cut whole and pasted back are moved (#804, D-286): what is on them comes back with them.
+  cutOut: (paras): CutTies =>
+    cutTies(
+      {
+        project: () => state.project,
+        revisions,
+        shots: deletedShots,
+        shotSide,
+        marked: () => (marksMoved = true),
+        shotsBack: () => showNotice('Záběry vložené scény jsou zpátky.', 0),
+      },
+      paras,
+    ),
+  pointedTo: (id) => pointedTo(state.project, id),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -1730,6 +1745,16 @@ function openShots(sceneId: string) {
  * the same step of Zpět when the project says so (D-144); otherwise they stay „bez scény“.
  */
 let knownScenes: ReadonlySet<string> | null = null;
+/** The shots deleted so: a cut scene pasted back has them again (#804). */
+const deletedShots = new DeletedShots();
+/** A change of the shots as a part of a step of the script. */
+const shotSide = (step: ShotStep): StepSide => {
+  const run = (dir: 'undo' | 'redo') => {
+    if (!applyShotStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    shotView.refresh();
+  };
+  return { undo: () => run('undo'), redo: () => run('redo') };
+};
 function scenesEdited() {
   const now = editor.blockIds();
   const before = knownScenes;
@@ -1738,23 +1763,16 @@ function scenesEdited() {
   if (!before || editor.replaying) return;
   // A scene moved into the stash (#355, D-173) is not deleted: its heading's id comes back with it.
   const stashed = state.project.stash?.paras.map((x) => x.id) ?? [];
+  const had = state.project.shots ?? [];
   const del = deleteGoneScenesShots(state.project, before, stashed.length ? new Set([...now, ...stashed]) : now);
   if (!del) return;
   const { step, count } = del;
-  const ok = editor.addSide({
-    undo: () => {
-      if (!applyShotStep(state.project, step, 'undo')) showNotice(UNDO_SKIPPED_MSG, 0);
-      shotView.refresh();
-    },
-    redo: () => {
-      if (!applyShotStep(state.project, step, 'redo')) showNotice(UNDO_SKIPPED_MSG, 0);
-      shotView.refresh();
-    },
-  });
+  deletedShots.add(had, state.project.shots ?? []);
+  const ok = editor.addSide(shotSide(step));
   // No step of the script to join (never expected): the shots are deleted all the same, as the option says.
   if (!ok) shotView.history.clear();
   shotView.refresh();
-  // Said every time: the option deletes data and a cut scene pasted back is a new scene (D-144).
+  // Said every time: the option deletes data (D-144); a cut scene pasted back has them again (D-286).
   showNotice(`${count === 1 ? 'Smazán 1 záběr' : count < 5 ? `Smazány ${count} záběry` : `Smazáno ${count} záběrů`} odstraněné scény (volba „Smazat se scénou“). Vrátíte ${count === 1 ? 'ho' : 'je'} přes Zpět (Ctrl+Z).`, 0);
 }
 
@@ -3961,6 +3979,7 @@ function loadProject(p: Project, same = false) {
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
+  deletedShots.clear();
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard, same);
   shotView.load();

@@ -16,7 +16,7 @@ import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import { lineWidth, MORE_TEXT, textLines, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
-import { dualToggle, dualWidth } from './dual';
+import { dualPairs, dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { writeStyle } from './domwrite';
 import { cssZoomOf } from './contentzoom';
@@ -193,6 +193,36 @@ export interface EditorEvents {
    * now; the side of the edit's step takes it back. null = nothing is there.
    */
   textMoved?(move: TextMove): StepSide | null;
+  /** Paragraphs are about to be cut whole (#804), its step recorded: what the app keeps of them until they are pasted back. */
+  cutOut?(paras: readonly { id: string; text: string }[]): CutTies;
+  /** Whether anything outside the script points to the paragraph (#804): a paste then leaves it there, though empty. */
+  pointedTo?(id: string): boolean;
+}
+
+/** What the app keeps of paragraphs cut whole (#804). */
+export interface CutTies {
+  /** Whether the id may be given back (it is not used elsewhere, e.g. in the stash). */
+  free(id: string): boolean;
+  /** Zpět / Znovu of the cut. */
+  cut: StepSide;
+  /** The paragraphs pasted back: `redo` is run with the paste too. */
+  back(ids: ReadonlySet<string>): StepSide;
+  /** The paragraph `from` goes from its place, `to` stands there now: a locked page (#345) begins with it. `over`: even if one began with `to` elsewhere. */
+  place(from: string, to: string, over?: boolean): void;
+  /** The paragraphs `back` are above the paragraph `under`: when it is the one their page was given to, the page is theirs again. */
+  home(under: string, back: ReadonlySet<string>): void;
+}
+/** What was cut last here (#804): pasted into the same script it is moved – its whole paragraphs have their ids again. */
+interface CutText {
+  /** The clipboard's text: another one there (or `live` off: pasted already, the cut taken back) = nothing of this. */
+  text: string;
+  live: boolean;
+  parts: { block: Block; spans: Span[]; whole: boolean; prev?: string }[];
+  /** The paragraph the cut left empty. */
+  left: string | null;
+  /** Whole lines: selected up to the start of the next paragraph. */
+  lines: boolean;
+  ties: CutTies | null;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -285,6 +315,7 @@ export class ScriptEditor {
   /** What a paragraph holds, read from the page once until it changes there (#715); see `held`. */
   private kept = new WeakMap<HTMLElement, Held>();
   private all = true;
+  private cutText: CutText | null = null;
   /** Spans of formatted text were drawn (else an element without formatting needs no look). */
   private drawn = false;
 
@@ -348,6 +379,7 @@ export class ScriptEditor {
     }
     this.setAllMarks(blocks, groupMarks(marks));
     this.render(blocks);
+    this.cutText = null;
     this.undoStack = [];
     this.redoStack = [];
     this.endBurst();
@@ -761,6 +793,7 @@ export class ScriptEditor {
   /** A plot line is gone (deleted): no undo / redo step gives it back to a scene (#195). */
   forgetColor(lineId: string) {
     for (const s of [...this.undoStack, ...this.redoStack]) for (const list of [s.blocks, s.after ?? []]) for (const b of list) if (b.color === lineId) delete b.color;
+    for (const { block: b } of this.cutText?.parts ?? []) if (b.color === lineId) delete b.color;
   }
 
   setTypeAtCaret(type: ElementType) {
@@ -1774,6 +1807,7 @@ export class ScriptEditor {
       if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
     }
     if (!keepHistory) {
+      this.cutText = null;
       this.undoStack = [];
       this.redoStack = [];
     }
@@ -3092,16 +3126,19 @@ export class ScriptEditor {
     e.preventDefault();
     if (!e.clipboardData?.getData('text/plain') || !this.mayEdit('insert')) return;
     const lb = this.lockIndex();
-    const from = lb >= 0 ? this.els()[lb] : null;
+    // (The locked elements and their texts: the paste changes none, only the empty rest of a cut may leave them – #804.)
+    const locked = new Map(lb >= 0 ? this.els().slice(0, lb).map((el) => [el, textOf(el)]) : []);
+    const lockWas = this.lockFrom;
     this.pasteText(e);
     // „Jen piš dál“ (#343): elements pasted at the very start of the writable one went above it – they are the
     // user's new text, so it is written from the first of them.
-    if (from) {
-      const els = this.els();
-      if (from.isConnected && els.indexOf(from) > lb && els[lb]) {
-        if (!els[lb].dataset.id) els[lb].dataset.id = uid();
-        this.lockFrom = els[lb].dataset.id!;
+    if (lb >= 0) {
+      const el = this.els().find((x) => locked.get(x) !== textOf(x));
+      if (el && el.dataset.id !== this.lockFrom) {
+        const now = (this.lockFrom = el.dataset.id ||= uid());
         this.markLock();
+        const lock = (id: string | null) => () => void (this.lockFrom &&= id);
+        this.addSide({ undo: lock(lockWas), redo: lock(now) });
       }
     }
     // The end of a longer text may be out of view – now, or once the pages it added are drawn (#741). (Not in the stash:
@@ -3116,12 +3153,20 @@ export class ScriptEditor {
     if (!text) return;
     // Formatting from the clipboard's HTML (#353, Q3): only read (markcodec.ts), put onto the pasted text.
     const runs = htmlRuns(e.clipboardData?.getData('text/html') ?? '');
+    // Cut here last (#804): moved – once; a second paste of it is a copy.
+    const mine = this.cutText?.live && this.cutText.text === text ? this.cutText : null;
+    const back = mine ? this.freeIds(mine) : null;
     this.record();
+    if (mine) {
+      mine.live = false;
+      this.addSide({ undo: () => void (mine.live = true), redo: () => void (mine.live = false) });
+    }
     const sel = window.getSelection();
     // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
     // bindings must not move to other content (a whole scene pasted over a selected heading).
     const selected = !!sel && !sel.isCollapsed;
     const cut = selected ? this.deleteSelection() : null;
+    if (mine && back?.size && this.pasteBack(mine, back, selected, cut)) return;
     // Footnotes (#359) come with the text; one id = one footnote – a pasted one whose id the script has (a
     // copy of it) gets a new one.
     const usedNotes = runs?.some((r) => r.f.fn) ? noteIds(this.marksNow().values()) : null;
@@ -3176,7 +3221,7 @@ export class ScriptEditor {
     // The element pasted into stays itself – its id, which shots, beats, notes, citations and the scene
     // lock point to (#305); only the pasted text gets new elements (and the rest of a split one, like Enter).
     const reuse = !selected && before.trim() === '' && after.trim() === '' && parsed[0].type === type;
-    const cur = this.spansOf(c.el);
+    c.el.dataset.id ||= uid();
     const nodes = parsed.slice(reuse ? 1 : 0).map((b, k) => {
       const el = this.makeEl(b.type, b.text);
       this.setFm(el.dataset.id!, pastedSpans(k + (reuse ? 1 : 0)), b.text);
@@ -3184,47 +3229,212 @@ export class ScriptEditor {
       if (b.dual === 1) this.meta.set(el.dataset.id!, { dual: 1 });
       return el;
     });
-    let last: HTMLElement;
+    let last = nodes[nodes.length - 1] ?? c.el;
     if (reuse) {
       // An empty element of the same type: the first pasted element is it.
       this.setText(c.el, parsed[0].text);
       this.setFm(c.el.dataset.id!, pastedSpans(0), parsed[0].text);
       if (parsed[0].dual === 1 && c.el.dataset.id) this.meta.set(c.el.dataset.id, { ...this.meta.get(c.el.dataset.id), dual: 1 });
       c.el.after(...nodes);
-      last = nodes[nodes.length - 1] ?? c.el;
-    } else if (before.trim() === '') {
+    } else last = this.putAt(c, nodes, cut);
+    this.focusEl(last, textOf(last).length);
+    this.afterEdit();
+  }
+
+  /** New elements at a place in an element: above it, or into it – then its end goes on under them. `keep`: an empty one stays. */
+  private putAt({ el, offset }: Point, nodes: HTMLElement[], cut: Cut | null, keep = false): HTMLElement {
+    const t = textOf(el);
+    const before = t.slice(0, offset);
+    const after = t.slice(offset);
+    const cur = this.spansOf(el);
+    const last = nodes[nodes.length - 1];
+    if (before.trim() === '') {
       // In front of the text (or into an empty element of another type): the paste goes above it.
-      c.el.before(...nodes);
+      el.before(...nodes);
       if (after.trim()) {
         if (before) {
-          this.setText(c.el, after);
-          this.setFm(c.el.dataset.id!, sliceSpans(cur, before.length, t.length), after);
+          this.setText(el, after);
+          this.setFm(el.dataset.id!, sliceSpans(cur, before.length, t.length), after);
         }
-      } else c.el.remove();
+      } else if (!keep) el.remove();
       this.movedTogether(cut);
-      last = nodes[nodes.length - 1];
-    } else {
-      this.setText(c.el, before);
-      this.setFm(c.el.dataset.id!, sliceSpans(cur, 0, before.length), before);
-      c.el.after(...nodes);
-      last = nodes[nodes.length - 1];
-      if (after.trim()) {
-        const rest = after.replace(/^ +/, '');
-        const tail = this.makeEl(type, rest);
-        this.setFm(tail.dataset.id!, sliceSpans(cur, t.length - rest.length, t.length), rest);
-        last.after(tail);
-        this.movedApart(c.el, t, before.length, tail, rest, cut);
+      return last;
+    }
+    this.setText(el, before);
+    this.setFm(el.dataset.id!, sliceSpans(cur, 0, before.length), before);
+    el.after(...nodes);
+    if (after.trim()) {
+      const rest = after.replace(/^ +/, '');
+      const tail = this.makeEl(this.typeOf(el), rest);
+      this.setFm(tail.dataset.id!, sliceSpans(cur, t.length - rest.length, t.length), rest);
+      last.after(tail);
+      this.movedApart(el, t, before.length, tail, rest, cut);
+    }
+    return last;
+  }
+
+  // ------------------------------------------------------------------ cut and pasted = moved (#804, D-286)
+
+  /** The ids of whole paragraphs cut that may be given back: not in the script (or only on the empty rest of the cut), nor elsewhere. */
+  private freeIds(c: CutText): Set<string> {
+    const now = this.blockIds();
+    const free = (id: string) => {
+      if (c.ties && !c.ties.free(id)) return false;
+      if (!now.has(id)) return true;
+      // The empty rest of the cut – nobody wrote into it.
+      const el = id === c.left ? this.blockEl(id) : null;
+      return !!el && textOf(el) === '';
+    };
+    return new Set(c.parts.flatMap((x) => (x.whole && free(x.block.id) ? [x.block.id] : [])));
+  }
+
+  /**
+   * What was cut here pasted: the paragraphs `back` as they were, with their ids; the rest (a part of a paragraph, one whose id
+   * is taken) as new text. The empty paragraph the cut left goes with its text. False = pasted as any other text.
+   */
+  private pasteBack(c: CutText, back: Set<string>, selected: boolean, cut: Cut | null): boolean {
+    const at = this.getCaret();
+    if (!at) return false;
+    // The empty rest of the cut got a text by the selection pasted over (the end of the next paragraph): it keeps it and its id.
+    const rest = c.left && back.has(c.left) ? this.blockEl(c.left) : null;
+    if (rest && textOf(rest) !== '') back.delete(c.left!);
+    if (!back.size) return false;
+    const { el } = at;
+    const type = this.typeOf(el);
+    const id = (el.dataset.id ||= uid());
+    const own = id === c.left && back.has(id);
+    const empty = textOf(el).trim() === '';
+    const first = c.parts[0];
+    // Into a caption or a working note: text, as any other paste.
+    if (type === 'image' || (type === 'note' && !own)) return false;
+    // One paragraph alone is moved to an empty one only (a new line, or one of its type); elsewhere it is text put into another.
+    // (A line cut with its end goes above the paragraph it is pasted at the start of.)
+    const above = c.lines && at.offset === 0 && !empty;
+    if (c.parts.length === 1 && !own && !(above && !selected) && (!empty || selected || (type !== 'action' && type !== first.block.type))) return false;
+    // An empty element that something points to stays, under what is pasted – or takes the first paragraph when that one is a new text (#305).
+    const reuse = !own && empty && !selected && !back.has(first.block.id) && type === first.block.type;
+    const keep = !own && empty && !selected && (hasMeta(this.meta.get(id) ?? {}) || !!this.ev.pointedTo?.(id));
+    const left = c.left && back.has(c.left) ? this.blockEl(c.left) : null;
+    const used = noteIds(this.marksNow().values());
+    const pairs = new Set(dualPairs(c.parts.map((x) => x.block)).map((d) => d.mid));
+    // A locked page that began with the empty rest begins with what is under it.
+    const next = left && left !== el ? (left.nextElementSibling as HTMLElement | null)?.dataset.id : undefined;
+    if (next) c.ties?.place(c.left!, next);
+    const nodes = c.parts.map(({ block: b, spans }, i) => {
+      const is = back.has(b.id);
+      const stays = is && b.id === left?.dataset.id ? left : i === 0 && reuse ? el : null;
+      const to = stays ?? this.makeEl(b.type, b.text, is ? b.id : uid());
+      const key = to.dataset.id!;
+      if (stays) {
+        stays.dataset.type = b.type;
+        this.setText(stays, b.text);
       }
+      // The rest of the cut keeps what it has now (a synopsis a collaborator wrote there meanwhile); a new text has no ties.
+      const now = is && b.id === c.left ? (this.meta.get(key) ?? (left ? {} : null)) : null;
+      const m: BlockMeta = now ? { ...now } : (metaOfBlock(is ? b : { ...b, synopsis: undefined, color: undefined }) ?? {});
+      if (i === 0 && reuse) Object.assign(m, this.meta.get(key));
+      // Side by side (#350) with the speech it was cut with, or back in its place.
+      if (b.dual === 1 && (pairs.has(i) || to === el)) m.dual = 1;
+      else delete m.dual;
+      if (hasMeta(m)) this.meta.set(key, m);
+      else this.meta.delete(key);
+      this.setFm(key, tidy(renewNotes(spans, used, uid()), b.text.length), b.text);
+      this.paintImage(to);
+      return to;
+    });
+    let last = nodes[nodes.length - 1];
+    if (left && left !== el) left.remove();
+    if (nodes[0] === el) el.after(...nodes.slice(1));
+    else {
+      last = this.putAt(at, nodes, cut, keep);
+      const top = nodes[0];
+      const before = (top.previousElementSibling as HTMLElement | null)?.dataset.id;
+      // The right one of two speeches (#350) back under the left one.
+      if (first.block.dual === 1 && first.prev && before === first.prev) this.meta.set(top.dataset.id!, { ...this.meta.get(top.dataset.id!), dual: 1 });
+      if (empty && !el.isConnected) c.ties?.place(id, top.dataset.id!, true);
+    }
+    if (c.ties) {
+      const under = (last.nextElementSibling as HTMLElement | null)?.dataset.id;
+      if (under) c.ties.home(under, back);
+      const side = c.ties.back(back);
+      side.redo();
+      this.addSide(side);
     }
     this.focusEl(last, textOf(last).length);
     this.afterEdit();
+    return true;
+  }
+
+  /** The paragraph `el` (its characters `s`–`e`) as it is cut. */
+  private cutPart(el: HTMLElement, s: number, e: number): CutText['parts'][number] {
+    const id = (el.dataset.id ||= uid());
+    const text = textOf(el);
+    const spans = sliceSpans(this.spansOf(el), s, e);
+    const whole = s === 0 && e === text.length;
+    const prev = (el.previousElementSibling as HTMLElement | null)?.dataset.id;
+    if (whole) return { block: this.blockFrom(el), spans, whole, prev };
+    // (A part of a caption is only its words, the picture stays.)
+    const type = this.typeOf(el);
+    return { block: { id, type: type === 'image' ? 'action' : type, text: text.slice(s, e) }, spans, whole };
+  }
+
+  /** The cut being made (its step recorded, nothing taken away yet) is remembered: `text` = what the clipboard has. */
+  private keepCut(text: string, parts: CutText['parts'], from: Point, left: HTMLElement | null, lines = false): CutTies | null {
+    const whole = parts.filter((x) => x.whole);
+    if (!whole.length) return null;
+    const ties = this.ev.cutOut?.(whole.map(({ block: { id, text: t } }) => ({ id, text: t }))) ?? null;
+    const c: CutText = { text: text.replace(/\r\n?/g, '\n'), live: true, parts, left: left?.dataset.id ?? null, lines, ties };
+    this.cutText = c;
+    // „Jen piš dál“ follows the caret: Zpět puts it to where the cut began – what comes back is writable as it was.
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (this.lockFrom !== null && top) top.caret = { id: from.el.dataset.id, index: this.els().indexOf(from.el), offset: from.offset };
+    this.addSide({
+      undo: (on) => {
+        c.live = false;
+        ties?.cut.undo(on);
+      },
+      redo: (on) => {
+        c.live = true;
+        ties?.cut.redo(on);
+      },
+    });
+    return ties;
+  }
+
+  /** The one paragraph whose whole text is selected (never a picture's caption). */
+  private wholeSelected(sel: Selection): HTMLElement | null {
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || a.el !== b?.el || this.typeOf(a.el) === 'image') return null;
+    const t = textOf(a.el);
+    return t.trim() && a.offset === 0 && b.offset === t.length ? a.el : null;
   }
 
   /** Multi-element copy/cut puts Fountain text on the clipboard, so pasting keeps element types. */
   private onCopy(e: ClipboardEvent, cut: boolean) {
     // „Jen piš dál“ (#343): a cut of locked text only copies it.
-    if (cut && !this.mayEdit('other')) cut = false;
+    if (cut && (this.root.contentEditable === 'false' || !this.mayEdit('other'))) cut = false;
     const sel = window.getSelection();
+    // Whatever is copied now takes the place of what was cut before (#804).
+    if (sel && !sel.isCollapsed) this.cutText = null;
+    const one = cut && sel && !sel.isCollapsed && e.clipboardData ? this.wholeSelected(sel) : null;
+    if (one && e.clipboardData) {
+      const t = textOf(one);
+      const note = this.typeOf(one) === 'note';
+      const spans = note ? withoutNotes(this.spansOf(one)) : this.spansOf(one);
+      const text = note ? toFountain(emptyMeta(), [{ id: '', type: 'note', text: t }]).trim() : t;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', text);
+      if (spans.length) e.clipboardData.setData('text/html', toHtml([{ text: t, spans }]));
+      this.record();
+      this.keepCut(text, [this.cutPart(one, 0, t.length)], { el: one, offset: 0 }, one);
+      this.setText(one, '');
+      this.setFm(one.dataset.id!, [], '');
+      this.setCaret(one, 0);
+      this.afterEdit();
+      return;
+    }
     if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyAcrossSplit(sel, e.clipboardData, cut)) {
       e.preventDefault();
       return;
@@ -3244,13 +3454,15 @@ export class ScriptEditor {
     if (!a || !b) return;
     const els = this.els();
     const ia = els.indexOf(a.el);
-    const ib = els.indexOf(b.el);
+    // Selected up to the start of a paragraph (whole lines): nothing of that one is copied.
+    const apart = b.offset === 0 && textOf(b.el) !== '';
+    const ib = els.indexOf(b.el) - (apart ? 1 : 0);
     const blocks: Block[] = [];
     const marks = new Map<string, Span[]>();
     for (let i = ia; i <= ib; i++) {
       const full = textOf(els[i]);
       const s = i === ia ? a.offset : 0;
-      const x = i === ib ? b.offset : full.length;
+      const x = i === ib && !apart ? b.offset : full.length;
       const blk: Block = { id: `c${i}`, type: this.typeOf(els[i]), text: full.slice(s, x) };
       // Dual dialogue (#350): „^“ when both speeches are copied.
       if (blk.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) blk.dual = 1;
@@ -3261,11 +3473,56 @@ export class ScriptEditor {
     }
     e.preventDefault();
     const plain = new Map([...marks].map(([id, m]) => [id, m.filter((x) => x.k !== 'footnote')]));
-    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks, plain).trim());
+    const text = toFountain(emptyMeta(), blocks, plain).trim();
+    e.clipboardData.setData('text/plain', text);
     if ([...marks.values()].some((m) => m.length)) e.clipboardData.setData('text/html', toHtml(blocks.map((x) => ({ text: x.text, spans: marks.get(x.id) ?? [] }))));
     if (cut) {
       this.record();
-      this.movedTogether(this.deleteSelection());
+      // (The end of the paragraph before, with nothing of it selected, is no part.)
+      const parts = els.slice(ia, ib + 1).flatMap((el, k) => {
+        const [s, x] = [k ? 0 : a.offset, el === b.el ? b.offset : textOf(el).length];
+        return s && s === x ? [] : [this.cutPart(el, s, x)];
+      });
+      const ties = this.keepCut(text, parts, a, a.offset === 0 ? a.el : null, apart);
+      const bt = textOf(b.el);
+      // (Cut from a paragraph's start into another one: that one keeps its end.)
+      const into = a.offset === 0 && b.offset > 0 && b.offset < bt.length && this.typeOf(b.el) !== 'image';
+      if ((apart && parts.length) || into) {
+        // The paragraph after the cut stays itself (#804), the one cut into keeps its start. A scene's heading stays empty –
+        // all that belongs to the scene is on it.
+        const cueOf = () => {
+          const now = this.els();
+          const i = now.indexOf(b.el);
+          const pair = dualPairs(now.map((x) => ({ type: this.typeOf(x), dual: this.meta.get(x.dataset.id ?? '')?.dual }))).find((d) => d.mid === i);
+          return pair && now[pair.start];
+        };
+        const cue = cueOf();
+        const stays = a.offset > 0 || this.typeOf(a.el) === 'scene';
+        if (stays) {
+          const [head, spans] = [textOf(a.el).slice(0, a.offset), sliceSpans(this.spansOf(a.el), 0, a.offset)];
+          this.setText(a.el, head);
+          this.setFm(a.el.dataset.id!, spans, head);
+        } else ties?.place(a.el.dataset.id!, (b.el.dataset.id ||= uid()));
+        for (const el of els.slice(stays ? ia + 1 : ia, els.indexOf(b.el))) el.remove();
+        if (into) {
+          const [rest, spans] = [bt.slice(b.offset), sliceSpans(this.spansOf(b.el), b.offset, bt.length)];
+          this.setText(b.el, rest);
+          this.setFm(b.el.dataset.id!, spans, rest);
+          this.moved([[b.el, bt]], [b.el], [[b.el, b.offset, bt.length, b.el, 0]]);
+        }
+        // The right one of two speeches (#350) whose left one was cut is never put beside another.
+        const beside = cue && cueOf();
+        const m = beside && beside !== cue ? this.meta.get(b.el.dataset.id!) : undefined;
+        if (m) {
+          delete m.dual;
+          if (!hasMeta(m)) this.meta.delete(b.el.dataset.id!);
+        }
+        this.focusEl(stays ? a.el : b.el, stays ? a.offset : 0, false);
+      } else {
+        const gone = this.deleteSelection();
+        // Nothing of the first and the last one stays: no text moved, their marks wait with their ids.
+        if (a.offset > 0 || textOf(a.el) !== '') this.movedTogether(gone);
+      }
       this.afterEdit();
     }
   }
