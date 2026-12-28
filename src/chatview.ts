@@ -46,6 +46,8 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 const BARS = ['main', 'lock-banner', 'trash-banner', 'notice'];
 /** What is written in is seen even when the bars and the keyboard of a small phone leave less: only then the panel lies over a bar. */
 const WRITING_H = 96;
+/** One suggested name. */
+const SUGG_MIN_H = 34;
 
 export class ChatView {
   readonly el: HTMLElement;
@@ -112,7 +114,7 @@ export class ChatView {
     this.input.addEventListener('keydown', (e) => this.onInputKey(e));
     this.input.addEventListener('input', () => this.suggest());
     this.input.addEventListener('focus', () => this.place());
-    this.input.addEventListener('blur', () => afterClick(() => this.place()));
+    this.input.addEventListener('blur', () => setTimeout(() => afterClick(() => this.place()), 0)); // (a tap on a button comes first)
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
     el.append(head, this.lock, this.list, this.empty, form);
     el.addEventListener('keydown', (e) => this.onKey(e));
@@ -422,8 +424,11 @@ export class ChatView {
   /** The names stay inside the panel, the chosen one is seen. */
   private fitSugg() {
     if (!this.choices.length) return;
-    const room = this.sugg.parentElement!.getBoundingClientRect().top - this.el.getBoundingClientRect().top;
-    this.sugg.style.maxHeight = `${Math.max(0, Math.round(room))}px`;
+    const form = this.sugg.parentElement!.getBoundingClientRect();
+    const room = Math.round(form.top - this.el.getBoundingClientRect().top);
+    // (Not even one name would be seen: Enter sends then, it never picks an unseen one.)
+    if (form.height && room < SUGG_MIN_H) return this.hideSugg();
+    this.sugg.style.maxHeight = `${Math.max(0, room)}px`;
     this.sugg.children[this.choice]?.scrollIntoView?.({ block: 'nearest' });
   }
 

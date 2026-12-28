@@ -112,6 +112,22 @@ await settle();
   sized?.();
   eq('… nothing can be written (another window edits): never over the bar', at()[0], '200px');
   input.disabled = false;
+  // Room for no name: none offered, Enter doesn't pick one unseen.
+  const form = panel.querySelector<HTMLElement>('.chat-form')!;
+  const rect = (top: number) => () => ({ top, bottom: top + 90, height: 90, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect;
+  panel.getBoundingClientRect = rect(100);
+  const names = (top: number) => {
+    form.getBoundingClientRect = rect(top);
+    input.value = '@pe';
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const list = panel.querySelector<HTMLElement>('.chat-sugg')!;
+    return [list.hidden, list.style.maxHeight];
+  };
+  eq('… the names fit the panel; no room for one: none offered', [names(180), names(110)[0]], [[false, '80px'], true]);
+  input.value = '';
+  delete (form as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+  delete (panel as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   box('main', 88, H - 28);
   box('statusbar', H - 28, H);
   view.close();

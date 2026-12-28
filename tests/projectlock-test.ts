@@ -1160,8 +1160,24 @@ onDrive('dA', proj('Začátek.'));
   const err = await T.store.openDrive('dSW1', '', () => !(was ||= held())).catch((e) => e);
   await until('T offers to continue', () => T.store.lockState === 'free');
   eq('SW4: opening the shown project again failed – its lock not kept, „Pokračovat v úpravách“ offered', [err instanceof StaleOpen, was, held(), T.store.lockSaid, T.store.readOnly], [true, true, false, 'free', true]);
+  // … not when somebody else in this window is just asking for it (a backup being bound)
+  const locks = T.locks as unknown as { learnGen(k: string): Promise<void> };
+  const learn = locks.learnGen.bind(locks);
+  let learned = null as (() => void) | null;
+  locks.learnGen = async (k) => {
+    await new Promise<void>((r) => (learned = r));
+    return learn(k);
+  };
+  const claim = T.store.claimLock();
+  await until('T is getting the lock', () => held() && !!learned);
+  (T.store as unknown as { notOpened(k: string): void }).notOpened('drive:dSW1');
+  learned!();
+  locks.learnGen = learn;
+  eq('SW4: … the lock being claimed meanwhile is kept', [await claim, T.store.lockState, held()], [true, 'own', true]);
+  await T.store.openDrive('dSW2');
   // Taken over, taken back before it is loaded: a later opening is an opening like any other
   await openIn(S, 'dSW1');
+  await openIn(T, 'dSW1');
   await T.store.takeOver();
   await S.store.takeOver();
   await openIn(S, 'dSW1');

@@ -4651,7 +4651,7 @@ export class ProjectStore {
   private notOpened(key: string) {
     const L = this.locks!;
     if (this.editKey !== key) return L.release(key);
-    if (this.loadedOwn || this.takenOver || !L.holds(key)) return; // (taken over: `releaseLock`)
+    if (this.loadedOwn || this.takenOver || !L.holds(key) || L.isAcquiring(key)) return; // (taken over: `releaseLock`)
     L.release(key);
     this.watchLock();
     this.lockChanged();
