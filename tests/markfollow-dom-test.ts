@@ -1047,6 +1047,37 @@ for (const first of [false, true]) {
   watch([e], ['e'], 300_000);
   eq(`#817 in doubt, the places not written since${first ? ' (confirmed before)' : ''}: not written`, e.records, 0);
 }
+// … written before that by somebody else: no confirmation either.
+await both();
+await opens(e);
+f.type(0, 'Ano. ');
+f.push(true);
+d.receive(f);
+e.receive(f);
+d.type(d.text().indexOf('tri'), 'x');
+d.type(d.text().length, ' Konec');
+d.push();
+e.receive(d);
+d.type(0, 'Ne. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 in doubt, the places written before that by another one: not written', e.records, 0);
+// … nor places written before some of the text that came with them.
+await both();
+d.type(0, 'Tma. ');
+d.type(d.text().length, ' Ano.');
+d.push();
+e.receive(d);
+d.push(true);
+d.type(d.text().length, ' Konec');
+d.push();
+e.receive(d);
+d.type(0, 'Ne. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 in doubt, the places of an older text: not written', e.records, 0);
 // Written before the marks here too: the places are this device's own to write, after its pause.
 await both();
 d.type(0, 'Tma. ');
