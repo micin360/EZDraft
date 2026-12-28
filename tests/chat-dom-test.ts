@@ -31,6 +31,20 @@ let ro: string | null = null;
 let seen = 0;
 const h = new ChatHistory();
 const said: string[] = [];
+// (before the panel is made)
+let sized: (() => void) | null = null;
+const watched: string[] = [];
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+  constructor(f: () => void) {
+    sized = f;
+  }
+  observe(e: Element) {
+    watched.push(e.id);
+  }
+  disconnect() {
+    sized = null;
+  }
+};
 const view = new ChatView({
   messages: () => chatOf(p),
   writeBlocked: () => ro,
@@ -67,19 +81,6 @@ const texts = () => items().map((li) => li.querySelector('.chat-text')?.textCont
 // The page around it (#819): the bars above and below the workspace are never under the panel.
 document.body.insertAdjacentHTML('beforeend', '<header id="toolbar"></header><div id="lock-banner"></div><div id="trash-banner"></div><div id="main"></div><div id="notice"></div><footer id="statusbar"></footer>');
 const box = (id: string, top: number, bottom: number) => (document.getElementById(id)!.getBoundingClientRect = () => ({ top, bottom, height: bottom - top, left: 0, right: 1280, width: 1280, x: 0, y: top }) as DOMRect);
-let sized: (() => void) | null = null;
-const watched: string[] = [];
-(globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
-  constructor(f: () => void) {
-    sized = f;
-  }
-  observe(e: Element) {
-    watched.push(e.id);
-  }
-  disconnect() {
-    sized = null;
-  }
-};
 const at = () => [panel.style.top, panel.style.bottom];
 const H = window.innerHeight;
 box('toolbar', 0, 88);
@@ -98,6 +99,21 @@ await settle();
   box('main', 62, H);
   sized?.();
   eq('… over the status bar lying over the page', at(), ['62px', '28px']);
+  // A small phone with the keyboard: the field written in is seen, only as long as it is written in.
+  box('main', 200, 230);
+  box('statusbar', 230, 258);
+  sized?.();
+  const writing = at();
+  input.blur();
+  await settle();
+  eq('… next to no room: the field written in stays seen, left it is over the page only', [writing, at()], [['134px', `${H - 230}px`], ['200px', `${H - 230}px`]]);
+  input.focus();
+  input.disabled = true;
+  sized?.();
+  eq('… nothing can be written (another window edits): never over the bar', at()[0], '200px');
+  input.disabled = false;
+  box('main', 88, H - 28);
+  box('statusbar', H - 28, H);
   view.close();
   eq('… closed: nothing is watched', sized, null);
   view.open();

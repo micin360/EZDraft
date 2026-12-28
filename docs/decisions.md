@@ -1276,7 +1276,7 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 
 **D-267 – Drobnosti z ručních zkoušek: rozepsaný úkol zůstává, chat nezakrývá proužky a hlášky netvrdí, co není jisté** · 2026-12-28 · platí (issue #819, rozhodl koordinátor za vlastníka; **doplňuje D-071, D-182 a D-256**) · `src/workview.ts`, `src/chatview.ts`, `src/cloud/controller.ts`, `src/opening.ts`, `src/store.ts` (`lockSaid`), `src/hub.ts`
 **Rozepsaný nový úkol** se chová jako komentář a zpráva v chatu: zůstane i po zavření okna „Úkoly a stavy“, do projektu se nezapisuje a s jiným projektem odejde. Aplikace se na něj ptá i při zavřeném okně.
-**Chat** leží jen přes plochu pracoviště, ne přes proužky nad ní, hlášení pod ní ani stavový řádek, i v režimu soustředění. Když na něj zbude málo místa, posouvá se.
+**Chat** leží jen přes plochu pracoviště, ne přes proužky nad ní, hlášení pod ní ani stavový řádek, i v režimu soustředění. Když na něj zbude málo místa, posouvá se. Jen když proužky a klávesnice malého telefonu nenechají ani pole pro psaní (96 px), přes proužek přesáhne, dokud se v poli píše.
 **O neodeslaných úpravách** mluví zpráva o právu jen ke čtení, jen když nějaké jsou. Když se to do 1 s nezjistí, řekne „případné“. Stejně opatrné jsou zprávy o skončeném sdílení a část „Zachráněné ze sdílení“.
 **Obnovená záloha:** aplikace neříká, jak okno skončilo. Záloha zůstane i po běžném zavření a jistě se to pozná jen někdy.
-**Nedokončené převzetí úprav** se hlásí, jen když okno úpravy opravdu přebíralo. Otevírání projektu, který už má zámek a ještě se nenačetl, se nehlásí. **Formát:** ne.
+**Nedokončené převzetí úprav** se hlásí, jen když okno úpravy opravdu přebíralo. Otevírání projektu, který už má zámek a ještě se nenačetl, se nehlásí. Když se znovuotevření projektu, který je tu jen ke čtení, nepovede, okno zámek vrátí a dál nabízí „Pokračovat v úpravách“. **Formát:** ne.

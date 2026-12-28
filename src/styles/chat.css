@@ -185,7 +185,9 @@ button.chat-quote:not(:disabled) {
   left: var(--sp-3);
   bottom: 100%;
   z-index: 1;
+  box-sizing: border-box;
   min-width: 12rem;
+  overflow-y: auto;
   margin: 0;
   padding: var(--sp-1) 0;
   list-style: none;

@@ -2586,7 +2586,7 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     if (this.locks?.holds(key)) this.locks.release(key);
-    this.loadedOwn = false;
+    this.loadedOwn = this.takenOver = false;
     this.handing = false;
     this.lockFree = false;
     this.lockNote = 'lost';
@@ -2650,7 +2650,7 @@ export class ProjectStore {
     this.handing = false;
     if (this.editKey !== key) return;
     this.endKey = null;
-    this.loadedOwn = false;
+    this.loadedOwn = this.takenOver = false;
     this.lockNote = 'handed';
     this.lockFree = false;
     this.watchLock();
@@ -4639,9 +4639,22 @@ export class ProjectStore {
       else {
         this.openingKeys.delete(key);
         // Not bound to it (failed, declined, overtaken) or not shared any more: the lock is given up.
-        if (L && this.editKey !== key) L.release(key);
+        if (L) this.notOpened(key);
       }
     }
+  }
+
+  /**
+   * An opening of `key` ended and no other one of it runs: its lock is given up unless the project is edited here. Also
+   * when it is the project shown (only to be read, and opening it again failed – #819): nobody could edit it otherwise.
+   */
+  private notOpened(key: string) {
+    const L = this.locks!;
+    if (this.editKey !== key) return L.release(key);
+    if (this.loadedOwn || this.takenOver || !L.holds(key)) return; // (taken over: `releaseLock`)
+    L.release(key);
+    this.watchLock();
+    this.lockChanged();
   }
 
   // ------------------------------------------------------------------ Google Drive
@@ -4807,7 +4820,7 @@ export class ProjectStore {
         return await bind(got);
       } catch (e) {
         // Not bound to it and no other opening of it running here: the lock is given up.
-        if (this.editKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
+        if ((this.openingKeys.get(key) ?? 0) <= 1) this.notOpened(key);
         throw e;
       }
     } finally {

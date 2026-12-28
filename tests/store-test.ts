@@ -5508,6 +5508,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.opener.openPath(file('Jiny', false));
     await until('free', () => A.st.lockState === 'free');
     eq('#581 S1: the other window left – offered only', [A.st.readOnly, A.w.live, editLock(path)], [true, false, null]);
+    let had = false;
+    await A.st.openLocal(path, () => !(had ||= editLock(path) === 'SA1')).catch(() => undefined);
+    await until('free again', () => A.st.lockState === 'free');
+    eq('#819 S1: opening it again failed with the lock held – not kept, still offered', [had, editLock(path), A.st.lockSaid, A.st.readOnly], [true, null, 'free', true]);
     eq('#581 S1: „Pokračovat v úpravách“ loads the last version', [await A.take(), A.st.lockState, A.w.live, shows(A, 'Píše B.')], [null, 'own', true, 1]);
   }
 

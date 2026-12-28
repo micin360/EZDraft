@@ -149,7 +149,7 @@ const kinds: [string, string, () => Field | Promise<Field>, (f: Field) => unknow
   ],
   [
     'a task',
-    'nepřidaný úkol',
+    'nepřidaný úkol v okně Úkoly a stavy',
     () => {
       work.view.open('tasks');
       return [...work.view.dlg.querySelectorAll<HTMLInputElement>('input')].find((x) => x.dataset.key === 'new-task' || x.closest('[data-key="new-task"]'))!;
@@ -523,7 +523,7 @@ for (const [name, said, open, end] of kinds) {
     await end(f.isConnected ? f : await open());
     await settle();
   }
-  eq('the question says what is lost and by what', switchQuestion(['neodeslaný komentář', 'nepřidaný úkol']), 'Otevřením jiného projektu se ztratí rozepsaný text:\n• neodeslaný komentář\n• nepřidaný úkol\n\nOpravdu chcete jiný projekt otevřít?');
+  eq('the question says what is lost and by what', switchQuestion(['neodeslaný komentář', 'nepřidaný úkol v okně Úkoly a stavy']), 'Otevřením jiného projektu se ztratí rozepsaný text:\n• neodeslaný komentář\n• nepřidaný úkol v okně Úkoly a stavy\n\nOpravdu chcete jiný projekt otevřít?');
   // Written in one project, never brought back in a third one
   bd.open(true);
   write([...$('#bd').querySelectorAll<HTMLInputElement>('input')].find((x) => /Přidat položku/.test(x.placeholder))!, 'Lampa');
@@ -540,7 +540,7 @@ for (const [name, said, open, end] of kinds) {
   eq('the field of a new task: kept, then emptied', [kept, task().value, work.view.dlg.open], ['Zavolat', '', true]);
   write(task(), 'Zavolat zítra');
   await shut(work.view.dlg);
-  eq('a new task in the closed dialog: still asked about (#819)', [unsent(), await cross(false)], [['nepřidaný úkol'], [false, [lossQuestion(['nepřidaný úkol']), LABELS, 'refused']]]);
+  eq('a new task in the closed dialog: still asked about (#819)', [unsent(), await cross(false)], [['nepřidaný úkol v okně Úkoly a stavy'], [false, [lossQuestion(['nepřidaný úkol v okně Úkoly a stavy']), LABELS, 'refused']]]);
   work.view.projectChanged(false);
   eq('… not in another project', unsent(), []);
 

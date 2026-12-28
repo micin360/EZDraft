@@ -3738,9 +3738,10 @@ async function colleagueChange(edit: (cp: Project) => void) {
     connectivity.report(false);
   }
 
-  // R6v. The same with nothing unsent (#819): no word about unsent edits; not known: „případné“.
-  for (const known of [true, false]) {
-    const pid = known ? 'pRole819' : 'pRole819b';
+  // R6v. The same with nothing unsent (#819): no word about unsent edits; not known, or only what a closed window left: „případné“.
+  for (const how of ['none', 'unread', 'tail', 'other']) {
+    const known = how === 'none' || how === 'other';
+    const pid = `pRole819${how}`;
     const S = seeded(sharedProject());
     server.set(pid, Y.encodeStateAsUpdate(S.doc));
     await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
@@ -3751,11 +3752,33 @@ async function colleagueChange(edit: (cp: Project) => void) {
     ctrl.noteLoaded(local);
     connectivity.report(true);
     const c = ctrl as unknown as { queuedFor?: unknown };
-    if (!known) c.queuedFor = () => Promise.reject(new Error('test'));
+    if (how === 'unread') c.queuedFor = () => Promise.reject(new Error('test'));
+    if (how === 'tail') {
+      const { putTail, tailKey } = await import('../src/cloud/tails');
+      const e = new SyncEngine();
+      Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(S.doc));
+      const sv = Y.encodeStateVector(e.doc);
+      const mp = e.read(sharedProject());
+      mp.notes[0].text = 'poslední slova zavřeného okna';
+      e.pushData(mp);
+      putTail({ key: tailKey('u1', pid, 'w'), state: Y.encodeStateAsUpdate(e.doc, sv), bases: [], at: Date.now(), unqueued: true } as never);
+    }
+    let go: () => void = () => undefined;
+    let asked = false;
+    if (how === 'other') c.queuedFor = () => ((asked = true), new Promise<number>((r) => (go = () => r(0))));
     await ctrl.openCloud(pid);
+    if (how === 'other') {
+      await until(() => asked && readOnly);
+      await ctrl.leave();
+      showOtherProject();
+      ctrl.noteLoaded(local);
+      readOnly = true;
+      go();
+    }
     const told = () => alerts.filter((a) => a.includes('jen čtení'));
     await until(() => readOnly && told().length > 0);
-    eq(`R6v: ${known ? 'nothing unsent – not a word about it' : 'not known – „případné“'}`, told(), [`Vlastník vám u tohoto projektu nechal jen čtení.${known ? '' : ' Případné neodeslané úpravy počkají, až vám úpravy znovu povolí.'}`]);
+    if (how === 'other') eq('R6v: another project opened meanwhile – this one is named', [told().length, /^Vlastník vám u projektu „.*Sdílený film.*“ nechal jen čtení\.$/.test(told()[0] ?? '')], [1, true]);
+    else eq(`R6v: ${how} – ${known ? 'not a word about unsent edits' : '„případné“'}`, told(), [`Vlastník vám u tohoto projektu nechal jen čtení.${known ? '' : ' Případné neodeslané úpravy počkají, až vám úpravy znovu povolí.'}`]);
     delete c.queuedFor;
     ftRole.delete(pid);
     await ctrl.leave();

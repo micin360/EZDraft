@@ -13,6 +13,7 @@ import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from 
 import { captureFocus, returnFocus, writtenIn, type FocusReturn } from './focusreturn';
 import { formatDate } from './identity';
 import { shortcutLetter } from './keys';
+import { afterClick } from './leftbehind';
 
 export interface ChatViewHost {
   messages(): readonly ChatMessage[];
@@ -43,6 +44,8 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 
 /** What moves the page's place in the window. */
 const BARS = ['main', 'lock-banner', 'trash-banner', 'notice'];
+/** What is written in is seen even when the bars and the keyboard of a small phone leave less: only then the panel lies over a bar. */
+const WRITING_H = 96;
 
 export class ChatView {
   readonly el: HTMLElement;
@@ -108,6 +111,8 @@ export class ChatView {
     });
     this.input.addEventListener('keydown', (e) => this.onInputKey(e));
     this.input.addEventListener('input', () => this.suggest());
+    this.input.addEventListener('focus', () => this.place());
+    this.input.addEventListener('blur', () => afterClick(() => this.place()));
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
     el.append(head, this.lock, this.list, this.empty, form);
     el.addEventListener('keydown', (e) => this.onKey(e));
@@ -148,8 +153,13 @@ export class ChatView {
     // (In the focus mode the status bar lies over the page.)
     const sb = document.getElementById('statusbar')?.getBoundingClientRect();
     const end = sb?.height ? Math.min(page.bottom, sb.top) : page.bottom;
-    this.el.style.top = `${Math.round(page.top)}px`;
-    this.el.style.bottom = `${Math.max(0, Math.round(window.innerHeight - end))}px`;
+    const writing = document.activeElement === this.input && !this.input.disabled;
+    const top = writing ? Math.min(page.top, Math.max(0, end - WRITING_H)) : page.top;
+    const at = [`${Math.round(top)}px`, `${Math.max(0, Math.round(window.innerHeight - end))}px`];
+    if (this.el.style.top === at[0] && this.el.style.bottom === at[1]) return;
+    [this.el.style.top, this.el.style.bottom] = at;
+    if (writing) this.input.scrollIntoView?.({ block: 'nearest' });
+    this.fitSugg();
   }
 
   close() {
@@ -404,8 +414,17 @@ export class ChatView {
       });
       this.sugg.append(li);
     });
+    this.fitSugg();
     if (this.choices.length) this.input.setAttribute('aria-activedescendant', `chat-sugg-${this.choice}`);
     else this.input.removeAttribute('aria-activedescendant');
+  }
+
+  /** The names stay inside the panel, the chosen one is seen. */
+  private fitSugg() {
+    if (!this.choices.length) return;
+    const room = this.sugg.parentElement!.getBoundingClientRect().top - this.el.getBoundingClientRect().top;
+    this.sugg.style.maxHeight = `${Math.max(0, Math.round(room))}px`;
+    this.sugg.children[this.choice]?.scrollIntoView?.({ block: 'nearest' });
   }
 
   private hideSugg() {

@@ -1151,6 +1151,33 @@ onDrive('dA', proj('Začátek.'));
   S.states.length = S.said.length = 0;
   await openIn(S, 'dSW1');
   eq('SW3: the same project opened again long after it was taken over – not said', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
+  // Opened again when free, and that fails with the lock held: given up, offered again
+  await openIn(T, 'dSW1');
+  await S.store.openDrive('dSW2');
+  await until('T learns that nobody edits', () => T.store.lockState === 'free');
+  const held = () => hub.holder(lockName.edit('drive:dSW1')) === 'SWt';
+  let was = false;
+  const err = await T.store.openDrive('dSW1', '', () => !(was ||= held())).catch((e) => e);
+  await until('T offers to continue', () => T.store.lockState === 'free');
+  eq('SW4: opening the shown project again failed – its lock not kept, „Pokračovat v úpravách“ offered', [err instanceof StaleOpen, was, held(), T.store.lockSaid, T.store.readOnly], [true, true, false, 'free', true]);
+  // Taken over, taken back before it is loaded: a later opening is an opening like any other
+  await openIn(S, 'dSW1');
+  await T.store.takeOver();
+  await S.store.takeOver();
+  await openIn(S, 'dSW1');
+  await S.store.openDrive('dSW2');
+  await until('T learns it again', () => T.store.lockState === 'free');
+  T.said.length = 0;
+  await openIn(T, 'dSW1');
+  eq('SW5: a take-over lost before it was loaded – not said later', [T.said.includes('taking'), T.store.lockSaid], [false, 'own']);
+  // Forced over: said as well
+  onDrive('dSW3', proj('SW3.'));
+  const [U, V] = [win('SWu', true), win('SWv', true)];
+  await openIn(U, 'dSW3');
+  await openIn(V, 'dSW3');
+  bus.mute('SWu');
+  await unanswered(V, () => V.store.takeOver());
+  eq('SW6: forced over, not loaded yet – said', [(await V.store.forceTakeOver()).ok, V.store.lockSaid], [true, 'taking']);
 }
 
 // ==================================================================== NL: no Web Locks (as before)
