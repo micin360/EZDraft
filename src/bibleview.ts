@@ -14,7 +14,7 @@ import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
-import { composingIn, followProject, inStep, keepWith, movedCaret, syncActive } from './livefield';
+import { composingIn, followProject, inStep, keepWith, movedRange, syncActive } from './livefield';
 import { savedList, savedNow, savedOver, tellOver } from './formsave';
 import { placeValue } from './conflicts';
 import { afterClick, focusView, LeftBehind } from './leftbehind';
@@ -426,8 +426,7 @@ export class BibleView {
         continue;
       }
       // (Also while the focus is in the open command palette: it gives it back there.)
-      const from = movedCaret(was, is, s, s !== e);
-      el.setSelectionRange(from, Math.max(from, movedCaret(was, is, e)), dir);
+      el.setSelectionRange(...movedRange(was, is, s, e), dir);
       el.scrollTop = top;
       x.after?.();
     }

@@ -13,6 +13,10 @@ export interface Move {
   file: string;
   name: string;
   rev?: Project['rev'];
+  /** Its folder and file are being renamed; still here later = the app ended in the middle (#822). */
+  going?: boolean;
+  /** The old place's folder as it was written then (what is kept by it has that key). */
+  was?: string;
   until?: number;
 }
 const MAX = 20;
@@ -21,9 +25,11 @@ const MAX = 20;
 export const moveKey = (loc: { dir: string; file: string }) => `move:${localLockKey(loc.dir, loc.file)}`;
 
 /** Oldest first; at most the last one has no `until`. */
-export async function readMoves(loc: { dir: string; file: string }): Promise<Move[]> {
+export const readMoves = (loc: { dir: string; file: string }): Promise<Move[]> => movesAt(moveKey(loc));
+/** … by the note's own key. */
+export async function movesAt(key: string): Promise<Move[]> {
   try {
-    const list: unknown = JSON.parse((await getDoc(moveKey(loc)))?.content ?? '[]');
+    const list: unknown = JSON.parse((await getDoc(key))?.content ?? '[]');
     return Array.isArray(list) ? (list as Move[]) : [];
   } catch {
     return [];
@@ -33,6 +39,19 @@ export async function readMoves(loc: { dir: string; file: string }): Promise<Mov
 export async function writeMoves(loc: { dir: string; file: string }, list: Move[]): Promise<void> {
   if (list.length) await putDoc({ key: moveKey(loc), content: JSON.stringify(list.slice(-MAX)), version: '' });
   else await deleteDocs(moveKey(loc));
+}
+
+/** The rename from the place to `to` has got to its end (#822). */
+export async function moveDone(from: { dir: string; file: string }, to: { dir: string; file: string }): Promise<void> {
+  const list = await readMoves(from);
+  const mine = list.filter((m) => m.going && moveKey(m) === moveKey(to));
+  for (const m of mine) delete m.going;
+  if (mine.length) await writeMoves(from, list);
+}
+
+/** Is `there` surely the very project the note is about (nothing is renamed by itself on a guess, #822)? */
+export function surely(there: Project, m: Move): boolean {
+  return m.rev?.id ? sameLine(there, m.rev) : !m.until && JSON.stringify(there.rev) === JSON.stringify(m.rev);
 }
 
 /** The project a note is about, or a later state of it? */
