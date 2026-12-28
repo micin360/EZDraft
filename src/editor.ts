@@ -3482,6 +3482,8 @@ export class ScriptEditor {
           return pair && now[pair.start];
         };
         const cue = cueOf();
+        // (First the caret goes to where it will be: „Jen piš dál“ follows it, never a paragraph taken away.)
+        if (a.offset === 0) this.focusEl(b.el, b.offset, false);
         const stays = a.offset > 0 || this.typeOf(a.el) === 'scene';
         if (stays) {
           const [head, spans] = [textOf(a.el).slice(0, a.offset), sliceSpans(this.spansOf(a.el), 0, a.offset)];
