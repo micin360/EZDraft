@@ -44,9 +44,10 @@ class Person {
     this.push(clone(where === 'end' ? [...rest, ...scene] : rest.flatMap((b) => (b.id === 'a2' ? split(b) : [b]))));
   }
 }
-const people = (...clients: number[]): Person[] => {
+const people = (...clients: number[]): Person[] => peopleWith(START, ...clients);
+const peopleWith = (blocks: Block[], ...clients: number[]): Person[] => {
   const all = clients.map((c) => new Person(c));
-  const start = newProject(clone(START));
+  const start = newProject(clone(blocks));
   all[0].e.seed(start);
   all[0].e.pushData(start);
   for (const x of all.slice(1)) give(all[0], x);
@@ -90,6 +91,14 @@ for (const [c1, c2] of [[1, 2], [2, 1]])
       a.move('middle', once);
       settle([a, b]);
       eq(`pasted into the middle of a paragraph somebody writes into the end of (${how})`, [rows(a), open(a), same([a, b])], [['s2|scene|EXT. LES - DEN', 'a2|action|Vítr fouká', HEAD, 'a1|action|Hodiny tikají na stěně.', `t${c1}|action|mezi vysokými stromy.`, 'a3|action|Konec příběhu.'], 0, true]);
+    }
+    {
+      // (The words the split one ends with end a pasted paragraph too: the end went to the new one, not there.)
+      const [a, b] = peopleWith(START.map((x) => (x.id === 'a1' ? { ...x, text: 'Cesta mezi stromy.' } : x)), c1, c2);
+      b.write('a2', (t) => t.replace('stromy', 'vysokými stromy'));
+      a.move('middle', once);
+      settle([a, b]);
+      eq(`… the pasted scene ends with the same words (${how})`, [rows(a).slice(3, 5), open(a), same([a, b])], [['a1|action|Cesta mezi stromy.', `t${c1}|action|mezi vysokými stromy.`], 0, true]);
     }
     {
       const [a, b] = people(c1, c2);
