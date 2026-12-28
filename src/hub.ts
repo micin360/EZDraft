@@ -378,6 +378,11 @@ export class ProjectsHub {
     return this.host.opening?.() ?? this.settling;
   }
 
+  /** The lists shown are not what they were (#831). */
+  listsChanged() {
+    if (this.visible) void this.reload();
+  }
+
   /** The account the lists were read for. */
   private listsFor: string | null = null;
 
@@ -2228,7 +2233,7 @@ export class ProjectsHub {
 
   /** An own shared project without a file (#831): opened as the owner's, or saved somewhere. */
   private ownCard(p: CloudProjectInfo): HTMLElement {
-    const what = p.ended ? 'Sdílení skončilo. V tomto zařízení zůstala kopie – otevřete ji a uložte.' : p.filed === false ? 'Sdílený, zatím bez souboru' : 'Sdílený. Pokud má soubor, otevřete radši ten a tato karta zmizí.';
+    const what = p.ended ? 'Sdílení skončilo. V tomto zařízení zůstala kopie – otevřete ji a uložte.' : p.waits ? 'Sdílený, čekají v něm neodeslané úpravy. Otevřete ho, ať se odešlou.' : p.filed === false ? 'Sdílený, zatím bez souboru' : 'Sdílený. Pokud má soubor, otevřete radši ten a tato karta zmizí.';
     // Still here after it (the opening failed or was cancelled): the lists are read again.
     const uid = this.account;
     const run = (go: (pid: string) => Promise<void>) => {

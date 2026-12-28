@@ -176,9 +176,12 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
 // ---- saved
 {
   await ctrl.openCloud('pBez', false, false, true);
-  loc = 'local:C:/P/Film/Film.aidraft.json'; // „Uložit jako“
-  ctrl.setCopyOwner(null);
-  ctrl.noteFile(loc, JSON.stringify(open));
+  loc = 'local:C:/P/Film/Film.aidraft.json'; // „Uložit jako“, nothing written after it
+  ctrl.inFile();
+  eq('saved: the account’s only no more', [ctrl.copyOwner, ctrl.ownCopy], [null, false]);
+  await settle(20);
+  eq('saved: the server is told by the saving itself', doc('pBez')?.filed, true);
+  ctrl.noteFile(loc, JSON.stringify(open)); // the next save
   await ctrl.synced();
   await settle(20);
   eq('saved: the server knows it has a file, the card is gone', [doc('pBez')?.filed, (await list()).map(([id]) => id)], [true, ['pCizi']]);
@@ -212,6 +215,24 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   const ended = await seen();
   store.set('projects/pPC', was);
   eq('saved on another device: no card here, offline neither, nor once its sharing ended', [online, offline, ended], [false, false, false]);
+  // Written here without the network, saved on the other device meanwhile: only this device has the changes
+  network(false);
+  await ctrl.openCloud('pPC', false, false, true);
+  open.blocks[0].text = 'INT. JEN TADY';
+  ctrl.localEdit();
+  await settle(400);
+  await another();
+  store.set('projects/pPC', { ...was, filed: true });
+  network(true);
+  const waits = (await ctrl.listShared()).find((p) => p.id === 'pPC')?.waits;
+  await settle(20);
+  store.delete('projects/pPC');
+  const after = (await ctrl.listShared()).find((p) => p.id === 'pPC');
+  store.set('projects/pPC', was);
+  eq('unsent changes here: the card stays, also once the sharing ended', [waits, after?.waits, after?.ended], [true, true, true]);
+  await ctrl.openCloud('pPC', false, false, true);
+  await settle(400);
+  eq('… opened: they are in it and are sent, the card is gone', [open.blocks[0].text, await another(), await seen()], ['INT. JEN TADY', undefined, false]);
   // Opened without the file (a link, a backup whose file is gone): no card would lead back to it – asked as before
   await ctrl.openCloud('pPC', false, false, true);
   eq('… opened here without it: never closed as if it had its card', [await ctrl.ownKept(false), await ctrl.guestAtClose(false)], [false, 'apart']);
@@ -219,6 +240,15 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   // Put into the trash on a device that never opened it
   await ctrl.fileGone('drive:nezname', async () => ({ pid: 'pPC', owner: 'uA' }));
   eq('… its file into the trash, not known here: by what it carries', [doc('pPC')?.filed, await seen()], [false, true]);
+  // Saved elsewhere since: the older file on Drive into the trash
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: true });
+  await putDoc({ key: 'synced:pPC', content: 'x', version: 'local:C:/P/PC/PC.aidraft.json' });
+  await ctrl.listShared();
+  await settle(20);
+  await ctrl.fileGone('drive:stary', async () => ({ pid: 'pPC', owner: 'uA' }));
+  eq('… its older file into the trash: it still has one', [doc('pPC')?.filed, await seen()], [true, false]);
+  await ctrl.fileGone('local:C:/P/PC/PC.aidraft.json');
+  eq('… this one deleted too: the card', [doc('pPC')?.filed, await seen()], [false, true]);
   // The server not told (its limit): the card is there at once, told with the next list
   await ctrl.openCloud('pPC', false, false, true);
   await another();
@@ -233,9 +263,7 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   network(false);
   await ctrl.openCloud('pPC', false, false, true);
   loc = 'local:C:/P/PC/PC.aidraft.json';
-  ctrl.setCopyOwner(null);
-  ctrl.noteFile(loc, JSON.stringify(open));
-  await ctrl.synced();
+  ctrl.inFile();
   await settle(20);
   await another();
   const off = [await seen(), doc('pPC')?.filed];
@@ -309,7 +337,7 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   store.delete('projects/pOtevreny');
   (ctrl as unknown as { session: { ev: { gone(): void } } }).session.ev.gone(); // (a refused write says so)
   await settle(50);
-  eq('ended while open: it stays, saving is offered', [open.share, open.blocks[0].text, alerts.some((a) => a.includes('nemá žádný soubor'))], [undefined, 'INT. Otevřený', true]);
+  eq('ended while open: it stays, saving is offered', [open.share, open.blocks[0].text, alerts.some((a) => a.includes('není otevřený ze souboru'))], [undefined, 'INT. Otevřený', true]);
 }
 
 // ---- an older backup of it restored after the sharing ended: the newer copy of this device is never lost
@@ -338,6 +366,7 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
 // ---- the application's side (main.ts can't be loaded here)
 {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('„Uložit jako“ tells it', main.includes('ownFile: () => cloud.inFile(),'), true);
   eq('the open own project isn’t opened again over itself – except when its merging failed', /state\.project\.share\.owner === uid && !\(cloud\.applyFailed && store\.loc\.kind === 'memory'\)\) return hub\.goOn\(\);/.test(main), true);
   eq('„Uložit jako…“ of the card saves only the project of the card', /if \(state\.project\.share\?\.pid === pid && store\.loc\.kind === 'memory'\) await saveSomewhere\(/.test(main), true);
   eq('saved only when the saving says so', /await cmdSaveAs\(to as 'local' \| 'drive', \(\) => \(saved = true\)\);\n  return saved \|\| null;/.test(main), true);

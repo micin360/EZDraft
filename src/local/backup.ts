@@ -189,6 +189,8 @@ export interface BackupData {
   owner?: string | null;
   /** … it is that account's own, opened from its live copy (#831) – not a colleague's. */
   own?: boolean;
+  /** … that shared project, closed by signing out with all of it in the account's shared copy on this device. */
+  ownPid?: string;
   /** A Drive project: the account it was opened under (D-080; older versions leave it out). */
   uid?: string | null;
   backupId?: unknown;
@@ -440,12 +442,14 @@ export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
  * An older backup of a colleague's shared project (D-204) next to a newer one of the same project and account:
  * both were written while it was joined – its edits are in the account's shared copy and outbox on this device,
  * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.) Not one closed
- * before its edits were in the outbox, or while its content was being stored (#720): that is only there.
+ * before its edits were in the outbox, or while its content was being stored (#720): that is only there. The same for the
+ * account's own one without a file (`ownPid`, #831).
  */
 export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
   if (d.unsent || d.next || d.cut !== undefined) return false;
+  const pid = (b: BackupData) => b.guestPid ?? b.ownPid;
   // The old single key: a window without locks may still write it.
-  return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
+  return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!pid(d) && !!d.owner && all.some((o) => o.data !== d && pid(o.data) === pid(d) && o.data.owner === d.owner && o.info.at > at);
 }
 
 export class WindowBackups {

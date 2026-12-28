@@ -16,7 +16,7 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { forgetTails } from './tails';
+import { forgetTails, readTails } from './tails';
 import { asTypedOn, heldNow, heldOf, typedOnHeld } from './heldstate';
 import { decideOpened, placelessPrint, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
@@ -1288,7 +1288,7 @@ export class CloudController {
     const told = (list: CloudProjectInfo[], why: ListWhy | null) => {
       const theirs = list.filter((p) => p.owner !== uid);
       if (!why) void this.noteServer(uid, list).catch(() => undefined);
-      const mine = list.filter((p) => p.owner === uid && (!p.filed || own.gone.has(p.id)) && !own.here.has(p.id));
+      const mine = list.filter((p) => p.owner === uid && (!p.filed || own.gone.has(p.id) || own.waits.has(p.id)) && !own.here.has(p.id)).map((p) => (own.waits.has(p.id) ? { ...p, waits: true } : p));
       // Not among the server's: its sharing ended elsewhere, and maybe only this device has it.
       const only = own.only.filter((k) => !list.some((p) => p.id === k.id)).map((k) => (why ? k : { ...k, ended: true }));
       out = [...theirs, ...(why ? kept.filter((k) => !theirs.some((p) => p.id === k.id)) : []), ...mine, ...only];
@@ -1306,8 +1306,9 @@ export class CloudController {
   }
 
   /** The account's own shared projects this device knows: those it wrote into a file, and those it has a copy of and no file is known of (#831). */
-  private async keptOwn(uid: string): Promise<{ here: Set<string>; gone: Set<string>; only: CloudProjectInfo[] }> {
+  private async keptOwn(uid: string): Promise<{ here: Set<string>; gone: Set<string>; waits: Set<string>; only: CloudProjectInfo[] }> {
     const here = new Set<string>();
+    const waits = new Set<string>();
     const gone = new Set<string>();
     const only: CloudProjectInfo[] = [];
     try {
@@ -1318,32 +1319,52 @@ export class CloudController {
         if (info.untold && !info.filed) gone.add(info.id);
         // (Also before the server was told; `false` = the file is gone since.)
         if ((info.untold && info.filed) || (info.filed !== false && isFile((await getDoc(`synced:${info.id}`))?.version))) here.add(info.id);
-        else if (!info.filed && (await db.docs.where('key').equals(copyKey(uid, info.id)).count())) only.push(info);
+        else {
+          // Its file is elsewhere, but not what waits here to be sent: nothing else would lead to it.
+          const unsent = (await this.queuedFor(info.id, uid)) > 0 || (await readTails(uid, info.id)).length > 0;
+          if (unsent) waits.add(info.id);
+          if (unsent || (!info.filed && (await db.docs.where('key').equals(copyKey(uid, info.id)).count()))) only.push(unsent ? { ...info, waits: true } : info);
+        }
       }
     } catch {
       /* the server's list alone */
     }
-    return { here, gone, only };
+    return { here, gone, waits, only };
   }
 
   /** What the server says of the own projects' files stays known without it – and what it wasn't told goes again (#831). */
   private async noteServer(uid: string, list: CloudProjectInfo[]): Promise<void> {
+    this.filedThere = { uid, any: list.some((p) => p.owner === uid && p.filed !== false) };
     for (const p of list) {
       if (p.owner !== uid) continue;
       const known = (await this.cachedShare(uid, p.id))?.info;
       if (p.filed === undefined && !known?.untold) continue;
       if (known?.untold && !!known.filed !== p.filed) await this.sayFiled(uid, p.id, !!known.filed);
-      else if (known && (known.filed !== p.filed || known.untold)) await this.keepFiled(uid, p.id, p.filed);
+      else if (known && p.filed !== undefined && (known.filed !== p.filed || known.untold)) await this.keepFiled(uid, p.id, p.filed);
     }
   }
+
+  /** Of the last list: some own project may have a file somewhere (#831). */
+  private filedThere: { uid: string; any: boolean } | null = null;
 
   /** Known here at once; the server told now, or with the next list when that fails. */
   private async sayFiled(uid: string, pid: string, filed: boolean): Promise<void> {
     await this.keepFiled(uid, pid, filed, true);
-    if (this.info?.pid === pid && !isFile(this.host.locKey())) this.info.hasFile = filed;
+    if (this.info?.pid === pid && !isFile(this.host.locKey())) {
+      this.info.hasFile = filed;
+      if (!filed) this.info.filed = false; // (told again once it is saved)
+    }
     if (this.user?.uid !== uid || !connectivity.up('firebase')) return;
     await markFiled(uid, pid, filed);
     await this.keepFiled(uid, pid, filed);
+  }
+
+  /** What is shown was saved as an own file (#831: its card goes at once, not with the next change). */
+  inFile() {
+    this.setCopyOwner(null);
+    const cf = this.host.currentFile();
+    if (cf) this.noteFile(cf.loc, cf.content);
+    this.noteFiled();
   }
 
   /** The open own shared project is in a file: the owner's other devices don't offer it as one without (#831). Told once. */
@@ -1365,18 +1386,24 @@ export class CloudController {
 
   /**
    * The file at `loc` is gone (the trash, deleted): the own project shared from it has none now (#831). `sharing`: the
-   * sharing its content carries – read only when this device doesn't know the file.
+   * sharing its content carries – read only when this device doesn't know the file. True = it was one.
    */
-  async fileGone(loc: string, sharing?: () => Promise<Project['share']>): Promise<void> {
+  async fileGone(loc: string, sharing?: () => Promise<Project['share']>): Promise<boolean> {
     const uid = this.user?.uid;
-    if (!uid) return;
+    if (!uid) return false;
     const rows = await db.docs.where('key').startsWith(shareKey(uid, '')).toArray().catch(() => []);
     for (const r of rows) {
       const { info, role } = (r.info ?? {}) as { info?: CloudProjectInfo; role?: Role };
-      if (info && role === 'owner' && (await getDoc(`synced:${info.id}`))?.version === loc) return this.sayFiled(uid, info.id, false);
+      if (info && role === 'owner' && (await getDoc(`synced:${info.id}`))?.version === loc) return this.sayFiled(uid, info.id, false).then(() => true);
     }
+    if (this.filedThere?.uid === uid && !this.filedThere.any) return false; // no content is read for nothing
     const share = await sharing?.();
-    if (share?.owner === uid && SHARED_PID.test(share.pid)) await this.sayFiled(uid, share.pid, false);
+    if (share?.owner !== uid || !SHARED_PID.test(share.pid)) return false;
+    // Only an older or a copied file (saved elsewhere since): the project still has its own.
+    if (isFile((await getDoc(`synced:${share.pid}`))?.version)) return false;
+    if (this.host.project().share?.pid === share.pid && isFile(this.host.locKey())) return false;
+    await this.sayFiled(uid, share.pid, false);
+    return true;
   }
 
   /** Colleagues' projects opened on this device. */
@@ -2601,7 +2628,7 @@ export class CloudController {
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) {
         this.host.setShare(null);
-        if (!isFile(this.host.locKey()) && this.user?.uid === uid) void notify('Sdílení projektu skončilo a projekt nemá žádný soubor. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.' + (more ? ' Jeho novější kopii z tohoto zařízení najdete v Projektech v části Zachráněné ze sdílení.' : ''));
+        if (!isFile(this.host.locKey()) && this.user?.uid === uid) void notify('Sdílení projektu skončilo a projekt tu není otevřený ze souboru. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.' + (more ? ' Jinou jeho verzi z tohoto zařízení najdete v Projektech v části Zachráněné ze sdílení.' : ''));
       }
       this.canvasUnshared(pid);
       return;
@@ -3195,7 +3222,9 @@ export class CloudController {
       shared = true;
       this.loadedPrint = { pid, print: seeded, held: null };
       this.host.setShare({ pid, owner: user.uid });
-      this.setCopyOwner(null); // shared by this account now: its own project (D-204)
+      // Shared by this account now: its own project (D-204) – one opened from its live copy stays the account's only (#831).
+      const only = this.ownCopy && this.copyOwner === user.uid;
+      this.setCopyOwner(only ? user.uid : null, only);
       done();
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {

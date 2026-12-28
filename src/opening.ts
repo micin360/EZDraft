@@ -477,7 +477,10 @@ export class BackupWriter {
       // A newer app's version (nothing written here): the backup it came from stays as it is, the window leaves it.
       // Joined, but not stored in the shared copy: a copy of its own – joining the project would replace it.
       const joined = guestPid ? stored.catch(() => false) : Promise.resolve(false);
-      const kept = await this.h.backups.keepAndLeave?.(data && joined.then((ok) => (ok ? data : { ...data, guestPid: null })));
+      const ownPid = data?.own && data.project.share?.pid;
+      const kept = await this.h.backups.keepAndLeave?.(
+        data && (ownPid ? stored.catch(() => false).then((ok) => (ok ? { ...data, ownPid } : data)) : joined.then((ok) => (ok ? data : { ...data, guestPid: null }))),
+      );
       if (!data || kept === 'ok' || (await joined)) return true;
       return (await this.keepCopy(data, owner, guestPid)) || (agreed && 'file');
     })();
@@ -610,7 +613,7 @@ export function copiedNote(title: string, kept = true): string {
 }
 
 /** Of a colleague's project loaded again that is not joined to any sharing (#767). */
-export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
+export const UNJOINED = 'Projekt není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
 
 /** A backup opened with its content: of a colleague's project without a sharing to join, not a file (#767). */
 export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && !o.data.own && (o.data.loc?.kind ?? 'memory') === 'memory';

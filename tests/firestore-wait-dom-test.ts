@@ -879,7 +879,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     eq(`sharing off, another account ${when}: nothing said, the project keeps its share`, [now, quiet(), open.share?.pid === pid, store.has(`projects/${pid}`)], [QUIET, QUIET, true, !gone]);
     sign(ME);
     await secs(3);
-    eq(`sharing off, another account ${when}: back again – as it is on the server`, [open.share?.pid ?? null, ctrl.active, alerts.splice(0)], gone ? [null, false, ['Sdílení projektu skončilo a projekt nemá žádný soubor. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.']] : [pid, true, []]);
+    eq(`sharing off, another account ${when}: back again – as it is on the server`, [open.share?.pid ?? null, ctrl.active, alerts.splice(0)], gone ? [null, false, ['Sdílení projektu skončilo a projekt tu není otevřený ze souboru. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.']] : [pid, true, []]);
     if (!gone) await go(ctrl.stopSharing());
   }
 
@@ -1018,7 +1018,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
       await go(q);
       answer();
       await secs(5);
-      eq(`sharing off, another account in between, ${late ? 'answered' : 'never answered'}: as it is on the server`, [store.has(`projects/${pid}`), open.share?.pid ?? null, ctrl.active, alerts.splice(0)], late ? [false, null, false, ['Sdílení projektu skončilo a projekt nemá žádný soubor. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.']] : [true, pid, true, []]);
+      eq(`sharing off, another account in between, ${late ? 'answered' : 'never answered'}: as it is on the server`, [store.has(`projects/${pid}`), open.share?.pid ?? null, ctrl.active, alerts.splice(0)], late ? [false, null, false, ['Sdílení projektu skončilo a projekt tu není otevřený ze souboru. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.']] : [true, pid, true, []]);
       if (!late) await go(ctrl.stopSharing());
     }
     // The other account is among the people (an editor may delete the content): the rest is never deleted under it.

@@ -2948,7 +2948,7 @@ const cloud = new CloudController({
   endWithoutFile: async () => {
     const r = await saveSomewhere(
       'Ukončit sdílení?',
-      'Kolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt zatím nemáte v žádném souboru, proto si ho nejdřív uložte. Bez uložení zůstane jen otevřený v tomto okně a v jeho záloze v tomto zařízení.',
+      'Kolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt tu není otevřený ze souboru, proto si ho nejdřív uložte. Bez uložení zůstane jen otevřený v tomto okně a v jeho záloze v tomto zařízení.',
       'Ukončit bez uložení',
     );
     return r !== null;
@@ -3170,7 +3170,7 @@ const hub = new ProjectsHub({
     const where = cloud.isGuest
       ? `Sdílený projekt (${cloud.info?.ownerName || 'kolega'})`
       : store.loc.kind === 'memory' && state.project.share
-        ? '👥 Sdíleno živě, zatím bez souboru' // (its card is on this page, #831)
+        ? `👥 Sdíleno živě, ${cloud.info?.hasFile ? 'soubor je jinde' : 'zatím bez souboru'}` // (without one its card is on this page, #831)
         : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
@@ -3227,6 +3227,8 @@ const hub = new ProjectsHub({
       if (await recentGone(r.path)) {
         removeRecent(r.path);
         void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+        // Still shared: its card without a file (#831).
+        void localKeyOf(r.path).then((k) => cloud.fileGone(k)).then((shared) => shared && hub.listsChanged()).catch(() => undefined);
       } else if (isForbidden(e)) void notify(access ? `K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.` : `K souboru „${r.name}“ nemá aplikace přístup – zůstává v seznamu.`);
       else void notify(`Soubor „${r.name}“ se nepodařilo otevřít.\n${errMsg(e)}`);
     }
@@ -3345,7 +3347,7 @@ const mergeFailed = new MergeFailed({
  * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
  * from a colleague's project – that account's only (D-204).
  */
-async function openAsUnsaved(content: string, title: string, owner: string | null = null): Promise<string | null> {
+async function openAsUnsaved(content: string, title: string, owner: string | null = null, own = false): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
@@ -3355,7 +3357,7 @@ async function openAsUnsaved(content: string, title: string, owner: string | nul
   const account = currentAccount();
   if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, title, false);
-  cloud.setCopyOwner(owner);
+  cloud.setCopyOwner(owner, own);
   return null;
 }
 
@@ -4303,7 +4305,7 @@ const versionsDialog = new VersionsDialog({
     delete p.share;
     const same = sameProjectStill();
     if (scriptImport.busy) return IMPORT_BUSY; // #536
-    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner, cloud.ownCopy);
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (same() ? '' : null);
   },
@@ -4427,7 +4429,7 @@ async function readByKey(key: string, auto = false): Promise<string> {
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
   const same = sameProjectStill();
-  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
+  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner, cloud.ownCopy);
   if (why) return { error: why };
   if (same()) return null; // (also loaded again while asked: its file never becomes the branch's, #767)
   const fromKey = versionProj();
@@ -4548,12 +4550,13 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
   });
   // The voices of its table read on this device go too (D-163).
   if (done) forgetVoicesAt(loc);
-  // Still shared: its card without a file is there when the lists are read again (#831; not waited for long).
-  if (done && cloud.user) {
-    const told = cloud.fileGone(loc, async () => normalizeProject(JSON.parse(await readDriveContent(f.id))).share).catch(() => undefined);
-    await Promise.race([told, new Promise((r) => setTimeout(r, 3000))]);
-  }
+  if (done) await fileGone(loc, async () => normalizeProject(JSON.parse(await readDriveContent(f.id))).share);
   return done;
+}
+
+/** The file of a project still shared is gone: its card without one is there when the lists are read again (#831; not waited for long). */
+async function fileGone(loc: string, sharing?: () => Promise<Project['share']>) {
+  if (cloud.user) await Promise.race([cloud.fileGone(loc, sharing).catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
 }
 
 /** A file picked in the browser for Otevřít…, asked about above 200 MB (#219) like openScript. */
@@ -4679,7 +4682,7 @@ async function cmdSaveAs(target: 'local' | 'drive', done?: () => void) {
       save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
       still,
       locKey: () => store.locKey,
-      ownFile: () => cloud.setCopyOwner(null),
+      ownFile: () => cloud.inFile(),
       downloaded: () => writer.downloaded(),
     });
     if (saved) {

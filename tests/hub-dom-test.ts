@@ -1267,7 +1267,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const was = { user: C.user, list: C.listShared, open: host.openShared, save: host.saveShared };
   C.user = { uid: 'uO', name: 'Já', email: 'ja@example.com' };
   const p = (id: string, owner: string, more = {}) => ({ id, title: `Film ${id}`, owner, ownerName: 'Eva', link: 'edit', updatedAt: 1, people: [], member: null, ...more });
-  C.listShared = async () => [p('o1', 'uO', { filed: false }), p('o2', 'uO'), p('o3', 'uO', { filed: false, ended: true }), p('k1', 'uK')];
+  C.listShared = async () => [p('o1', 'uO', { filed: false }), p('o2', 'uO'), p('o3', 'uO', { filed: false, ended: true }), p('o4', 'uO', { filed: true, waits: true }), p('k1', 'uK')];
   const went: string[] = [];
   host.openShared = async (pid) => void went.push(`open ${pid}`);
   host.saveShared = async (pid) => void went.push(`save ${pid}`);
@@ -1278,6 +1278,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     ['Film o1', 'Sdílený, zatím bez souboru', 'Uložit jako – Film o1'],
     ['Film o2', 'Sdílený. Pokud má soubor, otevřete radši ten a tato karta zmizí.', 'Uložit jako – Film o2'],
     ['Film o3', 'Sdílení skončilo. V tomto zařízení zůstala kopie – otevřete ji a uložte.', null],
+    ['Film o4', 'Sdílený, čekají v něm neodeslané úpravy. Otevřete ho, ať se odešlou.', 'Uložit jako – Film o4'],
   ]);
   const colleagues = [...document.querySelectorAll('.hub-section')].find((s) => s.querySelector('h2')?.textContent === 'Sdíleno se mnou');
   eq('#831 … never among the colleagues’', texts(colleagues ?? null, '.hub-title'), ['Film k1']);
