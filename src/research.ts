@@ -8,7 +8,8 @@
  * the shared document's research is applied.
  *
  * A citation is anchored like a ScriptNote: the id of a script element, offsets and the cited text – the
- * script's text never changes. Where it is now is worked out when shown (`anchorCite`), never written back.
+ * script's text never changes. Its place goes with every edit of the element (`markfollow.ts`, #805); what could not be
+ * followed is worked out when shown (`anchorCite`).
  *
  * History (like the shots', D-144): research is flattened into entries – one per note, source and citation,
  * the order of notes and of sources, the style. A step remembers only the entries it changed; undone only
@@ -556,12 +557,17 @@ export function rememberPlaces(id: string, ...at: Place[]) {
   for (const x of at) if (!known.some((y) => stableStringify(y) === stableStringify(x))) known.push(x);
   places.set(id, known.slice(-20));
 }
+/** Where a mark that is not in the project now would be: its text was edited since (#805). */
+const followed = new Map<string, Place>();
+export const followGone = (id: string, at: Place) => void followed.set(id, at);
 /** A mark a step puts back: its text may have been moved to another element (or back) while the mark was not in the project. */
 export function backInText(p: Project, value: string): string {
   const m = JSON.parse(value) as Place & { id: string };
+  const holds = (x: Place) => p.blocks.some((b) => b.id === x.blockId && b.text.slice(x.start, x.end) === x.quote);
+  const since = followed.get(m.id);
+  if (since && since.blockId === m.blockId && since.quote === m.quote && holds(since)) return stableStringify({ ...m, ...placeOf(since) });
   const known = places.get(m.id);
   if (!known) return value;
-  const holds = (x: Place) => p.blocks.some((b) => b.id === x.blockId && b.text.slice(x.start, x.end) === x.quote);
   const now = holds(m) ? null : known.find(holds);
   return now ? stableStringify({ ...m, ...placeOf(now) }) : value;
 }

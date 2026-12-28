@@ -85,6 +85,11 @@ export interface CloudHost {
   project(): Project;
   /** Its alternates only, nothing tracked (asked for with every key, #715). Missing = `project()`'s. */
   alts?(): Project['alts'];
+  /**
+   * Places of notes, citations and breakdown marks moved by edits of their text (#805): `hold` = not written now, `release` =
+   * those moved here may be written (false = some have to wait yet), `sent` = they were.
+   */
+  places?: { hold(k: string): boolean; release(): boolean; sent(): void };
   /** A colleague's shared project was opened (it has no location of its own yet). `same` = it is the one shown already. */
   loadShared(p: Project, title: string, same: boolean): void;
   /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
@@ -231,6 +236,9 @@ interface PendingTitle {
 type TitleSaid = { uid: string } & ({ shared: string; own: string } | { unsent: string });
 /** A name changed under the user's hand: a click sooner than this belongs to the one before. */
 export const TITLE_SEEN_MS = 1000;
+/** New places of marks are written after such a pause in writing, at the latest after so long (#805). */
+export const PLACES_QUIET_MS = 1500;
+export const PLACES_MAX_MS = 10_000;
 /** Not sent though the device is online (the server doesn't answer): tried again after this. */
 const TITLE_RETRY_MS = 60_000;
 /** … then less and less often, at least this often (a spent daily limit: hours). */
@@ -877,7 +885,7 @@ export class CloudController {
     const s = this.session;
     if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
     this.pushScript(s);
-    s.pushData(this.host.project());
+    this.pushProject(s, true);
     return s.persistNow().catch(() => false);
   }
 
@@ -1309,7 +1317,7 @@ export class CloudController {
 
   /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
   sendNow() {
-    this.sendData();
+    this.sendData(true);
     this.session?.storeNow();
   }
 
@@ -1322,7 +1330,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     this.pushScript(s);
-    s.pushData(this.host.project());
+    this.pushProject(s, true);
     return s.held();
   }
 
@@ -1333,13 +1341,51 @@ export class CloudController {
     return workPrint(p) === l.print ? l.held : asTypedOn(l.held);
   }
 
-  private sendData() {
-    if (!this.dataTimer) return;
+  private sendData(places = false) {
+    if (!this.dataTimer && !(places && this.placesTimer)) return;
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     if (!this.canSend) return;
-    if (this.session) this.pushScript(this.session);
-    this.session?.pushData(this.host.project());
+    if (!this.session) return;
+    this.pushScript(this.session);
+    this.pushProject(this.session, places);
+  }
+
+  /** Everything but the script goes into the shared document; the places of marks moved by typing only with `places`. */
+  private pushProject(s: CollabSession, places = false) {
+    const m = this.host.places;
+    const all = !places || !m || m.release();
+    s.pushData(this.host.project(), undefined, m && ((k) => m.hold(k)));
+    if (!places) return;
+    m?.sent();
+    clearTimeout(this.placesTimer);
+    this.placesTimer = this.placesFrom = 0;
+    if (!all) this.placesMoved();
+  }
+
+  private placesTimer = 0;
+  private placesFrom = 0;
+  /**
+   * The text of marks was edited before them (#805): their new places are written once the writing pauses, not with every
+   * letter – until then each device has them from the text itself.
+   */
+  placesMoved() {
+    if (!this.session || !this.canSend) return;
+    const now = Date.now();
+    this.placesFrom ||= now;
+    clearTimeout(this.placesTimer);
+    this.placesTimer = window.setTimeout(() => {
+      this.placesTimer = this.placesFrom = 0;
+      const s = this.session;
+      if (!s || !this.canSend || !this.belongs()) return;
+      this.pushScript(s);
+      this.pushProject(s, true);
+    }, Math.max(0, Math.min(PLACES_QUIET_MS, this.placesFrom + PLACES_MAX_MS - now)));
+  }
+
+  /** The shared document's version of a mark (engine.ts `placeRecord`); null = no session. */
+  placeRecord(k: string, block: string) {
+    return this.session?.engine.placeRecord(k, block) ?? null;
   }
 
   /** Some of what the user changed in the colleague's project shown is not in the device's queue: said in the window's backup, which then keeps a copy of it when opened (#720, #767). `typed`: the last keys wait in the editor. */
@@ -1368,7 +1414,7 @@ export class CloudController {
       this.checkWriteLevel(s);
       await this.newerKeeping; // (what was not sent is being saved as a copy)
       if (this.newerKeepOwn) return 'unstored';
-      this.sendData();
+      this.sendData(true);
       const ok = await s.onDevice();
       return this.session === s ? (ok ? 'stored' : 'unstored') : this.guestAtClose(typed); // (ended meanwhile)
     }
@@ -1385,12 +1431,12 @@ export class CloudController {
       const pid = this.rejoinPid;
       return (!!pid || !!this.copyOwner) && (typed || (!backedUp() && (!pid || this.changedApart(pid))));
     }
-    return this.canSend && (typed || !!this.dataTimer || !!this.session?.storingEdits);
+    return this.canSend && (typed || !!this.dataTimer || !!this.placesTimer || !!this.session?.storingEdits);
   }
 
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
-    return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
+    return this.isGuest && this.canSend && !this.dataTimer && !this.placesTimer && !!this.session?.stored;
   }
 
   /**
@@ -1486,7 +1532,7 @@ export class CloudController {
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
           this.pushScript(s);
-          s.pushData(this.host.project());
+          this.pushProject(s);
         }
         // Incoming: read and shown also while the session is still being opened.
         const r = readRemoteChanges(s, this.host.project());
@@ -1662,7 +1708,7 @@ export class CloudController {
     // or older than the shared one – never send it.
     if (this.canSend) {
       this.pushScript(s);
-      s.pushData(this.host.project());
+      this.pushProject(s, true);
       this.sayNotCarried(s);
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
       // – never when a colleague's change arrived that isn't shown here yet.

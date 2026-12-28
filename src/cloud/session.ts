@@ -1453,9 +1453,9 @@ export class CollabSession {
     if (this.ready && this.canWrite) this.engine.pushBlocks(blocks, marks, alts);
   }
 
-  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>, hold?: (k: string) => boolean) {
     if (!this.ready || !this.canWrite) return;
-    this.engine.pushData(p, keepCanvas);
+    this.engine.pushData(p, keepCanvas, hold);
     dropReplaced(p, this.watch?.replaced() ?? []);
   }
 
