@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT } from './css-util';
-import { type PartReport, checkReports, parseShard, split, suiteSize } from './shard.mjs';
+import { type PartReport, SECONDS, checkReports, parseShard, split, suiteSize } from './shard.mjs';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -30,6 +30,19 @@ for (let n = 1; n <= 8; n++) {
 eq('the order of the files does not matter', split([...suites].reverse(), 4), split(suites, 4));
 eq('a new suite gets a part by itself', split([...suites, { name: 'brand-new-test.ts', size: 10 }], 4).flat().includes('brand-new-test.ts'), true);
 eq('sizes even out: one suite as large as all others is alone', split([...suites, { name: 'huge-test.ts', size: 1e9 }], 4).some((p) => p.length === 1 && p[0] === 'huge-test.ts'), true);
+
+{
+  // The table of weights only balances: a name that is gone and a wrong weight leave no suite out.
+  const before = { ...SECONDS };
+  SECONDS['gone-test.ts'] = 100_000;
+  SECONDS[names[0]] = 100_000;
+  const parts = split(suites, 4);
+  eq('a stale weight: every suite still in exactly one part', parts.flat().sort(), names);
+  eq('a weight counts: the heaviest suite is alone', parts.some((p) => p.length === 1 && p[0] === names[0]), true);
+  for (const k of Object.keys(SECONDS)) delete SECONDS[k];
+  eq('no weights at all: every suite still in exactly one part', split(suites, 4).flat().sort(), names);
+  Object.assign(SECONDS, before);
+}
 
 // Input
 eq('1/1 and 4/4', [parseShard('1/1'), parseShard('4/4')], [{ part: 1, parts: 1 }, { part: 4, parts: 4 }]);
