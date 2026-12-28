@@ -31,6 +31,20 @@ let ro: string | null = null;
 let seen = 0;
 const h = new ChatHistory();
 const said: string[] = [];
+// (before the panel is made)
+let sized = null as (() => void) | null;
+const watched: string[] = [];
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+  constructor(f: () => void) {
+    sized = f;
+  }
+  observe(e: Element) {
+    watched.push(e.id);
+  }
+  disconnect() {
+    sized = null;
+  }
+};
 const view = new ChatView({
   messages: () => chatOf(p),
   writeBlocked: () => ro,
@@ -64,8 +78,63 @@ const input = panel.querySelector<HTMLTextAreaElement>('.chat-input')!;
 const items = () => [...panel.querySelectorAll<HTMLElement>('li.chat-msg')];
 const texts = () => items().map((li) => li.querySelector('.chat-text')?.textContent);
 
+// The page around it (#819): the bars above and below the workspace are never under the panel.
+document.body.insertAdjacentHTML('beforeend', '<header id="toolbar"></header><div id="lock-banner"></div><div id="trash-banner"></div><div id="main"></div><div id="notice"></div><footer id="statusbar"></footer>');
+const box = (id: string, top: number, bottom: number) => (document.getElementById(id)!.getBoundingClientRect = () => ({ top, bottom, height: bottom - top, left: 0, right: 1280, width: 1280, x: 0, y: top }) as DOMRect);
+const at = () => [panel.style.top, panel.style.bottom];
+const H = window.innerHeight;
+box('toolbar', 0, 88);
+box('main', 88, H - 28);
+box('statusbar', H - 28, H);
+
 view.open();
 await settle();
+{
+  const plain = at();
+  box('main', 88 + 62 + 60, H - 28 - 50); // two bars above, a message below
+  sized?.();
+  eq('#819 the chat starts under the bars above the page and ends over the message below it', [plain, at()], [['88px', '28px'], ['210px', '78px']]);
+  eq('… whatever of them comes or goes', ['lock-banner', 'trash-banner', 'main', 'notice'].filter((x) => !watched.includes(x)), []);
+  // The focus mode: the status bar is fixed over the page.
+  box('main', 62, H);
+  sized?.();
+  eq('… over the status bar lying over the page', at(), ['62px', '28px']);
+  // A small phone with the keyboard: the field written in is seen, only as long as it is written in.
+  box('main', 200, 230);
+  box('statusbar', 230, 258);
+  sized?.();
+  const writing = at();
+  input.blur();
+  eq('… a tap on a button takes the focus: nothing moves under it', at(), writing);
+  await settle();
+  eq('… next to no room: the field written in stays seen, left it is over the page only', [writing, at()], [['134px', `${H - 230}px`], ['200px', `${H - 230}px`]]);
+  input.focus();
+  input.disabled = true;
+  sized?.();
+  eq('… nothing can be written (another window edits): never over the bar', at()[0], '200px');
+  input.disabled = false;
+  // Room for no name: none offered (Enter has nothing to pick).
+  const form = panel.querySelector<HTMLElement>('.chat-form')!;
+  const rect = (top: number) => () => ({ top, bottom: top + 90, height: 90, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect;
+  panel.getBoundingClientRect = rect(100);
+  const names = (top: number) => {
+    form.getBoundingClientRect = rect(top);
+    input.value = '@pe';
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const list = panel.querySelector<HTMLElement>('.chat-sugg')!;
+    return [list.hidden, list.style.maxHeight, input.hasAttribute('aria-activedescendant')];
+  };
+  eq('… the names fit the panel; no room for one: none offered', [names(180), names(110).filter((_, i) => i !== 1)], [[false, '80px', true], [true, false]]);
+  input.value = '';
+  delete (form as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+  delete (panel as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+  box('main', 88, H - 28);
+  box('statusbar', H - 28, H);
+  view.close();
+  eq('… closed: nothing is watched', sized, null);
+  view.open();
+}
 eq('opened: the messages, the mention marked, seen, the box focused', [panel.hidden, texts(), panel.querySelector('.chat-mention')?.textContent, seen > 0, document.activeElement === input], [false, ['Ahoj @Jana, jak to jde?'], null, true, true]);
 input.value = '  ';
 const blank = view.unsent;
