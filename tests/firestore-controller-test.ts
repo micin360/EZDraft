@@ -137,21 +137,22 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   const stub = ctrl as unknown as { renamed?: unknown };
   stub.renamed = () => new Promise<void>((r) => (go = r));
   (host as unknown as { projectName: () => string }).projectName = () => 'Právě teď';
-  said.length = 0;
-  ctrl.renamedEarly('Právě teď', 'Film po pádu'); // (joined already: at once)
+  const told: string[] = [];
+  const h = host as unknown as { say?: (t: string) => void };
+  h.say = (t) => void told.push(t);
   priv.info = null;
   ctrl.renamedEarly('Právě teď', 'Film po pádu');
   priv.info = { pid: pid3, title: 'Film po pádu', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
   const first = names.tellRenamed();
   await names.tellRenamed();
   await wait(50);
-  const during = [...said];
+  const during = [...told];
   go();
   await first;
   delete stub.renamed;
   await names.tellRenamed();
-  for (let i = 0; i < 100 && !said.length; i++) await wait(20);
-  eq('#822: … asked again while it is changing: nothing is told, only after', [during, said.length], [[], 1]);
+  delete h.say;
+  eq('#822: … asked again while it is changing: nothing is told, only after', [during, told.length], [[], 1]);
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
   await ctrl.renamed('Cizí název', 'Film po přejmenování');
   eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po pádu');
