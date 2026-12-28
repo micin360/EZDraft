@@ -527,23 +527,22 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
       let at = 3_000;
       for (const c of t) clock.at((at += 130 + (c === ' ' ? 0 : rnd(60))), () => d.key(c));
     }
-    trace = null;
     clock.run();
     const added = (d: Device) => d.records().filter((r) => !before.includes(r));
-    // (Both within one another's letters: one word of the two, „křevěného“. It is so without any slip too – not looked at here.)
-    const last = [...all.map((d) => d.text), ...all.flatMap(added)].flatMap((t) => [...t.matchAll(/ mostu (\p{L}+)/gu)].map((m) => m[1]));
-    if (last.some((w) => ![C, D].some((t) => t.trim().startsWith(w)))) {
-      mixed++;
-      continue;
-    }
-    const words = [A, B, C, D].flatMap((t) => t.trim().split(' '));
+    // (Both within one another's letters: one word of the two, „křevěného“. It is so without any slip too: a second record may be there.)
+    const texts = [...all.map((d) => d.text), ...all.flatMap(added)];
+    const last = texts.flatMap((t) => [...t.matchAll(/ mostu (\p{L}+)/gu)].map((m) => m[1]));
+    const both = last.some((w) => ![C, D].some((t) => t.trim().startsWith(w)));
+    mixed += Number(both);
+    const words = (both ? [A, B] : [A, B, C, D]).flatMap((t) => t.trim().split(' '));
+    const wrong = between.length > 0 || texts.some((t) => t.includes('x')) || all.some((d) => added(d).length < 1 || added(d).length > (both ? 2 : 1));
     const gone = all.flatMap((d) => words.filter((w) => ![d.text, ...added(d)].join(' ').includes(w)));
     lost += Number(gone.length > 0 || x.text !== y.text);
-    more += Number(between.length > 0 || all.some((d) => added(d).length !== 1));
-    if ((gone.length || x.text !== y.text || between.length || all.some((d) => added(d).length !== 1)) && bad.length < 3) bad.push(`${k} (${most} ms): ${JSON.stringify(x.text)}${gone.length ? ` lost ${gone.join()}` : ''} between ${between.length}, ${added(x).join(' ¶ ')}`);
+    more += Number(wrong);
+    if ((gone.length || x.text !== y.text || wrong) && bad.length < 3) bad.push(`${k} (${most} ms): ${JSON.stringify(x.text)}${gone.length ? ` lost ${gone.join()}` : ''} between ${between.length}, ${added(x).join(' ¶ ')}`);
   }
-  eq(`two people elsewhere, slips put right: ${slips}${first ? ', a conflict before' : ''}, then at one place, ${n} random runs: with a word lost or two texts, with other records than the one`, [lost, more, bad], [0, 0, []]);
-  eq(`… and few with one word of the two (${mixed} in ${n} runs)`, mixed <= n / 10 || mixed, true);
+  eq(`two people elsewhere, slips put right: ${slips}${first ? ', a conflict before' : ''}, then at one place, ${n} random runs: with a word lost or two texts, with other records than the one, with a slip in them`, [lost, more, bad], [0, 0, []]);
+  eq(`… and few with one word of the two (${mixed} in ${n} runs)`, mixed <= n / 12 || mixed, true);
 };
 const oldSeed = (people: number, kind: Kind, old: Old, k: number) => 5 + k * 7907 + people * 104_723 + old.length * 15_487_469 + kind.length * 1_299_721 + kind.charCodeAt(0) * 15_473;
 /** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */

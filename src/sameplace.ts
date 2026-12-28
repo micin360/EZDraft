@@ -82,10 +82,17 @@ function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string,
   while (p > 0 && /\S/.test(was[p - 1])) p--;
   while (oldEnd < was.length && /\S/.test(was[oldEnd])) oldEnd++, newEnd++;
   const [a, b] = [wordsOf(was.slice(p, oldEnd)), wordsOf(now.slice(p, newEnd))];
+  let had: Map<string, number> | undefined;
   for (const w of new Set([...a.keys(), ...b.keys()])) {
     const more = (b.get(w) ?? 0) - (a.get(w) ?? 0);
     // (Written right before somebody's word, „žJana“, and then parted from it: that one is not the user's.)
     const least = more < 0 && [...b.keys()].some((x) => x !== w && x.includes(w)) ? -Infinity : 0;
+    // (The same word is there more times than the user put it in: which one was taken out is not known – theirs may be there
+    // yet, #810. Not of the first letters of a word just being written, „z“.)
+    if (more < 0 && least === 0 && (out.get(w) ?? 0) > 0) {
+      had ??= wordsOf(was);
+      if (had.get(w)! > out.get(w)!) continue;
+    }
     if (more > 0 || (more < 0 && (out.has(w) || least < 0))) out.set(w, Math.max(least, (out.get(w) ?? 0) + more));
   }
   return out;
@@ -395,7 +402,8 @@ export class SamePlace {
   }
   /**
    * Whether `v` has all the user wrote in `t`: what is missing there of the rest of that text – somebody's slip put right
-   * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it.
+   * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: a word
+   * nothing came instead of may be a third one's, and one with the user's in it („ženax“ of „žena“) is theirs too.
    * `words` = the user's by now: a word at 0 they took out again themselves.
    */
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words = t.words): boolean {
@@ -403,7 +411,12 @@ export class SamePlace {
     if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string) => x.match(/\p{P}/gu)?.length ?? 0;
-    return lostIn(t.last, v).every(({ gone, put }) => signs(gone) <= signs(put) && fewer(gone, put).every((x) => (words.get(x) ?? 0) === 0));
+    const there = wordsOf(t.last);
+    const grown = [...(t.words ?? [])].filter(([x, n]) => n > (there.get(x) ?? 0)).map(([x]) => x);
+    return lostIn(t.last, v).every(({ gone, put }) => {
+      const right = fewer(put, gone).length > 0;
+      return signs(gone) <= signs(put) && fewer(gone, put).every((x) => words.get(x) === 0 || (right && !words.has(x) && !grown.some((y) => x.includes(y))));
+    });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
     return (this.host.project().mergeConflicts ?? []).filter((c) => w.ids.has(c.id) && c.state === 'open' && c.kept !== undefined && c.other !== undefined);

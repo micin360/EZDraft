@@ -817,7 +817,7 @@ for (const wait of [0, 200_000]) {
     x.rest();
     return x;
   };
-  /** Whether the text is still to be found, in the records or in the place. */
+  /** Whether the text is in a record. */
   const kept = (x: ReturnType<typeof setup>, t: string) => x.open().some((c) => c.includes(t));
   const NOTE = 'Ranní mlha. Rybář čeká.';
   for (const base of [NOTE, 'Stará věta tu byla.']) {
@@ -844,7 +844,62 @@ for (const wait of [0, 200_000]) {
   told('a word the user took out is back', 'Ranní mlha je. Rybář čeká.', ['Ranní mlha. Rybář čeká.', 'Ranní mlha. Rybář čeká tu.'], 'Ranní mlha je. Rybář čeká tu.');
   told('… the user wrote the whole text anew', 'Stará věta tu byla.', [NOTE], `Stará věta tu byla. ${NOTE}`);
   told('a sign the user took out is back', 'Ranní mlha! Rybář čeká.', ['Ranní mlha. Rybář čeká.', 'Ranní mlha. Rybář čeká tu.'], 'Ranní mlha! Rybář čeká tu.');
-  told('words put in another order by the user are as before', 'Ranní mlha. Rybář čeká.', ['Mlha ranní. Rybář čeká.', 'Mlha ranní. Čeká rybář tu.'], 'Mlha ranní. Rybář čeká tu.');
+  told('words put in another order by the user are as before', 'Stojí tam pes a kůň.', ['Stojí tam kůň a pes.', 'Stojí tam kůň a pes. Tma.'], 'Stojí tam pes a kůň. Tma.');
+  told('the user only took out, a word of the others is gone', 'Ranní mlha je. Rybář čeká.', ['Ranní mlha. Rybář čeká.'], 'Mlha. Rybář čeká.');
+  told('the word of the user in two pieces', 'Vchází', ['Vchází žena'], 'Vchází žen a Jana');
+  told('a word moved by the user, taken out by the other one', 'žena stojí. Vchází', ['žena stojí. Vchází žena', 'stojí. Vchází žena', 'stojí. Vchází žena tam'], 'stojí. Vchází tam');
+  told('a word of the others taken out, nothing instead: maybe not by its writer', 'Vchází žena', ['Vchází žena tu'], 'Vchází tu');
+  {
+    // (The moved one is gone, and the user wrote on.)
+    const x = setup('žena stojí. Vchází');
+    for (const m of ['žena stojí. Vchází žena', 'stojí. Vchází žena']) x.type(m);
+    x.remote('stojí. Vchází');
+    x.type('stojí. Vchází tam');
+    x.remote('stojí. Vchází tam', ['stojí. Vchází tam', 'stojí. Vchází tu']);
+    x.rest();
+    eq('a moved word of the user gone, then written on: told', kept(x, 'stojí. Vchází žena'), true);
+  }
+  for (const v of ['Vchází Jana stojí', 'Vchází stojí']) {
+    const x = setup('Vchází');
+    x.type('Vchází žena');
+    x.remote('Vchází ženax');
+    x.type('Vchází ženax stojí');
+    x.remote(v, [v, `${v} Tam.`]);
+    x.rest();
+    eq(`a letter of the other one at the user's word, then all of it gone (${v}): told`, kept(x, 'Vchází ženax stojí'), true);
+  }
+  {
+    const x = setup('Mlha. Rybář.');
+    x.type('Mlha. Rybář. Z');
+    x.remote('Mlha hux. Rybář. Z');
+    x.remote('Mlha hux. Rybář čekx. Z');
+    x.type('Mlha hux. Rybář čekx. Zvon');
+    x.remote('Mlha hustá. Rybář čeká. Zvon', ['Mlha hustá. Rybář čeká. Zvon', 'Mlha hustá. Rybář čeká. Zvon Tam.']);
+    x.rest();
+    eq('slips of two others put right: the one record', x.open(), [['Mlha hustá. Rybář čeká. Zvon', 'Mlha hustá. Rybář čeká. Zvon Tam.']]);
+  }
+  {
+    // (A step back of the user brought the word in again: it is theirs.)
+    const x = setup('Ranní mlha je. Rybář čeká.');
+    x.type('Ranní mlha. Rybář čeká.');
+    x.p.research!.notes[0].text = 'Ranní mlha je. Rybář čeká.';
+    x.type('Ranní mlha je. Rybář čeká tu.');
+    x.remote('Ranní mlha. Rybář čeká tu.', ['Ranní mlha. Rybář čeká tu.', 'Ranní mlha. Rybář čeká tu. Tam.']);
+    x.rest();
+    eq('a word the user put in again by a step back, taken out by the other one: told', kept(x, 'Ranní mlha je. Rybář čeká tu.'), true);
+  }
+  {
+    // (Taken out by the other one, and once more by the user.)
+    const x = setup('Vchází');
+    x.type('Vchází pes zvon');
+    x.remote('Vchází zvon');
+    x.type('Vchází zvon tu');
+    x.remote('Vchází pes zvon tu');
+    x.type('Vchází zvon tu');
+    x.remote('Vchází zvon tu', ['Vchází zvon tu', 'Vchází zvon tam']);
+    x.rest();
+    eq('a word of the user back, and taken out by them: no record of it', x.open(), [['Vchází zvon tu', 'Vchází zvon tam']]);
+  }
 }
 
 // ------------------------------------------------------------------ a record told besides (#703, D-249)
