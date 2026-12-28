@@ -148,7 +148,7 @@ for (const k of KINDS) {
 }
 
 // The same for Znovu, and the step before a refused one is still there.
-for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': WHY.dayGone, 'sraz': WHY.changed, 'poznámky': WHY.changed, 'scéna z banky do dne': WHY.elsewhere, 'scéna mezi dny': WHY.changed, 'pořadí ve dni': WHY.order, 'pořadí dnů': WHY.order, 'text oddělovače': WHY.changed, 'přesun oddělovače': WHY.stripGone, 'smazání oddělovače': WHY.stripGone, 'ruční délka': WHY.changed, 'délka podle scénáře': WHY.changed })) {
+for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': WHY.dayGone, 'sraz': WHY.changed, 'poznámky': WHY.changed, 'scéna z banky do dne': WHY.elsewhere, 'scéna mezi dny': WHY.changed, 'pořadí ve dni': WHY.order, 'pořadí dnů': WHY.changed, 'text oddělovače': WHY.changed, 'přesun oddělovače': WHY.stripGone, 'smazání oddělovače': WHY.stripGone, 'ruční délka': WHY.changed, 'délka podle scénáře': WHY.changed })) {
   const k = KINDS.find((x) => x.name === name)!;
   const [a, b] = pair();
   a.do('dřív', (s) => (day(s, 'd2')!.title = 'dřív'));
