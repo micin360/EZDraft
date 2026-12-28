@@ -324,6 +324,23 @@ for (const [name, cut, paste] of MOVES)
     }
 }
 
+// ---- a mark on more words, cut in two: Zpět gives it back whole
+{
+  await fresh();
+  const long = { start: 13, end: 22, quote: 'slovo dva' };
+  Object.assign(d.p.notes[7], long);
+  d.p.research!.cites[7] = { ...d.p.research!.cites[7], ...long };
+  d.p.bible.marks![7] = { ...d.p.bible.marks![7], ...long };
+  d.refresh();
+  const at = () => [d.p.notes[7], d.p.research!.cites[7], d.p.bible.marks![7]].map((m) => `${m.start}–${m.end} ${m.quote}`);
+  d.cut(['a1', 0], ['a2', 19]);
+  for (const what of ['Zpět', 'Zpět after Znovu']) {
+    d.undo();
+    eq(`a mark on more words, one of them cut: ${what} gives it back whole`, at(), Array(3).fill('13–22 slovo dva'));
+    d.redo();
+  }
+}
+
 // ---- a collaborator writes before the word and after it, then Zpět and Znovu of the step
 {
   const e = new Device();
@@ -357,6 +374,8 @@ for (const [name, cut, paste] of MOVES)
       look('the collaborator wrote');
       d.undo();
       look('Zpět');
+      // (Written on both sides: the cut is not taken back, D-140.)
+      if (name.startsWith('cut') && d.text('a2')!.includes('slovo jedna') !== !(before && after)) wrong.push(`Zpět: ${d.text('a2')}`);
       d.redo();
       // (Znovu of Enter over a collaborator's two edits: as without the cut and paste.)
       if (name.startsWith('cut')) {
