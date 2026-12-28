@@ -439,5 +439,5 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('a shot', [pointedTo(q, 's2'), pointedTo(q, 's3')], [true, false]);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nall ok');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
