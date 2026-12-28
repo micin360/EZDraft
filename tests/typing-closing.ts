@@ -128,7 +128,7 @@ export const one = (k: number, how: How): Ran => {
       more = Math.max(...all.map((d) => d.open.length)) - had;
     }
   } else {
-    all.forEach((d, i) => clock.at(ends[i] + PUSH_MS + 20 + rnd(2_300), () => d.close(how === 'crash')));
+    all.forEach((d, i) => clock.at(ends[i] + PUSH_MS + 20 + rnd(2_300), () => d.close(how === 'crash', k % 2 > 0)));
     clock.run();
     all.forEach((d, i) => (all[i] = d.reopen(d.e.doc.clientID + 10)));
     // (Nothing but what was left when they closed: the first look at it.)

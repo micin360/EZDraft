@@ -56,11 +56,20 @@ export const traced = (f: () => void): string[] => {
   }
   return out;
 };
+/** The time of the runs, in the database's rows, too. */
+const START = Date.UTC(2026, 11, 28);
+let ticking: Clock | null = null;
+const realNow = Date.now;
+Date.now = () => (ticking ? Math.round(START + ticking.now) : realNow());
+
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 export const PUSH_MS = 150;
 
 export class Clock {
   now = 0;
+  constructor() {
+    ticking = this;
+  }
   private list: { t: number; n: number; f: () => void }[] = [];
   private n = 0;
   at(ms: number, f: () => void): () => void {
@@ -91,6 +100,7 @@ export class Device {
   field = FIELDS[0];
   /** What it wrote to the database beside the text. */
   stored: string[] = [];
+  private putAt = new Map<string, number>();
   private writing: { place: ConflictPlace; at: number; since: number; value?: string } | null = null;
   private readonly watch: ReturnType<typeof watchOverwrites>;
   private readonly together: InstanceType<typeof SamePlace>;
@@ -108,7 +118,7 @@ export class Device {
 
   constructor(private clock: Clock, client: number, private delay: () => number, private joins: boolean, private any: (n: number) => number, private disk = new Map<string, AncestorRow>()) {
     this.e.doc.clientID = client;
-    const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || (this.stored.push(r.id), disk.set(r.id, r))), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
+    const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || (this.stored.push(r.id), (this.putAt.set(r.id, clock.now), disk.set(r.id, r)))), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN, COPY], store, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
@@ -171,13 +181,19 @@ export class Device {
   /** The window is gone: nothing runs in it. What it had not sent waits in the queue on the device. */
   private dead = false;
   /** The window is closed by its user, or just stops (`crash`): what was not pushed yet is gone. */
-  close(crash = false) {
+  close(crash = false, lossy = false) {
     if (this.dead) return;
     if (!crash) {
       this.push();
     }
+    // (The database gets nothing asked for in the last moment of a page.)
+    if (lossy) for (const [id, at] of this.putAt) if (at >= this.clock.now - (crash ? 400 : 0)) this.disk.delete(id);
     this.closed = this.dead = true;
     this.cancel();
+  }
+  /** What the closed windows wrote last: what was there before it, and their last text. */
+  get left() {
+    return this.watch.left().at.map((x) => [x.base, x.edits[x.edits.length - 1].now]);
   }
   /** The user took the records of the place out themselves. */
   decides() {

@@ -1522,7 +1522,7 @@ export class CloudController {
   /** The session connected with what closed windows wrote last (#809): told once the open project shows it. */
   private leftOver: CollabSession | null = null;
   private tellLeft() {
-    if (!this.leftOver || this.leftOver !== this.session || !this.canSend) return;
+    if (!this.leftOver || this.leftOver !== this.session || !this.canSend || this.remoteReadError !== null) return;
     this.leftOver = null;
     this.host.leftOver?.();
   }
@@ -1570,6 +1570,7 @@ export class CloudController {
           this.remoteReadError = null;
           this.setStatus('online');
         }
+        this.tellLeft();
       },
       leftOver: () => {
         this.leftOver = current();

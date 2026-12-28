@@ -194,5 +194,11 @@ for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alo
   eq(`${how}: opened once more: the same, nothing said again`, [again.records, again.texts, again.told], [records, texts, []]);
   await c.stop();
 }
+{
+  // The app does it: main.ts can't be run here, so only that it is connected.
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync('src/main.ts', 'utf8');
+  eq('main.ts: looked at when the project is open again, all of it asked of the session', [/leftOver: \(\) => sameplace\.opened\(\)/, /left: \(\) => cloud\.session\?\.leftWritings\(\)/, /looked: \(\w+\) => cloud\.session\?\.leftSeen\(/, /ordinary: .* => cloud\.session\?\.takenOut\(/, /decided: \(\w+\) => cloud\.session\?\.decidedAt\(/].map((x) => x.test(main)), [true, true, true, true, true]);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -1,20 +1,22 @@
 // Whoever closes the window right after the last letter (#809): what is not in the text is in the records – at the latest
 // once the project is open again. See `typing-closing.ts`.
+import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
 import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
 
 const runs = (how: How, list: readonly number[], name: string) => {
   const bad = { lost: [] as string[], differ: [] as string[], again: [] as string[] };
-  let records = 0;
+  let [records, more] = [0, 0];
   for (const k of list) {
     const r = one(k, how);
     records += r.records;
+    more += r.more;
     if (r.lost.length) bad.lost.push(`${r.lost.join()} ${r.say}`);
     if (r.differ) bad.differ.push(r.say);
     if (r.again.length) bad.again.push(`${r.again.join()} ${r.say}`);
   }
   eq(`${name}: words nowhere, devices that differ, something new when opened once more`, bad, { lost: [], differ: [], again: [] });
-  eq(`… and few records (${records} in ${list.length} runs)`, records <= 5 * list.length || records, true);
+  eq(`… and few records (${records} in ${list.length} runs), no more of them than before it was opened again (${more})`, [records <= 5 * list.length || records, more <= 0 || more], [true, true]);
 };
 const from = (k: number, n: number) => Array.from({ length: n }, (_, i) => k + i);
 // (The first of each lost a word before #809.)
@@ -75,5 +77,104 @@ for (const how of ['record', 'word'] as const) {
   all = all.map((d) => d.reopen(d.e.doc.clientID + 10));
   clock.run();
   eq(`a ${how} taken out knowingly does not come back`, all.map((d) => [d.text, d.records(), d.told]), [1, 2].map(() => [text, [], []]));
+}
+/** Two people on one note, everything there and read. */
+const NOTE = 'Ranní mlha leží nad řekou.';
+const two = (n = 2) => {
+  const clock = new Clock();
+  const all = opened([1, 2, 3].slice(0, n).map((id) => new Device(clock, id, () => 60, true, () => 0)), FIELDS[0], NOTE);
+  const type = (d: Device, at: number, keys: string, after: string, gap = 150) => {
+    [...keys].forEach((c, j) => clock.at(at + j * gap, () => {
+      if (!j) d.caret = d.text.indexOf(after) + after.length;
+      d.key(c);
+    }));
+  };
+  return { clock, all, type };
+};
+// What was written last is known also when the text before it is there for long, and when the project is opened long after.
+for (const minutes of [0, 2, 15]) {
+  for (const lossy of [false, true]) {
+    const { clock, all, type } = two();
+    type(all[1], 0, ' hodiny', 'mlha');
+    clock.run();
+    // (The first word at once, as one edit; then on.)
+    type(all[0], minutes * 60_000 + 100, ' zvon', 'řekou', 20);
+    type(all[0], minutes * 60_000 + 600, ' zní dál', 'zvon');
+    clock.at(minutes * 60_000 + 600 + 8 * 150 + 10, () => all[0].close(false, lossy));
+    clock.run();
+    type(all[1], minutes * 60_000 + 1_000, ' a pára', 'Ranní');
+    clock.run();
+    const back = all[0].reopen(11);
+    const was = 'Ranní mlha hodiny leží nad řekou';
+    eq(`written ${minutes} min after what was there, opened ${minutes} min later${lossy ? ', the last rows lost' : ''}: all the window wrote last`, back.left, [[`${was}.`, `${was} zvon zní dál.`]]);
+    clock.run();
+    eq('… nothing to put right', [back.text, back.records(), back.told], ['Ranní a pára mlha hodiny leží nad řekou zvon zní dál.', [], []]);
+  }
+}
+// The user decided, then wrote one more word at once and closed: only that one is looked at.
+{
+  const { clock, all, type } = two();
+  type(all[0], 0, ' zvon', 'řekou');
+  clock.run();
+  all[0].decides();
+  clock.run();
+  type(all[0], 100, ' pes', 'zvon', 10);
+  clock.at(400, () => all[0].close());
+  clock.run();
+  eq('written after the decision: looked at, what was before it not', all[0].reopen(11).left, [['Ranní mlha leží nad řekou zvon.', 'Ranní mlha leží nad řekou zvon pes.']]);
+}
+// Taken out by one who saw it, while a third one writes elsewhere: the two are merged, and it is an ordinary edit still.
+for (const first of [1, 2]) {
+  const { clock, all, type } = two(3);
+  type(all[0], 0, ' zvon', 'řekou');
+  clock.at(900, () => all[0].close());
+  clock.run();
+  type(all[first], 3_000, '<<<<<', 'zvon', 100);
+  type(all[3 - first], 3_020, ' a pára', 'Ranní', 100);
+  clock.run();
+  const text = all[1].text;
+  eq('… the two texts are merged', text, 'Ranní a pára mlha leží nad řekou.');
+  const back = all[0].reopen(11);
+  clock.run();
+  eq(`taken out by the ${first}. of the others, the other one writing elsewhere: no record, nothing said`, [back.text, back.records(), back.told], [text, [], []]);
+}
+// Its record decided about and deleted from the list meanwhile: it does not come back.
+{
+  const { clock, all, type } = two();
+  type(all[0], 0, ' zvon', 'řekou');
+  type(all[1], 20, ' loďka', 'řekou');
+  clock.at(960, () => all[0].close());
+  clock.run();
+  const had = all[1].records().length;
+  all[1].decides();
+  clock.run();
+  all[1].p.mergeConflicts = [];
+  all[1].changed();
+  clock.run();
+  const back = all[0].reopen(11);
+  clock.run();
+  eq('a record decided about and deleted: not made again', [had > 0, back.records(), back.told], [true, [], []]);
+}
+// A note written for long: thousands of versions, the user's word taken out since.
+{
+  const { clock, all, type } = two();
+  const [a, b] = all;
+  const words = Array.from({ length: 700 }, (_, i) => ` slovo${i}`).join('');
+  for (let i = 1; i <= 5_000; i++) {
+    a.p.research!.notes[0].text = `Ranní mlha leží nad řekou${words.slice(0, i)}.`;
+    a.push();
+  }
+  type(a, 100, ' zvon', 'mlha');
+  clock.at(1_100, () => a.close());
+  clock.run();
+  type(b, 3_000, '<<<<<', 'zvon', 100);
+  clock.run();
+  const t0 = cpuMs();
+  const back = a.reopen(11);
+  const t1 = cpuMs();
+  clock.run();
+  const ms = cpuMs() - t1;
+  console.log(`TIME a note of 5000 versions opened again: ${Math.round(t1 - t0)} ms, looked at: ${Math.round(ms)} ms`);
+  eq('a note of 5000 versions: looked at in a moment', [ms < 3_000 || ms, back.records(), back.text === b.text], [true, [], true]);
 }
 end();

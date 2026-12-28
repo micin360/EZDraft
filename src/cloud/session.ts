@@ -93,6 +93,8 @@ const live = new LiveSessions(clientId, locks);
 /** How long another window has to send its own edits, and how soon after it left the project this one looks. */
 const OTHERS_MS = 2_000;
 const LEFT_MS = 200;
+/** Longer than what is put right waits to be sent (controller.ts). */
+const LEFT_SEEN_MS = 1_000;
 /**
  * What another window queued and then left (the project closed, the window gone – #682): the queue wakes only for its own
  * window's edits, so an idle window with the same project open would never find out. It is told of them and lets its own
@@ -574,9 +576,12 @@ export class CollabSession {
   leftWritings(): { clients: string[]; at: LeftAt[] } {
     return this.watch?.left(this.running) ?? { clients: [], at: [] };
   }
-  /** All of it is there, or told. */
+  /** All of it is there, or told – remembered once that is on its way, too. */
   leftSeen(clients: readonly string[]) {
-    this.watch?.looked(clients);
+    window.setTimeout(async () => {
+      if (!this.stopped) await this.allStored();
+      if (!this.stopped) this.watch?.looked(clients);
+    }, LEFT_SEEN_MS);
   }
   /** Whether what is missing of a version was taken out by somebody who had it before them (`Watch.ordinary`). */
   takenOut(place: ConflictPlace, version: string, has: (value: string) => boolean): boolean {

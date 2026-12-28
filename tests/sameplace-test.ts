@@ -1102,6 +1102,53 @@ for (const [name, then, split, want] of [
   eq(`the user takes out ${name}, the other one changes the rest: ${want ? 'the user\'s word is told' : 'nothing is told'}`, x.open().some((c) => c.some((t) => t?.includes('zvon') && !t.includes('starý'))) || x.open(), want || []);
 }
 
+// ------------------------------------------------------------------ what a closed window left (#809)
+for (const how of ['put right', 'only read', 'written on'] as const) {
+  const p: Project = newProject([]);
+  const now = 'Mlha. loďka';
+  p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
+  let [time, readOnly] = [0, false];
+  let jobs: { at: number; f: () => void }[] = [];
+  const looked: string[][] = [];
+  const s = new SamePlace({
+    project: () => p,
+    readOnly: () => readOnly,
+    changed: () => {},
+    say: () => {},
+    left: () => ({ clients: ['7'], at: [{ place: PLACE, base: 'Mlha.', edits: [{ v: '7:1', was: 'Mlha.', now: 'Mlha. zvon' }], records: [] }] }),
+    looked: (c) => void looked.push([...c]),
+    ordinary: () => false,
+    now: () => time,
+    later: (f, ms) => {
+      const j = { at: time + ms, f };
+      jobs.push(j);
+      return () => void (jobs = jobs.filter((x) => x !== j));
+    },
+  });
+  s.opened();
+  eq(`${how}: not before everything has come`, [looked, p.mergeConflicts?.length ?? 0], [[], 0]);
+  if (how === 'only read') readOnly = true;
+  if (how === 'written on') {
+    time = 1_000;
+    p.research!.notes[0].text = `${now} a`;
+    s.typed(PLACE, `${now} a`, now);
+  }
+  for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());
+  const told = (p.mergeConflicts ?? []).some((c) => [c.kept, c.other].includes('Mlha. zvon'));
+  eq(`${how}: ${how === 'only read' ? 'nothing changed, looked at another time' : 'the word is told, looked at'}`, [told, looked], how === 'only read' ? [false, []] : [true, [['7']]]);
+}
+{
+  // A long text put in at once (also in a project nobody shares).
+  const x = setup('');
+  const long = Array.from({ length: 8000 }, (_, i) => `slov${i}`).join(' ').slice(0, 50_000);
+  const t0 = cpuMs();
+  x.type(long);
+  x.type('');
+  const ms = cpuMs() - t0;
+  console.log(`TIME a text of 50000 characters put in and taken out: ${Math.round(ms)} ms`);
+  eq('a text of 50000 characters put in and taken out: at once', ms < 500 || ms, true);
+}
+
 // ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();

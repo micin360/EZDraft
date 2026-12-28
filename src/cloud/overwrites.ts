@@ -2145,8 +2145,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (const [n, t] of doc.share) names.set(t, n);
     const made = new Map<string, ReadonlySet<string>>();
     const madeAt = (item: string) => made.get(item) ?? made.set(item, new Set(marksOf('a', item).map((m) => m.v[0]))).get(item)!;
-    const out = new Map<string, LeftAt & { first: string; at: number }>();
+    /** `from` = its earliest edit is no older than that; `by` = nor later than that. */
+    const out = new Map<string, LeftAt & { first: string; from: number; by: number }>();
+    /** When the last one was made (0 = not known yet), and by when the one looked at was. */
     let end = 0;
+    let by = Infinity;
     let more = LEFT_VERSIONS;
     for (let i = structs.length - 1; i >= 0; i--) {
       const s = structs[i];
@@ -2157,11 +2160,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (!more--) return [...out.values()];
         const v = `${client}:${clock}`;
         const over = writtenOver(v);
-        const at = anc.timeOf(over) ?? anc.timeOf(v) ?? end;
-        end ||= at;
-        if (end - at > WRITING_AGE_MS) return [...out.values()];
+        // (Its own version was kept when this one was written over it; somebody else's when it came, maybe long before.)
+        const own = over !== null && over.startsWith(`${client}:`);
+        const kept = anc.timeOf(over);
+        if (own && kept !== undefined) by = Math.min(by, kept);
+        if (by < Infinity) end ||= by;
+        if (end - by > WRITING_AGE_MS) return [...out.values()];
         if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
-        const [there, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
+        const now = rawAt(v);
+        let there = over === null ? undefined : rawAt(over);
+        // (Not kept – the window was gone in that very moment: the last one known that only this window wrote on from.)
+        for (let x = over; there === undefined && x !== null && x.startsWith(`${client}:`) && !merged(x).length; ) there = (x = writtenOver(x)) === null ? undefined : rawAt(x);
         // (Written over a version not read yet: made of the one the window had, and merged with that one.)
         const seen = merged(v).filter((h) => mv().get(`${v}>${h}`) === '1' && rawAt(h) !== undefined).sort((x, y) => Number(anc.isMine(x)) - Number(anc.isMine(y)) || Number(x.split(':')[1]) - Number(y.split(':')[1])).pop();
         const was = seen === undefined ? there : rawAt(seen);
@@ -2177,9 +2186,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (texts[0] === texts[1]) continue;
           const k = placeId(place);
           const had = out.get(k);
-          if (had ? had.at - at > LEFT_MS : end - at > LEFT_MS) continue;
-          if (Number(anc.keptAt(k) ?? 0) >= at) continue;
-          out.set(k, { place, base: texts[0], edits: [{ v, was: texts[0], now: texts[1] }, ...(had?.edits ?? [])], records: [], first: over ?? '', at });
+          // (Somebody's version it does not go on from came only after it.)
+          const til = Math.min(by, had?.from ?? Infinity);
+          const last = had ? had.by : end;
+          if (last && last < Infinity && last - til > LEFT_MS) continue;
+          if (clock < Number((anc.keptAt(k) as Record<string, number> | undefined)?.[client] ?? 0)) continue;
+          out.set(k, { place, base: texts[0], edits: [{ v, was: texts[0], now: texts[1] }, ...(had?.edits ?? [])], records: [], first: over ?? '', from: own ? til : (kept ?? 0) || til, by: til });
         }
       }
     }
@@ -2208,24 +2220,36 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (!known.has(x)) known.set(x, ((t) => (t === undefined ? undefined : has(t)))(fieldOf(where, rawAt(x), field)));
       return known.get(x);
     };
-    const later = [...all].filter((x) => x !== v && closureOf(x).set.has(v));
-    const isMerge = (x: string) => merged(x).length > 0 || ownMerges.has(x) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === x);
-    // (Taken out by a merge: nobody did it.)
-    if (later.some((x) => isMerge(x) && hasIt(x) === false && (from(x) ?? []).some(hasIt))) return false;
-    // The last one known to have it: only edits since, or merges that found no conflict.
-    const told = [...mv().entries()].filter(([k]) => k.startsWith('r:')).map(([, x]) => String(x).split(' ').slice(0, 2)).filter((x) => x.some((y) => all.has(y)));
-    return [v, ...later].some((y) => {
-      if (!hasIt(y)) return false;
+    // (One go through them: a text written for long has thousands of versions.)
+    const next = new Map<string, string[]>();
+    for (const x of all) for (const y of from(x) ?? []) next.set(y, [...(next.get(y) ?? []), x]);
+    const since = new Set([v]);
+    for (const x of since) for (const y of next.get(x) ?? []) since.add(y);
+    const made = new Set(marksOf('a', `${where.col}/${where.item}`).map((m) => m.v[0]));
+    const later = [...all].filter((x) => x !== v && since.has(x));
+    const merges = later.filter((x) => merged(x).length > 0 || ownMerges.has(x) || made.has(x));
+    const about = [...mv().entries()].flatMap(([k, x]) => (k.startsWith('r:') ? [{ id: k.slice(2), v: String(x).split(' ').slice(0, 2) }] : [])).filter((x) => x.v.some((y) => all.has(y)));
+    // (Its record was decided about and is not in the list any more.)
+    if (about.some((x) => doc.getMap('cgone').has(x.id) && !mv().has(`x:${x.id}`) && x.v.some((y) => since.has(y) && hasIt(y)))) return true;
+    // (Taken out by a merge: nobody did it – but where one of its versions was made by somebody who had it before them.)
+    if (merges.some((x) => hasIt(x) === false && ((f) => f.some(hasIt) && !f.some((y) => since.has(y) && hasIt(y) === false))(from(x) ?? []))) return false;
+    // The last ones known to have it: only edits since, or merges that found no conflict.
+    const looked = new Set<string>();
+    for (const y of [...later, v]) {
+      if (looked.has(y) || !hasIt(y)) continue;
       const { set } = closureOf(y);
-      return !later.some((x) => !set.has(x) && isMerge(x) && hasIt(x) === undefined) || told.every((x) => x.every((z) => set.has(z)));
-    });
+      if (!merges.some((x) => !set.has(x) && hasIt(x) === undefined) || about.every((x) => x.v.every((z) => set.has(z)))) return true;
+      for (const z of set) looked.add(z);
+    }
+    return false;
   };
 
   const hooks: ConcurrentHooks & Watch = {
     left,
     looked: (clients) => anc.looked(clients),
     ordinary,
-    decided: (place) => anc.keepAt(placeId(place), Date.now()),
+    // (All that the windows of this device wrote till now.)
+    decided: (place) => anc.keepAt(placeId(place), Object.fromEntries([...anc.notLooked(), String(doc.clientID)].map((c) => [c, Y.getState(doc.store, Number(c))]))),
     ancestors: anc,
     replaced: () => {
       const out = replaced;

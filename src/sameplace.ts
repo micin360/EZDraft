@@ -104,7 +104,7 @@ function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): 
   const [a, b] = [wordsOf(was.slice(p, oldEnd)), wordsOf(now.slice(p, newEnd))];
   /** The word where it stands in the part changed, with what is before it (the last one first). */
   const places = (t: string, end: number, w: string) => [...t.slice(p, end).matchAll(WORD)].filter(([x]) => x === w).map((m) => t.slice(Math.max(0, p + m.index - BEFORE), p + m.index) + w).reverse();
-  let at = had?.at;
+  let put: string | undefined;
   let all: Map<string, number> | undefined;
   for (const w of new Set([...a.keys(), ...b.keys()])) {
     const more = (b.get(w) ?? 0) - (a.get(w) ?? 0);
@@ -115,14 +115,15 @@ function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): 
       if (n < 0 && !within(a)) n = 0;
       if (n + more) out.set(w, n + more);
       else out.delete(w);
-      at = places(now, newEnd, w)[0];
+      put = w;
     } else if (more < 0) {
       if (n <= 0 && within(b)) out.set(w, n + more);
       // (Is it there more times than the user put it in, the one taken out may be theirs – but for the one just written, #810.)
-      else if (n > 0 && (places(was, oldEnd, w).some((x) => sameEnds(x, had?.at)) || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
+      else if (n > 0 && ((had?.at?.endsWith(w) && places(was, oldEnd, w).some((x) => sameEnds(x, had.at))) || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
     }
   }
-  return { words: out, at };
+  // (Looked for once: a long text may be put in at once.)
+  return { words: out, at: put === undefined ? had?.at : places(now, newEnd, put)[0] };
 }
 
 /** What the user wrote in one go: its last text and the hashes of all it was before (`open`: the place still has it). */
@@ -292,6 +293,7 @@ export class SamePlace {
     else if (was !== undefined && was !== w.shown && value !== w.shown) this.mine(w, was);
     this.mine(w, value);
     [w.typed, w.tidied, w.fresh] = [now, 0, true];
+    if (w.left) this.wait(key);
   }
 
   /** The user's own change: what they take out themselves is not to be told. */
@@ -445,7 +447,8 @@ export class SamePlace {
     const now = this.host.now();
     const list = (this.host.project().mergeConflicts ?? []).filter((c) => c.kind === 'value' && !isBesides(c.id) && samePlace(c.place, w.place));
     for (const l of this.host.left?.().at ?? []) {
-      if (!samePlace(l.place, w.place)) continue;
+      // (Too long for a record: nothing would be put right.)
+      if (!samePlace(l.place, w.place) || [value, ...l.edits.map((e) => e.now)].some((x) => x.length > CONFLICT_LIMITS.value)) continue;
       const t = Object.assign(blank(w.place), { base: l.base, shown: l.base });
       const last: string[] = [];
       for (const { v, was, now: value } of l.edits) {
@@ -642,7 +645,9 @@ export class SamePlace {
     const left = w.left && !w.texts.length;
     if (w.left && now !== undefined) this.recover(w, now);
     w.left = false;
-    if (now === undefined || !w.had || this.host.readOnly?.()) return this.looked();
+    // (Nothing can be put right now: looked at when it is opened again.)
+    if (this.host.readOnly?.()) return void (this.closed = []);
+    if (now === undefined || !w.had) return this.looked();
     if (now !== w.shown && w.texts.length) this.stepped(w, now);
     w.done = undefined;
     const was = w.tidied;
