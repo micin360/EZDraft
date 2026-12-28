@@ -31,6 +31,15 @@ const lost = new DeletedShots();
 const root = div();
 root.contentEditable = 'true';
 let known: ReadonlySet<string> = new Set();
+// happy-dom tells of the caret at once, a browser when the edit is done: `later` does it as a browser.
+let quiet = false;
+for (const t of [window, document]) t.addEventListener('selectionchange', (e) => void (quiet && e.stopImmediatePropagation()), true);
+const later = (f: () => void) => {
+  quiet = true;
+  f();
+  quiet = false;
+  document.dispatchEvent(new Event('selectionchange'));
+};
 const ed = new ScriptEditor(root, {
   change: () => {
     dirty = true;
@@ -582,9 +591,9 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('a1', 0);
   ed.setWriteLock(true);
   select('a1', 0, 's2', 0);
-  fire('cut');
+  later(() => fire('cut'));
   eq('the first writable line cut: the next one is the first', lockFrom(), 's2');
-  undo();
+  later(undo);
   eq('… Zpět: it is writable again', lockFrom(), 'a1');
   ed.setWriteLock(false);
 
