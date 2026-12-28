@@ -400,14 +400,14 @@ for (const [name, cut, paste] of MOVES)
   d.push(true);
   both(d, e);
   e.type('a2', e.text('a2')!.indexOf('tri') + 3, ' a potom ještě jedno slovo navíc');
-  e.type('a2', e.text('a2')!.indexOf('dva') + 3, ' tam');
+  e.type('a2', e.text('a2')!.indexOf('dva') + 3, ', slovo tam'); // (one more of the same words, where the marked one was)
   e.now += 6_000;
   e.push(true);
   both(e, d);
   const look = (what: string, begin: string) => {
     const t = d.text('a2')!;
     const at = t.indexOf('slovo tri');
-    eq(`a collaborator wrote on both sides of a word that stayed: ${what}`, [t, d.p.notes[8].start, d.p.research!.cites[8].start, d.p.bible.marks![8].start], [`${begin}slovo dva tam, slovo tri a potom ještě jedno slovo navíc.`, at, at, at]);
+    eq(`a collaborator wrote on both sides of a word that stayed: ${what}`, [t, d.p.notes[8].start, d.p.research!.cites[8].start, d.p.bible.marks![8].start], [`${begin}slovo dva, slovo tam, slovo tri a potom ještě jedno slovo navíc.`, at, at, at]);
   };
   look('before', '');
   d.undo();
