@@ -2588,11 +2588,11 @@ function splitOff(was: string, dom: readonly Block[], i: number, added: Readonly
   const { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
   let q = p;
   while (q < was.length && !was[q].trim()) q++;
-  // (The space at the split: with the end, or gone.)
-  for (const at of new Set([p, q])) {
+  // (The space at the split: with the end, or gone. First one that is just that end – a pasted one may end with the same words.)
+  for (const [at, whole] of [[p, true], [q, true], [p, false], [q, false]] as const) {
     const end = was.slice(at);
     if (!end.trim() || now.endsWith(end)) continue;
-    for (let j = i + 1; j < dom.length && (added.has(dom[j].id) || moved.has(dom[j].id)); j++) if (added.has(dom[j].id) && dom[j].text.endsWith(end)) return { id: dom[j].id, at };
+    for (let j = i + 1; j < dom.length && (added.has(dom[j].id) || moved.has(dom[j].id)); j++) if (added.has(dom[j].id) && (whole ? dom[j].text === end : dom[j].text.endsWith(end))) return { id: dom[j].id, at };
   }
   return null;
 }

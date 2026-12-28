@@ -419,6 +419,48 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('… Zpět twice: as at the start', all(), start);
 }
 
+// ---- up to the middle of a paragraph; from the middle to the next one
+{
+  await load(TWO(), (q) => (q.notes = [{ id: 'n', blockId: 'a3', start: 0, end: 3, quote: 'Tma' }] as unknown as Project['notes']));
+  const start = all();
+  select('s1', 0, 'a2', 2);
+  fire('cut');
+  eq('from a heading into a paragraph: its end stays in it, the heading is empty', rows(), ['s1|scene||=Petr vaří|#l1', 'a2|action|tr.', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.']);
+  select('a3', 4);
+  fire('paste');
+  eq('… the whole paragraphs are moved, the part is new', rows(), ['a2|action|tr.', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.', ...MOVED.slice(2, 5), '*|action|Ví']);
+  undo();
+  undo();
+  eq('… Zpět twice', all(), start);
+
+  await load(TWO());
+  select('a1', 5, 's2', 0);
+  fire('cut');
+  eq('from the middle up to the next heading: it stays itself', rows().slice(1, 4), ['a1|action|Petr ', 's2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.']);
+
+  await load(TWO());
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  fire('paste');
+  eq('a line cut (a triple click) and pasted right back', rows(), TWO().map((b) => [b.id, b.type, b.text, ...(b.synopsis ? [`=${b.synopsis}`] : []), ...(b.color ? [`#${b.color}`] : [])].join('|')));
+}
+
+// ---- the left one of two speeches cut: the right one is not put beside another
+{
+  const S = [B('c0', 'EVA', 'character'), B('d0', 'Hej.', 'dialogue'), B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue'), B('c2', 'JANA', 'character', { dual: 1 }), B('d2', 'Nazdar.', 'dialogue')];
+  await load(S);
+  select('c1', 0, 'c2', 0);
+  fire('cut');
+  eq('the left speech cut', rows().slice(2), ['c2|character|JANA', 'd2|dialogue|Nazdar.']);
+  undo();
+  eq('… Zpět: side by side again', rows()[4], 'c2|character|JANA|^');
+  await load(S.slice(2));
+  select('c1', 0, 'c2', 0);
+  fire('cut');
+  fire('paste');
+  eq('… with nothing before it: pasted back they are side by side', rows()[2], 'c2|character|JANA|^');
+}
+
 // ---- the right one of two speeches side by side, back in its place; elsewhere alone
 {
   const pair = () => [B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue'), B('c2', 'JANA', 'character', { dual: 1 }), B('d2', 'Nazdar.', 'dialogue'), B('z', 'Konec.')];
@@ -533,6 +575,17 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('a3', 4);
   fire('paste');
   eq('cut and pasted below: moved, what is pasted is writable', [rows(), lockFrom()], [[...MOVED.slice(4), ...MOVED.slice(0, 4)], 'a3']);
+  ed.setWriteLock(false);
+
+  // The first writable line cut, then Zpět: it is writable again.
+  await load(TWO());
+  select('a1', 0);
+  ed.setWriteLock(true);
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  eq('the first writable line cut: the next one is the first', lockFrom(), 's2');
+  undo();
+  eq('… Zpět: it is writable again', lockFrom(), 'a1');
   ed.setWriteLock(false);
 
   await load(TWO());

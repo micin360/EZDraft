@@ -218,6 +218,8 @@ interface CutText {
   parts: { block: Block; spans: Span[]; whole: boolean; prev?: string }[];
   /** The paragraph the cut left empty. */
   left: string | null;
+  /** Whole lines: selected up to the start of the next paragraph. */
+  lines: boolean;
   ties: CutTies | null;
 }
 
@@ -3294,7 +3296,9 @@ export class ScriptEditor {
     // Into a caption or a working note: text, as any other paste.
     if (type === 'image' || (type === 'note' && !own)) return false;
     // One paragraph alone is moved to an empty one only (a new line, or one of its type); elsewhere it is text put into another.
-    if (c.parts.length === 1 && !own && (!empty || selected || (type !== 'action' && type !== first.block.type))) return false;
+    // (A line cut with its end goes above the paragraph it is pasted at the start of.)
+    const above = c.lines && at.offset === 0 && !empty;
+    if (c.parts.length === 1 && !own && !(above && !selected) && (!empty || selected || (type !== 'action' && type !== first.block.type))) return false;
     // An empty element that something points to stays, under what is pasted – or takes the first paragraph when that one is a new text (#305).
     const reuse = !own && empty && !selected && !back.has(first.block.id) && type === first.block.type;
     const keep = !own && empty && !selected && (hasMeta(this.meta.get(id) ?? {}) || !!this.ev.pointedTo?.(id));
@@ -3361,15 +3365,17 @@ export class ScriptEditor {
   }
 
   /** The cut being made (its step recorded, nothing taken away yet) is remembered: `text` = what the clipboard has. */
-  private keepCut(text: string, parts: CutText['parts'], left: HTMLElement | null): CutTies | null {
+  private keepCut(text: string, parts: CutText['parts'], left: HTMLElement | null, lines = false): CutTies | null {
     const whole = parts.filter((x) => x.whole);
     if (!whole.length) return null;
     const ties = this.ev.cutOut?.(whole.map(({ block: { id, text: t } }) => ({ id, text: t }))) ?? null;
-    const c: CutText = { text: text.replace(/\r\n?/g, '\n'), live: true, parts, left: left?.dataset.id ?? null, ties };
+    const c: CutText = { text: text.replace(/\r\n?/g, '\n'), live: true, parts, left: left?.dataset.id ?? null, lines, ties };
     this.cutText = c;
+    const lock = this.lockFrom;
     this.addSide({
       undo: (on) => {
         c.live = false;
+        this.lockFrom &&= lock;
         ties?.cut.undo(on);
       },
       redo: (on) => {
@@ -3462,17 +3468,40 @@ export class ScriptEditor {
         const [s, x] = [k ? 0 : a.offset, el === b.el ? b.offset : textOf(el).length];
         return s && s === x ? [] : [this.cutPart(el, s, x)];
       });
-      const ties = this.keepCut(text, parts, a.offset === 0 ? a.el : null);
-      if (apart && parts.some((x) => x.whole)) {
-        // Whole paragraphs: the next one stays itself (#804), the one cut into keeps its start. A scene's heading stays
-        // empty – all that belongs to the scene is on it.
+      const ties = this.keepCut(text, parts, a.offset === 0 ? a.el : null, apart);
+      const bt = textOf(b.el);
+      // (Cut from a paragraph's start into another one: that one keeps its end.)
+      const into = a.offset === 0 && b.offset > 0 && b.offset < bt.length && this.typeOf(b.el) !== 'image';
+      if ((apart && parts.length) || into) {
+        // The paragraph after the cut stays itself (#804), the one cut into keeps its start. A scene's heading stays empty –
+        // all that belongs to the scene is on it.
+        const cueOf = () => {
+          const now = this.els();
+          const i = now.indexOf(b.el);
+          const pair = dualPairs(now.map((x) => ({ type: this.typeOf(x), dual: this.meta.get(x.dataset.id ?? '')?.dual }))).find((d) => d.mid === i);
+          return pair && now[pair.start];
+        };
+        const cue = cueOf();
         const stays = a.offset > 0 || this.typeOf(a.el) === 'scene';
         if (stays) {
           const [head, spans] = [textOf(a.el).slice(0, a.offset), sliceSpans(this.spansOf(a.el), 0, a.offset)];
           this.setText(a.el, head);
           this.setFm(a.el.dataset.id!, spans, head);
         } else ties?.place(a.el.dataset.id!, (b.el.dataset.id ||= uid()));
-        for (const el of els.slice(stays ? ia + 1 : ia, ib + 1)) el.remove();
+        for (const el of els.slice(stays ? ia + 1 : ia, els.indexOf(b.el))) el.remove();
+        if (into) {
+          const [rest, spans] = [bt.slice(b.offset), sliceSpans(this.spansOf(b.el), b.offset, bt.length)];
+          this.setText(b.el, rest);
+          this.setFm(b.el.dataset.id!, spans, rest);
+          this.moved([[b.el, bt]], [b.el], [[b.el, b.offset, bt.length, b.el, 0]]);
+        }
+        // The right one of two speeches (#350) whose left one was cut is never put beside another.
+        const beside = cue && cueOf();
+        const m = beside && beside !== cue ? this.meta.get(b.el.dataset.id!) : undefined;
+        if (m) {
+          delete m.dual;
+          if (!hasMeta(m)) this.meta.delete(b.el.dataset.id!);
+        }
         this.focusEl(stays ? a.el : b.el, stays ? a.offset : 0, false);
       } else {
         const gone = this.deleteSelection();
