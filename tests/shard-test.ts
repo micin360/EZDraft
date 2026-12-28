@@ -2,11 +2,11 @@
 // wrong input ends with an error, and the check of the parts' reports finds a missing part or suite.
 import './offline-setup';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT } from './css-util';
-import { SECONDS, checkReports, parseShard, split, suiteSize } from './shard.mjs';
+import { type PartReport, checkReports, parseShard, split, suiteSize } from './shard.mjs';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -29,28 +29,38 @@ for (let n = 1; n <= 8; n++) {
 }
 eq('the order of the files does not matter', split([...suites].reverse(), 4), split(suites, 4));
 eq('a new suite gets a part by itself', split([...suites, { name: 'brand-new-test.ts', size: 10 }], 4).flat().includes('brand-new-test.ts'), true);
-{
-  // A weight of a suite that is gone, and suites without a weight, change nothing about who runs.
-  const table = SECONDS;
-  const before = { ...table };
-  table['gone-test.ts'] = 100_000;
-  table[names[0]] = 100_000;
-  const parts = split(suites, 4);
-  eq('a stale weight: every suite still in exactly one part', parts.flat().sort(), names);
-  eq('a weight counts: the heaviest suite is alone', parts.some((p) => p.length === 1 && p[0] === names[0]), true);
-  for (const k of Object.keys(table)) delete table[k];
-  Object.assign(table, before);
-}
+eq('sizes even out: one suite as large as all others is alone', split([...suites, { name: 'huge-test.ts', size: 1e9 }], 4).some((p) => p.length === 1 && p[0] === 'huge-test.ts'), true);
 
 // Input
 eq('1/1 and 4/4', [parseShard('1/1'), parseShard('4/4')], [{ part: 1, parts: 1 }, { part: 4, parts: 4 }]);
 for (const bad of [undefined, '', '1', '0/4', '5/4', '1/0', '-1/4', '1.5/4', '1/4x', 'a/b', '01/4', ' 1/4', '1/4/2']) eq(`not a part: ${JSON.stringify(bad)}`, parseShard(bad), null);
-const run = (...args: string[]) => spawnSync(process.execPath, [join(TESTS, 'run.mjs'), ...args], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).status;
-eq('run.mjs --shard 5/4 ends with 1', run('--shard', '5/4'), 1);
-eq('run.mjs --shard without a value ends with 1', run('--shard'), 1);
-eq('run.mjs --shard=1/4 ends with 1', run('--shard=1/4'), 1);
-eq('run.mjs --shard twice ends with 1', run('--shard', '1/4', '--shard', '2/4'), 1);
-eq('run.mjs with more parts than suites ends with 1', run('--shard', '1/2', 'gh-wait'), 1);
+// Always with a filter, so a broken check could never start all the suites from here.
+const run = (args: string[], report = '') =>
+  spawnSync(process.execPath, [join(TESTS, 'run.mjs'), ...args], { cwd: ROOT, encoding: 'utf8', timeout: 60_000, env: { ...process.env, EZDRAFT_TEST_REPORT: report } });
+const refused = (...args: string[]) => {
+  const r = run([...args, 'gh-wait']);
+  return [r.status, r.stdout];
+};
+eq('run.mjs --shard 5/4 ends with 1', refused('--shard', '5/4'), [1, '']);
+eq('run.mjs --shard without a value ends with 1', run(['gh-wait', '--shard']).status, 1);
+eq('run.mjs --shard=1/4 ends with 1', refused('--shard=1/4'), [1, '']);
+eq('run.mjs --shard twice ends with 1', refused('--shard', '1/1', '--shard', '1/1'), [1, '']);
+eq('run.mjs with more parts than suites ends with 1', refused('--shard', '1/2'), [1, '']);
+{
+  // Two small suites in two parts: each runs in one of them, and the reports say so.
+  const dir = mkdtempSync(join(tmpdir(), 'ezdraft-shard-'));
+  const two = ['theme', 'markup'];
+  const ran = [1, 2].map((i) => {
+    const file = join(dir, `${i}.json`);
+    const r = run(['--shard', `${i}/2`, ...two], file);
+    eq(`part ${i} of 2: passes`, r.status, 0);
+    eq(`part ${i} of 2: which part, then the closing line as always`, /\nPart (\d\/\d: \d of \d suites)\n\n1 suites · \d+ passed · 0 failed\n$/.exec(r.stdout)?.[1], `${i}/2: 1 of 2 suites`);
+    eq(`part ${i} of 2: the slowest suites`, /^Slowest: \S+ \d+ s$/m.test(r.stdout), true);
+    return JSON.parse(readFileSync(file, 'utf8')) as PartReport;
+  });
+  eq('both parts together: each suite once', checkReports(ran, two.map((s) => `${s}-test.ts`)), []);
+  rmSync(dir, { recursive: true });
+}
 
 // The check of the reports
 const reports = split(suites, 4).map((list, i) => ({ part: i + 1, parts: 4, ms: 1, suites: Object.fromEntries(list.map((s) => [s, 1])) }));

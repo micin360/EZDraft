@@ -41,7 +41,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cost, parseShard, split, suiteSize } from './shard.mjs';
+import { parseShard, split, suiteSize } from './shard.mjs';
 
 const started = Date.now();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -75,8 +75,8 @@ if (shard && shard.parts > selected.length) {
   console.error(`--shard ${shard.part}/${shard.parts}: only ${selected.length} suites to split.`);
   process.exit(1);
 }
-const sized = shard ? selected.map((name) => ({ name, size: suiteSize(join(here, name)) })) : [];
-const suites = shard ? split(sized, shard.parts)[shard.part - 1] : selected;
+const sized = () => selected.map((name) => ({ name, size: suiteSize(join(here, name)) }));
+const suites = shard ? split(sized(), shard.parts)[shard.part - 1] : selected;
 
 /** A whole number from 1 from the environment; unset = the default, anything else stops the run. */
 const positive = (name, fallback) => {
@@ -248,8 +248,7 @@ try {
 } catch {
   /* first run: by file size */
 }
-const expected = new Map(sized.map((s) => [s.name, cost(s) * 1000]));
-const estimate = (s) => (typeof times[s] === 'number' ? times[s] : (expected.get(s) ?? statSync(join(here, s)).size / 10));
+const estimate = (s) => (typeof times[s] === 'number' ? times[s] : statSync(join(here, s)).size / 10);
 
 let passed = 0;
 let failed = 0;

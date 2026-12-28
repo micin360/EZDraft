@@ -113,7 +113,7 @@ import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { paperMarks } from './papermarks';
 import { SamePlace } from './sameplace';
-import { forgetWritten, onWritingOver, onWrote } from './writingplace';
+import { bothKnew, forgetWritten, onKnew, onWritingOver, onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -854,6 +854,7 @@ const sameplace = new SamePlace({
     conflictPanel.refresh();
   },
   say: (text) => !isReadOnly() && showNotice(text, 1),
+  knew: bothKnew,
   now: () => Date.now(),
   later: (f, ms) => {
     const t = window.setTimeout(f, ms);
@@ -862,6 +863,7 @@ const sameplace = new SamePlace({
 });
 onWrote((place, value, was) => sameplace.typed(place, value, was));
 onWritingOver((id) => sameplace.isOver(id));
+onKnew((id, place, text) => cloud.session?.knew(id, place, text) ?? false);
 
 /** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();

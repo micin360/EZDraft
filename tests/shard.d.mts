@@ -9,9 +9,7 @@ export interface PartReport {
   ms: number;
   suites: Record<string, number>;
 }
-export const SECONDS: Record<string, number>;
 export function parseShard(text: string | undefined): { part: number; parts: number } | null;
-export function cost(suite: Suite): number;
 export function suiteSize(path: string): number;
 export function split(suites: Suite[], parts: number): string[][];
 export function checkReports(reports: PartReport[], names: string[]): string[];

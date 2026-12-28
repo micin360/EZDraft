@@ -1,22 +1,14 @@
 /**
  * Parts of the test suites for separate machines (#815, D-259): `node tests/run.mjs --shard i/n` runs part i of n.
- * Every suite is in exactly one part. The split depends only on the suites' names and file sizes (and the small
- * table below), never on measured times of the machine, so every machine splits the same way.
+ * Every suite is in exactly one part. The split depends only on the suites' names and file sizes, never on
+ * measured times, so every machine splits the same way and a new suite is placed by itself.
  *
  *   node tests/shard.mjs <folder>   checks the reports of all parts (EZDRAFT_TEST_REPORT of tests/run.mjs, one JSON
  *                                   file each, also in subfolders): exit code 1 when a part or a suite is missing.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-/**
- * Seconds of the suites whose length their size says little about. Only the balance of the parts depends on it:
- * a suite that is not here goes by its size, a name that no longer exists is ignored.
- */
-export const SECONDS = {};
-/** Seconds per byte of source for all other suites. */
-const PER_BYTE = 0.00044;
+import { fileURLToPath } from 'node:url';
 
 /** 'i/n' → { part, parts }; null = not whole numbers from 1 with i ≤ n. */
 export function parseShard(text) {
@@ -24,19 +16,16 @@ export function parseShard(text) {
   return m && Number(m[1]) <= Number(m[2]) ? { part: Number(m[1]), parts: Number(m[2]) } : null;
 }
 
-/** Expected seconds of a suite. */
-export const cost = ({ name, size }) => (Object.hasOwn(SECONDS, name) ? SECONDS[name] : size * PER_BYTE);
-
 /** Size of a suite's source without CR, so a checkout with Windows line ends splits like any other. */
 export const suiteSize = (path) => readFileSync(path).reduce((n, b) => (b === 13 ? n : n + 1), 0);
 
-/** Splits [{ name, size }] into `parts` lists of names: the longest first, each to the part with the least so far. */
+/** Splits [{ name, size }] into `parts` lists of names: the largest first, each to the part with the least so far. */
 export function split(suites, parts) {
   const lists = Array.from({ length: parts }, () => ({ sum: 0, names: [] }));
-  const order = [...suites].sort((a, b) => cost(b) - cost(a) || (a.name < b.name ? -1 : 1));
+  const order = [...suites].sort((a, b) => b.size - a.size || (a.name < b.name ? -1 : 1));
   for (const s of order) {
     const least = lists.reduce((a, b) => (b.sum < a.sum ? b : a));
-    least.sum += cost(s);
+    least.sum += s.size;
     least.names.push(s.name);
   }
   return lists.map((l) => l.names.sort());
@@ -62,7 +51,8 @@ export function checkReports(reports, names) {
   return problems;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && /shard\.mjs$/.test(process.argv[1])) {
+// Only when run as this file (tests/run.mjs and the test import the functions above).
+if (/[\\/]shard\.mjs$/.test(process.argv[1] ?? '')) {
   const dir = process.argv[2];
   if (!dir) {
     console.error('Usage: node tests/shard.mjs <folder with the reports>');
