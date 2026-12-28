@@ -480,6 +480,46 @@ const takenOut = () => {
   eq('… somebody decided about that text: not told again', [x.open(), x.t.said], [[], []]);
 }
 {
+  const x = takenOut();
+  x.type('Rybář stojí. Vchází ženy');
+  x.rest(100_000);
+  x.remote('Rybář stojí. Vchází žen a Jana');
+  x.rest();
+  eq('… the user changed the word: the last one is told', x.open(), [['Rybář stojí. Vchází žen a Jana', 'Rybář stojí. Vchází ženy']]);
+}
+{
+  const x = takenOut();
+  x.remote('Rybář stojí. Vchází žen a Jana');
+  x.t.now += 61_000; // (the window was asleep)
+  x.remote('Rybář stojí. Vchází žen a Jana.');
+  x.rest();
+  eq('… a window asleep before it was told: told all the same', x.open().some((c) => c.includes('Rybář stojí. Vchází žena')), true);
+}
+{
+  // Of two others, taken out by this device, which writes elsewhere.
+  const x = setup('Rybář stojí. Vchází žena');
+  x.type('Rybář stojí tu. Vchází žena');
+  x.remote('Rybář stojí tu. Vchází žena', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
+  x.rest();
+  eq('a record of two others, all of it in the place: taken out', [x.open(), x.t.said], [[], []]);
+  x.rest(200_000);
+  x.remote('Rybář stojí tu. Vchází žen a Jana');
+  x.rest();
+  eq('… the one\'s word is gone from it later: told, no word to this user', [x.open(), x.t.said], [[['Rybář stojí tu. Vchází žen a Jana', 'Rybář stojí. Vchází žena']], []]);
+}
+{
+  // Taken out elsewhere: this user's word is remembered here too.
+  const x = setup('Rybář stojí. Vchází');
+  x.type('Rybář stojí. Vchází žena');
+  x.remote('Rybář stojí. Vchází žena', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest(200_000);
+  x.remote('Rybář stojí. Vchází žen a Jana');
+  x.rest();
+  eq('taken out elsewhere, the word gone later: told', x.open(), [['Rybář stojí. Vchází žen a Jana', 'Rybář stojí. Vchází žena']]);
+}
+{
   // The same word is in the note already.
   const x = setup('Mlčí žena. Vchází');
   x.type('Mlčí žena. Vchází žena');

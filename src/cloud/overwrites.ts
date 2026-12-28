@@ -2043,11 +2043,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     knew: (record, place, text) => {
       const where = whereOf(place);
       const v = versionsOf(record);
-      if (v.length !== 2) return false;
+      const map = mapOf(where);
+      const tip = map && versionId(map, keyOf(where));
+      // (One of the two is this device's: that is its user's own conflict.)
+      if (v.length !== 2 || !tip || v.some((x) => anc.isMine(x))) return false;
       const [a, b] = v.map((x) => closureOf(x).set);
-      const own = [...a].find((x) => b.has(x) && !v.includes(x) && anc.isMine(x) && fieldOf(where, rawAt(x), place.field) === text);
-      // (Not where a merge came after it: that one may have dropped the text, not its reader.)
-      return own !== undefined && !mergedSince(where, a, own) && !mergedSince(where, b, own);
+      const part = JSON.stringify(text).slice(1, -1); // (cheap to look for: there may be many versions)
+      const wrote = [...closure([tip, ...(pending.get(placeKey(where))?.others.keys() ?? [])]).set].filter((x) => {
+        const raw = anc.isMine(x) ? rawAt(x) : undefined;
+        return typeof raw === 'string' && (!where.json || raw.includes(part)) && fieldOf(where, raw, place.field) === text;
+      });
+      // (Written, taken back and written again: the last one counts. Not where a merge came after it: that one may have
+      // dropped the text, not its reader.)
+      return wrote.every((x) => a.has(x) && b.has(x)) && wrote.some((x) => !mergedSince(where, a, x) && !mergedSince(where, b, x));
     },
     paras,
     peek: () => {

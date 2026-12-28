@@ -728,6 +728,21 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
   }
 }
 
+// … a letter written and taken back while the other one rewrites the word: the user's own conflict, told to them (#800)
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 700);
+  a.caret = b.caret = NOTE.length;
+  write(clock, a, ` žena${a.wrong}<`, 170);
+  clock.at(1_710, () => {
+    const t = b.text;
+    b.field.set(b.p, t.replace(`žena${a.wrong}`, 'muž'));
+    b.together.typed(NOTE_PLACE, b.text, t);
+    b.changed();
+  });
+  clock.run();
+  eq(`a letter taken back, the word rewritten meanwhile, klienti ${ids.join('/')}: both are there, both told once`, [a.text === b.text, ['žena', 'muž'].filter((w) => !texts(a).some((t) => t.endsWith(w))), a.open.length, a.told.length, b.told.length], [true, [], 1, 1, 1]);
+}
+
 // ---- Rozpočet: the rate of one item, digit by digit
 for (const ids of [[1, 2], [2, 1]] as const) {
   for (const delay of [60, 300, 700]) {

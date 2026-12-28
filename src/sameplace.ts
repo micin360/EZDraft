@@ -57,15 +57,18 @@ interface Round {
   base?: string;
   /** `told`: the place did not have all of it, it is in a record. */
   texts: (Text & { told: boolean })[];
+  /** They are not the user's (`Taken`). */
+  theirs?: boolean;
 }
 /**
- * A text of the user whose record was taken out here, all of it being in the place (#800). Who writes on from the other
+ * A text (the user's or a collaborator's) whose record was taken out here, all of it being in the place (#800). Who writes on from the other
  * text may not know yet – this device may be without a connection: the first change of theirs there may take it away.
  */
 interface Taken {
   place: ConflictPlace;
   base?: string;
   text: Text;
+  theirs?: boolean;
   /** The place's value as last seen. */
   seen: string;
   /** Set by the first change that comes: later ones are ordinary edits. */
@@ -156,11 +159,11 @@ export class SamePlace {
   }
   /** The last writing there with a text of the user's: this one, or one before it. */
   private last(w: Writing): Writing | Round | undefined {
-    return w.texts.length ? w : [...w.rounds].reverse().find((r) => r.texts.length);
+    return w.texts.length ? w : [...w.rounds].reverse().find((r) => r.texts.length && !r.theirs);
   }
   /** The user's last text was in the place when its writing was over, and is not now (`v`): told, if it is nowhere. */
   private pushedOut(w: Writing, v: string): void {
-    const r = w.texts.length ? undefined : [...w.rounds].reverse().find((x) => x.texts.length);
+    const r = w.texts.length ? undefined : [...w.rounds].reverse().find((x) => x.texts.length && !x.theirs);
     for (const t of r?.texts ?? []) t.told ||= !this.inside({ place: w.place, base: r!.base }, t.last, v);
   }
   private mine(w: Writing, value: string): void {
@@ -179,7 +182,7 @@ export class SamePlace {
     if (value === undefined || value === was) return; // (saved later: nothing of it is in the project yet)
     const now = this.host.now();
     this.own(place, value);
-    for (const [k, x] of this.writing) if (now - Math.max(x.typed, x.at) > RECENT_MS) x.cancel(), this.writing.delete(k);
+    for (const [k, x] of this.writing) if (!x.waits && now - Math.max(x.typed, x.at) > RECENT_MS) x.cancel(), this.writing.delete(k);
     const key = keyOf(place);
     const w = this.at(place);
     if (w.done !== undefined) {
@@ -198,9 +201,9 @@ export class SamePlace {
 
   /** The user's own change: what they take out themselves is not to be told. */
   private own(place: ConflictPlace, value: string): void {
-    // (Written on where the place had nothing but the user's text: that is their last one now.)
-    for (const t of this.taken) if (samePlace(t.place, place) && t.seen === t.text.last && writtenOn(t.seen, value) === 'whole') t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false };
-    this.taken = this.taken.filter((t) => !samePlace(t.place, place) || this.still(t, value));
+    // (Written on, or a word of it changed, where the place had nothing but the user's text: that is their last one now.)
+    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && t.seen === t.text.last && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false };
+    this.taken = this.taken.filter((t) => !samePlace(t.place, place) || (t.text.last !== t.base && this.still(t, value)));
     for (const t of this.taken) if (samePlace(t.place, place)) t.seen = value;
   }
   /** Whether what the user wrote is in `v`, whatever became of the rest of the text. */
@@ -209,6 +212,7 @@ export class SamePlace {
   }
   /** The texts whose record was taken out here and that a collaborator's version took out of the place: told again. */
   private lookTaken(now: number): void {
+    if (this.host.readOnly?.()) return;
     for (const t of [...this.taken]) {
       const v = this.valueAt(t.place);
       if (v === t.seen) continue;
@@ -220,7 +224,7 @@ export class SamePlace {
         if (this.still(t, v)) continue;
         const w = this.at(t.place);
         if (w.done !== undefined) this.next(w);
-        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }] });
+        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }], theirs: t.theirs });
         [w.shown, w.had, w.fresh, w.at] = [v, true, true, now];
         this.wait(keyOf(t.place));
       }
@@ -252,7 +256,7 @@ export class SamePlace {
         continue;
       }
       const v = this.valueAt(w.place);
-      w.rounds = w.rounds.filter((r) => now - r.at < RECENT_MS);
+      w.rounds = w.rounds.filter((r) => w.waits || now - r.at < RECENT_MS); // (a window asleep: still to be told)
       // (A moment after the notice it may be the same writing still: the other version of its record got there after all.)
       const late = () => now - w.done! <= LATE_MS && this.open(w).some((c) => [c.kept!, c.other!].some((t) => !this.inside(w, t, w.shown ?? '') && this.inside(w, t, v ?? '')));
       if (v !== w.shown && w.done !== undefined && !w.waits && !late()) {
@@ -273,6 +277,8 @@ export class SamePlace {
       // (One of an earlier writing taken out: whether its texts are still told is looked at again.)
       if (gone.length) [w.had, w.done] = [true, undefined];
       if (gone.length) this.pushedOut(w, v);
+      // (Taken out elsewhere, and no other one instead: the same as taken out here.)
+      if (gone.length && !list.some((c) => c.state === 'open' && samePlace(c.place, w.place))) this.take(w, w.rounds.flatMap((r) => (r.theirs ? [] : r.texts.map((t) => ({ ...t, base: r.base })))), v);
       if (v === w.shown && !gone.length) continue;
       const last = w.texts[w.texts.length - 1];
       if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
@@ -390,7 +396,7 @@ export class SamePlace {
       const less = part !== null && all.some((y, j) => y !== null && y !== part && this.inside(w, part, y) && (j < i || !this.inside(w, y, part))); // (they differ in a space only: the first one stays)
       if (x.kept === x.other || done.includes(id) || less) {
         if (x.c) put('', '', x.c);
-        if (x.c && x.kept === x.other) this.take(w, past, now);
+        if (x.c && x.kept === x.other) this.take(w, past, now, x.c);
       } else {
         done.push(id);
         if (!x.same) put(x.kept, x.other, x.c);
@@ -412,10 +418,13 @@ export class SamePlace {
     this.host.changed();
   }
 
-  /** A record was taken out, all of it being in the place (`now`): the user's texts are remembered. */
-  private take(w: Writing, past: (Text & { base?: string })[], now: string): void {
-    for (const { base, ...t } of [...w.texts.map((x) => ({ ...x, base: w.base })), ...past]) {
-      const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false }, seen: now };
+  /** A record `c` was taken out, all of it being in the place (`now`): the user's texts are remembered, and its own. */
+  private take(w: Writing, past: (Text & { base?: string })[], now: string, c?: MergeConflict): void {
+    const own = [...w.texts.map((x) => ({ ...x, base: w.base })), ...past];
+    // (Of two others its writer's window may be closed or away; what the two texts differ in is what may be lost.)
+    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t))));
+    for (const { base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...sides.map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, base, theirs: true }))]) {
+      const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false }, theirs, seen: now };
       if (t.last === base || !isTextPlace(w.place, !isNumber(t.last)) || !this.still(x, now)) continue;
       this.taken = [...this.taken.filter((y) => !samePlace(y.place, w.place) || y.text.last !== t.last), x];
     }
@@ -440,6 +449,7 @@ export class SamePlace {
     const c = recs.find((x) => x.kept === now || x.other === now) ?? recs[recs.length - 1];
     const rest = c.kept === now ? c.other! : c.kept!;
     const writer = this.last(w);
+    if (!writer && w.rounds.some((r) => r.theirs)) return; // (of two others: they are told)
     const own = (t: string) => !!writer?.texts.some((x) => x.forms.has(valueHash(t)) || (x.last !== writer.base && this.inside({ place: w.place, base: writer.base }, x.last, t)));
     const text = !writer ? CLASH_MSG : own(now) ? (own(rest) ? CLASH_OTHER_MSG : CLASH_MSG) : CLASH_THEIRS_MSG;
     const had = this.said.get(key);
