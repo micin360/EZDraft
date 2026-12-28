@@ -101,7 +101,7 @@ class Device {
   constructor(private clock: Clock, client: number, private delay: number) {
     this.e.doc.clientID = client;
     this.wrong = client === 1 ? 'x' : 'q';
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),
