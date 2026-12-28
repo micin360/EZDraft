@@ -5,10 +5,11 @@
  *
  * Pure logic (no DOM).
  */
-import type { StepScripts } from './editor';
+import type { CutTies, StepScripts, StepSide } from './editor';
 import { placeOf, type Place } from './research';
+import type { Revisions } from './revisions';
 import { linkTotal, sceneLinkCounts } from './scenelinks';
-import { diffShots, shotEntries, type ShotStep } from './shots';
+import { diffShots, orphanMode, shotEntries, type ShotStep } from './shots';
 import type { Project, Shot } from './types';
 import { sceneKey } from './workdata';
 
@@ -61,15 +62,78 @@ export class DeletedShots {
   clear() {
     this.lost.clear();
   }
+  /** The shots these scenes have now go with them (a step of Zpět / Znovu). */
+  keep(p: Project, scenes: ReadonlySet<string>) {
+    for (const s of p.shots ?? []) if (scenes.has(s.sceneId)) this.lost.set(s.id, s);
+  }
   /** Gives the scenes their shots back; null = none was deleted. */
   back(p: Project, scenes: ReadonlySet<string>): ShotStep | null {
     const have = new Set((p.shots ?? []).map((s) => s.id));
     const add = [...this.lost.values()].filter((s) => scenes.has(s.sceneId) && !have.has(s.id));
+    this.forget(scenes); // (theirs again: one deleted by the user from now on is not given back)
     if (!add.length) return null;
     const was = shotEntries(p);
     p.shots = [...(p.shots ?? []), ...add];
     return diffShots(was, shotEntries(p));
   }
+}
+
+export interface CutHost {
+  project(): Project;
+  revisions: Pick<Revisions, 'cutOut' | 'handAnchor'>;
+  shots: DeletedShots;
+  /** A change of the shots as a part of a step. */
+  shotSide(step: ShotStep): StepSide;
+  /** A mark changed: it is sent with the text. */
+  marked(): void;
+  /** The shots deleted with the scenes are back. */
+  shotsBack(): void;
+}
+
+/** What the app keeps of the paragraphs being cut, until they are pasted back. */
+export function cutTies(h: CutHost, paras: readonly { id: string; text: string }[]): CutTies {
+  const texts = new Map(paras.map((x) => [x.id, x.text]));
+  const ids: ReadonlySet<string> = new Set(texts.keys());
+  const marks = h.revisions.cutOut(texts);
+  const places = markPlaces(h.project(), ids);
+  h.shots.forget(ids);
+  const moved = (...changed: boolean[]) => changed.includes(true) && h.marked();
+  /** The scenes the step takes away: the option deletes their shots. */
+  const gone = (of: Iterable<string>, on?: StepScripts) => new Set(on && orphanMode(h.project()) === 'delete' ? [...of].filter((id) => !on.next.some((b) => b.id === id)) : []);
+  return {
+    free: (id) => !h.project().stash?.paras.some((x) => x.id === id),
+    cut: {
+      undo: (on) => {
+        h.shots.forget(ids);
+        moved(marks.undo(on), places(h.project(), new Set(sameAfter(texts, on).keys())));
+      },
+      redo: (on) => h.shots.keep(h.project(), gone(ids, on)),
+    },
+    back: (back) => {
+      const own = marks.back(back);
+      const read = new Map([...texts].filter(([id]) => back.has(id)));
+      const step = h.shots.back(h.project(), back);
+      const side = step && h.shotSide(step);
+      if (step) h.shotsBack();
+      let first = true;
+      return {
+        undo: (on) => {
+          if (side) h.shots.keep(h.project(), gone(back, on));
+          side?.undo(on);
+          moved(own.undo(on));
+        },
+        redo: (on) => {
+          if (!first) {
+            h.shots.forget(back);
+            side?.redo(on);
+          }
+          first = false;
+          moved(own.redo(on), places(h.project(), new Set(sameAfter(read, on).keys())));
+        },
+      };
+    },
+    place: (from, to, over) => void moved(h.revisions.handAnchor(from, to, over)),
+  };
 }
 
 /** Whether anything of the project outside the script points to the paragraph: an empty one is then not taken away by a paste. */

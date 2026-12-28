@@ -95,7 +95,7 @@ import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { moveMarks } from './anchormove';
-import { DeletedShots, markPlaces, pointedTo, sameAfter } from './cutpaste';
+import { cutTies, DeletedShots, pointedTo } from './cutpaste';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -295,37 +295,18 @@ const editor = new ScriptEditor($('#script'), {
     };
   },
   // Paragraphs cut whole and pasted back are moved (#804, D-286): what is on them comes back with them.
-  cutOut: (paras) => {
-    const texts = new Map(paras.map((x) => [x.id, x.text]));
-    const ids = new Set(texts.keys());
-    const marks = revisions.cutOut(texts);
-    const places = markPlaces(state.project, ids);
-    deletedShots.forget(ids);
-    const moved = (...changed: boolean[]) => (marksMoved = changed.includes(true) || marksMoved);
-    return {
-      free: (id) => !state.project.stash?.paras.some((x) => x.id === id),
-      cut: { undo: (on) => moved(marks.undo(on), places(state.project, new Set(sameAfter(texts, on).keys()))), redo: () => {} },
-      back: (back) => {
-        const own = marks.back(back);
-        const read = new Map([...texts].filter(([id]) => back.has(id)));
-        const shots = deletedShots.back(state.project, back);
-        const side = shots && shotSide(shots);
-        if (shots) showNotice('Záběry vložené scény jsou zpátky.', 0);
-        let first = true;
-        return {
-          undo: (on) => {
-            side?.undo();
-            moved(own.undo(on));
-          },
-          redo: (on) => {
-            if (!first) side?.redo();
-            first = false;
-            moved(own.redo(on), places(state.project, new Set(sameAfter(read, on).keys())));
-          },
-        };
+  cutOut: (paras) =>
+    cutTies(
+      {
+        project: () => state.project,
+        revisions,
+        shots: deletedShots,
+        shotSide,
+        marked: () => (marksMoved = true),
+        shotsBack: () => showNotice('Záběry vložené scény jsou zpátky.', 0),
       },
-    };
-  },
+      paras,
+    ),
   pointedTo: (id) => pointedTo(state.project, id),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),

@@ -7,8 +7,8 @@ import type { Block, Project } from '../src/types';
 const { ScriptEditor } = await import('../src/editor');
 const { Revisions } = await import('../src/revisions');
 const { newProject } = await import('../src/types');
-const { DeletedShots, markPlaces, pointedTo, sameAfter } = await import('../src/cutpaste');
-const { addShot, deleteGoneScenesShots, applyShotStep } = await import('../src/shots');
+const { cutTies, DeletedShots, pointedTo } = await import('../src/cutpaste');
+const { addShot, deleteGoneScenesShots, deleteShot, applyShotStep } = await import('../src/shots');
 const { flatMarks, groupMarks } = await import('../src/textmarks');
 const { SyncEngine, REMOTE_ORIGIN } = await import('../src/cloud/engine');
 const Y = await import('yjs');
@@ -26,7 +26,6 @@ const div = () => document.body.appendChild(document.createElement('div'));
 let p: Project = newProject([]);
 let dirty = false;
 let linked = new Set<string>();
-let stashed = new Set<string>();
 const lost = new DeletedShots();
 const root = div();
 root.contentEditable = 'true';
@@ -49,31 +48,18 @@ const ed = new ScriptEditor(root, {
     const rev = revisions.moveText(move);
     return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };
   },
-  cutOut: (paras) => {
-    const texts = new Map(paras.map((x) => [x.id, x.text]));
-    const ids = new Set(texts.keys());
-    const marks = revisions.cutOut(texts);
-    const places = markPlaces(p, ids);
-    lost.forget(ids);
-    return {
-      free: (id) => !stashed.has(id),
-      cut: { undo: (on) => (marks.undo(on), void places(p, new Set(sameAfter(texts, on).keys()))), redo: () => {} },
-      back: (back) => {
-        const own = marks.back(back);
-        const step = lost.back(p, back);
-        let first = true;
-        return {
-          undo: (on) => (step && applyShotStep(p, step, 'undo'), void own.undo(on)),
-          redo: (on) => {
-            if (!first && step) applyShotStep(p, step, 'redo');
-            first = false;
-            own.redo(on);
-            places(p, back);
-          },
-        };
+  cutOut: (paras) =>
+    cutTies(
+      {
+        project: () => p,
+        revisions,
+        shots: lost,
+        shotSide: (step) => ({ undo: () => void applyShotStep(p, step, 'undo'), redo: () => void applyShotStep(p, step, 'redo') }),
+        marked: () => {},
+        shotsBack: () => {},
       },
-    };
-  },
+      paras,
+    ),
   pointedTo: (id) => linked.has(id) || pointedTo(p, id),
 });
 const revisions = new Revisions({ editor: ed, paperWrap: div(), project: () => p, change: () => {} });
@@ -87,7 +73,6 @@ const load = async (blocks: Block[], set: (q: Project) => void = () => {}) => {
   p = newProject(blocks);
   set(p);
   linked = new Set();
-  stashed = new Set();
   lost.clear();
   ed.load(p.blocks, p.textMarks);
   known = ed.blockIds();
@@ -311,7 +296,7 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   await load(TWO());
   select('s1', 0, 'a2', 5);
   fire('cut');
-  stashed.add('s2');
+  p.stash = { items: [{ id: 'i1', title: '', at: 1, o: 1 }], paras: [{ id: 's2', s: 'i1', o: 1, type: 'scene', text: 'EXT. LES' }] } as unknown as Project['stash'];
   ed.applyExternal([...ed.getBlocks(), B('a2', 'Vítr.')], true);
   refresh();
   select('a3', 4);
@@ -352,11 +337,24 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   fire('cut');
   select('s1', 0, 's3', 5);
   fire('paste');
-  eq('over a selection from the empty heading into the next one: no text is lost', [rows().some((r) => r.includes('SKLEP - NOC')), rows().filter((r) => r.includes('Vítr.')).length, new Set(ed.getBlocks().map((b) => b.id)).size === ed.getBlocks().length], [true, 1, true]);
+  eq('over a selection from the empty heading into the next one: no text is lost', rows(), ['*|scene|INT. BYT - DEN', ...MOVED.slice(3), 's1|scene|SKLEP - NOC|=Petr vaří|#l1', 'a3|action|Tma.']);
 }
 
 // ---- a part of a paragraph
 {
+  for (const from of [23, 5]) {
+    await load(TWO());
+    select('a1', from, 's3', 0);
+    fire('cut');
+    eq(`from ${from} up to the start of the next scene: it stays itself`, rows(), ['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', `a1|action|${'Petr vaří a Petr zpívá.'.slice(0, from)}`, 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.']);
+    fire('paste');
+    eq('… and pasted right back', rows().filter((r) => !r.startsWith('*')).slice(2), ['s2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.']);
+  }
+  await load(TWO());
+  select('a1', 23, 's2', 0);
+  fire('cut');
+  eq('only the break between two paragraphs: joined as before', rows()[1], 'a1|action|Petr vaří a Petr zpívá.EXT. LES - NOC');
+
   await load(TWO());
   select('a1', 5, 'a2', 5);
   fire('cut');
@@ -420,6 +418,109 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('… Zpět twice: as at the start', all(), start);
 }
 
+// ---- the right one of two speeches side by side, back in its place; elsewhere alone
+{
+  const pair = () => [B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue'), B('c2', 'JANA', 'character', { dual: 1 }), B('d2', 'Nazdar.', 'dialogue'), B('z', 'Konec.')];
+  await load(pair());
+  select('c2', 0, 'z', 0);
+  fire('cut');
+  eq('the right speech cut', rows(), ['c1|character|PETR', 'd1|dialogue|Ahoj.', 'z|action|Konec.']);
+  select('d1', 5);
+  fire('paste');
+  eq('… back in its place: side by side', rows(), ['c1|character|PETR', 'd1|dialogue|Ahoj.', 'c2|character|JANA|^', 'd2|dialogue|Nazdar.', 'z|action|Konec.']);
+  undo();
+  select('z', 6);
+  fire('paste');
+  eq('… elsewhere: alone', rows().slice(3), ['c2|character|JANA', 'd2|dialogue|Nazdar.']);
+}
+
+// ---- locked pages: the page whose first paragraph is taken away begins with the next one
+{
+  const lock = (b: string) => async () => load([...TWO(), B('e', '')], (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b, o: 0, p: 2 }] }));
+  const page = () => p.pageLock?.pages[1].b;
+  await lock('a1')();
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  eq('a line cut: its page begins with the next one', page(), 's2');
+  undo();
+  eq('… Zpět', page(), 'a1');
+  redo();
+  eq('… Znovu', page(), 's2');
+  await lock('s2')();
+  select('s2', 0, 'a2', 5);
+  fire('cut');
+  eq('a scene cut: the page begins with its empty heading', page(), 's2');
+  select('a3', 4);
+  fire('paste');
+  eq('… pasted elsewhere: with what is there now', page(), 's3');
+  undo();
+  eq('… Zpět', page(), 's2');
+  await lock('e')();
+  select('s2', 0, 'a2', 5);
+  fire('cut');
+  select('e', 0);
+  fire('paste');
+  eq('pasted in place of an empty line a page begins with', [page(), rows().length], ['s2', 6]);
+}
+
+// ---- shots: one deleted by the user meanwhile does not come back
+{
+  const set = (q: Project) => {
+    q.shotOpts = { orphans: 'delete' };
+    addShot(q, 's2', undefined, { name: 'K1' });
+    addShot(q, 's2', undefined, { name: 'K2' });
+  };
+  const names = () => (p.shots ?? []).map((s) => s.name);
+  const drop = () => deleteShot(p, p.shots!.find((s) => s.name === 'K2')!.id);
+  await load(TWO(), set);
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  undo();
+  drop();
+  redo();
+  select('a3', 4);
+  fire('paste');
+  eq('deleted after Zpět of the cut', names(), ['K1']);
+  await load(TWO(), set);
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  select('a3', 4);
+  fire('paste');
+  drop();
+  undo();
+  select('s3', 0);
+  fire('paste');
+  eq('deleted after the paste, then Zpět and pasted elsewhere', names(), ['K1']);
+}
+
+// ---- a collaborator's revision marks that came between the cut and the paste stay
+{
+  await load(TWO(), (q) => {
+    q.revisions = { active: false, current: 'r1', list: [{ id: 'r1', name: 'r1', date: '' }] as unknown as Project['revisions']['list'], marks: { a1: { m: [[0, 4, 'r1']] } } };
+  });
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  p.revisions = { ...p.revisions, marks: { ...p.revisions.marks, a1: { m: [[0, 9, 'r1']] } } };
+  select('a3', 4);
+  fire('paste');
+  eq('a collaborator marked more of it meanwhile', p.revisions.marks.a1, { m: [[0, 9, 'r1']] });
+}
+
+// ---- citations and breakdown marks on repeated words
+{
+  await load(TWO(), (q) => {
+    q.research = { notes: [], refs: [], cites: [{ id: 'k', blockId: 'a1', start: 12, end: 16, quote: 'Petr', ref: 'r' }], style: 'iso690' } as unknown as Project['research'];
+    q.bible.marks = [{ id: 'm', blockId: 'a1', start: 12, end: 16, quote: 'Petr', entityId: 'x' }];
+  });
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  p.research!.cites = [{ ...p.research!.cites[0], start: 0, end: 0 }];
+  p.bible.marks = [{ ...p.bible.marks![0], start: 0, end: 0 }];
+  select('a3', 4);
+  fire('paste');
+  eq('citations and breakdown marks at their places', [p.research!.cites[0].start, p.bible.marks![0].start], [12, 12]);
+}
+
 // ---- „Jen piš dál“: what was locked stays locked, what is pasted is writable
 {
   const lockFrom = () => (ed as unknown as { lockFrom: string }).lockFrom;
@@ -450,6 +551,8 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   ed.setWriteLock(true);
   fire('paste');
   eq('… at the start of the writable part', [rows().slice(0, 4), lockFrom()], [[...MOVED.slice(4), ...MOVED.slice(2, 4)], 's1']);
+  undo();
+  eq('… Zpět: what was locked is locked again', lockFrom(), 's3');
   ed.setWriteLock(false);
 }
 

@@ -483,12 +483,15 @@ export class Revisions {
    */
   cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
     const snap = (ids: Iterable<string>) => new Map([...ids].map((id) => [id, JSON.stringify(this.host.project().revisions.marks[id] ?? null)]));
+    this.attributed(true); // (of this project)
+    const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
     const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>) =>
       this.here(() => {
         const parse = this.reader();
         let changed = false;
         for (const [id, text] of now) {
-          if (this.put(id, parse(to.get(id)))) changed = true;
+          // (A collaborator's marks that came meanwhile stay.)
+          if (this.others(id) === others.get(id) && this.put(id, parse(to.get(id)))) changed = true;
           this.orig.delete(id);
           this.carried.set(id, text);
         }
@@ -510,6 +513,22 @@ export class Revisions {
         };
       },
     };
+  }
+
+  /**
+   * The locked page (#345) that begins with the paragraph `from` begins with `to` in its place (#804), in the same step of Zpět.
+   * A page that begins with `to` already keeps it – with `over` (it came from elsewhere) not. True = done.
+   */
+  handAnchor(from: string, to: string, over = false): boolean {
+    const p = this.host.project();
+    const page = p.pageLock?.pages.find((x) => x.b === from);
+    const its = p.pageLock?.pages.find((x) => x.b === to);
+    if (!page || (its && !over)) return false;
+    const before = JSON.stringify(p.pageLock);
+    if (its) its.b = from;
+    Object.assign(page, { b: to, o: 0 });
+    this.lockStep(p, before, JSON.stringify(p.pageLock));
+    return true;
   }
 
   /**
