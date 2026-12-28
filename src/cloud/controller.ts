@@ -1666,10 +1666,11 @@ export class CloudController {
     this.host.setReadOnly(true);
     try {
       const s = this.session;
+      const { loads } = this;
       const title = this.info?.title ?? '';
       const tails = s?.tailsWaiting().catch(() => null); // (asked before the session ends)
       const opened = this.openCloud(pid, own); // the session left right now puts its last edits into the queue
-      if (role === 'viewer') void this.tellViewer(pid, uid, title, s, tails);
+      if (role === 'viewer') void this.tellViewer(pid, uid, { title, loads }, s, tails);
       await opened;
     } finally {
       this.holdReadOnly = false;
@@ -1679,7 +1680,7 @@ export class CloudController {
   }
 
   /** Only reading from now on; the edits that wait are spoken of only when there are some, or it isn't known (#819). */
-  private async tellViewer(pid: string, uid: string, title: string, s: CollabSession | null, tails?: Promise<number | null>) {
+  private async tellViewer(pid: string, uid: string, was: { title: string; loads: number }, s: CollabSession | null, tails?: Promise<number | null>) {
     const waits = async (): Promise<boolean | null> => {
       const all = await s?.allQueued();
       const left = await tails; // (of windows closed before)
@@ -1689,8 +1690,8 @@ export class CloudController {
     const known = await Promise.race([waits().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), VIEWER_WAIT_MS))]);
     if (this.user?.uid !== uid) return; // another account meanwhile: not told
     const kept = known === false ? '' : ` ${known ? 'Vaše' : 'Případné'} neodeslané úpravy počkají, až vám úpravy znovu povolí.`;
-    const here = this.info?.pid === pid || this.openingNow?.pid === pid || this.shows(pid) || !title; // (else another one was opened meanwhile)
-    void notify(`Vlastník vám u ${here ? 'tohoto projektu' : `projektu „${iso(cleanShortText(title, 120))}“`} nechal jen čtení.${kept}`);
+    const here = this.loads === was.loads || this.info?.pid === pid || this.shows(pid) || !was.title; // (else another one was opened meanwhile)
+    void notify(`Vlastník vám u ${here ? 'tohoto projektu' : `projektu „${iso(cleanShortText(was.title, 120))}“`} nechal jen čtení.${kept}`);
   }
 
   /**

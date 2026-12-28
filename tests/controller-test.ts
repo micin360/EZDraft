@@ -3764,11 +3764,12 @@ async function colleagueChange(edit: (cp: Project) => void) {
       putTail({ key: tailKey('u1', pid, 'w'), state: Y.encodeStateAsUpdate(e.doc, sv), bases: [], at: Date.now(), unqueued: true } as never);
     }
     let go: () => void = () => undefined;
-    let asked = false;
-    if (how === 'other') c.queuedFor = () => ((asked = true), new Promise<number>((r) => (go = () => r(0))));
+    let asked = 0;
+    const slow = new Promise<number>((r) => (go = () => r(0)));
+    if (how === 'other') c.queuedFor = () => (++asked > 1 ? slow : Promise.resolve(0)); // (the first opening goes on)
     await ctrl.openCloud(pid);
     if (how === 'other') {
-      await until(() => asked && readOnly);
+      await until(() => asked > 1 && readOnly);
       await ctrl.leave();
       showOtherProject();
       ctrl.noteLoaded(local);
