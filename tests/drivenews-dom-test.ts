@@ -510,8 +510,9 @@ for (const low of [false, true]) {
   db.docs.hook('creating').unsubscribe(refuse as never);
   eq('no base in the device: a newer version is offered, opened anew', [!!(await db.docs.get(`base:drive:u1:${f.id}`)), same, !!news(A), await A.store.loadNewer()], [false, null, true, 'reopen']);
 }
-{
+for (const saved of [false, true]) {
   // … and written here: nothing to merge against, Drive's version is kept as a project of its own – not said to be loaded
+  // (`saved`: it was being sent already, and more was written)
   const f = file();
   const refuse = (key: unknown) => {
     if (/^(base|cache):drive:/.test(String(key))) throw new Error('QuotaExceededError');
@@ -522,9 +523,27 @@ for (const low of [false, true]) {
   await other(f, add(0, 'Jen tam a nikde jinde.'));
   await A.store.checkNewer();
   A.type(1, 'Moje.');
+  let sending: Promise<void> | null = null;
+  if (saved) {
+    await A.store.save();
+    meanwhile(async () => {
+      A.type(2, 'Další.');
+      await A.store.save();
+    });
+    D.scaleDriveTimeouts(1);
+    sending = A.queue.flush();
+  }
   const r = await A.store.loadNewer();
+  await sending;
+  drive.intercept = null;
+  D.scaleDriveTimeouts(0.01);
   await A.send(f.id);
-  eq('no base and work written here: both kept, not said to be loaded', [r, texts(f.content!)[1], [...drive.files.values()].some((x) => x.content?.includes('Jen tam a nikde jinde.'))], ['left', 'Dva. Moje.', true]);
+  eq(`no base and work written here${saved ? ', being sent already' : ''}: both kept, not said to be loaded`, [r, texts(f.content!)[1], [...drive.files.values()].some((x) => x.content?.includes('Jen tam a nikde jinde.'))], ['left', 'Dva. Moje.', true]);
+  await other(f, add(0, 'Znovu.'));
+  await A.store.checkNewer();
+  A.type(1, 'Zase.');
+  eq('… the next version, merged: loaded', [await A.store.loadNewer(), texts(A.shown)[0].endsWith('Znovu.')], ['loaded', true]);
+  await A.send(f.id);
 }
 {
   // Drive's content was read, then an own save was sent: what was read never becomes the base

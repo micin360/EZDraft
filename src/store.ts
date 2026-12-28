@@ -802,6 +802,8 @@ const DRIVE_VERIFY_MS = 30_000;
 /** Looking for an overwritten save among the file's revisions: this many deliveries (the outbox spaces them), then told. */
 const LOST_TRIES = 3;
 const lostTries = new Map<string, number>();
+/** Files whose version on Drive was kept as a project of its own, not merged: „Načíst“ (#828) never says it is loaded. */
+const keptApart = new Set<string>();
 /** … and this many deliveries when the revisions can't be read at all. */
 const READ_TRIES = 6;
 const readTries = new Map<string, number>();
@@ -975,6 +977,7 @@ async function deliverDriveRound(
   /** Nothing to merge Drive's version against: kept as a conflict copy before this snapshot replaces it. */
   const keepBoth = async (remote: string, line: Lineage | null) => {
     takeBase(remote, line);
+    keptApart.add(fileId);
     await keepRemoteAsCopy(fileId, content, pos.version, io, a, remote, { info: at.info, push: push() });
     notes = await copyNotes(fileId);
   };
@@ -4064,6 +4067,7 @@ export class ProjectStore {
     const { newer, unsent } = await this.compare(loc, a, write, pos);
     // Sent, loaded or opened meanwhile: that has looked at Drive itself.
     if (this.loc !== loc || this.driveTurn !== turn || this.accountLocked) return true;
+    if (newer && this.news?.place !== drivePlace(pos)) keptApart.delete(loc.fileId);
     this.news = newer ? { loc, place: drivePlace(pos), at: Date.parse(s.modified ?? '') || 0, unsent: unsent || this.pending } : null;
     this.host.changed();
     return true;
@@ -4152,14 +4156,12 @@ export class ProjectStore {
       if (own.unsent) {
         await newestOnDevice(fileId, a); // (a save that never reached the outbox is queued)
         // (The whole outbox goes: the merge of this project is all that is waited for.)
-        // (Nothing to merge against: Drive's version is kept as a project of its own, which is said – it is not loaded.)
-        const based = !!(await readDriveRow('base', fileId, a))?.content;
         this.savedAgain = false;
         const merged = new Promise<void>((r) => (this.newsGone = r));
         await Promise.race([this.queue.flush(), merged]).finally(() => (this.newsGone = null));
         // (A newer app's version there: nothing merged, its own bar says so.)
         if (!here() || this.newer) return 'left';
-        if (!this.driveNews) return based ? 'loaded' : 'left';
+        if (!this.driveNews) return keptApart.has(fileId) ? 'left' : 'loaded'; // (kept apart: that was said)
         if (!this.savedAgain && (await newestOnDevice(fileId, a, false)).unsent) throw new Error('vaše změny se teď nepodařilo odeslat. Zůstávají v zařízení a sloučí se, jakmile to půjde.');
         continue;
       }
