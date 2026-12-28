@@ -706,6 +706,17 @@ for (const [name, put, other, now] of [
   eq('… the word of one of them gone: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
 }
 {
+  // A letter put into a word: the whole word is the user's.
+  const x = setup('Vchází');
+  x.type('Vchází žna');
+  x.type('Vchází žena');
+  x.remote('Vchází žena', ['Vchází žena', 'Vchází žen ']);
+  x.rest();
+  x.remote('Vchází žen a Jana');
+  x.rest();
+  eq('a word of the user corrected inside, then gone: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+{
   // Writing in a long text costs nothing that grows with it.
   const long = Array.from({ length: 2000 }, (_, i) => `slovo${i}`).join(' ');
   const x = setup(`${long} ${long.slice(0, 20)}`);
