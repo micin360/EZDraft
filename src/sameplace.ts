@@ -102,7 +102,8 @@ function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): 
   while (p > 0 && /\S/.test(was[p - 1])) p--;
   while (oldEnd < was.length && /\S/.test(was[oldEnd])) oldEnd++, newEnd++;
   const [a, b] = [wordsOf(was.slice(p, oldEnd)), wordsOf(now.slice(p, newEnd))];
-  const before = was.slice(Math.max(0, p - BEFORE), p);
+  /** The word where it stands in the part changed, with what is before it (the last one first). */
+  const places = (t: string, end: number, w: string) => [...t.slice(p, end).matchAll(WORD)].filter(([x]) => x === w).map((m) => t.slice(Math.max(0, p + m.index - BEFORE), p + m.index) + w).reverse();
   let at = had?.at;
   let all: Map<string, number> | undefined;
   for (const w of new Set([...a.keys(), ...b.keys()])) {
@@ -114,11 +115,11 @@ function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): 
       if (n < 0 && !within(a)) n = 0;
       if (n + more) out.set(w, n + more);
       else out.delete(w);
-      at = before + w;
+      at = places(now, newEnd, w)[0];
     } else if (more < 0) {
       if (n <= 0 && within(b)) out.set(w, n + more);
       // (Is it there more times than the user put it in, the one taken out may be theirs – but for the one just written, #810.)
-      else if (n > 0 && (sameEnds(before + w, had?.at) || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
+      else if (n > 0 && (places(was, oldEnd, w).some((x) => sameEnds(x, had?.at)) || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
     }
   }
   return { words: out, at };

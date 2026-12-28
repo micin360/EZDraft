@@ -1082,7 +1082,7 @@ for (const wait of [0, 200_000]) {
     eq(`„${name}“ by letters, the two others' texts are both there: no record`, x.open(), []);
     x.remote(all.replace(' Petr.', ''));
     x.rest();
-    eq('… then a word of one of them is gone: told', x.open().some((c) => c.some((t) => t?.includes('Petr'))), true);
+    eq(`„${name}“ … then a word of one of them is gone: told`, x.open().some((c) => c.some((t) => t?.includes('Petr'))), true);
   }
 }
 for (const [name, then, split, want] of [
