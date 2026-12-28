@@ -109,7 +109,6 @@ const CASES: Case[] = [
   ['joined and written into at once', [['a2', 5], ['a3', 5]], (l) => write('a2', (t) => t.replace('fouká', 'silně fouká'))(join('a3')(l)), ['a2', 11], ['a2', 34], 'fouká mezi stromy.Ptáci'],
   ['split twice at once', [['a2', 7], ['a2', 15]], (l) => split('new', 5, 'new2')(split('a2', 5)(l)), ['new', 2], ['new2', 4], 'uká|mezi'],
   ['the paragraph with the start deleted, the one above written into at once', [['a3', 6], ['s3', 4]], (l) => without('a3')(write('a2', (t) => t.replace('fouká', 'silně fouká'))(l)), ['s3', 0], ['s3', 4], 'INT.'],
-  ['… the one above ending with the same words', [['a3', 6], ['s3', 4]], (l) => without('a3')(write('a2', () => 'Silně fouká. Ptáci letí na jih.')(l)), ['s3', 0], ['s3', 4], 'INT.'],
   ['its paragraph replaced by a new one with the same text', [['a3', 6], ['s3', 4]], (l) => l.map((b) => (b.id === 'a3' ? { ...b, id: 'new' } : b)), ['new', 6], ['s3', 4]],
   ['a paragraph in the middle written into', MANY, write('c1', () => 'PETR (V.O.)'), ...MANY],
   ['whole lines up to the next paragraph, which is written into', [['s1', 0], ['s2', 0]], write('s2', (t) => 'X' + t), ['s1', 0], ['s2', 0]],

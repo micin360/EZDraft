@@ -72,9 +72,9 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
-    // Its paragraph gone, and what is left of it only looks so: the one above ended the same („.“).
+    // Its paragraph gone, and what is left of it only looks so: the same words („.“) were above it already.
     const left = after.slice(a);
-    if (!there(i) && i >= from && i < m && a < b && h >= 0 && after.split(left).length <= texts[h].split(left).length) a = b = after.length;
+    if (!there(i) && i >= from && i < m && a < b && after.split(left).length <= before.slice(0, x).split(left).length) a = b = after.length;
     const find = (o: number): Place<T> => {
       let n = 0;
       for (; n < els.length - 1 && o > textNow(els[n]).length; n++) o -= textNow(els[n]).length + 1;

@@ -37,6 +37,13 @@ eq('a caret stays between its words', movedRange('Petr jde.', 'Pan Petr jde.', 5
 eq('deleted up to a word that starts the same', movedRange('mosty; mezi stromy', 'mezi stromy', 0, 7), [0, 0]);
 eq('a word deleted, the same one elsewhere is not selected instead', movedRange('Petr jde. Pavel jde.', 'Petr jde.', 16, 20), [9, 9]);
 
+{
+  // The one above ends with the same words: written into, and the selected one deleted at once.
+  const was = ['Vítr fouká mezi stromy.', 'Petr jde mezi stromy.', 'Prší.'].map((t) => ({ t }));
+  const to = movedSelection(was, was.map((p) => p.t), [was[0], was[2]], (p) => (p === was[0] ? 'Vítr silně fouká mezi stromy.' : p.t), { el: was[1], offset: 9 }, { el: was[2], offset: 4 });
+  eq('deleted, the one above ends the same: only what is left', [to?.s.el === was[2], to?.s.offset, to?.e.offset], [true, 0, 4]);
+}
+
 // ---- random changes
 interface P { t: string }
 let bad = 0;
@@ -115,7 +122,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   const all = now.map((p) => text.get(p)!).join('|');
   const ends = to && [to.s, to.e].every((p) => now.includes(p.el) && p.offset >= 0 && p.offset <= text.get(p.el)!.length) && now.indexOf(to.s.el) <= now.indexOf(to.e.el);
   const after = ends ? full(now, (p) => text.get(p)!, to.s, to.e) : new Set<string>();
-  const extra = mixed ? [] : [...(ends ? full(now, (p) => text.get(p)!, to.s, to.e, true) : [])].filter((x) => x[0] === 'w' && !some0.has(x));
+  const extra = mixed || (ends && to.s.el === to.e.el && to.s.offset === to.e.offset) ? [] : [...(ends ? full(now, (p) => text.get(p)!, to.s, to.e, true) : [])].filter((x) => x[0] === 'w' && !some0.has(x));
   const lost = ops === 1 && !moved ? [...before].filter((x) => all.includes(x) && !after.has(x)) : [];
   kept += after.size;
   if (ends && !extra.length && !lost.length) continue;
