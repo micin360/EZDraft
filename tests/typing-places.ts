@@ -42,6 +42,7 @@ const FIELDS: Field[] = [
   { name: 'název projektu', place: { col: 'f', item: 'meta', field: 'title' }, of: (p) => rec(p.meta) },
   { name: 'Nástěnka', place: { col: 'beats', item: 'k1', field: 'text' }, of: (p) => rec(p.beatBoard.beats[0] ?? {}) },
 ];
+let trace: string[] | null = null;
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 const PUSH_MS = 150;
 
@@ -89,13 +90,13 @@ class Device {
 
   constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean, private any: (n: number) => number) {
     this.e.doc.clientID = client;
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined) });
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
       now: () => clock.now,
-      later: (f, ms) => clock.at(ms, () => this.does(f)),
+      later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });
     this.e.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === REMOTE_ORIGIN) return;
@@ -161,7 +162,18 @@ class Device {
     this.together.typed(this.field.place, this.text, was);
     this.changed();
   }
+  /** The whole value changed in one step (all of it taken out, a piece put back). */
+  put(value: string) {
+    const w = this.writing;
+    const was = this.text;
+    this.writing = { place: this.field.place, at: this.clock.now, since: w && this.clock.now - w.at < WRITING_MS ? w.since : this.clock.now, value };
+    this.field.of(this.p)[this.field.place.field] = value;
+    this.caret = value.length;
+    this.together.typed(this.field.place, value, was);
+    this.changed();
+  }
   changed() {
+    this.log('here');
     this.cancel();
     this.cancel = this.clock.at(PUSH_MS, () => this.does(() => this.push()));
   }
@@ -183,6 +195,17 @@ class Device {
       this.read();
     }));
   }
+  /** What the records and the text were in this window, step by step (`trace`: of the run looked at). */
+  private log(why: string) {
+    if (!trace) return;
+    const short = (t?: string) => (t ?? '').replace(/^Kavárna má dva /, '…').replace(/ Vzadu stojí.*$/, '…');
+    const now = `${short(this.text)}${this.open.map((c) => `\n        ${c.id.slice(-6)} [${short(c.kept)} | ${short(c.other)}]`).join('')}`;
+    type W = { done?: number; waits: boolean; had: boolean; tidied: number; ids: Set<string>; texts: { last: string }[]; rounds: { ids: Set<string>; texts: { last: string; told: boolean }[] }[] };
+    const w = [...(this.together as unknown as { writing: Map<string, W> }).writing.values()].map((x) => `${x.done} ${x.waits} ${x.had} ${x.tidied} ${[...x.ids].map((i) => i.slice(-6))} (${x.texts.map((t) => short(t.last).slice(9, 25))}) ${x.rounds.map((r) => `<${[...r.ids].map((i) => i.slice(-6))} (${r.texts.map((t) => `${t.told} ${short(t.last).slice(9, 25)}`)})>`).join('')}`).join();
+    if (now !== this.logged || why === 'over') trace.push(`${Math.round(this.clock.now)} ${this.e.doc.clientID} ${why}: {${w}} ${now}`);
+    this.logged = now;
+  }
+  private logged = '';
   read() {
     const next = this.e.read(this.p);
     this.together.before();
@@ -190,9 +213,15 @@ class Device {
     for (const k of ['blocks', 'meta', 'research', 'shots'] as const) (this.p as unknown as Record<string, unknown>)[k] = next[k];
     applySharedBoard(this.p.beatBoard, next.beatBoard);
     applySharedConflicts(this.p, next);
+    this.log('read');
     this.together.look();
     this.caret = movedCaret(was, this.text, this.caret);
     this.markers = Math.max(this.markers, findMarkers(this.text).length);
+  }
+  /** The open records, as the list shows them. */
+  records() {
+    // (Two devices may have told the very same one each the other way round.)
+    return this.open.map((c) => `${c.id} ${[c.kept, c.other].sort().join(' | ')}`).sort();
   }
   get open() {
     return (this.p.mergeConflicts ?? []).filter((c) => c.state === 'open');
@@ -208,8 +237,44 @@ const KINDS: [Kind, string][] = [
   ['rewrite', 'words written and taken out again'],
 ];
 
+/** One shared project open on all the devices. */
+const opened = (all: Device[], field: Field): Device[] => {
+  const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
+  p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
+  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
+  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
+  p.blocks[0].synopsis = BASE;
+  p.meta.title = BASE;
+  all[0].e.seed(p);
+  const state = Y.encodeStateAsUpdate(all[0].e.doc);
+  for (const d of all) {
+    d.field = field;
+    if (d !== all[0]) Y.applyUpdate(d.e.doc, state, REMOTE_ORIGIN);
+    d.read();
+    d.others = all.filter((x) => x !== d);
+  }
+  return all;
+};
+/** Two of them write into one word at once (all of it is there and read at the end): a conflict. */
+const meetIn = (clock: Clock, [a, b]: Device[], word: string, texts: readonly [string, string], pause: () => number = () => 170) => {
+  for (const [d, t] of [[a, texts[0]], [b, texts[1]]] as const) {
+    d.caret = d.text.indexOf(word) + 3;
+    [...t].forEach((c, i) => clock.at(200 + i * pause(), () => d.key(c)));
+  }
+  clock.run();
+};
+/** … and one of them takes the whole text out and writes it again. */
+const anew = (clock: Clock, d: Device, text: string) => {
+  clock.at(1_000, () => d.put(''));
+  [...text].forEach((c, i) => clock.at(1_500 + i * 150, () => d.key(c)));
+};
+
+/** What becomes of the place after the conflict the runs with an older record begin with. */
+type Old = 'written anew' | 'put right' | 'left';
+const OLD: Old[] = ['written anew', 'put right', 'left'];
+
 /** One random run; what went wrong in it. */
-const run = (seed0: number, people: number, kind: Kind, together = false, leaves = false) => {
+const run = (seed0: number, people: number, kind: Kind, together = false, leaves = false, old?: Old) => {
   let seed = seed0;
   // (The upper bits: the lower ones of such a generator go round in a few steps.)
   const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n);
@@ -226,23 +291,23 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
   let field = FIELDS[Math.max(0, rnd(6) - 2)];
   if (leaves) field = FIELDS[rnd2(FIELDS.length)];
   const ids = pick([[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]]);
-  const all = Array.from({ length: people }, (_, i) => new Device(clock, ids[i], delay, joins, (n) => (mixed ? rnd(n) : 0)));
-  const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
-  p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
-  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
-  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
-  p.blocks[0].synopsis = BASE;
-  p.meta.title = BASE;
-  all[0].e.seed(p);
-  const state = Y.encodeStateAsUpdate(all[0].e.doc);
-  for (const d of all) {
-    d.field = field;
-    if (d !== all[0]) Y.applyUpdate(d.e.doc, state, REMOTE_ORIGIN);
-    d.read();
-    d.others = all.filter((x) => x !== d);
+  const all = opened(ids.slice(0, people).map((id) => new Device(clock, id, delay, joins, (n) => (mixed ? rnd(n) : 0))), field);
+  // An older record there, still open (#782): two of them wrote into one word at once.
+  let before: string[] = [];
+  if (old) {
+    meetIn(clock, all, 'kocour', ['xá', 'yé'], () => 150 + rnd2(60));
+    before = all[0].records();
+    for (const x of all) x.told = [];
+    const d = all[rnd2(2)];
+    if (old === 'written anew') anew(clock, d, BASE);
+    else if (old === 'put right') clock.at(1_000, () => d.put(BASE));
+    clock.run();
+    // (At once, or when nothing of it is remembered as one writing any more.)
+    if (rnd2(2)) clock.at(90_000, () => {});
+    clock.run();
   }
   // Everybody has a place of their own, a word at least between them.
-  const base = BASE.split(' ');
+  const base = (old ? all[0].text : BASE).split(' ');
   const places: number[] = [];
   while (places.length < people) {
     const i = 1 + rnd(base.length - 1);
@@ -305,16 +370,18 @@ const run = (seed0: number, people: number, kind: Kind, together = false, leaves
       const list = texts.split(/[^\p{L}]+/u);
       const known = BASE.split(/[^\p{L}]+/u);
       const parts = (w: string) => [...w].some((_, i) => i > 0 && list.some((x) => x.startsWith(w.slice(0, i)) && !known.includes(x)) && list.some((x) => x.endsWith(w.slice(i)) && !known.includes(x)));
-      return both.filter((w) => !texts.includes(w) && !parts(w));
+      return [...both, ...(old ? ['kocxá', 'kocyé'] : [])].filter((w) => !texts.includes(w) && !parts(w));
     });
   }
   return {
     text: shared.some((t) => t !== want) || lost.length > 0,
     differ: shared.some((t) => t !== shared[0]),
-    records: Math.max(...all.map((d) => d.open.length)),
+    records: Math.max(...all.map((d) => d.records().filter((x) => !before.includes(x)).length)),
+    /** The older record is there as it was. */
+    old: !old || (before.length > 0 && all.every((d) => before.every((x) => d.records().includes(x)))),
     told: all.reduce((n, d) => n + d.told.length, 0),
     markers: Math.max(...all.map((d) => d.markers)),
-    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}${all[0].open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
+    say: `${seed0} ${field.name} ${ids.slice(0, people).join('/')} ${most}: ${JSON.stringify(shared[0])} instead of ${JSON.stringify(want)}${lost.length ? `, lost ${lost.join(' ')}` : ''}${old ? ` (${old}, ${before.length} before)` : ''}${all[0].open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
   };
 };
 
@@ -346,23 +413,93 @@ export const places = (people: number, n: number, leaves = false) => {
     eq(`${people} people at different places${leaves ? ', one leaves' : ''}, ${name}, ${n} random runs: runs with another text at the end, with different texts, records, notices, markers (${Math.round(performance.now() - from)} ms)`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0 }, []]);
   }
 };
+/** The same with an older record there still open (#782): no other one, and that one as it was. */
+export const older = (people: number, n: number) => {
+  for (const old of OLD) {
+    for (const [kind, name] of KINDS) {
+      const sum = { text: 0, differ: 0, records: 0, told: 0, markers: 0, old: 0 };
+      const bad: string[] = [];
+      for (let k = 0; k < n; k++) {
+        let r: ReturnType<typeof run>;
+        try {
+          r = run(oldSeed(people, kind, old, k), people, kind, false, false, old);
+        } catch (e) {
+          eq(`${people} people, an older record, ${old}, ${name}, run ${k}`, (e as Error).stack?.split('\n').slice(0, 6), 'ends');
+          continue;
+        }
+        const now = { text: Number(r.text), differ: Number(r.differ), records: Number(r.records > 0), told: Number(r.told > 0), markers: Number(r.markers > 0), old: Number(!r.old) };
+        for (const x of Object.keys(sum) as (keyof typeof sum)[]) sum[x] += now[x];
+        if (Object.values(now).some(Boolean) && bad.length < 3) bad.push(`${r.say} · ${r.records} new records, ${r.told} notices, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
+      }
+      eq(`${people} people at different places, an older record open there, the text ${old}, ${name}, ${n} random runs: runs with another text at the end, with different texts, new records, notices, markers, the older record changed`, [sum, bad], [{ text: 0, differ: 0, records: 0, told: 0, markers: 0, old: 0 }, []]);
+    }
+  }
+};
+/** The very steps of #782: one word written into by both, the note taken out and written again, then each elsewhere (or at one place again). */
+export const steps = () => {
+  const NOTE = 'Ranní mlha leží nad řekou a rybář čeká u starého mostu.';
+  for (const ids of [[1, 2], [2, 1]] as const) {
+    for (const [ms, wait] of [[60, 0], [700, 0], [4_000, 0], [700, 4_000], [700, 90_000]] as const) {
+      for (const [how, a, b] of [
+        ['elsewhere', ' Potom zatáhne za prut.', ' a pára'],
+        ['elsewhere, letters taken back', ' Potomx< zatq<áhne zaq<.', ' a pox<<ára'],
+        ['at one place', ' a za ním pes', ' i starý převozník'],
+      ] as const) {
+        const clock = new Clock();
+        const field = FIELDS[0];
+        const all = opened(ids.map((id) => new Device(clock, id, () => ms, true, () => 0)), field);
+        const [x, y] = all;
+        x.put(NOTE);
+        clock.run();
+        meetIn(clock, all, 'rybář', ['xá', 'yé']);
+        const before = x.records();
+        for (const d of all) d.told = [];
+        const name = `#782, klienti ${ids.join('/')}, zpoždění ${ms} ms, po ${wait} ms, ${how}`;
+        eq(`${name}: one record of the first conflict`, [before.length, y.records()], [1, before]);
+        anew(clock, x, NOTE);
+        clock.run();
+        clock.at(wait, () => {});
+        clock.run();
+        const same = how === 'at one place';
+        x.caret = same ? NOTE.indexOf(' čeká') : NOTE.length;
+        y.caret = same ? NOTE.indexOf(' čeká') : 'Ranní mlha'.length;
+        [...a].forEach((c, i) => clock.at(i * 190, () => x.key(c)));
+        [...b].forEach((c, i) => clock.at(90 + i * 230, () => y.key(c)));
+        clock.run();
+        const added = (d: Device) => d.records().filter((r) => !before.includes(r));
+        eq(`${name}: the first record is there as it was`, all.map((d) => before.every((r) => d.records().includes(r))), [true, true]);
+        if (same) {
+          eq(`${name}: one more record, both texts whole`, [x.text === y.text, added(x).length, added(y).length, [a, b].map((t) => [x.text, ...added(x)].some((r) => r.includes(t)))], [true, 1, 1, [true, true]]);
+        } else eq(`${name}: all of it in the note, no other record, nothing said`, [x.text, y.text, added(x), added(y), x.told, y.told], [...Array(2).fill(`Ranní mlha a pára${NOTE.slice(10)}${how === 'elsewhere' ? a : ' Potom zatáhne za.'}`), [], [], [], []]);
+      }
+    }
+  }
+};
+const oldSeed = (people: number, kind: Kind, old: Old, k: number) => 5 + k * 7907 + people * 104_723 + old.length * 15_487_469 + kind.length * 1_299_721 + kind.charCodeAt(0) * 15_473;
 /** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */
-export const meeting = (n: number) => {
+export const meeting = (n: number, old?: Old) => {
   for (const [kind, name] of KINDS) {
     const bad: string[] = [];
     let records = 0;
     for (let k = 0; k < n; k++) {
       const seed = 17 + k * 6151 + kind.length * 1_299_709 + kind.charCodeAt(0) * 15_485;
       try {
-        const r = run(seed, 3, kind, true);
+        const r = run(seed, 3, kind, true, false, old);
         records += r.records;
-        if (r.text || r.differ || r.markers) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers`);
+        if ((r.text || r.differ || r.markers || !r.old) && !bad.length) {
+          trace = [];
+          run(seed, 3, kind, true, false, old);
+          // (Beside the result: what the runner shows of a suite are its failures.)
+          for (const x of [`the last steps of the run ${seed}`, ...trace.slice(-45)]) console.log(`FAIL @ ${x.replace(/\n\s*/g, ' ¶ ')}`);
+          trace = null;
+        }
+        if (r.text || r.differ || r.markers || !r.old) bad.push(`${r.say} · ${r.records} records, ${r.markers} markers${r.old ? '' : ', the older one is not as it was'}`);
       } catch (e) {
         bad.push(`${seed}: ${(e as Error).message}`);
       }
     }
-    eq(`two people at one place and the third one elsewhere, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
-    eq(`… and few records (${records} in ${n} runs)`, records <= 10 * n || records, true);
+    eq(`two people at one place and the third one elsewhere${old ? `, an older record there, ${old}` : ''}, ${name}, ${n} random runs: that text is as it was left, every word of the two is there`, bad.slice(0, 4), []);
+    eq(`… and few records (${records} in ${n} runs)`, records <= (old ? 12 : 10) * n || records, true);
   }
 };
 export const end = () => {

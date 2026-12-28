@@ -235,6 +235,163 @@ for (const first of [0, 1]) {
   eq('… of this place: nothing more', [x.t.jobs.length, x.t.said], [0, []]);
 }
 
+// ------------------------------------------------------------------ what is written after a writing that is over (#782)
+const after = () => {
+  const x = setup();
+  x.type(text(' a za '));
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem'), [text(' a za barem'), text(' i okno')]);
+  eq('a record of the writing going on: not over', x.p.mergeConflicts!.map((c) => x.s.isOver(c.id)), [false]);
+  x.rest(3_000);
+  eq('… put right and told: over', [x.p.mergeConflicts!.map((c) => x.s.isOver(c.id)), x.s.isOver('mc-none')], [[true], false]);
+  return x;
+};
+const FIRST = [text(' a za barem'), text(' i okno')];
+{
+  const x = after();
+  // (The whole text taken out and written again, the collaborator's words elsewhere come meanwhile.)
+  x.type('');
+  x.type('Kav');
+  x.type(BASE);
+  x.remote(`Velká ${BASE}`);
+  x.type(`Velká ${BASE} P`);
+  x.type(`Velká ${BASE} `);
+  x.remote(`Velká stará ${BASE} `);
+  x.type(`Velká stará ${BASE} Tma.`);
+  x.rest();
+  eq('written on after it is over: the record stays as it was, no other one, nothing said', [x.open(), x.t.said], [[FIRST], [CLASH_MSG]]);
+}
+{
+  const x = after();
+  x.remote(`${text(' a za barem')} Tma.`);
+  x.rest();
+  eq('the collaborator writes elsewhere right after it: nothing said, the record as it was', [x.open(), x.t.said], [[FIRST], [CLASH_MSG]]);
+}
+{
+  const x = after();
+  x.remote(text(' i okno'));
+  x.rest();
+  eq('the collaborator\'s version gets there right after it all the same: said so', [x.open().length, x.t.said], [1, [CLASH_MSG, CLASH_THEIRS_MSG]]);
+}
+// A message that comes later than that: what it says of the first writing is put right and told all the same.
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(text(' i okna'), [text(' i okna'), text(' a za ')]);
+  x.rest();
+  eq('a late version and a record of a text half written: the user\'s last text in it, said whose version is there', [x.open().sort(), x.t.said], [[FIRST, [text(' i okna'), text(' a za barem')]].sort(), [CLASH_MSG, CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.rest(6_000);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.remote(text(' i okna'), [text(' i okna'), text(' u baru')]);
+  x.rest();
+  eq('a late version, the user\'s text neither in the place nor in a record: told', x.open().some((c) => c.includes(text(' a za barem'))), true);
+}
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} Tma.`, text(' a za ')]);
+  x.rest();
+  eq('a late record of a text that is all in the place: taken out, the first one as it was', x.open(), [FIRST]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i'), [text(' i'), text(' a za barem')]);
+  x.rest(6_000);
+  // (The collaborator's device put its record right, and they write elsewhere already: all of it comes at once.)
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.remote(`${text(' i okno')} Tma.`, [text(' i okno'), text(' a za barem')]);
+  x.rest();
+  eq('the record put right by the other one comes with what they write next: left as it is, nothing more said', [x.open(), x.t.said], [[[text(' i okno'), text(' a za barem')]], [CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.remote(text(' i okno'));
+  x.type(`${text(' i okno')} T`);
+  x.rest();
+  eq('the collaborator\'s version gets there and the user writes on at once: said all the same, the record as it was', [x.open(), x.t.said], [[FIRST], [CLASH_MSG, CLASH_THEIRS_MSG]]);
+}
+{
+  const x = after();
+  x.remote(`${text(' a za barem')} Tma.`);
+  x.rest(6_000);
+  x.remote(`${text(' i okno')} Tma.`, [`${text(' i okno')} Tma.`, `${text(' u baru')} Tma.`]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => (c.other === text(' i okno') ? ({ id: c.id, state: 'gone' } as never) : c));
+  x.s.look();
+  x.rest();
+  eq('written elsewhere by the other one, then a late version and the record of the user\'s text gone: told again', x.open().some((c) => c.includes(text(' a za barem'))), true);
+}
+{
+  const x = after();
+  x.rest(6_000);
+  x.remote(text(' i okna'));
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest();
+  eq('the text pushed out of the place first, its record gone only after that: told again', x.open(), [[text(' i okna'), text(' a za barem')]]);
+}
+// The very same two texts in two records: every window takes out the same one, whatever order it has them in.
+for (const turned of [false, true]) {
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.s.before();
+  const two = [
+    { id: 'x-aaa', state: 'open', kind: 'value', place: PLACE, kept: text(' a za barem'), other: text(' i okno'), at: '2026-01-05T08:00:00Z' },
+    { id: 'x-bbb', state: 'open', kind: 'value', place: PLACE, kept: text(' i okno'), other: text(' a za barem'), at: '2026-01-05T08:00:00Z' },
+  ];
+  x.p.mergeConflicts = (turned ? two.reverse() : two) as Project['mergeConflicts'];
+  x.s.look();
+  x.rest();
+  eq(`the same two texts in two records${turned ? ', the other way round' : ''}: the first one by its id stays`, x.p.mergeConflicts!.filter((c) => c.state === 'open').map((c) => c.id), ['x-aaa']);
+}
+// Changed otherwise than by typing (a step back) once it is over: another writing as well.
+for (const wait of [0, 6_000]) {
+  const x = after();
+  x.rest(wait);
+  x.p.research!.notes[0].text = BASE;
+  x.remote(BASE, [BASE, text(' i okno na dvůr')]);
+  x.rest();
+  eq(`a step back ${wait ? 'a while ' : ''}after it, then another record: the first one as it was`, x.open().sort(), [FIRST, [BASE, text(' i okno na dvůr')]].sort());
+}
+{
+  const x = after();
+  x.type(`${text(' a za barem')} T`);
+  x.type(`${text(' a za barem')} Tma.`);
+  x.remote(`${text(' a za barem')} Tma.`, [`${text(' a za barem')} T`, `${text(' a za barem')} Ticho.`]);
+  x.rest();
+  eq('another conflict elsewhere: a record of its own, the first one as it was', x.open().sort(), [FIRST, [`${text(' a za barem')} Tma.`, `${text(' a za barem')} Ticho.`]].sort());
+}
+{
+  const x = after();
+  x.type(text(' a za barem spí'));
+  x.remote(text(' a za barem spí'), [text(' a za barem spí'), text(' i okno na dvůr')]);
+  x.rest();
+  eq('both go on at the same place: one record with all of it', x.open(), [[text(' a za barem spí'), text(' i okno na dvůr')]]);
+}
+{
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' i okno'), [text(' i okno'), text(' a za barem')]);
+  x.rest(3_000);
+  x.type('Tma.');
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }) as never);
+  x.s.look();
+  x.rest();
+  eq('the text was in the record only: taken out elsewhere it is told again', x.open(), [['Tma.', text(' a za barem')]]);
+}
+{
+  const x = after();
+  x.type(text(' a'));
+  x.remote(text(' a'), [text(' a'), text(' u okna')]);
+  x.p.mergeConflicts = x.p.mergeConflicts!.map((c) => (c.other === text(' i okno') ? { ...c, state: 'resolved' as const } : c));
+  x.s.look();
+  x.rest();
+  eq('the first record decided: nothing at the place is put right after that, nothing said', [x.open(), x.t.said], [[[text(' a'), text(' u okna')]], [CLASH_MSG]]);
+}
+
 // ------------------------------------------------------------------ a record told besides (#703, D-249)
 {
   const x = setup();

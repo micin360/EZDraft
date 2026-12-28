@@ -113,7 +113,7 @@ import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { paperMarks } from './papermarks';
 import { SamePlace } from './sameplace';
-import { forgetWritten, onWrote } from './writingplace';
+import { forgetWritten, onWritingOver, onWrote } from './writingplace';
 import { inPair, textDiff } from './textdiff';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -861,6 +861,7 @@ const sameplace = new SamePlace({
   },
 });
 onWrote((place, value, was) => sameplace.typed(place, value, was));
+onWritingOver((id) => sameplace.isOver(id));
 
 /** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();
