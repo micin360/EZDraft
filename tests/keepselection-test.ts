@@ -33,6 +33,7 @@ for (const [was, is, words, exp] of [
 ]) eq(`„${words}“ selected in „${was}“, now „${is}“`, at(was, is, words), exp);
 eq('a caret stays between its words', movedRange('Petr jde.', 'Pan Petr jde.', 5, 5), [9, 9]);
 
+eq('deleted up to a word that starts the same', movedRange('mosty; mezi stromy', 'mezi stromy', 0, 7), [0, 0]);
 eq('a word deleted, the same one elsewhere is not selected instead', movedRange('Petr jde. Pavel jde.', 'Petr jde.', 16, 20), [9, 9]);
 
 // ---- random changes
@@ -88,6 +89,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
       text.set(now[k - 1], text.get(now[k - 1])! + t);
       now.splice(k, 1);
     } else if (what === 'move') {
+      mixed ||= did.some((x) => /^(split|join|erase)/.test(x));
       now.splice(k, 1);
       now.splice(n(now.length + 1), 0, p);
       moved = true;
