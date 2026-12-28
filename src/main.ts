@@ -264,6 +264,7 @@ let marksMoved = false;
 const markPlaces: MarkFollower = new MarkFollower({
   project: () => state.project,
   text: (id) => editor.getBlock(id)?.text,
+  history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
   caret: (id) => {
     const at = editor.selectionInfo();
     return at?.blockId === id && at.start === at.end ? at.start : undefined;
@@ -2825,7 +2826,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  places: { hold: (k) => markPlaces.hold(k), release: () => markPlaces.release(), sent: () => markPlaces.sent() },
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
@@ -2842,7 +2843,7 @@ const cloud = new CloudController({
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
     const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById()), state.project, p);
-    applyRemoteProject(p, live);
+    applyRemoteProject(p, live, true);
     keepTyped(typed);
   },
   notCarried: (what) => showNotice(notCarriedNotice(what), 1),
@@ -3435,8 +3436,8 @@ function updateTitle() {
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
-/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
-function applyRemoteProject(p: Project, keepHistory = false) {
+/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248); `shared`: as the shared document has them. */
+function applyRemoteProject(p: Project, keepHistory = false, shared = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
@@ -3524,7 +3525,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
   // The marks go with the text as it is now (#805); the one who wrote it writes their places.
-  if (markPlaces.remote((k, block) => cloud.placeRecord(k, block))) cloud.placesMoved();
+  if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();
   state.localEdit = false;
   refresh();
   updateRevisionButton();

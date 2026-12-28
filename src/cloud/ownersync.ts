@@ -24,6 +24,13 @@ export function workPrint(p: Project, fill?: { keep: ReadonlySet<CanvasCollectio
   return printOf(p, projectEntries(p), fill && { keep: fill.keep, entries: projectEntries(fill.shared) });
 }
 
+/** The work print without the places of the marks in the text (#805): each device moves them with the text, one writes them. */
+export function placelessPrint(p: Project, fill?: { keep: ReadonlySet<CanvasCollection>; shared: Project }): string {
+  const bare = <T extends { start: number; end: number }>(l: readonly T[]) => l.map((x) => ({ ...x, start: 0, end: 0 }));
+  const { research: r, bible: b } = p;
+  return workPrint({ ...p, notes: bare(p.notes), ...(r ? { research: { ...r, cites: bare(r.cites) } } : {}), bible: b.marks ? { ...b, marks: bare(b.marks) } : b }, fill);
+}
+
 /**
  * The work print as an app before one list of story lines took it (D-132): the lines and the plot lines as
  * that app had them before the join. Null = not a project read from such an app's data (or its lines
@@ -56,7 +63,16 @@ export function decideOwnerOf(
   prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'>,
 ): OwnerDecision {
   const d = decideOwner({ file: workPrint(file, { keep, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
-  if (d !== 'copy' || !prints.synced) return d;
+  if (d !== 'copy') return d;
+  // Only places of marks differ, or were different when it was synchronised (#805): no reason for a copy.
+  const f0 = placelessPrint(file, { keep, shared });
+  const s0 = placelessPrint(shared);
+  if (f0 === s0) return 'same';
+  if (!prints.synced) return d;
+  if (prints.synced.rest) {
+    const e = decideOwner({ file: f0, fileOwn: workPrint(file), shared: s0, ...prints, synced: { ...prints.synced, print: prints.synced.rest } });
+    if (e !== 'copy') return e;
+  }
   const f = workPrintBefore(file, { keep, shared });
   const own = workPrintBefore(file);
   if (f === null || own === null) return d;
@@ -98,14 +114,16 @@ export interface StoredPrint {
   loc: string;
   /** `wrote:` – how far into the shared document the content goes (#742); none = not known. */
   held?: string;
+  /** `synced:` – the print without the places of the marks in the text (#805). */
+  rest?: string;
 }
 
 /** Reads a stored print row; anything else (missing, unreadable, another shape) = none. */
 export function readPrint(row: unknown): StoredPrint | null {
   if (!row || typeof row !== 'object') return null;
-  const { content, version, info } = row as { content?: unknown; version?: unknown; info?: { held?: unknown } };
+  const { content, version, info } = row as { content?: unknown; version?: unknown; info?: { held?: unknown; rest?: unknown } };
   if (typeof content !== 'string' || !content || typeof version !== 'string' || !version) return null;
-  return { print: content, loc: version, ...(typeof info?.held === 'string' ? { held: info.held } : {}) };
+  return { print: content, loc: version, ...(typeof info?.held === 'string' ? { held: info.held } : {}), ...(typeof info?.rest === 'string' ? { rest: info.rest } : {}) };
 }
 
 /**

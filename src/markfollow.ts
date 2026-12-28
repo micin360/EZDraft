@@ -5,12 +5,14 @@
  * words somebody rewrote. What cannot be told stays where it is.
  *
  * In a shared project each device moves the places with the text it gets, by itself. Only the one who wrote writes the
- * new places down, after a pause (`CloudController.placesMoved`); a device that only reads writes nothing.
+ * new places down, after a pause (`CloudController.placesMoved`); a device that only reads writes nothing. When two wrote at
+ * once, the one whose version is in the shared document puts it right.
  *
  * Pure logic (no DOM); the move of a text to another element is `anchormove.ts`.
  */
-import { carry, putMarks, type Mark } from './anchormove';
-import { anchorCite, followGone, placeOf, type Place } from './research';
+import { carry, putMarks } from './anchormove';
+import { anchorCite, followTo, placeOf, type Place } from './research';
+import { textDiff } from './textdiff';
 import type { Project } from './types';
 
 export interface MarkFollowHost {
@@ -19,6 +21,8 @@ export interface MarkFollowHost {
   text(id: string): string | undefined;
   /** Where the caret is in an element (nothing selected). */
   caret(id: string): number | undefined;
+  /** The state of the history the script is in, and the one before the last step. */
+  history(): { at: number; from: number };
 }
 /** Who wrote a mark's version in the shared document last (`SyncEngine.placeRecord`); null = not shared. */
 export type PlaceRecord = (key: string, block: string) => 'mine' | 'fresh' | 'stale' | 'apart' | null;
@@ -28,20 +32,28 @@ interface Known {
   at: Place;
   /** Its words were rewritten: the last text they were in, and where. */
   lost?: { text: string; start: number };
-  /** A collaborator's edit beside its words, which may be here as well; `since` = when it came. */
+  /** A collaborator's edit cannot be told for sure from the texts; `alt` = where the words may be as well. */
+  unsure?: boolean;
   alt?: number;
+  /** When a place was found that a collaborator will most likely write themselves: they are waited for. */
   since?: number;
-  /** The place was taken from the shared document or is not sure, and nothing was written there here since: theirs counts. */
-  theirs?: boolean;
+  /** The place the shared document had when it was read last. */
+  doc?: number;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
 const TEXTS_MAX = 300;
-/** How long the one who wrote beside a mark is waited for before this device's own place of it is written. */
-const DOUBT_MS = 5_000;
+/** How long a collaborator writing before a mark is waited for before this device writes its place. */
+const WAIT_MS = 5_000;
 const COLS: Record<string, string> = { notes: 'note', rcite: 'cite', bmark: 'mark' };
 const isAt = (text: string, m: Place, start = m.start): boolean => !m.quote || (start === m.start ? text.slice(m.start, m.end) === m.quote : text.startsWith(m.quote, start));
 const putAt = (m: Place, start: number): Place => ({ ...placeOf(m), start, end: start + m.end - m.start });
+const idOf = (key: string) => key.slice(key.indexOf(':') + 1);
+/** One piece of text was written, or one deleted. */
+const onePiece = (a: string, b: string): boolean => {
+  const { p, oldEnd, newEnd } = textDiff(a, b);
+  return oldEnd === p || newEnd === p;
+};
 
 export class MarkFollower {
   private p: Project | null = null;
@@ -50,7 +62,7 @@ export class MarkFollower {
   /** … of a mark just moved with its text to another element. */
   private ahead = new Map<string, string>();
   private known = new Map<string, Known>();
-  /** Element -> its text -> where the marks were in it, for the steps of the history. */
+  /** Element -> the state of the history and the text -> where the marks were in it. */
   private memory = new Map<string, Map<string, Map<string, number>>>();
   private stepNo = 0;
   private stepOf = new Map<string, number>();
@@ -59,6 +71,7 @@ export class MarkFollower {
   /** Marks moved by an edit of a collaborator, who writes their places. */
   private awaited = new Set<string>();
   private open = false;
+  private force = false;
 
   constructor(private host: MarkFollowHost, private clock: () => number = () => Date.now()) {}
 
@@ -78,8 +91,9 @@ export class MarkFollower {
     const p = this.host.project();
     putMarks(p, (key, m) => {
       const k = this.known.get(key);
-      if (!k) this.known.set(key, { at: placeOf(m), theirs: true });
+      if (!k) this.known.set(key, { at: placeOf(m), doc: m.start });
       else if (k.at.start !== m.start || k.at.end !== m.end || k.at.blockId !== m.blockId || k.at.quote !== m.quote) k.at = placeOf(m);
+      followTo(m.id, placeOf(m));
       return null;
     });
   }
@@ -97,7 +111,8 @@ export class MarkFollower {
   private reset(p: Project) {
     this.p = p;
     for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited]) x.clear();
-    this.open = false;
+    followTo(null);
+    this.open = this.force = false;
   }
 
   /** The elements with marks whose text is another one now: before and after. */
@@ -148,8 +163,12 @@ export class MarkFollower {
         if (b === undefined) return null;
         const k = this.of(key, m);
         k.at = to ?? placeOf(m);
+        followTo(m.id, k.at);
+        if (this.ahead.has(key)) {
+          delete k.lost;
+          delete k.alt;
+        }
         if (local) {
-          delete k.theirs;
           if (to ? to.start !== m.start || to.end !== m.end : !isAt(b, m)) {
             this.owed.add(key);
             this.awaited.delete(key);
@@ -167,7 +186,7 @@ export class MarkFollower {
 
   private of(key: string, m: Place): Known {
     let k = this.known.get(key);
-    if (!k) this.known.set(key, (k = { at: placeOf(m), theirs: true }));
+    if (!k) this.known.set(key, (k = { at: placeOf(m), doc: m.start }));
     return k;
   }
 
@@ -178,17 +197,20 @@ export class MarkFollower {
       const to = next(key, k.at);
       if (!to) continue;
       k.at = to;
-      followGone(key.slice(key.indexOf(':') + 1), to);
+      followTo(idOf(key), to);
     }
   }
 
   /** Where a mark of the text `a` is in `b`; null = it stays as it is. */
   private next(key: string, m: Place, a: string, b: string, replay: boolean, caret?: () => number | undefined): Place | null {
+    // (A note put on a line, not on words: it stays there.)
+    if (!m.quote) return null;
     const k = this.of(key, m);
     const exact = isAt(a, m);
-    if (exact && (replay || this.stepOf.get(m.blockId) !== this.stepNo)) this.remember(m.blockId, a, key, m.start);
+    const { at, from: last } = this.host.history();
+    if (exact && (replay || this.stepOf.get(m.blockId) !== this.stepNo)) this.remember(m.blockId, `${last}\n${a}`, key, m.start);
     if (replay) {
-      const start = this.memory.get(m.blockId)?.get(b)?.get(key);
+      const start = this.memory.get(m.blockId)?.get(`${at}\n${b}`)?.get(key);
       if (start !== undefined && isAt(b, m, start)) {
         delete k.lost;
         delete k.alt;
@@ -227,21 +249,23 @@ export class MarkFollower {
     return m.quote ? { ...placeOf(m), start, end: start + m.quote.length } : putAt(m, start);
   }
 
-  private remember(id: string, text: string, key: string, start: number) {
+  private remember(id: string, state: string, key: string, start: number) {
     let of = this.memory.get(id);
     if (!of) this.memory.set(id, (of = new Map()));
-    const was = of.get(text) ?? new Map<string, number>();
-    of.delete(text); // (the last ones used stay)
-    of.set(text, was.set(key, start));
+    const was = of.get(state) ?? new Map<string, number>();
+    of.delete(state); // (the last ones used stay)
+    of.set(state, was.set(key, start));
     if (of.size > TEXTS_MAX) of.delete(of.keys().next().value!);
   }
 
   /**
    * Collaborators' changes were taken into the project and shown (`look` right before that). The places here go on with
-   * their text; the shared ones count for marks new or moved to another element, and where this device cannot tell.
-   * True = a place this device wrote is another one now: to be written again.
+   * their text; the shared ones count for marks new or moved to another element, where this device cannot tell, and when
+   * somebody wrote them knowing the whole text. `live` = a change of the document shown (else it was only opened now).
+   * `record` null = two versions of the project were merged here: this device writes the places.
+   * True = places to be written by this device.
    */
-  remote(record: PlaceRecord): boolean {
+  remote(record: PlaceRecord | null, live = true): boolean {
     const p = this.host.project();
     if (p !== this.p) this.reset(p);
     const a = new Map(this.texts);
@@ -254,16 +278,23 @@ export class MarkFollower {
       const k = this.known.get(key);
       const now = textOf(m.blockId);
       if (!k || k.at.blockId !== m.blockId || k.at.quote !== m.quote) {
-        this.known.set(key, { at: placeOf(m), theirs: true });
+        this.known.set(key, { at: placeOf(m), doc: m.start });
+        followTo(m.id, placeOf(m));
         this.owed.delete(key);
         this.awaited.delete(key);
         return null;
       }
       // (Its element was deleted: the place is kept for the text it had.)
-      const to = now === undefined ? k.at : this.agreed(key, k, m, a.get(m.blockId) ?? now, now, record);
+      const to = now === undefined ? k.at : this.agreed(key, k, m, a.get(m.blockId) ?? now, now, record, live);
       k.at = placeOf(to);
-      if (to.start === m.start && to.end === m.end) this.awaited.delete(key);
-      else if (this.owed.has(key)) owes = true;
+      followTo(m.id, k.at);
+      if (to.start === m.start && to.end === m.end) {
+        this.awaited.delete(key);
+        this.owed.delete(key);
+      } else if (!record) {
+        this.owed.add(key);
+        owes = true;
+      } else if (this.owed.has(key)) owes = true;
       else this.awaited.add(key);
       return k.at;
     });
@@ -280,9 +311,12 @@ export class MarkFollower {
   }
 
   /** The place of a mark both here (`k.at`, in the text `a`) and in the shared document (`m`), in the text `b`. */
-  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord): Place {
+  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord | null, live: boolean): Place {
+    if (!m.quote) return m;
     const own = k.at;
     const shared = isAt(b, m);
+    const before = k.doc;
+    k.doc = m.start;
     if (k.lost) {
       const { text, start } = k.lost;
       const back = text === b ? { start, sure: true } : carry(start, start + m.quote.length, m.quote, text, b);
@@ -291,36 +325,44 @@ export class MarkFollower {
         return this.at(m, back.start);
       }
     }
-    const to = !isAt(a, own) ? null : a === b ? { start: own.start, sure: true } : carry(own.start, own.end, own.quote, a, b);
-    if (!to) {
-      if (m.quote && isAt(a, own)) k.lost ??= { text: a, start: own.start };
+    // (A place of an older app is only near its words.)
+    const from = isAt(a, own) ? own : k.lost ? null : anchorCite(a, own);
+    const to = !from ? null : a === b ? { start: from.start, sure: true } : carry(from.start, from.end, m.quote, a, b);
+    if (!from || !to) {
+      if (from) k.lost ??= { text: a, start: from.start };
       return shared ? m : own;
     }
-    if (k.alt !== undefined) k.alt += to.start - own.start;
-    if (to.alt !== undefined) {
+    if (k.alt !== undefined) k.alt += to.start - from.start;
+    const told = to.sure && (a === b || onePiece(a, b));
+    if (!told) {
+      k.unsure = true;
       k.alt = to.alt;
       k.since = this.clock();
-    } else if (!to.sure) k.theirs = true;
-    // (The same place there proves nothing about the other one: it may be put together from two versions.)
-    if (m.start === to.start && m.end === to.start + own.end - own.start) return m;
-    const by = record(this.shared(key), m.blockId);
-    // Theirs: written after all they wrote here, and this device cannot tell or wrote nothing there itself.
-    if (shared && (by === null ? !to.sure : by === 'fresh' && (k.theirs || k.alt === m.start))) {
+    }
+    if (m.start === to.start && m.end === to.start + m.quote.length) return m;
+    const by = record?.(this.shared(key), m.blockId) ?? null;
+    // Written by somebody since the last time – who knew the whole text, or better than this device does.
+    const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || k.unsure || k.alt === m.start) : !told;
+    if (shared && theirs) {
+      delete k.unsure;
       delete k.alt;
+      delete k.since;
       return m;
     }
-    // (Written by this device, or by one that did not know what was written here: this one puts it right.)
-    if (by === 'mine' || by === 'apart') {
+    // (Written by this device, or by one that did not know what was written here: this one puts it right – unless the one
+    // who writes now does it first.)
+    if (live && (by === 'mine' || (by === 'apart' && !k.unsure))) {
       this.owed.add(key);
       this.awaited.delete(key);
+      k.since = this.clock();
     }
-    return putAt(own, to.start);
+    return this.at(m, to.start);
   }
 
   /** The key of a mark's item in the shared document. */
   private shared(key: string): string {
     const at = key.indexOf(':');
-    return `${Object.keys(COLS).find((c) => COLS[c] === key.slice(0, at))}/${key.slice(at + 1)}`;
+    return `${Object.keys(COLS).find((c) => COLS[c] === key.slice(0, at))}/${idOf(key)}`;
   }
 
   // ------------------------------------------------------------------ writing into the shared document
@@ -332,17 +374,26 @@ export class MarkFollower {
     return this.awaited.has(key) || (this.owed.has(key) && (!this.open || this.doubted(key)));
   }
   private doubted(key: string): boolean {
-    const k = this.known.get(key);
-    return k?.alt !== undefined && this.clock() - (k.since ?? 0) < DOUBT_MS;
+    const since = this.known.get(key)?.since;
+    return !this.force && since !== undefined && this.clock() - since < WAIT_MS;
   }
-  /** The places moved here may be written now; false = some wait for a collaborator writing beside them. */
-  release(): boolean {
+  /** The places moved here may be written now; false = some wait for a collaborator writing there (`all` = no more). */
+  release(all = false): boolean {
     this.open = true;
+    this.force = all;
     return ![...this.owed].some((k) => this.doubted(k));
   }
   /** They were written. */
   sent() {
-    this.open = false;
-    for (const k of [...this.owed]) if (!this.doubted(k)) this.owed.delete(k);
+    for (const key of [...this.owed]) {
+      if (this.doubted(key)) continue;
+      this.owed.delete(key);
+      const k = this.known.get(key);
+      if (!k) continue;
+      delete k.unsure;
+      delete k.alt;
+      delete k.since;
+    }
+    this.open = this.force = false;
   }
 }

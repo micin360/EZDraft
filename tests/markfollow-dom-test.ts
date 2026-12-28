@@ -13,8 +13,9 @@ const { ScriptNotes } = await import('../src/scriptnotes');
 const { carry, moveMarks } = await import('../src/anchormove');
 const { MarkFollower } = await import('../src/markfollow');
 const { newProject, normalizeProject } = await import('../src/types');
-const { addCite, addRef, anchorCite, applyResearchStep, diffResearch, researchEntries } = await import('../src/research');
+const { addCite, addRef, applyResearchStep, diffResearch, researchEntries } = await import('../src/research');
 const { addMark } = await import('../src/breakdowntags');
+const { decideOwnerOf, placelessPrint, workPrint } = await import('../src/cloud/ownersync');
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
 type Move = import('../src/anchormove').TextMove;
@@ -37,7 +38,7 @@ class Device {
   /** Edits after which places wait to be written. */
   moved = 0;
   now = 0;
-  places = new MarkFollower({ project: () => this.p, text: (id) => this.ed.getBlock(id)?.text, caret: (id) => this.caret(id) }, () => this.now);
+  places = new MarkFollower({ project: () => this.p, text: (id) => this.ed.getBlock(id)?.text, caret: (id) => this.caret(id), history: () => ({ at: this.ed.historyAt, from: this.ed.historyFrom }) }, () => this.now);
   ed: InstanceType<typeof ScriptEditor>;
   notes: InstanceType<typeof ScriptNotes>;
   /** The shared document (`share`). */
@@ -96,10 +97,9 @@ class Device {
     if (!this.p.bible.entities.length) this.p.bible.entities.push({ id: 'e1', kind: 'prop', name: 'Nůž', aliases: [], category: '', description: '', images: [] } as unknown as Project['bible']['entities'][number]);
     addMark(this.p.bible, at, 'e1');
   }
-  /** Where the marks are shown: one number when all three agree. */
+  /** Where the marks are: one number when all three agree and each is exactly on its words. */
   where(i = 0): unknown {
-    const n = this.p.notes[i];
-    const shown = [n.start, ...[this.p.research!.cites[i], this.p.bible.marks![i]].map((m) => anchorCite(this.text(m.blockId), m)?.start)];
+    const shown = [this.p.notes[i], this.p.research!.cites[i], this.p.bible.marks![i]].map((m) => (this.text(m.blockId).slice(m.start, m.end) === m.quote ? m.start : `${m.start}–${m.end}?`));
     return new Set(shown).size === 1 ? shown[0] : shown;
   }
   select(id: string, from: number, to = from) {
@@ -162,9 +162,9 @@ class Device {
     for (const col of ['notes', 'rcite', 'bmark']) e.doc.getMap(col).observe((ev, tr) => void (tr.origin !== REMOTE_ORIGIN && (this.records += ev.keysChanged.size)));
   }
   /** What the app sends 150 ms after an edit; `places` = after a pause, the places too. */
-  push(places = false) {
+  push(places: boolean | 'all' = false) {
     this.engine!.pushBlocks(this.ed.getBlocks());
-    const all = !places || this.places.release();
+    const all = !places || this.places.release(places === 'all');
     this.engine!.pushData(this.p, undefined, (k) => this.places.hold(k));
     if (places) this.places.sent();
     return all;
@@ -281,7 +281,7 @@ await fresh();
 d.type(MID + 2, 'xy');
 eq('written into the marked word: the marks hold their words', [d.p.notes[0].quote, d.p.research!.cites[0].start], ['slovo', MID]);
 d.refresh();
-eq('… the note goes to the nearest same word as before', d.p.notes[0].start === 0 || d.p.notes[0].start === MID + 13, true);
+eq('… the note goes to the nearest same word as before', d.p.notes[0].start, 0);
 d.erase(MID + 4, 2);
 d.refresh();
 eq('… and deleted again: on the word they were on', d.where(), MID);
@@ -355,6 +355,78 @@ await fresh();
   d.refresh();
   eq('a deleted citation comes back on its word', [applyResearchStep(d.p, step, 'undo'), d.p.research!.cites[0]?.start, kept[0].start], [true, MID + 13, MID]);
 }
+
+{
+  // The words are brought back, more is written, then the same step once more.
+  await fresh();
+  const was = researchEntries(d.p);
+  d.p.research!.cites = [];
+  const step = diffResearch(was, researchEntries(d.p))!;
+  applyResearchStep(d.p, step, 'undo');
+  d.refresh();
+  d.type(0, FILL.slice(0, 13));
+  d.refresh();
+  applyResearchStep(d.p, step, 'redo');
+  applyResearchStep(d.p, step, 'undo');
+  eq('… also when it was written before it between two such steps', d.p.research!.cites[0]?.start, MID + 13);
+  d.refresh();
+  const later = researchEntries(d.p);
+  d.p.research!.cites = [];
+  const second = diffResearch(later, researchEntries(d.p))!;
+  d.type(0, 'Tma. ');
+  d.refresh();
+  d.undo();
+  applyResearchStep(d.p, second, 'undo');
+  d.refresh();
+  d.type(0, 'Ticho před bouří. ');
+  d.refresh();
+  const third = researchEntries(d.p);
+  const at = d.p.research!.cites[0].start;
+  d.p.research!.cites = [];
+  applyResearchStep(d.p, diffResearch(third, researchEntries(d.p))!, 'undo');
+  eq('… never where it was once', d.p.research!.cites[0].start, at);
+}
+
+// ---- the same text twice in the history, the words at another place
+await fresh('Jana slovo slovo dva', 11);
+d.put(5, 11, '');
+d.pause();
+d.put(10, 10, ' slovo');
+d.refresh();
+eq('a word cut and written behind the marked one: the same text, another place', [d.text(), d.where()], ['Jana slovo slovo dva', 5]);
+d.undo();
+d.undo();
+eq('… Zpět twice: where they were', [d.text(), d.where()], ['Jana slovo slovo dva', 11]);
+d.redo();
+d.redo();
+eq('… Znovu twice', d.where(), 5);
+
+// ---- at the start and the end of a paragraph, over each other, joined paragraphs
+await fresh('slovo a slovo', 0);
+d.mark(8, 'slovo');
+d.mark(6, 'a slovo');
+d.refresh();
+d.type(0, FILL.slice(0, 8));
+d.type(8 + 13, ' slovo');
+d.refresh();
+eq('marks at the start, at the end and over each other', [d.where(0), d.where(1), d.where(2)], [8, 16, 14]);
+await d.load(project(B('a', 'Petr vaří. '), B('b', 'slovo a slovo')));
+d.mark(8, 'slovo', 'b');
+d.refresh();
+d.select('b', 0);
+d.root.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward' }));
+d.type(0, 'Tma. ');
+d.refresh();
+eq('a paragraph joined to the one before, then written before the marks', [d.text(), d.where()], ['Tma. Petr vaří. slovo a slovo', 24]);
+d.undo();
+d.undo();
+eq('… Zpět of both', [d.text('b'), d.p.notes[0].blockId, d.where()], ['slovo a slovo', 'b', 8]);
+await d.load(project(B('a', ''), B('z', 'Konec.')));
+d.p.notes.push({ id: 'line', blockId: 'a', start: 0, end: 0, quote: '', tag: 'tfix', text: 'Sem přijde scéna', author: 'Eva', created: '', draft: '', resolved: false, replies: [] });
+d.refresh();
+d.type(0, 'Petr vaří. Jana spí.');
+d.refresh();
+eq('a note on an empty line stays on the line', [d.p.notes[0].blockId, d.p.notes[0].start], ['a', 0]);
 
 // ---- a project of an older app: a place that no longer fits
 await d.load(project(B('a', 'Tma. ' + LINE)));
@@ -494,6 +566,62 @@ d.receive(e);
 d.undo();
 exchange(d, e);
 eq('one writes, the other too, the first takes its own back', [d.text(), d.where(), e.where()], ['slovo jedna dnes, slovo dva, slovo tri.', MID + 5, MID + 5]);
+// The reader was away: everything arrives at once, the last of it written after the place.
+await both();
+d.put(MID, MID, 'slovo ');
+d.push(true);
+d.put(d.text().length, d.text().length, ' Konec');
+exchange(d, e);
+eq('… written in two places and read at once', [d.where(), e.where()], [MID + 6, MID + 6]);
+await both();
+e.type(e.text().length, ' Ano.');
+exchange(d, e);
+d.put(MID, MID, 'slovo ');
+exchange(d, e);
+eq('… the reader wrote in the paragraph before', [d.where(), e.where()], [MID + 6, MID + 6]);
+await both('ano ne ano', 0, 'ano');
+e.put(3, 3, ',');
+exchange(d, e);
+d.put(0, 0, 'ano ');
+d.put(d.text().length, d.text().length, ' x');
+exchange(d, e);
+{
+  const third = e.engine!.read(newProject([]));
+  eq('… in two places, by the reader’s own words: the right place is not written over', [d.text(), d.where(), e.where(), third.notes[0].start, third.research!.cites[0].start], ['ano ano, ne ano x', 4, 4, 4, 4]);
+}
+await both();
+e.type(0, FILL.slice(0, 13));
+e.push(true);
+d.receive(e);
+exchange(d, e);
+eq('the one who made the marks only reads: writes nothing', [d.where(), d.records], [MID + 13, 0]);
+await both();
+for (const x of [d, e]) for (const m of [...x.p.notes, ...x.p.research!.cites, ...x.p.bible.marks!]) Object.assign(m, { start: 15, end: 20 });
+e.refresh();
+e.type(0, FILL.slice(0, 13));
+e.push();
+d.receive(e);
+eq('an old place and a collaborator writing: with the nearest word', d.where(), MID + 13);
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+{
+  // The reader's file has the new places, the shared document not yet: not two versions of the project.
+  const file = clone({ ...e.p, blocks: e.ed.getBlocks() });
+  const there = e.engine!.read(newProject([]));
+  const loc = 'local:/x';
+  const synced = { print: workPrint(file), loc, rest: placelessPrint(file) };
+  const wrote = { print: workPrint(file), loc };
+  const none = new Set<never>();
+  eq('a file saved before the places came: the same project, no copy', [workPrint(file) === workPrint(there), decideOwnerOf(file, there, none, { loc, synced, wrote }), decideOwnerOf(file, there, none, { loc, synced: null, wrote: null })], [false, 'same', 'same']);
+  const typed = clone(file);
+  typed.blocks[1].text = 'Konec. A dál.';
+  eq('… typed on in the file: goes to the shared project', decideOwnerOf(typed, there, none, { loc, synced, wrote: { print: workPrint(typed), loc } }), 'replay');
+  const other = clone(there);
+  other.blocks[1].text = 'Jinak.';
+  eq('… both changed: a copy as before', decideOwnerOf(typed, other, none, { loc, synced, wrote: { print: workPrint(typed), loc } }), 'copy');
+}
 await both();
 d.select('a', MID);
 d.root.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertParagraph' }));
@@ -553,12 +681,12 @@ eq('a note written into while its text moves: both kept, no conflict', [d.p.note
   const cost = (id: string) => {
     spent = 0;
     const from = cpuMs();
-    for (let i = 0; i < 100; i++) d.put(0, 0, 'x', id);
+    for (let i = 0; i < 100; i++) d.put(0, 0, String.fromCharCode(97 + (i % 26)), id);
     return [spent / 100, (cpuMs() - from) / 100].map((x) => Math.round(x * 100) / 100);
   };
   for (let i = 0; i < 300; i++) d.mark(d.text(`b${i * 9}`).indexOf('Petr stojí'), 'Petr', `b${i * 9}`);
   d.refresh();
-  const [inside, beside, again] = [cost('b900'), cost('b1000'), cost('b900')];
+  const [beside, inside, again] = [cost('b1000'), cost('b900'), cost('b900')];
   eq('900 marks: following them takes a small part of a key', [inside, beside, again], 0);
   eq('… and the marks stay', [d.p.notes[100].start, d.text('b900').slice(d.p.notes[100].start, d.p.notes[100].end)], [d.text('b900').indexOf('Petr stojí'), 'Petr']);
 }
@@ -574,7 +702,7 @@ eq('… with the caret', [carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', (
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
   const at = (s: string) => main.indexOf(s);
   eq('main.ts: every edit moves the places, then they are sent after a pause', [at('markPlaces.edited(editor.replaying)') > 0, at('if (places) cloud.placesMoved();') > 0, at('    markPlaces.step();') > 0], [true, true, true]);
-  eq('main.ts: a collaborator’s change', at('  markPlaces.look();\n  editor.applyExternal(') > 0 && at('if (markPlaces.remote((k, block) => cloud.placeRecord(k, block))) cloud.placesMoved();') > 0, true);
+  eq('main.ts: a collaborator’s change', at('  markPlaces.look();\n  editor.applyExternal(') > 0 && at('if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();') > 0, true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

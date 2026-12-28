@@ -557,9 +557,9 @@ export function rememberPlaces(id: string, ...at: Place[]) {
   for (const x of at) if (!known.some((y) => stableStringify(y) === stableStringify(x))) known.push(x);
   places.set(id, known.slice(-20));
 }
-/** Where a mark that is not in the project now would be: its text was edited since (#805). */
+/** Where a mark is now, or would be while it is not in the project (#805, `markfollow.ts`); null = another project is open. */
 const followed = new Map<string, Place>();
-export const followGone = (id: string, at: Place) => void followed.set(id, at);
+export const followTo = (id: string | null, at?: Place) => void (id === null ? followed.clear() : at && followed.set(id, at));
 /** A mark a step puts back: its text may have been moved to another element (or back) while the mark was not in the project. */
 export function backInText(p: Project, value: string): string {
   const m = JSON.parse(value) as Place & { id: string };
