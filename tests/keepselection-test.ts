@@ -61,6 +61,7 @@ for (const [what, above, gone, off, exp, was0 = 'Vítr fouká.'] of [
   ['the end of a new word is the same', 'Vítr ji najde.', 'Ano, jde.', 0, null],
   ['its last words are left', 'Vítr jde domů.', 'Petr dnes jde domů.', 0, 5],
   ['its last words are left, another one written above', 'Studený vítr jde domů.', 'Petr dnes jde domů.', 0, 13],
+  ['its words are left, one of them was in what was deleted too', 'Vítr jde na trh.', 'Petr jde na trh.', 0, 5, 'Vítr vane na jih.'],
   ['a word that starts as the deleted one is left', 'Vítr fúrie.', 'Petr fúrie.', 0, 5],
   ['joined to it', 'Vítr fouká.Petr jde.', 'Petr jde.', 0, 11],
   ['the one above had the same words, a full stop added', 'Vítr jde.', 'Petr jde.', 0, null, 'Vítr jde'],
@@ -77,6 +78,14 @@ for (const [what, above, gone, off, exp, was0 = 'Vítr fouká.'] of [
   };
   eq(`deleted, written above: ${what}`, go(2, 4), exp === null ? [2, 0, 2, 4] : [0, exp, 2, 4]);
   eq(`… only it selected: ${what}`, go(1, gone.length), exp === null ? [2, 0, 2, 0] : [0, exp, 0, above.length]);
+}
+
+{
+  // Many paragraphs between them deleted too.
+  const was = ['Vítr fouká mezi stromy.', ...Array.from({ length: 700 }, (_, k) => `slovo${k} věta${k}.`), 'Petr jde mezi stromy.', 'Prší.'].map((t) => ({ t }));
+  const [first, start, end] = [was[0], was[701], was[702]];
+  const to = movedSelection(was, was.map((p) => p.t), [first, end], (p) => (p === first ? 'Vítr silně fouká mezi stromy.' : p.t), { el: start, offset: 0 }, { el: end, offset: 4 });
+  eq('a long part deleted, written above: only what is left', [to?.s.el === end, to?.s.offset, to?.e.offset], [true, 0, 4]);
 }
 
 // ---- random changes

@@ -4,7 +4,6 @@
  */
 import { lis } from './lis';
 import { movedRange } from './livefield';
-import { matchMap } from './local/mergetext';
 import { inPair, sameEnd, sameStart, textDiff } from './textdiff';
 
 /** The most text (in characters, before and after) looked through for the words of paragraphs that are gone. */
@@ -82,7 +81,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const joined = h >= 0 && after.startsWith(texts[h]) && after.endsWith(under) && after.length >= before.length - 1;
     if (!joined && m - from > 1 && i >= from && i < m && (i > h || x === texts[h].length)) {
       const f = Math.max(x, leftFrom(before, after, x));
-      if (f < y && WORD.test(before.slice(f, y))) [a, b] = [f, y].map((o) => after.length - before.length + o);
+      if (f < y) [a, b] = [f, y].map((o) => after.length - before.length + o);
       // Nothing: from the text below on – or still from the end of the one above, when it was selected from there.
       else a = b = i > h ? after.length : movedRange(texts[h], after, x, x)[0];
     }
@@ -167,13 +166,11 @@ function leftFrom(before: string, after: string, x: number): number {
     if (WORD.test((before[start] ?? '') + (after[start] ?? '')) && by + start - same >= f) start -= same;
     f = by + start;
   } else {
-    const [a, b] = [before.slice(0, x), after].map((t) => [...t.matchAll(WORDS)]);
-    const [p, q] = [a, b].map((l) => l.map((w) => w[0].toLowerCase()));
-    // The last word here that may be one of them, whichever of the same words they are matched to.
-    const back = matchMap([...p].reverse(), [...q].reverse()).find((n) => n >= 0);
-    const last = back === undefined ? undefined : b[q.length - 1 - back];
+    // Written there too: nothing up to the last word here that was before it as well.
+    const old = new Set(before.slice(0, x).toLowerCase().match(WORDS));
+    const last = [...after.matchAll(WORDS)].reverse().find((w) => old.has(w[0].toLowerCase()));
     if (last) f = Math.max(f, by + last.index + last[0].length);
   }
-  if (WORD.test(before[f - 1] ?? '') || (!deleted && WORD.test(after[f - by - 1] ?? ''))) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
+  if (!deleted && WORD.test(after[f - by - 1] ?? '')) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
   return f + /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
 }
