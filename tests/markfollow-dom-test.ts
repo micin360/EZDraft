@@ -424,6 +424,12 @@ await fresh();
   const merged = d.where();
   d.undo();
   eq('the same word written in the branch right before it, Zpět', [merged, d.text(), d.where()], [12, 'jedna slovo dva', 6]);
+  await fresh('jedna slovo slovo dva', 12);
+  d.pause();
+  merge('jedna slovo dva', 6);
+  const joined = d.where();
+  d.undo();
+  eq('… deleted there, Zpět', [joined, d.text(), d.where()], [6, 'jedna slovo slovo dva', 12]);
 }
 
 // ---- the same text twice in the history, the words at another place
