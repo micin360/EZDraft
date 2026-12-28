@@ -315,6 +315,15 @@ export class StashView {
         change: () => this.saveDoc(),
         caret: () => {},
         smartTyping: () => this.host.smartTyping?.() ?? null,
+        // Cut and pasted in the item (#804): its paragraphs have their ids again, unless they are in the script or in another item.
+        cutOut: () => {
+          const none = { undo: () => {}, redo: () => {} };
+          const free = (x: string) => {
+            const p = this.host.project();
+            return !p.blocks.some((b) => b.id === x) && !stashOf(p).paras.some((b) => b.id === x && b.s !== this.doc?.id);
+          };
+          return { free, cut: none, back: () => none, place: () => {}, home: () => {} };
+        },
       });
       this.docEditor = { editor, root };
     }

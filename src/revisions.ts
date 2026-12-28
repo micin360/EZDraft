@@ -11,6 +11,7 @@
  */
 import { Block, BlockRevision, PageLock, Project, Revision } from './types';
 import type { ScriptEditor, StepScripts } from './editor';
+import { sameAfter } from './cutpaste';
 import type { TextMove } from './anchormove';
 import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
@@ -464,6 +465,73 @@ export class Revisions {
     };
   }
 
+  /** Marks kept as JSON – without those of revisions deleted meanwhile. */
+  private reader(): (v: string | undefined) => BlockRevision | undefined {
+    const known = new Set(this.host.project().revisions.list.map((r) => r.id));
+    return (v) => {
+      const br = JSON.parse(v ?? 'null') as BlockRevision | null;
+      if (!br) return undefined;
+      const m = br.m.filter((x) => known.has(x[2]));
+      const l = br.l && known.has(br.l) ? br.l : undefined;
+      return m.length || l ? { m, ...(l ? { l } : {}) } : undefined;
+    };
+  }
+
+  /**
+   * Paragraphs about to be cut whole (#804): `undo` of the cut and `back` (they are pasted back: moved, so nothing in them is
+   * new) give them the marks they have now. All say whether a mark changed.
+   */
+  cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
+    const snap = (ids: Iterable<string>) => new Map([...ids].map((id) => [id, JSON.stringify(this.host.project().revisions.marks[id] ?? null)]));
+    this.attributed(true); // (of this project)
+    const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
+    const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>) =>
+      this.here(() => {
+        const parse = this.reader();
+        let changed = false;
+        for (const [id, text] of now) {
+          // (A collaborator's marks that came meanwhile stay.)
+          if (this.others(id) === others.get(id) && this.put(id, parse(to.get(id)))) changed = true;
+          this.orig.delete(id);
+          this.carried.set(id, text);
+        }
+        return changed;
+      });
+    const was = snap(texts.keys());
+    return {
+      undo: (on) => put(was, sameAfter(texts, on)),
+      back: (ids) => {
+        const back = new Map([...texts].filter(([id]) => ids.has(id)));
+        let empty = new Map<string, string>();
+        return {
+          // (Only the empty rest of the cut is there before the paste.)
+          undo: (on) => put(empty, on ? sameAfter(new Map([...back.keys()].map((id) => [id, ''])), on) : new Map()),
+          redo: (on) => {
+            empty = snap(back.keys());
+            return put(was, sameAfter(back, on));
+          },
+        };
+      },
+    };
+  }
+
+  /**
+   * The locked page (#345) that begins with the paragraph `from` begins with `to` in its place (#804), in the same step of Zpět.
+   * A page that begins there already keeps it – with `over` (it came from elsewhere) not. `at`: where in `to` it begins.
+   * True = done.
+   */
+  handAnchor(from: string, to: string, over = false, at = 0): boolean {
+    const p = this.host.project();
+    const page = p.pageLock?.pages.find((x) => x.b === from);
+    const its = p.pageLock?.pages.find((x) => x.b === to && x.o === at);
+    if (!page || (its && !over)) return false;
+    const before = JSON.stringify(p.pageLock);
+    if (its) its.b = from;
+    Object.assign(page, { b: to, o: at });
+    this.lockStep(p, before, JSON.stringify(p.pageLock));
+    return true;
+  }
+
   /**
    * A step's marks back: the texts `a` with the marks `from` become the texts `b` with `to`. A text as the step left it, with
    * marks only the edits here changed since (a word deleted and back), gets exactly those of the step. What a collaborator
@@ -472,14 +540,7 @@ export class Revisions {
   private replay({ was: a, now: b, pieces }: TextMove, from: ReadonlyMap<string, string>, to: ReadonlyMap<string, string>, others: ReadonlyMap<string, number>, on?: StepScripts): boolean {
     const rev = this.attributed(true);
     const rs = this.host.project().revisions;
-    const known = new Set(rs.list.map((r) => r.id));
-    const parse = (v: string | undefined) => {
-      const br = JSON.parse(v ?? 'null') as BlockRevision | null;
-      if (!br) return undefined;
-      const m = br.m.filter((x) => known.has(x[2]));
-      const l = br.l && known.has(br.l) ? br.l : undefined;
-      return m.length || l ? { m, ...(l ? { l } : {}) } : undefined;
-    };
+    const parse = this.reader();
     const text = (blocks: readonly Block[] | undefined, id: string, or: string | undefined) => (blocks ? blocks.find((x) => x.id === id)?.text : or);
     const nows = new Map([...from.keys()].map((id) => [id, text(on?.now, id, a.get(id))]));
     for (const [id, now] of nows) if (now !== undefined) this.catchUp(id, now, rev);

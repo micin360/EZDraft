@@ -8,6 +8,8 @@
  */
 import { stableStringify } from './cloud/engine';
 import { anchorCite, placeOf, rememberPlaces, type Place } from './research';
+import { changedPlaces, diffText } from './textmarks';
+import { textDiff } from './textdiff';
 import type { Block, Project } from './types';
 
 /** The characters `start`–`end` of the element `from` are now in `to`, from `at` on. */
@@ -25,7 +27,7 @@ export interface TextMove {
   pieces: readonly TextPiece[];
 }
 
-type Mark = Place & { id: string };
+export type Mark = Place & { id: string };
 
 /** Where a mark of a text `was` is after the move; null = nothing of its words is left, or it is not known where they are. */
 export function placeAfter(m: Place, was: ReadonlyMap<string, string>, pieces: readonly TextPiece[]): Place | null {
@@ -62,8 +64,51 @@ export function shifted(m: Place, a: string | undefined, b: string | undefined):
   return at.start >= a.length - suf ? { ...m, start: at.start + d, end: at.end + d } : m;
 }
 
+/** Where the words of a mark are after an edit. */
+export interface Carried {
+  start: number;
+  /** The edit could as well be at the other side of them (the same words written beside them): then they are here. */
+  alt?: number;
+  /** One place of the text was edited, not beside the words. */
+  sure: boolean;
+}
+
+/**
+ * The words of a mark (`quote`, at `start` of the text `a`) in the text `b` (#805): moved by what was written or deleted
+ * before them, never looked for. `caret` = where the caret is in `b` after an edit made at it: it tells two same places
+ * apart (asked for only then). null = the edit reached the words themselves.
+ */
+export function carry(start: number, end: number, quote: string, a: string, b: string, caret?: () => number | undefined): Carried | null {
+  const d = b.length - a.length;
+  const side = (p: number, oldEnd: number): number | null => {
+    const to = oldEnd <= start ? start + d : p >= end ? start : null;
+    return to !== null && b.startsWith(quote, to) ? to : null;
+  };
+  // The same edit may sit further to the left among repeated characters.
+  const g = textDiff(a, b);
+  let k = 0;
+  while (k < g.p && a[g.p - k - 1] === a[g.oldEnd - k - 1] && b[g.p - k - 1] === b[g.newEnd - k - 1]) k++;
+  if (k && caret) {
+    const c = caret();
+    const at = diffText(a, b, c);
+    const to = at.newEnd === c ? side(at.p, at.oldEnd) : null;
+    if (to !== null) return { start: to, sure: true };
+  }
+  const found = [...new Set([side(g.p, g.oldEnd), side(g.p - k, g.oldEnd - k)])].filter((x): x is number => x !== null);
+  if (found.length === 2) return { start, alt: found.find((x) => x !== start), sure: false };
+  if (found.length) return { start: found[0], sure: true };
+  // Edited in more places at once (a step of Zpět, a replacement, a collaborator): between two of them.
+  let to = start;
+  for (const h of changedPlaces(a, b) ?? [{ a: 0, ae: a.length, b: 0, be: b.length }]) {
+    const x = textDiff(a.slice(h.a, h.ae), b.slice(h.b, h.be));
+    if (h.a + x.oldEnd <= start) to += h.be - h.b - (h.ae - h.a);
+    else if (h.a + x.p < end) return null;
+  }
+  return b.startsWith(quote, to) ? { start: to, sure: false } : null;
+}
+
 /** Every mark of the project put where `f` says (null = left as it is). */
-function putMarks(p: Project, f: (key: string, m: Mark) => Place | null): boolean {
+export function putMarks(p: Project, f: (key: string, m: Mark) => Place | null): boolean {
   let changed = false;
   const next = <T extends Mark>(kind: string, m: T): T => {
     const to = f(`${kind}:${m.id}`, m);
@@ -92,35 +137,63 @@ export type MoveBack = (p: Project, on?: Scripts) => boolean;
  * moved text goes back with that text; one changed meanwhile (a collaborator) stays. `on`: the scripts of a step of Znovu /
  * Zpět – what a collaborator wrote into the paragraphs since then is counted with.
  */
-export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: boolean; back: MoveBack } {
-  const log = new Map<string, { was: Place; now: Place; stays: boolean }>();
+export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: boolean; back: MoveBack; placed: Set<string> } {
+  /** The marks whose place is for the text after the last move (or the last one taken back). */
+  const placed = new Set<string>();
+  const put = (f: (key: string, m: Mark) => Place | null) => (q: Project) => {
+    placed.clear();
+    return putMarks(q, (key, m) => {
+      const to = f(key, m);
+      if (to) placed.add(key);
+      return to;
+    });
+  };
+  const log = new Map<string, { was: Place; now: Place; stays: boolean; slid: boolean }>();
+  /** Only the end of these paragraphs is left, at their start (#804): its marks did move. */
+  const slid = new Set(move.pieces.filter((x) => x.from === x.to && x.at === 0 && x.start > 0 && x.end > x.start).map((x) => x.from));
   const text = (blocks: readonly Block[] | undefined, id: string) => blocks?.find((b) => b.id === id)?.text;
   /** A mark through the pieces, from the texts `a` to the texts `b`. */
   const through = (m: Place, a: ReadonlyMap<string, string>, pieces: readonly TextPiece[], b: ReadonlyMap<string, string>, s?: Scripts): Place | null => {
     const to = placeAfter(shifted(placeOf(m), text(s?.now, m.blockId), a.get(m.blockId)), a, pieces);
     return to && shifted(to, b.get(to.blockId), text(s?.next, to.blockId));
   };
-  const changed = putMarks(p, (key, m) => {
+  /**
+   * A mark on such an end in a step of Zpět / Znovu: moved by what the step gives back or takes away before it, whatever a
+   * collaborator wrote there. `sure` = it is known to be on it (else: when all that is there now stays the end).
+   */
+  const slide = (m: Place, s: Scripts | undefined, sure: boolean): Place | null => {
+    const [a, b] = [text(s?.now, m.blockId), text(s?.next, m.blockId)];
+    if (!slid.has(m.blockId) || a === undefined || b === undefined || !(sure || a.endsWith(b))) return null;
+    const [start, end] = [m.start + b.length - a.length, m.end + b.length - a.length];
+    return start >= 0 && a.slice(m.start, m.end) === m.quote && b.slice(start, end) === m.quote ? { ...placeOf(m), start, end } : null;
+  };
+  const changed = put((key, m) => {
     if (!move.was.has(m.blockId)) return null;
-    const to = through(m, move.was, move.pieces, move.now, on);
+    const end = slide(m, on, false);
+    const to = end ?? through(m, move.was, move.pieces, move.now, on);
     // Whole in its paragraph: its text did not move – a step taken back or made again does not touch the mark. (The first
     // time only its place is made exact: a citation's may be from before what was typed, and the same words joined there now.)
-    const stays = to?.blockId === m.blockId && to.quote === m.quote;
-    log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays });
-    if (stays) return on ? null : to;
+    const whole = to?.blockId === m.blockId && to.quote === m.quote;
+    const stays = whole && !slid.has(m.blockId);
+    log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays, slid: whole && !stays });
+    // (A collaborator wrote before the cut as well: it goes on with its text, `markfollow.ts`.)
+    if (stays || (whole && on && !end)) return on ? null : to;
     if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);
     return to;
-  });
+  })(p);
   const back = move.pieces.map((x) => ({ from: x.to, start: x.at, end: x.at + x.end - x.start, to: x.from, at: x.start }));
   // (What the paragraphs were when the marks of the log were put.)
   const was = (id: string) => text(on?.now, id) ?? move.was.get(id);
   return {
     changed,
+    placed,
     back: (q, s) =>
-      putMarks(q, (key, m) => {
+      put((key, m) => {
         const l = log.get(key);
+        // (null: it goes on with its text, `markfollow.ts`.)
+        if (l?.slid && s) return slide(m, s, true);
         if (!l) return move.now.has(m.blockId) ? through(m, move.now, back, move.was, s) : null;
         return !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
-      }),
+      })(q),
   };
 }

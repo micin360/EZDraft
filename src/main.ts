@@ -31,7 +31,7 @@ import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, devic
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { ConflictPlace, MergeConflict } from './types';
-import { ScriptEditor, type StepSide } from './editor';
+import { ScriptEditor, type CutTies, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
@@ -78,7 +78,7 @@ import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
-import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
+import { orphanMode, applyShotStep, deleteGoneScenesShots, type ShotStep } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
@@ -95,6 +95,8 @@ import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { moveMarks } from './anchormove';
+import { cutTies, DeletedShots, pointedTo } from './cutpaste';
+import { MarkFollower } from './markfollow';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -259,6 +261,16 @@ function trackTyped() {
 }
 /** Marks went with the text of the edit being made (#790). */
 let marksMoved = false;
+/** … and stay on their words when the text around them is edited (#805). */
+const markPlaces: MarkFollower = new MarkFollower({
+  project: () => state.project,
+  text: (id) => editor.getBlock(id)?.text,
+  history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
+  caret: (id) => {
+    const at = editor.selectionInfo();
+    return at?.blockId === id && at.start === at.end ? at.start : undefined;
+  },
+});
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -275,32 +287,59 @@ const editor = new ScriptEditor($('#script'), {
   knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
-  beforeStep: () => trackTyped(),
+  beforeStep: () => {
+    trackTyped();
+    markPlaces.step();
+  },
   // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790), and its
   // revisions' marks (#793).
   textMoved: (move) => {
     let done = moveMarks(state.project, move);
+    /** The places of the marks moved are for the texts of the step already. */
+    const placed = (on?: { next: readonly Block[] }, texts = move.now) => {
+      const next = on && new Map(on.next.map((b) => [b.id, b.text]));
+      markPlaces.moved(done.placed, (id) => (next ?? texts).get(id));
+    };
+    placed();
     const rev = revisions.moveText(move, !state.noRevision);
     marksMoved ||= done.changed || rev.changed;
     return {
       undo: (on) => {
         marksMoved = done.back(state.project, on) || marksMoved;
+        placed(on, move.was);
         marksMoved = rev.undo(on) || marksMoved;
       },
       redo: (on) => {
         done = moveMarks(state.project, move, on);
+        placed(on);
         marksMoved = rev.redo(on) || done.changed || marksMoved;
       },
     };
   },
+  // Paragraphs cut whole and pasted back are moved (#804, D-286): what is on them comes back with them.
+  cutOut: (paras): CutTies =>
+    cutTies(
+      {
+        project: () => state.project,
+        revisions,
+        shots: deletedShots,
+        shotSide,
+        marked: () => (marksMoved = true),
+        shotsBack: () => showNotice('Záběry vložené scény jsou zpátky.', 0),
+      },
+      paras,
+    ),
+  pointedTo: (id) => pointedTo(state.project, id),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
   change: () => {
     state.localEdit = true;
+    const places = markPlaces.edited(editor.replaying);
     scenesEdited();
     cloud.localEdit();
     setDirty(true);
+    if (places) cloud.placesMoved();
     // The marks go to the others together with the text they are on, not a moment after it.
     if (marksMoved) cloud.sendSoon();
     marksMoved = false;
@@ -1706,6 +1745,16 @@ function openShots(sceneId: string) {
  * the same step of Zpět when the project says so (D-144); otherwise they stay „bez scény“.
  */
 let knownScenes: ReadonlySet<string> | null = null;
+/** The shots deleted so: a cut scene pasted back has them again (#804). */
+const deletedShots = new DeletedShots();
+/** A change of the shots as a part of a step of the script. */
+const shotSide = (step: ShotStep): StepSide => {
+  const run = (dir: 'undo' | 'redo') => {
+    if (!applyShotStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    shotView.refresh();
+  };
+  return { undo: () => run('undo'), redo: () => run('redo') };
+};
 function scenesEdited() {
   const now = editor.blockIds();
   const before = knownScenes;
@@ -1714,23 +1763,16 @@ function scenesEdited() {
   if (!before || editor.replaying) return;
   // A scene moved into the stash (#355, D-173) is not deleted: its heading's id comes back with it.
   const stashed = state.project.stash?.paras.map((x) => x.id) ?? [];
+  const had = state.project.shots ?? [];
   const del = deleteGoneScenesShots(state.project, before, stashed.length ? new Set([...now, ...stashed]) : now);
   if (!del) return;
   const { step, count } = del;
-  const ok = editor.addSide({
-    undo: () => {
-      if (!applyShotStep(state.project, step, 'undo')) showNotice(UNDO_SKIPPED_MSG, 0);
-      shotView.refresh();
-    },
-    redo: () => {
-      if (!applyShotStep(state.project, step, 'redo')) showNotice(UNDO_SKIPPED_MSG, 0);
-      shotView.refresh();
-    },
-  });
+  deletedShots.add(had, state.project.shots ?? []);
+  const ok = editor.addSide(shotSide(step));
   // No step of the script to join (never expected): the shots are deleted all the same, as the option says.
   if (!ok) shotView.history.clear();
   shotView.refresh();
-  // Said every time: the option deletes data and a cut scene pasted back is a new scene (D-144).
+  // Said every time: the option deletes data (D-144); a cut scene pasted back has them again (D-286).
   showNotice(`${count === 1 ? 'Smazán 1 záběr' : count < 5 ? `Smazány ${count} záběry` : `Smazáno ${count} záběrů`} odstraněné scény (volba „Smazat se scénou“). Vrátíte ${count === 1 ? 'ho' : 'je'} přes Zpět (Ctrl+Z).`, 0);
 }
 
@@ -2336,6 +2378,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     updateRevisionButton();
     updateLockButton();
   }
+  markPlaces.arrived(p.blocks);
   const now = editor.getBlocks();
   // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
   // Changed by the panel itself (another version of a footnote's text, #688): so too.
@@ -2804,6 +2847,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
@@ -2820,7 +2864,7 @@ const cloud = new CloudController({
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
     const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById()), state.project, p);
-    applyRemoteProject(p, live);
+    applyRemoteProject(p, live, true);
     keepTyped(typed);
   },
   notCarried: (what) => showNotice(notCarriedNotice(what), 1),
@@ -3413,12 +3457,13 @@ function updateTitle() {
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
-/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
-function applyRemoteProject(p: Project, keepHistory = false) {
+/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248); `shared`: as the shared document has them. */
+function applyRemoteProject(p: Project, keepHistory = false, shared = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   sameplace.before();
+  markPlaces.look();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // All of them: a comment may be started after the card is gone (its inspector stays while written in).
   const had = discussed(pr);
@@ -3500,6 +3545,8 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   sameplace.look();
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
+  // The marks go with the text as it is now (#805); the one who wrote it writes their places.
+  if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();
   state.localEdit = false;
   refresh();
   updateRevisionButton();
@@ -3559,6 +3606,7 @@ function scheduleRefresh() {
 function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
+  markPlaces.look();
   state.project.blocks = blocks;
   // The formatting (#353) goes with the text it belongs to, so collaboration and copies see the current one.
   const marks = editor.getTextMarks(blocks);
@@ -3931,6 +3979,7 @@ function loadProject(p: Project, same = false) {
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
+  deletedShots.clear();
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard, same);
   shotView.load();
