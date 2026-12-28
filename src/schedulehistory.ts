@@ -249,8 +249,9 @@ function write(s: ShootingSchedule, set: Change, orders: Map<string, string[]>, 
     if (v === undefined) s.days = s.days.filter((d) => d.id !== id);
     else {
       const d = s.days.find((x) => x.id === id);
-      if (d) Object.assign(d, JSON.parse(v) as DayRec);
-      else s.days.push({ id, ...(JSON.parse(v) as DayRec), items: [] });
+      const { date, title, callTime, notes } = JSON.parse(v) as DayRec;
+      if (d) Object.assign(d, { date, title, callTime, notes });
+      else s.days.push({ id, date, title, callTime, notes, items: [] });
     }
   }
   for (const [k, v] of to) {
