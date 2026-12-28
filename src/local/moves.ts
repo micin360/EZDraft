@@ -15,6 +15,8 @@ export interface Move {
   rev?: Project['rev'];
   /** Its folder and file are being renamed; still here later = the app ended in the middle (#822). */
   going?: boolean;
+  /** The old place's folder as it was written then (what is kept by it has that key). */
+  was?: string;
   until?: number;
 }
 const MAX = 20;

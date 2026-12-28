@@ -4490,7 +4490,9 @@ export class ProjectStore {
     };
     const inFolder = async (name: string): Promise<LocalProject[]> => {
       const dir = await join(base, name);
-      if (await exists(await join(dir, name + PROJECT_EXT))) return [await at(name, dir, name + PROJECT_EXT)];
+      // („.git“ and the like: macOS and Linux don't let the app look there – no reason to list nothing.)
+      const named = exists(await join(dir, name + PROJECT_EXT));
+      if (await (name.startsWith('.') ? named.catch(() => false) : named)) return [await at(name, dir, name + PROJECT_EXT)];
       // (A folder that can't be read is none of ours. „._name“ = what macOS leaves on a network disk.)
       const files = (await readDir(dir).catch(() => [])).filter((f) => !f.isDirectory && !f.name.startsWith('.') && f.name.toLowerCase().endsWith(PROJECT_EXT));
       return Promise.all(files.map((f) => at(projectNameFromFile(f.name), dir, f.name)));
@@ -5108,30 +5110,41 @@ export class ProjectStore {
     const at = this.loc;
     // (Nothing waited for with a project named as its folder: the rename takes its turn for the file at once.)
     const cut = at.kind === 'local' && !namedAsFolder(at) ? await this.unfinishedRename() : null;
+    if (this.readOnly) throw new Error(this.readOnlyWhy); // (editing went to another window meanwhile)
     // What a rename cut off left is finished first (#822): the folder and the file go on together again.
-    if (cut && cut.name !== name) await this.renameStep(at, cut.name).catch(() => undefined);
+    if (cut?.free && cut.name !== name) await this.renameStep(at, cut.name).catch(() => undefined);
     const now = this.moves.get(locKeyOf(at) ?? '')?.loc ?? at;
     if (cut && this.loc !== at && this.loc !== now) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
     await this.renameStep(this.loc === at ? at : now, name);
   }
 
+  /** The open project's file is named otherwise than its folder: a rename may have been cut off (`unfinishedRename`). */
+  get maybeCutOff(): boolean {
+    return this.loc.kind === 'local' && !namedAsFolder(this.loc);
+  }
+
   /**
    * The open project's folder was renamed by the app and its file not yet, because the app ended in between (#822): the
-   * name it was getting. Null = nothing to finish: no note about this very file, or the name is taken. Never the
-   * folder's: one the user named otherwise stays. `from` = the place it had; `own` = nothing else is there since.
+   * name it was getting. Null = nothing to finish, no note about this very file. Never the folder's: one the user named
+   * otherwise stays. `free` = the name isn't taken; `from` = the place it had; `own` = nothing else is there since (what
+   * is kept by it is this project's; its sync prints are brought here). Throws FileForbidden when the old place can't be read yet.
    */
-  async unfinishedRename(): Promise<{ name: string; from: Location & { kind: 'local' }; own: boolean } | null> {
+  async unfinishedRename(): Promise<{ name: string; free: boolean; from: Location & { kind: 'local' }; own: boolean } | null> {
     const loc = this.loc;
     if (loc.kind !== 'local' || !isTauri() || namedAsFolder(loc) || !loc.file.toLowerCase().endsWith(PROJECT_EXT)) return null;
+    const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { join, dirname } = await import('@tauri-apps/api/path');
     try {
-      const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
-      const { join, dirname } = await import('@tauri-apps/api/path');
       const was = loc.file.slice(0, -PROJECT_EXT.length);
       const from: Location & { kind: 'local' } = { kind: 'local', dir: await join(await dirname(loc.dir), was), file: loc.file };
       const m = (await readMoves(from)).reverse().find((x) => x.going && localLockKey(x.dir, '') === localLockKey(loc.dir, ''));
-      if (!m || (await exists(await join(loc.dir, m.file)))) return null;
+      if (!m) return null;
+      if (m.was) from.dir = m.was;
       const here = tryParse(await readTextFile(await join(loc.dir, loc.file)));
       if (!here || !surely(here, m)) return null;
+      // Opened under its new name already: the rename did end, the file was named back by the user.
+      const opened = tryParse((await getDoc(`base:local:${loc.dir}/${m.file}`))?.content ?? '');
+      if (opened && surely(opened, m)) return null;
       let own = !m.until;
       const old = await join(from.dir, from.file);
       if (await exists(old)) {
@@ -5140,8 +5153,11 @@ export class ProjectStore {
         if (!there || surely(there, m)) return null;
         own = false;
       }
-      return this.loc === loc ? { name: m.name, from, own } : null;
-    } catch {
+      const free = !(await exists(await join(loc.dir, m.file)));
+      if (own) await this.bringPrints(from, loc, here.share?.pid);
+      return this.loc === loc ? { name: m.name, free, from, own } : null;
+    } catch (e) {
+      if (isForbidden(e)) throw new FileForbidden(await dirname(loc.dir));
       return null; // (not readable now: it stays as it is)
     }
   }
@@ -5208,7 +5224,7 @@ export class ProjectStore {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const was = tryParse(await readTextFile(await join(loc.dir, loc.file)).catch(() => ''));
     disk.noted = await readMoves(loc);
-    await writeMoves(loc, [...disk.noted.filter((m) => m.until), { dir: newDir, file: newFile, name, rev: was?.rev, ...(isProjectFolder ? { going: true } : {}) }]);
+    await writeMoves(loc, [...disk.noted.filter((m) => m.until), { dir: newDir, file: newFile, name, rev: was?.rev, ...(isProjectFolder ? { going: true, was: loc.dir } : {}) }]);
     let done = false;
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
@@ -5219,11 +5235,13 @@ export class ProjectStore {
       if (r.kind === 'exists') throw new Error(taken);
       if (r.kind === 'missing') throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
       if (r.kind === 'busy') throw new Error('Projekt právě ukládá jiné spuštění aplikace – zkuste to znovu.');
-      // Where the command says it is now (it may name the folder as the system writes it).
-      if (r.kind === 'renamed') follow({ kind: 'local', dir: r.dir, file: r.file });
+      // Where the command says it is now. (The same folder only written the system's way, „\\?\C:\…“, stays as it is
+      // written here: what is kept by the place is found again when it is opened from the list, #822.)
+      const dirOf = (dir: string) => (localLockKey(dir, '') === localLockKey(newDir, '') ? newDir : dir);
+      if (r.kind === 'renamed') follow({ kind: 'local', dir: dirOf(r.dir), file: r.file });
       else if (r.kind === 'half') {
         half = r.why;
-        follow({ kind: 'local', dir: r.dir, file: r.file });
+        follow({ kind: 'local', dir: dirOf(r.dir), file: r.file });
       } else if (r.kind !== 'unsupported') throw new Error(`neočekávaná odpověď (${r.kind})`);
       if (r.kind === 'unsupported') this.native = false;
       else done = true;
@@ -5274,6 +5292,12 @@ export class ProjectStore {
       }
       throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
     }
+  }
+
+  /** The owner's sync prints that didn't get along with the project (F6b): the app ended before. */
+  private async bringPrints(from: Location, now: Location, pid: string | undefined) {
+    const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
+    if ((await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, pid).catch(() => undefined);
   }
 
   /** The file has the name its folder has already: the rename that was cut off is finished (#822). */
@@ -5328,9 +5352,7 @@ export class ProjectStore {
             if (!there || !ours(there)) continue; // another project came there: it went on
             const now: Location = { kind: 'local', dir: to.dir, file };
             if (file === to.file) await moveDone(loc, to); // (ended right after it)
-            // The owner's sync prints didn't get there with it (F6b).
-            const [was, key] = [locKeyOf(from)!, locKeyOf(now)!];
-            if (own && (await getDoc(`wrote:${was}`)) && !(await getDoc(`wrote:${key}`))) await movePrints(was, key, there.share?.pid).catch(() => undefined);
+            if (own) await this.bringPrints(from, now, there.share?.pid);
             return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file), own };
           }
         } catch (e) {
@@ -5339,11 +5361,14 @@ export class ProjectStore {
         }
         // Not readable: maybe it went on. (Nothing known of what it held: further on any project would pass for it.)
         if (unread && !revs.some(Boolean)) continue;
-        const on = { kind: 'local' as const, dir: to.dir, file: to.file };
-        const key = JSON.stringify([moveKey(on), [...new Set(revs.map((r) => r?.id ?? ''))].sort()]);
-        if (seen.has(key) || ways.length > 100) continue;
-        seen.add(key);
-        ways.push({ loc: on, revs });
+        // (Cut off and renamed from there, its file still under the old name: that way too, #822.)
+        for (const file of to.going ? [to.file, loc.file] : [to.file]) {
+          const on = { kind: 'local' as const, dir: to.dir, file };
+          const key = JSON.stringify([moveKey(on), [...new Set(revs.map((r) => r?.id ?? ''))].sort()]);
+          if (seen.has(key) || ways.length > 100) continue;
+          seen.add(key);
+          ways.push({ loc: on, revs });
+        }
       }
     }
     return null;
@@ -5360,7 +5385,8 @@ export class ProjectStore {
     if (loc.kind !== 'local' || localLockKey(loc.dir, loc.file) !== key) return;
     // Only the very same path (separators aside) is followed – a file whose name differs only in letter
     // case may be another project (Linux); not followed -> at worst „file missing“ here, never a wrong file.
-    const sep = (x: string) => x.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    // (Windows' long way „\\?\“ is the same path too.)
+    const sep = (x: string) => x.replace(/\\/g, '/').replace(/^\/\/\?\/(UNC\/)?/i, (_, unc) => (unc ? '//' : '')).replace(/\/{2,}/g, '/');
     if (sep(`${loc.dir}/${loc.file}`) !== sep(to.from)) return;
     const { exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');

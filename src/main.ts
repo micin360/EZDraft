@@ -80,6 +80,7 @@ import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots, type ShotStep } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { finishCutRename } from './cutrename';
 import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
 import { translatedProject, TR_KEYS } from './translation';
@@ -2583,6 +2584,7 @@ const store: ProjectStore = new ProjectStore({
   // Renamed in another window (#52): the backup records the new location; the user is told.
   locationMoved: (name) => {
     scheduleAutosave();
+    if (hub.visible) void hub.show(false); // (its card)
     showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
   },
   // Its unsent changes were discarded in another window (#78): what is shown stays, unsaved.
@@ -3795,10 +3797,7 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
   beforeSwitch: (same) => beforeSwitch(same),
-  moved: (from, to) => {
-    carryVersions(from, to);
-    moveCheckIgnored(from, to);
-  },
+  moved: (from, to) => movePlace(from, to),
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
@@ -4092,12 +4091,15 @@ function afterOpen() {
   endStart();
   setDirty(false);
   scheduleAutosave();
-  // Own shared project: reconnect to its live copy (not when another window edits it, D-071).
-  if (!store.readOnly) void cloud.reconnect();
+  // Own shared project: reconnect to its live copy (not when another window edits it, D-071) – once a rename the app
+  // ended in the middle of is finished (#822).
+  const still = sameProjectStill();
+  const join = () => void (!store.readOnly && cloud.reconnect());
+  if (store.maybeCutOff) void finishRename().finally(() => still() && join());
+  else join();
   // Conflict copies another device made that this one doesn't know yet (taken over without a merge
   // shown here): told once (#29).
   void store.announceCopies(state.project);
-  void finishRename();
 }
 
 // ------------------------------------------------------------------ versions (#176, D-121)
@@ -4664,63 +4666,66 @@ const carryVersions = (from: string, to: string) => void store.place(() => moveV
 
 /** … with the question about access and what follows it (#765). */
 const renameProject = (name: string) => store.place(() => renameNow(name));
-/**
- * A rename the app ended in the middle of (#822) is finished once its project is open, the same way as a rename by the
- * user. When it can't be, the project stays as it is, nothing is asked or said.
- */
-async function finishRename() {
-  const still = sameProjectStill();
-  await store.placed(); // what is kept by the old place has come here first
-  const cut = await store.unfinishedRename();
-  if (!cut || !still() || isReadOnly()) return;
-  const here = store.locKey;
-  if (cut.own && here) {
-    carryVersions(locKeyOf(cut.from)!, here);
-    moveCheckIgnored(locKeyOf(cut.from)!, here);
+/** What the device keeps by a project's place goes with it (`to` null = it isn't known where: only the consent ends). */
+function movePlace(from: string, to: string | null) {
+  if (to) {
+    carryVersions(from, to); // #176
+    moveCheckIgnored(from, to); // the hidden findings too (D-123)
   }
-  await store.place(() => renameNow(cut.name, true));
+  // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
+  moveConsent(from, to);
+  if (to) chatApp?.moved(from);
+}
+/** A rename the app ended in the middle of (#822, D-269), of the project just opened; said once the project is seen. */
+async function finishRename(starting = false): Promise<void> {
+  const done = await finishCutRename({ store, still: sameProjectStill(), readOnly: () => isReadOnly(), movePlace, rename: (name) => store.place(() => renameNow(name, true)) }).catch(() => false);
+  if (!done) return;
+  const text = `Dokončilo se přerušené přejmenování projektu na „${iso(store.name)}“.`;
+  if (!hub.visible && !starting) return showNotice(text, 0);
+  restoredNote = { ...restoredNote, text: restoredNote ? `${restoredNote.text} ${text}` : text };
+  if (hub.visible) void hub.show(false); // its card has the new name
 }
 /** `cutOff`: one the app ended in the middle of, finished by itself. */
-async function renameNow(name: string, cutOff = false) {
+async function renameNow(name: string, cutOff = false): Promise<boolean> {
   const old = store.name;
+  let left: string | null = null; // the place whose things didn't go along yet
   const here = holdsHere((t) => void (cutOff || showNotice(t, 0)));
+  const still = sameProjectStill();
   try {
-    const still = sameProjectStill();
     await store.flush();
-    if (!here()) return;
-    const fromKey = versionProj();
+    if (!here()) return false;
+    const fromKey = (left = versionProj());
     try {
       await store.rename(name);
     } catch (e) {
       // The folder outside the permitted ones (#115): access confirmed, then tried once more.
       if (!(e instanceof FileForbidden) || !access || cutOff) throw e;
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
-        return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+        void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+        return false;
       }
-      if (!here()) return;
+      if (!here()) return false;
       await store.rename(name);
     }
-    // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
-    const toKey = store.locKey;
-    if (still() && toKey) {
-      carryVersions(fromKey, toKey);
-      moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
-    }
-    // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, still() ? toKey : null);
-    chatApp?.moved(fromKey);
+    // What is kept by its place goes with the project – only while it is still the open one (else its key is unknown here).
+    left = null;
+    movePlace(fromKey, still() ? store.locKey : null);
+    if (!still()) chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (!still()) return;
+    if (!still()) return false;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
     void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
     scheduleAutosave();
-    if (cutOff) showNotice(`Dokončilo se přejmenování projektu na „${iso(store.name)}“, které přerušilo ukončení aplikace.`, 0);
+    return true;
   } catch (e) {
-    if (cutOff) return;
-    void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
+    if (!cutOff) void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
+    return false;
+  } finally {
+    // Moved all the same (a rename cut off was finished first, or only the folder was renamed): they go there too.
+    if (left && still() && store.locKey && store.locKey !== left) movePlace(left, store.locKey);
   }
 }
 
@@ -6487,6 +6492,8 @@ void (async () => {
   if (restored === true && alone && cloud.pendingShared) unjoined = { pid: cloud.pendingShared, text: alone };
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
+  // A rename the last run ended in the middle of (#822): before the Projects page lists it and its live copy is joined.
+  if (restored === true && store.maybeCutOff) await finishRename(!startLate || hub.visible);
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
@@ -6519,7 +6526,6 @@ void (async () => {
 })().finally(() => {
   endStart();
   startOver();
-  void finishRename(); // (of the project the start opened)
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();

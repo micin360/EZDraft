@@ -1130,7 +1130,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const was = [host.isDesktop, host.recent, host.openLocal, s.listLocal] as const;
   const opened: string[] = [];
   host.isDesktop = () => true;
-  host.recent = () => ['D:/Moje/Dva/a.aidraft.json', 'D:/Moje/Dva dalsi/z.aidraft.json'].map((path) => ({ path, name: `nedávný ${path.includes('dalsi') ? 'z' : 'a'}`, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
+  host.recent = () => ['D:\\Moje\\Dva\\a.aidraft.json', 'D:/Moje/Dva/s.fountain', 'D:/Moje/Celý/k.aidraft.json', 'D:/Moje/Celý dalsi/z.aidraft.json'].map((path) => ({ path, name: `nedávný ${/([^\\/])\.[a-z.]+$/.exec(path)![1]}`, at: 0 })) as unknown as ReturnType<HubHost['recent']>;
   host.openLocal = async (p) => void opened.push(p.name);
   s.listLocal = async () => [...['a', 'b'].map((name) => ({ name, dir: 'D:/Moje/Dva', file: `${name}.aidraft.json`, modified: 0 })), { name: 'Celý', dir: 'D:/Moje/Celý', file: 'Celý.aidraft.json', modified: 0 }];
   s.loc = { kind: 'local', dir: 'D:\\Moje\\Dva', file: 'a.aidraft.json' };
@@ -1143,7 +1143,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   card('b')!.querySelector<HTMLButtonElement>('.hub-open')!.click();
   await settle();
   eq('#822 … the other one is opened', opened, ['b']);
-  eq('#822 a recent file is hidden only in a folder listed, not in one whose name begins the same', [!!card('nedávný a'), !!card('nedávný z')], [false, true]);
+  eq('#822 a recent file is hidden when it has a card or is in a project’s own folder; another file of a mixed folder and a folder whose name begins the same stay', ['a', 's', 'k', 'z'].map((x) => !!card(`nedávný ${x}`)), [false, true, false, true]);
   s.loc = { kind: 'memory' };
   [host.isDesktop, host.recent, host.openLocal, s.listLocal] = was;
 }

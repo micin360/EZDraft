@@ -26,6 +26,11 @@ let hung = false;
 /** Folders that can't be read. */
 const closed = new Set<string>();
 let calls = 0;
+/** The most answers of the disk waited for at once. */
+let atOnce = 0;
+let waiting = 0;
+/** Folders the app may not look into. */
+const forbidden = new Set<string>();
 /** How long an answer of the disk takes (a network folder). */
 let latency = 0;
 (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
@@ -33,7 +38,10 @@ let latency = 0;
     const p = args?.path !== undefined ? norm(String(args.path)) : '';
     if (cmd.startsWith('plugin:fs|')) {
       calls++;
+      atOnce = Math.max(atOnce, ++waiting);
       if (latency) await new Promise((r) => setTimeout(r, latency));
+      waiting--;
+      if ([...forbidden].some((d) => p.startsWith(`${d}/`))) throw new Error(`forbidden path: ${p}, maybe it is not allowed on the scope for \`allow-exists\` permission in your capability file`);
     }
     switch (cmd) {
       case 'plugin:fs|exists':
@@ -73,7 +81,7 @@ let latency = 0;
           return new Promise(() => undefined);
         }
         fs.renameSync(`${dir}/${a.file}`, `${dir}/${a.toFile}`);
-        return { kind: 'renamed', dir, file: a.toFile };
+        return { kind: 'renamed', dir: `//?/${dir}`, file: a.toFile }; // (written the system's way, as on Windows)
       }
       case 'plugin:path|join':
         return norm((args.paths as string[]).join('/'));
@@ -93,6 +101,8 @@ const { ProjectStore } = await import('../src/store');
 const { ProjectLocks, localLockKey } = await import('../src/local/projectlock');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { readMoves, writeMoves } = await import('../src/local/moves');
+const { getDoc, putDoc, deleteDocs } = await import('../src/local/db');
+const { finishCutRename } = await import('../src/cutrename');
 
 const BASE = `${TMP}/AIDraft`;
 fs.mkdirSync(BASE);
@@ -136,11 +146,21 @@ const tree = (dir: string, root = BASE): Record<string, string> => {
   }));
 };
 const cards = async (dir: string, root?: string) => (await win().store.listLocal(root)).filter((p) => p.dir === `${root ?? BASE}/${dir}`).map((p) => [p.name, p.file]).sort();
-/** As main.ts does it once a project is open. */
+/** As main.ts does it once a project is open; what went with the project's place is noted. */
+let went: [string, string | null][] = [];
+let locked = false;
+let left = false;
 const finish = async (w: W): Promise<string | null> => {
-  const cut = (await (w.store as unknown as { unfinishedRename?(): Promise<{ name: string } | null> }).unfinishedRename?.()) ?? null;
-  if (cut) await w.store.rename(cut.name);
-  return cut?.name ?? null;
+  went = [];
+  const short = (k: string | null) => k && k.replace(`local:${BASE}/`, '').replaceAll(EXT, '');
+  const done = await finishCutRename({
+    store: w.store,
+    still: () => !left,
+    readOnly: () => locked,
+    movePlace: (a, b) => void went.push([short(a)!, short(b)]),
+    rename: (name) => w.store.rename(name).then(() => true, () => false),
+  });
+  return done ? w.store.name : null;
 };
 /** Opened from <from>, F2 to <to>, the app ends when only the folder is renamed. */
 const cutOff = async (from: string, to: string, p: Project, root = BASE) => {
@@ -240,6 +260,10 @@ native = true;
   closed.add(`${BASE}/Zavrena`);
   eq('a folder that can’t be read: the others are listed', [await cards('Zavrena'), (await cards('Dva')).length], [[], 2]);
   closed.clear();
+  fs.mkdirSync(`${BASE}/.git`);
+  forbidden.add(`${BASE}/.git`);
+  eq('a hidden folder the app may not look into: the others are listed', (await cards('Dva')).length, 2);
+  forbidden.clear();
 }
 
 // ---- never over another file, only this very project
@@ -273,8 +297,7 @@ native = true;
   await t.store.createLocal('Misto', BASE);
   const s = win();
   await open(s, moved);
-  const own = ((await (s.store as unknown as { unfinishedRename?(): Promise<{ own: boolean } | null> }).unfinishedRename?.()) ?? null)?.own;
-  eq('another project at the old place: finished, that one stays and keeps what is stored by its place', [own, await finish(s), tree('Misto'), tree('Misto nove')], [false, 'Misto nove', { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
+  eq('another project at the old place: finished, that one stays and keeps what is stored by its place', [await finish(s), went, tree('Misto'), tree('Misto nove')], ['Misto nove', [['Misto/Misto', null]], { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
 
   // A project of an old version, without its stamp
   const bare = await cutOff('Bez', 'Bez razitka', project('Stará verze.', false));
@@ -297,6 +320,103 @@ native = true;
   const m = win();
   await open(m, later);
   eq('written and saved before it is finished: the same project', [await finish(m), tree('Psano dal')], ['Psano dal', { [`Psano dal${EXT}`]: 'Po pádu.' }]);
+}
+
+// ---- what the device keeps by the place, the ways a finish is not made
+{
+  const at = (a: string, b: string) => `local:${BASE}/${a}/${b}${EXT}`;
+  const print = (key: string) => putDoc({ key: `wrote:${key}`, content: 'otisk', version: key });
+  const path = await cutOff('Udaje', 'Udaje nove', project('Moje.'));
+  await print(at('Udaje', 'Udaje'));
+  const w = win();
+  await open(w, path);
+  eq('what is kept by the old place goes along: first to where the project is, the sync print to the end', [await finish(w), went, !!(await getDoc(`wrote:${at('Udaje', 'Udaje')}`)), (await getDoc(`wrote:${at('Udaje nove', 'Udaje nove')}`))?.content], ['Udaje nove', [['Udaje/Udaje', 'Udaje nove/Udaje']], false, 'otisk']);
+
+  // A foreign file put at the old place outside the app: nothing kept there is this project's
+  const path2 = await cutOff('Cizi', 'Cizi nove', project('Moje.'));
+  await print(at('Cizi', 'Cizi'));
+  put(`Cizi/Cizi${EXT}`, project('Zvenku.'));
+  const v = win();
+  await open(v, path2);
+  eq('another file put at the old place outside the app: only the consent there ends', [await finish(v), went, !!(await getDoc(`wrote:${at('Cizi', 'Cizi')}`)), tree('Cizi')], ['Cizi nove', [['Cizi/Cizi', null]], true, { [`Cizi${EXT}`]: 'Zvenku.' }]);
+
+  // A project made at the old place and gone again: what is kept there may be of that one
+  const path3 = await cutOff('Zas', 'Zas nove', project('Moje.'));
+  const t = win();
+  t.shown = project('Nový.');
+  await t.store.createLocal('Zas', BASE);
+  fs.rmSync(`${BASE}/Zas`, { recursive: true });
+  const u = win();
+  await open(u, path3);
+  eq('a project made at the old place, gone since: the same', [await finish(u), went], ['Zas nove', [['Zas/Zas', null]]]);
+
+  // The name taken: what is kept goes to where the project is all the same; then F2 to a taken name and to a free one
+  const path4 = await cutOff('Kam', 'Kam nove', project('Moje.'));
+  put(`Kam nove/Kam nove${EXT}`, project('Cizí.'));
+  const s = win();
+  await open(s, path4);
+  const taken = [await finish(s), went];
+  await s.store.rename('Kam jinam');
+  eq('the name taken: what is kept goes to the project; a backup naming the old place finds it also after F2', [taken, (await win().store.movedOff({ kind: 'local', dir: `${BASE}/Kam`, file: `Kam${EXT}` }))?.name], [[null, [['Kam/Kam', 'Kam nove/Kam']]], 'Kam jinam']);
+
+  // Read-only here, another project opened meanwhile
+  const path5 = await cutOff('Jen', 'Jen cteni', project('Moje.'));
+  const r = win();
+  await open(r, path5);
+  locked = true;
+  const no = await finish(r);
+  locked = false;
+  left = true;
+  const gone = await finish(r);
+  left = false;
+  eq('read-only, or another project open: nothing done', [no, gone, went, Object.keys(tree('Jen cteni'))], [null, null, [], [`Jen${EXT}`]]);
+  // The project switched while F2 looks: the other one is never renamed
+  put(`Druhy/Druhy${EXT}`, project('Druhý.'));
+  const f2 = r.store.rename('Uplne jinak').then(() => 'ok', () => 'refused');
+  r.store.set({ kind: 'local', dir: `${BASE}/Druhy`, file: `Druhy${EXT}` }, 'Druhy');
+  eq('another project opened during F2: that one stays', [await f2, tree('Druhy'), r.store.name], ['refused', { [`Druhy${EXT}`]: 'Druhý.' }, 'Druhy']);
+  // F2 to a taken folder: the rename cut off is finished, the new one refused
+  const x = win();
+  await open(x, path5);
+  eq('F2 to a taken name', [await x.store.rename('Druhy').then(() => 'ok', () => 'refused'), Object.keys(tree('Jen cteni')), x.store.name], ['refused', [`Jen cteni${EXT}`], 'Jen cteni']);
+
+  // The old place can't be read yet: F2 says which folder it needs
+  const path6 = await cutOff('Pristup', 'Pristup novy', project('Moje.'));
+  const y = win();
+  await open(y, path6);
+  forbidden.add(`${BASE}/Pristup`);
+  const auto = await finish(y);
+  const why = await y.store.rename('Pristup jiny').catch((e: { name?: string; path?: string }) => [e.name, e.path]);
+  forbidden.clear();
+  eq('the old place not permitted: by itself nothing, F2 asks for the folder around', [auto, why, Object.keys(tree('Pristup novy'))], [null, ['FileForbidden', BASE], [`Pristup${EXT}`]]);
+
+  // A rename that fails leaves nothing to finish
+  const z = win();
+  await open(z, put(`Nejde/Nejde${EXT}`, project('Moje.')));
+  await z.store.rename('Druhy').catch(() => undefined);
+  eq('a rename that failed: no note', await note('Nejde'), []);
+  // Ended right after the whole rename, opened since, then the file named back by the user
+  const p = project('Celé.');
+  const whole = put(`Hotovo nove/Hotovo nove${EXT}`, p);
+  await writeMoves({ dir: `${BASE}/Hotovo`, file: `Hotovo${EXT}` }, [{ dir: `${BASE}/Hotovo nove`, file: `Hotovo nove${EXT}`, name: 'Hotovo nove', rev: p.rev, going: true }]);
+  await open(win(), whole);
+  fs.renameSync(whole, `${BASE}/Hotovo nove/Hotovo${EXT}`);
+  const q = win();
+  await open(q, `${BASE}/Hotovo nove/Hotovo${EXT}`);
+  eq('opened under the new name, then named back by the user: left so', [await finish(q), Object.keys(tree('Hotovo nove'))], [null, [`Hotovo${EXT}`]]);
+  await deleteDocs(`wrote:${at('Cizi', 'Cizi')}`);
+}
+
+// ---- main.ts (can't run here): finished before the live copy is joined and before the Projects page is read
+{
+  const main = fs.readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  const opened = main.slice(main.indexOf('function afterOpen()'));
+  const start = main.slice(main.indexOf('await opener.restoreLast('));
+  const order = (s: string, ...parts: string[]) => parts.map((x) => s.indexOf(x)).every((n, i, all) => n >= 0 && (!i || n > all[i - 1]));
+  eq('main.ts: after an opening and at the start', [
+    opened.includes('if (store.maybeCutOff) void finishRename().finally(() => still() && join());\n  else join();'),
+    order(start, 'await finishRename(', 'await cloud.init()', 'void hub.show(end.focus)'),
+  ], [true, true]);
 }
 
 // ---- the end right after the whole rename: nothing is left to finish
@@ -329,8 +449,7 @@ native = true;
   let free!: () => void;
   void new ProjectLocks(lh.client('drzi'), lb.client('drzi')).withIo(localLockKey(`${BASE}/Zamek novy`, `Zamek${EXT}`), () => new Promise<void>((r) => (free = r)), 1000);
   await wait(10);
-  const r = await finish(c).catch(() => 'refused');
-  eq('while another window writes the file: nothing renamed', [r, Object.keys(tree('Zamek novy'))], ['refused', [`Zamek${EXT}`]]);
+  eq('while another window writes the file: nothing renamed', [await finish(c), Object.keys(tree('Zamek novy'))], [null, [`Zamek${EXT}`]]);
   free();
   await wait(10);
   eq('… the next opening finishes it', [await finish(c), Object.keys(tree('Zamek novy'))], ['Zamek novy', [`Zamek novy${EXT}`]]);
@@ -368,11 +487,11 @@ native = true;
     latency = ms;
     const t0 = performance.now();
     await before();
-    calls = 0;
+    calls = atOnce = 0;
     const t = performance.now();
     const list = await s.listLocal(BIG);
     console.log(`NOTE 300 projects, 100 other folders, one with 5000 files, an answer of the disk takes ${ms} ms more: ${Math.round(performance.now() - t)} ms, ${calls} calls (before #822 ${Math.round(t - t0)} ms)`);
-    eq(`a big folder (${ms} ms): every project; two calls for a project, two for another folder`, [list.length, calls <= 2 + 300 * 2 + 101 * 2], [300, true]);
+    eq(`a big folder (${ms} ms): every project; two calls for a project, two for another folder; more folders at once, not all`, [list.length, calls <= 2 + 300 * 2 + 101 * 2, !ms || (atOnce >= 8 && atOnce <= 16)], [300, true, true]);
   }
   latency = 0;
 }

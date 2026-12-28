@@ -1272,8 +1272,11 @@ export class ProjectsHub {
 
     // Other recent files (outside Documents/AIDraft and the network folders)
     if (this.host.isDesktop() && (this.filter === 'all' || this.filter === 'local')) {
-      const known = new Set([...this.local, ...this.network, ...this.libProjects].map((p) => p.dir));
-      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && ![...known].some((d) => within(r.path, d)));
+      // Hidden with what has its card: the whole folder of a project, or (a folder named otherwise, #822) only the file.
+      const listed = [...this.local, ...this.network, ...this.libProjects];
+      const folders = new Set(listed.filter((p) => !inFolder(p)).map((p) => p.dir));
+      const files = new Set(listed.map((p) => localLockKey(p.dir, p.file)));
+      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && !files.has(localLockKey(r.path, '')) && ![...folders].some((d) => within(r.path, d)));
       if (recent.length) {
         out.push(
           this.section(
