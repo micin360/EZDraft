@@ -49,11 +49,18 @@ const io: DriveIO = {
   open: async (id) => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(drive.get(id)!.length) }, content: drive.get(id)!, folderId: null }),
 };
 const files = new Map<string, string>();
+/** The desktop app: a file on the computer can be opened. */
+const desktop = (on: boolean) => {
+  const g = window as unknown as Record<string, unknown>;
+  if (on) g.__TAURI_INTERNALS__ = { invoke: async (cmd: string, a: { paths: string[] }) => (cmd === 'plugin:path|join' ? a.paths.join('/') : null) };
+  else delete g.__TAURI_INTERNALS__;
+};
 const DIR = 'C:/Film';
 const hub = new FakeLockHub();
 const bus = new FakeBusHub();
 let ls = new FakeStorage();
 let nId = 0;
+let opened = 0;
 
 function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?: boolean; session?: FakeStorage } = {}) {
   const w = { shown: newProject(), dirty: false, at: 1000, joins: null as string | null, quota: 0 };
@@ -63,11 +70,14 @@ function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?:
     { locks: new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue: new SyncQueue() },
   );
   const bases = (store as unknown as { bases: Map<string, { content: string; version: string }> }).bases;
+  store.peekLocal = async (path) => files.get(path)!;
+  store.localBase = async () => DIR;
   store.openLocal = async (path, _still, accept) => {
     const content = files.get(path)!;
     if (accept && !accept(content)) throw new Error('declined');
     const file = path.slice(DIR.length + 1);
     store.set({ kind: 'local', dir: DIR, file }, file);
+    opened++;
     bases.set(`local:${path}`, { content, version: '1' });
     return content;
   };
@@ -163,6 +173,7 @@ async function begin(id: string, place: Place, big: boolean, o: Parameters<typeo
   await W.go(3000);
   await W.writer.write();
   await W.backups.settled();
+  await wait(2); // (the time of what follows is a later one)
   return W;
 }
 
@@ -183,10 +194,13 @@ for (const place of ['memory', 'drive', 'local', 'shared'] as const) {
       await wait(10);
       W.kill(disk);
       const N = open(`${id}n`);
+      desktop(place === 'local');
+      opened = 0;
       const r = await N.opener.restoreLast();
+      desktop(false);
       const all = ['původní', ...(big ? ['velký'] : []), 'předtím', ...(ms > LOG_MS ? ['poslední'] : [])];
-      got.push([r.r, texts(N.w.shown), N.store.locKey, N.store.pending, r.kept ?? null, /Doplnil jsem je ze zálohy|Obnovena záloha/.test(r.note ?? '') || N.w.joins === 'pG']);
-      want.push([true, all, place === 'drive' ? `drive:${id}` : place === 'local' ? `local:${DIR}/${id}` : null, place === 'drive' || place === 'local', null, true]);
+      got.push([r.r, texts(N.w.shown), N.store.locKey, N.store.pending, r.kept ?? null, opened, (place === 'drive' || place === 'local' ? /Doplnil jsem je ze zálohy/ : /Obnovena záloha/).test(r.note ?? '') || N.w.joins === 'pG']);
+      want.push([true, all, place === 'drive' ? `drive:${id}` : place === 'local' ? `local:${DIR}/${id}` : null, place === 'drive' || place === 'local', null, place === 'local' ? 1 : 0, true]);
       N.kill({});
     }
     eq(`ended 0.3 / 0.6 / 1 / 2 s after the last key, ${place}, ${big ? 'big' : 'usual'}: all but the last half a second, said`, got, want);
@@ -221,9 +235,29 @@ for (const [n, change] of [['jiným programem', (c: string) => c.replace('původ
   W.kill(disk);
   files.set(`${DIR}/LX`, change(files.get(`${DIR}/LX`)!));
   const N = open('LXn');
+  desktop(true);
   const r = await N.opener.restoreLast();
+  desktop(false);
   const list = await N.backups.list();
   eq(`local: the file changed ${n} – it is opened, the backup offered with the last words`, [texts(N.w.shown).includes('moje'), !!r.kept, N.store.pending, list.length, texts((await N.backups.readFull(list[0]?.id))?.project)], [false, true, false, 1, ['původní', 'moje']]);
+  N.kill({});
+}
+
+{
+  // The file chosen on the Projects page: the same (#739)
+  await clean();
+  const W = await begin('LP', 'local', false);
+  const disk = ls.snapshot();
+  W.type('moje');
+  await W.go(700);
+  W.kill(disk);
+  const N = open('LPn');
+  await N.backups.start({ abandoned: false });
+  desktop(true);
+  await N.opener.openPath(`${DIR}/LP`);
+  await wait(30);
+  desktop(false);
+  eq('local: the file opened by the user – its changes go on in it, nothing left beside it', [texts(N.w.shown), N.store.pending, await N.backups.list()], [['původní', 'moje'], true, []]);
   N.kill({});
 }
 

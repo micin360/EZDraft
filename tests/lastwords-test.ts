@@ -580,9 +580,10 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const okBig = bigBackups();
   let stored!: (ok: boolean) => void;
   let hold = false;
+  let asks = 0;
   const big: BigStore = {
     ...okBig,
-    putNow: (p, c, i, n) => (hold ? { key: `${p}nikdy`, stored: new Promise((r) => (stored = r)) } : okBig.putNow!(p, c, i, n)),
+    putNow: (p, c, i, n) => (hold ? { key: `${p}nikdy${++asks}`, stored: new Promise((r) => (stored = r)) } : okBig.putNow!(p, c, i, n)),
   };
   const A = open('W', { big });
   await A.onDrive('w1', proj('Velký 2', 'y'.repeat(5.4 * 1024 * 1024)));
@@ -2235,7 +2236,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await kill(W, P, id);
     const N = open(`${id}n`, { sudden: true, session });
     const r = await N.opener.restoreLast();
-    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, Object.keys((raw.patch as [1, object] | undefined)?.[1] ?? { chybí: 1 }), raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, saved ? [] : ['rev'], 1, null, false, saved ? 'zapsané' : 'velký']);
+    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, Object.keys((raw.patch as [1, object] | undefined)?.[1] ?? { chybí: 1 }), raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, saved ? ['blocks', 'rev'] : ['rev'], 1, null, false, saved ? 'zapsané' : 'velký']);
     await over(N, `${id}n`);
   }
 
