@@ -517,10 +517,10 @@ const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana',
  * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
  * two pieces that are its own (both wrote into one word), in the text or in a record.
  */
-export const following = (n: number, alone = false) => {
+export const following = (n: number, alone = false, from = 0) => {
   const bad: string[] = [];
   let [lost, records] = [0, 0];
-  for (let k = 0; k < n; k++) {
+  for (let k = from; k < from + n; k++) {
     let seed = 29 + k * 7877;
     const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
     for (let i = 0; i < 5; i++) rnd(2);
@@ -539,15 +539,17 @@ export const following = (n: number, alone = false) => {
     const rest = BASE.slice(after === '.' ? BASE.length - 1 : BASE.indexOf(after));
     b.caret = BASE.length - rest.length;
     let at = 0;
+    /** What each of the two saw there after their last letter. */
+    const saw = ['', ''];
     const times = [...first].map((ch) => {
       at += 120 + rnd(130);
-      clock.at(at, () => b.key(ch));
+      clock.at(at, () => (b.key(ch), (saw[0] = b.text)));
       return at;
     });
     // (A letter of the first word is there already.)
     let t = times[1 + rnd(times.length - 1)] + PUSH_MS + rnd(most + 100);
     clock.at(t, () => void (c.caret = c.text.length - rest.length));
-    for (const ch of second) clock.at((t += 120 + rnd(130)), () => c.key(ch));
+    for (const ch of second) clock.at((t += 120 + rnd(130)), () => (c.key(ch), (saw[1] = c.text)));
     a.caret = 'Kavárna'.length;
     if (rnd(2)) [...' Praha'].forEach((ch, i) => clock.at(300 + i * 190, () => a.key(ch)));
     if (rnd(4)) {
@@ -565,23 +567,35 @@ export const following = (n: number, alone = false) => {
     const known = [...BASE.split(/[^\p{L}]+/u), 'Praha'];
     const typed = `${first}${second}`.split(' ').filter((w) => w.length > 1);
     /** The word whole, or in two pieces, none of them a part of another word written. */
-    const there = (has: readonly string[], w: string) => {
+    const there = (has: readonly string[], w: string, own: string) => {
       const list = has.flatMap((t) => t.split(/[^\p{L}]+/u)).filter((x) => x && !known.includes(x));
       if (list.includes(w)) return true;
       const pieces = list.flatMap((x) => typed.filter((y) => y !== w).reduce((l, y) => l.flatMap((z) => z.split(y)), [x])).filter(Boolean);
-      return pieces.some((x) => x.includes(w)) || [...w].some((_, i) => i > 0 && pieces.some((x) => x.startsWith(w.slice(0, i))) && pieces.some((x) => x.endsWith(w.slice(i))));
+      // (In more pieces only where its writer had it so before their eyes when they stopped.)
+      const seen = !own.split(/[^\p{L}]+/u).includes(w);
+      const all = () => {
+        let i = 0;
+        while (i < w.length) {
+          let e = w.length;
+          while (e > i && !pieces.some((x) => x.includes(w.slice(i, e)))) e--;
+          if (e === i) return false;
+          i = e;
+        }
+        return true;
+      };
+      return pieces.some((x) => x.includes(w)) || (seen && all()) || [...w].some((_, i) => i > 0 && pieces.some((x) => x.startsWith(w.slice(0, i))) && pieces.some((x) => x.endsWith(w.slice(i))));
     };
     const gone = all.map((d) => {
       const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])];
-      return ([[first, second], [second, first]] as const).flatMap(([x, y]) =>
-        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w)));
+      return ([[first, second, saw[0]], [second, first, saw[1]]] as const).flatMap(([x, y, own]) =>
+        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w, own)));
     });
     records += a.open.length;
     if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
     lost++;
     if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
   }
-  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random runs: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
+  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
   eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {

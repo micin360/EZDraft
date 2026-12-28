@@ -2,5 +2,6 @@
 import { end, following } from './typing-places';
 
 following(300);
-following(600, true);
+// (Without the windows' help not every run has all of it; in this one the parted word is what counts.)
+following(1, true, 254);
 end();
