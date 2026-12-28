@@ -53,15 +53,22 @@ eq('a word deleted, the same one elsewhere is not selected instead', movedRange(
   eq('a full stop is no word that stayed', [to?.s.el === was[2], to?.s.offset, to?.e.offset], [true, 0, 4]);
 }
 
-for (const [what, above, gone, off, exp] of [
+for (const [what, above, gone, off, exp, was0 = 'Vítr fouká.'] of [
   ['a comma is the same', 'Vítr fouká. Ne, spí.', 'Ano, jde.', 0, null],
   ['the end of a word is the same', 'Vítr fouká. Je tu most.', 'Bylo mu dost.', 0, null],
   ['… selected from inside that word', 'Vítr fouká. Je tu most.', 'Bylo mu dost.', 10, null],
   ['a word further on is the same', 'Vítr fouká. Ano, spí.', 'Ano, jde.', 0, null],
+  ['the end of a new word is the same', 'Vítr ji najde.', 'Ano, jde.', 0, null],
   ['its last words are left', 'Vítr jde domů.', 'Petr dnes jde domů.', 0, 5],
-] as [string, string, string, number, number | null][]) {
+  ['its last words are left, another one written above', 'Studený vítr jde domů.', 'Petr dnes jde domů.', 0, 13],
+  ['joined to it', 'Vítr fouká.Petr jde.', 'Petr jde.', 0, 11],
+  ['the one above had the same words, a full stop added', 'Vítr jde.', 'Petr jde.', 0, null, 'Vítr jde'],
+  ['the one above had the same words, more of them added', 'On jde. Vítr jde.', 'Petr jde.', 0, null, 'Vítr jde.'],
+  ['the one above ended with it', 'Studený vítr. Ne.', 'Ne.', 0, null, 'Vítr. Ne.'],
+  ['the one above ended with it, joined', 'Vítr. Ne.Ne.', 'Ne.', 0, 9, 'Vítr. Ne.'],
+] as [string, string, string, number, number | null, string?][]) {
   // The one with the start of the selection deleted, the one above written into at once.
-  const was = ['Vítr fouká.', gone, 'Prší.'].map((t) => ({ t }));
+  const was = [was0, gone, 'Prší.'].map((t) => ({ t }));
   const text = (p: { t: string }) => (p === was[0] ? above : p.t);
   const go = (el: number, offset: number) => {
     const to = movedSelection(was, was.map((p) => p.t), [was[0], was[2]], text, { el: was[1], offset: off }, { el: was[el], offset });

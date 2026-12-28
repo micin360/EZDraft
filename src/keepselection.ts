@@ -4,12 +4,14 @@
  */
 import { lis } from './lis';
 import { movedRange } from './livefield';
-import { inPair, sameEnd, textDiff } from './textdiff';
+import { matchMap } from './local/mergetext';
+import { inPair, sameEnd, sameStart, textDiff } from './textdiff';
 
 /** The most text (in characters, before and after) looked through for the words of paragraphs that are gone. */
 const LONG = 40000;
 /** A letter or a digit. */
 const WORD = /[\p{L}\p{N}]/u;
+const WORDS = /[\p{L}\p{N}]+/gu;
 
 export interface Place<T> {
   el: T;
@@ -74,16 +76,13 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
-    // Selected from a paragraph that is gone (or from the end of the one above it): left of it is only what the text here still
-    // ends with, whole words that were not above it already. Anything else that looks like it was written or stood there before.
+    // Selected from a paragraph that is gone (or from the end of the one above it): only what is surely left of it. A new text
+    // that looks like it, or one that was not selected, is never taken for it.
     const under = before.slice(h < 0 ? 0 : texts[h].length + 1);
-    const joined = h >= 0 && after.endsWith(under) && after.length >= before.length - 1;
+    const joined = h >= 0 && after.startsWith(texts[h]) && after.endsWith(under) && after.length >= before.length - 1;
     if (!joined && m - from > 1 && i >= from && i < m && (i > h || x === texts[h].length)) {
-      let f = before.length - sameEnd(before, after);
-      if (WORD.test(before[f - 1] ?? '')) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
-      f = Math.max(x, f + /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length);
-      const left = before.slice(f);
-      if (f < y && WORD.test(left) && after.split(left).length > before.slice(0, x).split(left).length) [a, b] = [f, y].map((o) => after.length - before.length + o);
+      const f = Math.max(x, leftFrom(before, after, x));
+      if (f < y && WORD.test(before.slice(f, y))) [a, b] = [f, y].map((o) => after.length - before.length + o);
       // Nothing: from the text below on – or still from the end of the one above, when it was selected from there.
       else a = b = i > h ? after.length : movedRange(texts[h], after, x, x)[0];
     }
@@ -150,4 +149,27 @@ function largest<T>(was: readonly T[], texts: readonly string[], now: readonly T
   }
   done();
   return best;
+}
+
+/**
+ * From where the end of `before` (of which nothing before `x` was selected) is surely still the end of `after`: whole words
+ * that can't be those from before `x`.
+ */
+function leftFrom(before: string, after: string, x: number): number {
+  const by = before.length - after.length;
+  let f = before.length - sameEnd(before, after);
+  const start = sameStart(before, after);
+  // Only deleted from one place to another: all up to there is what was before it.
+  const deleted = by >= 0 && start >= f - by;
+  if (deleted) f = by + start;
+  else {
+    const [a, b] = [before.slice(0, x), after].map((t) => [...t.matchAll(WORDS)]);
+    const [p, q] = [a, b].map((l) => l.map((w) => w[0].toLowerCase()));
+    // The last word here that may be one of them, whichever of the same words they are matched to.
+    const back = matchMap([...p].reverse(), [...q].reverse()).find((n) => n >= 0);
+    const last = back === undefined ? undefined : b[q.length - 1 - back];
+    if (last) f = Math.max(f, by + last.index + last[0].length);
+  }
+  if (WORD.test(before[f - 1] ?? '') || (!deleted && WORD.test(after[f - by - 1] ?? ''))) f += /^[\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
+  return f + /^[^\p{L}\p{N}]*/u.exec(before.slice(f))![0].length;
 }
