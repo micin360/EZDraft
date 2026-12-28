@@ -76,21 +76,24 @@ export interface Carried {
 /**
  * The words of a mark (`quote`, at `start` of the text `a`) in the text `b` (#805): moved by what was written or deleted
  * before them, never looked for. `caret` = where the caret is in `b` after an edit made at it: it tells two same places
- * apart. null = the edit reached the words themselves.
+ * apart (asked for only then). null = the edit reached the words themselves.
  */
-export function carry(start: number, end: number, quote: string, a: string, b: string, caret?: number): Carried | null {
+export function carry(start: number, end: number, quote: string, a: string, b: string, caret?: () => number | undefined): Carried | null {
   const d = b.length - a.length;
   const side = (p: number, oldEnd: number): number | null => {
     const to = oldEnd <= start ? start + d : p >= end ? start : null;
     return to !== null && b.startsWith(quote, to) ? to : null;
   };
-  const at = diffText(a, b, caret);
-  const last = side(at.p, at.oldEnd);
-  if (last !== null && at.newEnd === caret) return { start: last, sure: true };
   // The same edit may sit further to the left among repeated characters.
   const g = textDiff(a, b);
   let k = 0;
   while (k < g.p && a[g.p - k - 1] === a[g.oldEnd - k - 1] && b[g.p - k - 1] === b[g.newEnd - k - 1]) k++;
+  if (k && caret) {
+    const c = caret();
+    const at = diffText(a, b, c);
+    const to = at.newEnd === c ? side(at.p, at.oldEnd) : null;
+    if (to !== null) return { start: to, sure: true };
+  }
   const found = [...new Set([side(g.p, g.oldEnd), side(g.p - k, g.oldEnd - k)])].filter((x): x is number => x !== null);
   if (found.length === 2) return { start, alt: found.find((x) => x !== start), sure: false };
   if (found.length) return { start: found[0], sure: true };

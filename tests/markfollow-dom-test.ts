@@ -566,7 +566,7 @@ eq('a note written into while its text moves: both kept, no conflict', [d.p.note
 // ---- carry itself
 eq('text written in the words: not told', carry(4, 9, 'slovo', 'Ano slovo', 'Ano slxovo'), null);
 eq('the same words beside, no caret: both places are named', carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B'), { start: 2, alt: 8, sure: false });
-eq('… with the caret', [carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', 8)?.start, carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', 13)?.start], [8, 2]);
+eq('… with the caret', [carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', () => 8)?.start, carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', () => 13)?.start], [8, 2]);
 
 // ---- the app is wired as here
 {

@@ -131,12 +131,15 @@ export class MarkFollower {
     if (changed.size) {
       const seen = new Set<string>();
       const carets = new Map<string, number | undefined>();
+      const caretIn = (id: string) => {
+        if (!carets.has(id)) carets.set(id, this.host.caret(id));
+        return carets.get(id);
+      };
       const next = (key: string, m: Place): Place | null => {
         const c = changed.get(m.blockId);
         const a = this.ahead.get(key) ?? c?.a;
         if (!c || a === undefined || a === c.b) return null;
-        if (local && !replay && !carets.has(m.blockId)) carets.set(m.blockId, this.host.caret(m.blockId));
-        return this.next(key, m, a, c.b, replay, carets.get(m.blockId));
+        return this.next(key, m, a, c.b, replay, local && !replay ? () => caretIn(m.blockId) : undefined);
       };
       putMarks(p, (key, m) => {
         seen.add(key);
@@ -180,7 +183,7 @@ export class MarkFollower {
   }
 
   /** Where a mark of the text `a` is in `b`; null = it stays as it is. */
-  private next(key: string, m: Place, a: string, b: string, replay: boolean, caret?: number): Place | null {
+  private next(key: string, m: Place, a: string, b: string, replay: boolean, caret?: () => number | undefined): Place | null {
     const k = this.of(key, m);
     const exact = isAt(a, m);
     if (exact && (replay || this.stepOf.get(m.blockId) !== this.stepNo)) this.remember(m.blockId, a, key, m.start);
