@@ -975,6 +975,7 @@ for (const wait of [0, 200_000]) {
     const x = setup('Stará věta.');
     x.type('Rybář čeká na břehu.');
     x.remote('Mlha z lesa. Rybář čeká na břehu.');
+    x.type('Mlha z lesa. Rybář čeká na břehu. Šel ');
     x.type('Mlha z lesa. Rybář čeká na břehu. Šel z');
     x.remote('Mlhy z lesa. Rybář čeká na břehu. Šel z');
     x.type('Mlhy z lesa. Rybář čeká na břehu. Šel ');
