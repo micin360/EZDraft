@@ -933,6 +933,17 @@ for (const wait of [0, 200_000]) {
     eq('a word whose record was taken out here, written on a minute later, then taken out by the other one: told', x.open().some((c) => c.some((t) => t?.includes('zvon'))), true);
   }
   {
+    // (A short word: the first letter of another one written later is not it.)
+    const x = setup('Vchází');
+    x.type('Vchází a zvon');
+    x.remote('Vchází a zvon', ['Vchází a zvon', 'Vchází']);
+    x.rest(70_000);
+    for (const m of ['Vchází a zvon ', 'Vchází a zvon a', 'Vchází a zvon an', 'Vchází a zvon ano']) x.type(m);
+    x.remote('Vchází zvon ano');
+    x.rest();
+    eq('… a short word, another one beginning with it written since: told', x.open().some((c) => c.some((t) => t?.includes('a zvon'))), true);
+  }
+  {
     // (The other one took out the user's, the user then the other same one.)
     const x = setup(NOTE);
     x.type('Ranní mlha. Rybář čeká. Hustá mlha.');

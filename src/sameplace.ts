@@ -136,6 +136,8 @@ interface Round {
   texts: (Text & { told: boolean })[];
   /** They are not the user's (`Taken`). */
   theirs?: boolean;
+  /** Of a record taken out here (`Taken`): followed since, what the user wrote there later says nothing about their words. */
+  taken?: boolean;
 }
 /**
  * A text (the user's or a collaborator's) whose record was taken out here, all of it being in the place (#800). Who writes on from the other
@@ -308,8 +310,7 @@ export class SamePlace {
         if (this.still(t, v)) continue;
         const w = this.at(t.place);
         if (w.done !== undefined) this.next(w);
-        this.missed(t.text, v);
-        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }], theirs: t.theirs });
+        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }], theirs: t.theirs, taken: true });
         [w.shown, w.had, w.fresh, w.at] = [v, true, true, now];
         this.wait(keyOf(t.place));
       }
@@ -462,7 +463,7 @@ export class SamePlace {
     const p = this.host.project();
     const lasts = w.texts.map((t) => t.last);
     /** Those of the writings before, each with what was there when it began. */
-    const past = w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, place: w.place, base: r.base, theirs: r.theirs })));
+    const past = w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, place: w.place, base: r.base, theirs: r.theirs, taken: r.taken })));
     if (!(w.texts.length || past.length) || w.tidied >= TIDY_MAX || [now, ...lasts].some((t) => t.length > CONFLICT_LIMITS.value)) return;
     /** The text that has all of the user's `t` now. */
     const whole = (t: string) => (this.inside(w, t, now) ? now : ([...lasts].reverse().find((x) => x !== t && this.inside(w, t, x)) ?? t));
@@ -499,7 +500,7 @@ export class SamePlace {
     for (const t of new Set(w.texts.filter((x, i) => !known(x, i)).map((x) => whole(x.last)))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
     const told = [...pairs, ...(p.mergeConflicts ?? []).flatMap((c) => (c.state === 'open' && !w.ids.has(c.id) && samePlace(c.place, w.place) && c.kept !== undefined && c.other !== undefined ? [{ kept: c.kept, other: c.other }] : []))];
     // (The latest first: it has the earlier ones in it.)
-    for (const t of [...past].reverse()) if (t.told && t.last !== now && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => (t.theirs ? this.inside(t, t.last, x) : this.has(t, t, x, mine)))) {
+    for (const t of [...past].reverse()) if (t.told && t.last !== now && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => (t.theirs ? this.inside(t, t.last, x) : this.has(t, t, x, t.taken ? t : mine)))) {
       pairs.push({ same: false, kept: now, other: t.last });
       told.push(pairs[pairs.length - 1]);
     }
