@@ -49,6 +49,14 @@ export interface CloudProjectInfo {
   people: Person[];
   /** The account's own role among them (null = not listed or e-mail not verified). */
   member: PersonRole | null;
+  /** The owner has it in a file, on any device or on Drive (#831); missing = not known (shared by an earlier version). */
+  filed?: boolean;
+  /** Own, changes made here wait to be sent – only opening it sends them (#831; never from the server). */
+  waits?: boolean;
+  /** `filed` as this device knows it; the server doesn't yet (#831; on this device only). */
+  untold?: boolean;
+  /** Own, its sharing is over: this device still has a copy (#831; never in the cloud). */
+  ended?: boolean;
 }
 
 /** Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120. */
@@ -66,6 +74,7 @@ function infoOf(id: string, x: Record<string, unknown>, user: CloudUser, team: R
     updatedAt: tsToMs(x.updatedAt),
     people: readPeople(team),
     member: memberRole(team, user),
+    ...(typeof x.filed === 'boolean' ? { filed: x.filed } : {}),
   };
 }
 
@@ -159,7 +168,7 @@ async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => 
  * leaves nothing behind: what may still have been written is remembered and removed (`sweepAbandoned`), and
  * no other copy is made before that.
  */
-export async function createCloudProject(user: CloudUser, title: string, state: Uint8Array): Promise<string> {
+export async function createCloudProject(user: CloudUser, title: string, state: Uint8Array, filed = false): Promise<string> {
   const { db, F } = await firebase();
   const same = await sameAccount(user.uid);
   await sweepAbandoned(user.uid);
@@ -187,6 +196,8 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
         stateVersion: '',
         // Marks a copy being created (only the owner may change it): nothing else is ever taken for unfinished.
         creating: true,
+        // Without a file it is offered on its owner's Projects page (#831).
+        filed,
         createdAt: F.serverTimestamp(),
         updatedAt: F.serverTimestamp(),
       });
@@ -199,6 +210,13 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
     throw e;
   }
   return ref.id;
+}
+
+/** The owner has the shared project in a file now, or not any more (#831). One write, nothing is read. */
+export async function markFiled(uid: string, pid: string, filed: boolean): Promise<void> {
+  const { db, F } = await firebase();
+  await sameAccount(uid);
+  await writes.follow(F.updateDoc(F.doc(db, 'projects', pid), { filed }));
 }
 
 /** A live copy nobody was given (its making failed, or nobody wants it any more): removed now or later, never left behind (#597). */
