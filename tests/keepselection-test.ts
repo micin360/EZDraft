@@ -60,6 +60,8 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   const ops = 1 + (n(3) ? 0 : n(3));
   const did: string[] = [];
   let moved = false;
+  /** One moved among the selected ones was joined to them: it is in the middle of the selection. */
+  let mixed = false;
   for (let o = 0; o < ops; o++) {
     const k = n(now.length);
     const p = now[k];
@@ -77,6 +79,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
       text.set(p, t.slice(0, c)).set(q, t.slice(c + 1));
       now.splice(k + 1, 0, q);
     } else if (what === 'join' && k && t && text.get(now[k - 1])) {
+      mixed ||= moved;
       text.set(now[k - 1], text.get(now[k - 1])! + t);
       now.splice(k, 1);
     } else if (what === 'move') {
@@ -93,7 +96,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   const all = now.map((p) => text.get(p)!).join('|');
   const ends = to && [to.s, to.e].every((p) => now.includes(p.el) && p.offset >= 0 && p.offset <= text.get(p.el)!.length) && now.indexOf(to.s.el) <= now.indexOf(to.e.el);
   const after = ends ? full(now, (p) => text.get(p)!, to.s, to.e) : new Set<string>();
-  const extra = [...after].filter((x) => x[0] === 'w' && !before.has(x));
+  const extra = mixed ? [] : [...after].filter((x) => x[0] === 'w' && !before.has(x));
   const lost = ops === 1 && !moved ? [...before].filter((x) => all.includes(x) && !after.has(x)) : [];
   kept += after.size;
   if (ends && !extra.length && !lost.length) continue;

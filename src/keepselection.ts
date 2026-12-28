@@ -41,14 +41,15 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
   const place = part ? null : new Map(now.map((x, k) => [x, k]));
   if (place) part = largest(was, texts, now, place, s.offset, e.offset, i, j);
 
-  /** Paragraph `k` is gone and its end from `o` is at the end of the one above it now (joined): that place. */
+  /** Paragraph `k` is gone and all of it from `o` on ends the one above it now (joined): that place. */
   const joined = (k: number, o: number): Place<T> | null => {
     let u = k - 1;
     while (u >= 0 && !place!.has(was[u])) u--;
-    const tail = texts[k].slice(o);
-    if (u < 0 || !tail) return null;
+    if (u < 0) return null;
     const text = textNow(was[u]);
-    return text !== texts[u] && text.length - sameStart(texts[u], text) >= tail.length && text.endsWith(tail) ? { el: was[u], offset: text.length - tail.length } : null;
+    const came = text.slice(sameStart(texts[u], text));
+    const tail = texts[k].length - o;
+    return came && texts[k].endsWith(came) && tail <= came.length ? { el: was[u], offset: text.length - tail } : null;
   };
   /** The end of paragraph `k` is in a new one under it now (split): how its places move there, and from which one on. */
   const split = (k: number): { el: T; by: number; from: number; to: number } | null => {
