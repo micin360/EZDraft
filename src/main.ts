@@ -3768,7 +3768,7 @@ const backups = new WindowBackups({
   began: () => projectLocks.news('backup'),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
-  sudden: !isTauri() || mobileApp,
+  sudden: true,
 });
 /** Every opening has a number: only the latest one may load or bind anything (F8). */
 const attempts: OpenAttempts = new OpenAttempts({ project: () => state.project, store });

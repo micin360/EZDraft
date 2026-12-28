@@ -35,6 +35,8 @@
  *                               versions – all in local/versions.ts (#176, D-121)
  *                wbak:<t36>-<backup>-<rnd>  the content of a window's backup too big for localStorage (local/bigbackup.ts,
  *                               #652, D-234); the backup there names it, one nobody names is cleared
+ *                wlog:<backup>  the journal of a window's backup (its last changes), wlog0:<backup> the content they are told
+ *                               from (local/bigbackup.ts, #826, D-271); gone with the backup
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
  *              sent in chronological order by the background sync engine.
  */

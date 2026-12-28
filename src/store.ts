@@ -60,6 +60,8 @@ import { localRename, localWrite, outcomeError, type DamagedToken, type Expect }
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, follows, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { laterBranchLink, merge3, mergeNotice, sameContent, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { BIG_TEXT, breathOver, contentHash, hashAhead, utf8Of } from './bigtext';
+import { projectJson, sameContentExceptRev } from './projecttext';
 import { addConflicts, copyConflictId, closeOverwritten, copySentence, fileCopyConflict, overwrittenConflict, OVERWRITTEN_WHERE, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -646,7 +648,7 @@ async function unsentOf(fileId: string, a: DriveAcc): Promise<{ content: string;
     content: newer ? copy!.content! : (newest.payload as string),
     at: newer ? copy!.updatedAt : newest.timestamp,
     seqs: queued.map((i) => i.seq!),
-    copy: copy?.content !== undefined ? { at: copy.updatedAt, hash: valueHash(copy.content) } : null,
+    copy: copy?.content !== undefined ? { at: copy.updatedAt, hash: contentHash(copy.content) } : null,
   };
 }
 /** The content this device last started uploading to a Drive file (D-082): a timed-out upload Drive carried out is recognised. */
@@ -876,6 +878,8 @@ async function tellLost(fileId: string, m: Slot, a: DriveAcc, title: string) {
 
 type DriveRound = { done: true; upload: string; queued: number[] } | { done: false; next: string; queued: number[] };
 
+/** The content sent last: made of an open project, so it can be read (a big one isn't read again to know that, #825). */
+let lastSent = '';
 async function deliverDriveRound(
   fileId: string,
   content: string,
@@ -905,7 +909,7 @@ async function deliverDriveRound(
   const sentRow = await getDoc(driveSentKey(a.uid, fileId));
   const sent = sentRow?.content;
   // An unreadable base is no base (nothing can be merged against it).
-  const good = !!base?.content && readable(base.content);
+  const good = !!base?.content && (base.content === lastSent || (await readableNow(base.content)));
   const marked = !!pos.marks;
   const baseV = good && marked ? await versionOf(base) : null;
   const sentV = marked && sent ? await versionOf(sentRow) : null;
@@ -1070,7 +1074,7 @@ async function deliverDriveRound(
   // Drive has this content already but for its revision stamp (the save right after a shown merge, #34):
   // not uploaded twice. Nothing is written – the device copy becomes the base again (repairDriveCopy),
   // so it is never taken for an unsent save.
-  if (!queued.length && upload === content && good && unchanged && sameExceptRev(JSON.parse(content) as Project, JSON.parse(base!.content!) as Project)) {
+  if (!queued.length && upload === content && good && unchanged && (await sameContentExceptRev(content, base!.content!))) {
     await recordWrote(`drive:${fileId}`, base!.content!);
     // Conflict copy records already in it (and so on Drive): done with (G4 Z6).
     if (notes.length) {
@@ -1107,7 +1111,7 @@ async function deliverDriveRound(
     const retry = !!last && covers(sentV!.seen, w, last.n, h) && nextN(w, pos.marks) <= last.n && Object.entries(have).every(([x, y]) => sentV!.seen[x]?.n === y.n && sentV!.seen[x].h === y.h);
     const n = retry ? last!.n : nextN(w, pos.marks, have);
     const line = retry ? { h, seen: sentV!.seen, anc: sentV!.anc } : { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
-    mine = { ...line, props: writeMarks(pos.marks, w, { ...line, n, size: utf8Bytes(upload) }) };
+    mine = { ...line, props: writeMarks(pos.marks, w, { ...line, n, size: upload.length > BIG_TEXT ? (await utf8Of(upload)).length : utf8Bytes(upload) }) };
   }
   // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
   // (Also a cancelled one may be written later: an earlier one noted here stays among the known versions.)
@@ -1143,6 +1147,8 @@ async function deliverDriveRound(
     if (await putBase(fileId, a, row, prior, ...verify)) await deleteDocs(driveSentKey(a.uid, fileId));
     return { done: false, next: recorded, queued };
   }
+  lastSent = upload;
+  await breathOver(upload);
   await storeSent(fileId, a, row, prior, upload, ...verify);
   if (notes.length) {
     await deleteDocs(copyNotesKey(fileId));
@@ -1557,7 +1563,7 @@ export const RESTORED_COPY_WHY = 'Okno se obnovilo ze zálohy a v zařízení by
 /** A content's mark (#490): which version a backup was made from. The last one kept – a base changes rarely. */
 let markMemo = { content: '', mark: '' };
 export function contentMark(content: string): string {
-  if (content !== markMemo.content) markMemo = { content, mark: `${content.length}.${valueHash(content)}` };
+  if (content !== markMemo.content) markMemo = { content, mark: `${content.length}.${contentHash(content)}` };
   return markMemo.mark;
 }
 
@@ -1644,23 +1650,9 @@ function tellOlder(loc: string, older: OlderSave | null): void {
 
 /** What a Drive project's content in a window already holds (#117): see ProjectStore.syncs. */
 type DriveSync = { last: string; seen: string[]; bases: string[]; opened?: string };
-/**
- * Hashes of the last contents hashed (#117): a save compares the same few contents again and again – the
- * hash of a large project (a few ms per MB) is computed once.
- */
-const hashes = new Map<string, string>();
-function hashOf(content: string): string {
-  let h = hashes.get(content);
-  if (h === undefined) {
-    h = valueHash(content);
-    if (hashes.size >= 8) hashes.delete(hashes.keys().next().value!);
-    hashes.set(content, h);
-  }
-  return h;
-}
 /** A content is in a window's record (#117): one of the versions kept whole first (the usual case), else by hash. */
 function isKnown(r: DriveSync, content: unknown): boolean {
-  return typeof content === 'string' && (content === r.opened || r.bases.includes(content) || r.seen.includes(hashOf(content)));
+  return typeof content === 'string' && (content === r.opened || r.bases.includes(content) || r.seen.includes(contentHash(content)));
 }
 /** What a save knew of the device when it took its content: the window's record, else the content it last queued. */
 type Known = { rec: DriveSync | null; plain: string | null };
@@ -1714,7 +1706,11 @@ export async function recordWrote(loc: string, content: string, held: Held | nul
   if (!content.includes('"share":{')) return;
   let print: string;
   try {
-    print = workPrint(normalizeProject(JSON.parse(content)));
+    const raw = JSON.parse(content) as unknown;
+    await breathOver(content);
+    const p = normalizeProject(raw);
+    await breathOver(content);
+    print = workPrint(p);
   } catch {
     return;
   }
@@ -1831,6 +1827,19 @@ function readable(content: string): boolean {
   }
 }
 
+/** The same of a big one, in two steps (#825). */
+async function readableNow(content: string): Promise<boolean> {
+  if (content.length <= BIG_TEXT) return readable(content);
+  try {
+    const raw = JSON.parse(content) as unknown;
+    await breathOver(content);
+    normalizeProject(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A copy is a project of its own: not bound to the original's live sharing (as in main.ts). */
 function withoutShare(content: string): string {
   const o = JSON.parse(content) as Record<string, unknown>;
@@ -1868,7 +1877,7 @@ function saveInFlight(newest: { payload: unknown; timestamp: number } | undefine
  */
 function marked(copy: { content?: string; info?: unknown } | undefined): copy is { content: string; info: unknown; updatedAt: number } {
   const unq = (copy?.info as { unq?: unknown } | null | undefined)?.unq;
-  return !!copy?.content && typeof unq === 'string' && unq === valueHash(copy.content);
+  return !!copy?.content && typeof unq === 'string' && unq === contentHash(copy.content);
 }
 /** A marked copy that is not the newest queued snapshot: its save never queued it (or is about to) – it is queued now. */
 function unqueued(newest: { payload: unknown } | undefined, copy: { content?: string; info?: unknown } | undefined): copy is { content: string; info: unknown; updatedAt: number } {
@@ -2843,11 +2852,13 @@ export class ProjectStore {
         this.host.setRev(p.rev);
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p, false, held);
         else if (loc.kind === 'drive') {
-          const content = JSON.stringify(p);
+          const content = projectJson(p);
           const size = noteSaveSize(loc.fileId, content);
           // Under the account the project was opened with (D-080) – never under none or another one.
           const uid = this.driveAccount;
           if (!uid) throw new Error('přihlaste se účtem Google, se kterým jste projekt otevřeli');
+          // (A big one's hash is worked out before the transactions that ask for it, #825.)
+          await hashAhead(content);
           // Local first: the newest content is in the device (opens offline), marked as not queued yet –
           // written only when no merge was recorded since the content was taken (checked in the same
           // transaction, D-096): a crash before it is queued can't bring content without the merge back.
@@ -2997,7 +3008,7 @@ export class ProjectStore {
     const uniq = <T>(xs: T[]) => xs.filter((x, i) => xs.indexOf(x) === i);
     this.syncs.set(k, {
       last: o.keepLast && prev ? prev.last : content,
-      seen: uniq([...add.map(hashOf), ...(prev?.seen ?? [])]).slice(0, KNOWN_MAX),
+      seen: uniq([...add.map(contentHash), ...(prev?.seen ?? [])]).slice(0, KNOWN_MAX),
       bases: uniq([...add, ...(prev?.bases ?? [])]).slice(0, BASES_MAX),
       opened: o.fresh ? content : prev?.opened,
     });
@@ -3093,7 +3104,7 @@ export class ProjectStore {
           this.seenNewest = head.now;
           return 'refused' as const;
         }
-        await db.docs.put({ key: driveCacheKey(uid, fileId), content, info: { unq: valueHash(content) }, updatedAt: Date.now() });
+        await db.docs.put({ key: driveCacheKey(uid, fileId), content, info: { unq: contentHash(content) }, updatedAt: Date.now() });
         return 'ok' as const;
       });
     } catch {
@@ -3720,8 +3731,9 @@ export class ProjectStore {
         toWrite = await this.recordCopies(toWrite, made, dir, file, path);
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
-        const text = JSON.stringify(toWrite);
+        const text = projectJson(toWrite);
         asTaken = toWrite === p;
+        await hashAhead(text); // the window's backup names it from now on (`baseMark`)
         await mayWrite(); // a window frozen meanwhile
         const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
         if (version === null) {
@@ -3730,6 +3742,8 @@ export class ProjectStore {
           throw new FileBusy();
         }
         this.bases.set(lk, { content: text, version });
+        this.okBase = text;
+        await breathOver(text);
         await putDoc({ key, content: text, version });
         return text;
       }

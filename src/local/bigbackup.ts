@@ -4,10 +4,16 @@
  * (local/backup.ts) – where the project is, whose it is – and names its row. A row is never written over: the
  * new one is complete before the backup names it, so a window that ends midway leaves the state before. It keeps
  * what the backup says (`info`: where, whose), for the case the browser lost the backup's last write.
+ *
+ * The journal (#826, D-271): `wlog:<the backup's id>` = the backup as it is now, `wlog0:<…>` = the content its changes are
+ * told from. Both are written over in one transaction – one that didn't finish leaves the state before.
  */
 import { db, keysWithPrefix, requestPersistence } from './db';
 import { freeHistory } from './drivehistory';
 import { BIG_PREFIX, type BigStore } from './backup';
+
+const LOG_PREFIX = 'wlog:';
+const LOG_BASE = 'wlog0:';
 
 /** A database that doesn't answer never stops the backups (or a start) for good. */
 const WAIT_MS = 15_000;
@@ -59,5 +65,40 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
       await db.docs.delete(key).catch(() => undefined);
     },
     keys: () => within(keysWithPrefix(BIG_PREFIX), waitMs),
+    log(id, entry, base) {
+      return new Promise<boolean>((r) => {
+        try {
+          const tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
+          tx.oncomplete = () => r(true);
+          tx.onabort = () => r(false);
+          const docs = tx.objectStore('docs');
+          if (base) docs.put({ key: LOG_BASE + id, content: base.content, info: { n: base.n }, updatedAt: entry.at });
+          docs.put({ key: LOG_PREFIX + id, content: entry.content, info: { n: entry.n }, updatedAt: entry.at });
+          tx.commit?.();
+        } catch {
+          r(false); // not open (yet), closing
+        }
+      });
+    },
+    async logs() {
+      const rows = await within(db.docs.where('key').startsWith(LOG_PREFIX).toArray(), waitMs);
+      return rows.map((r) => ({ id: r.key.slice(LOG_PREFIX.length), at: r.updatedAt }));
+    },
+    async readLog(id) {
+      const [e, b] = await within(db.docs.bulkGet([LOG_PREFIX + id, LOG_BASE + id]), waitMs);
+      if (typeof e?.content !== 'string') return null;
+      const n = (e.info as { n?: unknown } | undefined)?.n;
+      const own = typeof n === 'string' && (b?.info as { n?: unknown } | undefined)?.n === n;
+      return { at: e.updatedAt, content: e.content, n: typeof n === 'string' ? n : null, base: own && typeof b?.content === 'string' ? b.content : null };
+    },
+    unlog(id) {
+      try {
+        const tx = (db.backendDB() as IDBDatabase).transaction('docs', 'readwrite');
+        for (const p of [LOG_PREFIX, LOG_BASE]) tx.objectStore('docs').delete(p + id);
+        tx.commit?.();
+      } catch {
+        void db.docs.bulkDelete([LOG_PREFIX + id, LOG_BASE + id]).catch(() => undefined);
+      }
+    },
   };
 }
