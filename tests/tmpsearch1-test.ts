@@ -1,6 +1,6 @@
-import { search } from './typing-closing';
-for (const k of [20944, 25057, 25153]) search('back', k, 5_000, 1);
-search('back', 20000, 60_000);
+import { one } from './typing-closing';
+import { traced } from './typing-places';
+for (const k of [25057, 25153]) for (const x of traced(() => void one(k, 'back'))) console.log(`NOTE T${k} ${x.replace(/\n\s*/g, ' ¶ ')}`);
 console.log('OK   done');
 console.log('ALL PASSED');
 process.exit(0);

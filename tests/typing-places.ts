@@ -46,6 +46,16 @@ export const FIELDS: Field[] = [
   { name: 'Nástěnka', place: { col: 'beats', item: 'k1', field: 'text' }, of: (p) => rec(p.beatBoard.beats[0] ?? {}) },
 ];
 let trace: string[] | null = null;
+/** The steps of what `f` runs. */
+export const traced = (f: () => void): string[] => {
+  const out = (trace = [] as string[]);
+  try {
+    f();
+  } finally {
+    trace = null;
+  }
+  return out;
+};
 /** What the app does itself: the pause before an edit is sent (controller.ts). */
 export const PUSH_MS = 150;
 
