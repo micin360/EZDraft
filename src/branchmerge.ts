@@ -17,6 +17,7 @@ import { restructurePlan } from './local/mergesplit';
 import { imageKey } from './scriptimages';
 import { groupMarks, sameSpans, spansRecord } from './textmarks';
 import type { Alt, Block, BlockRevision, Project } from './types';
+import { stashRevKey } from './stash';
 import { uid } from './types';
 
 /** add / del / chg / move: a change of the branch; conflict: both versions changed the paragraph. */
@@ -790,8 +791,10 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
     insertAfterPrev(out, branchOrder, clone(b));
     setMarks(b.id, plan.branch);
   }
-  // Marks only of paragraphs in the script.
-  const ids = new Set(out.map((x) => x.id));
+  // Marks only of paragraphs in the script and the stash (#835), and those the main version keeps of ones gone (for Zpět).
+  const inMain = new Set(mainOrder);
+  const ids = new Set([...out.map((x) => x.id), ...Object.keys(plan.main.revisions.marks).filter((id) => !inMain.has(id) && !id.startsWith(stashRevKey('')))]);
+  for (const x of [...(p.stash?.items ?? []), ...(p.stash?.paras ?? [])]) ids.add(stashRevKey(x.id));
   for (const id of Object.keys(marks)) if (!ids.has(id)) delete marks[id];
   marksFrom(p, fromMain, plan.main);
   marksFrom(p, fromBranch, plan.branch);

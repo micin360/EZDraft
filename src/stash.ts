@@ -18,9 +18,9 @@
  * History (as alternates', D-172): the stash is flattened into entries, a step remembers only the ones it
  * changed; undo / redo never loses anything – an entry a collaborator changed meanwhile stays as it is (`kept`).
  */
-import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
+import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type BlockRevision, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
 import { stableOrder, stableStringify } from './cloud/engine';
-import type { TextMove } from './anchormove';
+import type { TextMove, TextPiece } from './anchormove';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText, clipText } from './shorttext';
 import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, sliceSpans, spansKey, spansRecord, tidy, type Span, type TextMark } from './textmarks';
@@ -29,13 +29,53 @@ import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, slice
  * A paragraph with its formatting (#353) and footnotes (#359) as it moves between the script and the stash: the
  * spans go with it (`StashPara.fm`) and come back with it.
  */
-export type MBlock = MarkedBlock;
+export type MBlock = MarkedBlock & {
+  /** Its revision marks (#835); the key with undefined = it has none. */
+  rev?: BlockRevision;
+};
 
-/** Script paragraphs with their formatting (the editor's, by element). */
-export function withMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>): MBlock[] {
+/**
+ * The revision marks of what is in the stash (#835) wait among the project's (`revisions.marks`) under a key of their own –
+ * by the id of the paragraph, of a scene left out (its heading) by the id of the item: the same id may be in the script too.
+ */
+export const stashRevKey = (id: string): string => `stash:${id}`;
+type WithRevs = Partial<Pick<Project, 'revisions'>>;
+
+/** The marks on the characters `s`–`e`, for a paragraph of its own (the line's flag stays with the rest). */
+function sliceRev(br: BlockRevision | undefined, s: number, e: number): BlockRevision | undefined {
+  const m = (br?.m ?? []).map(([a, b, r]): [number, number, string] => [Math.max(a, s) - s, Math.min(b, e) - s, r]).filter(([a, b]) => b > a);
+  return m.length ? { m } : undefined;
+}
+/** … of a whole text of this length. */
+function fitRev(br: BlockRevision | undefined, length: number): BlockRevision | undefined {
+  const m = sliceRev(br, 0, length)?.m ?? [];
+  return m.length || br?.l ? { m, ...(br?.l ? { l: br.l } : {}) } : undefined;
+}
+/** Keeps the marks of a paragraph / an item in the stash (none: removed); true = they changed. */
+function keepRev(p: Project, id: string, rev: BlockRevision | undefined): boolean {
+  const marks = p.revisions?.marks;
+  const key = stashRevKey(id);
+  if (!marks || JSON.stringify(marks[key]) === JSON.stringify(rev)) return false;
+  if (rev) marks[key] = JSON.parse(JSON.stringify(rev)) as BlockRevision;
+  else delete marks[key];
+  return true;
+}
+
+/** What a move into the stash or back does to the revision marks of the script (`Revisions.stashed`). */
+export interface StashMarks {
+  /** What stayed of the paragraphs changed. */
+  move?: TextMove;
+  /** The paragraphs put aside whole, with their texts. */
+  away?: ReadonlyMap<string, string>;
+  /** The paragraphs back in the script, with the marks they were put aside with. */
+  back?: readonly { id: string; text: string; rev?: BlockRevision }[];
+}
+
+/** Script paragraphs with their formatting (the editor's, by element) and their revision marks (`revs`). */
+export function withMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>, revs?: Readonly<Record<string, BlockRevision>>): MBlock[] {
   return blocks.map((b) => {
     const fm = spansRecord(by.get(b.id), b.text.length);
-    return fm ? { ...b, fm } : { ...b };
+    return { ...b, ...(fm ? { fm } : {}), ...(revs ? { rev: revs[b.id] } : {}) };
   });
 }
 
@@ -56,10 +96,10 @@ export function knownVersions(p: Pick<Project, 'blocks' | 'textMarks' | 'stash'>
   return new Set([...p.blocks.map((b) => versionKey(b.text, by.get(b.id))), ...stashOf(p).paras.map((x) => versionKey(x.text, x.fm))]);
 }
 
-/** Paragraphs without their formatting (what the project's script keeps). */
+/** Paragraphs without their formatting and revision marks (what the project's script keeps). */
 export const plainBlocks = (blocks: readonly MBlock[]): Block[] =>
   blocks.map((b) => {
-    const { fm: _fm, ...rest } = b;
+    const { fm: _fm, rev: _rev, ...rest } = b;
     return rest;
   });
 
@@ -104,6 +144,13 @@ export const itemParas = (p: Pick<Project, 'stash'>, itemId: string): StashPara[
 /** The paragraphs of an item as script paragraphs. */
 export function itemBlocks(p: Pick<Project, 'stash'>, itemId: string): MBlock[] {
   return itemParas(p, itemId).map(toBlock);
+}
+
+/** … with the revision marks they were put aside with (a file from before #835 has them under their ids only). */
+export function itemRevBlocks(p: Project, itemId: string): MBlock[] {
+  const marks: Readonly<Record<string, BlockRevision | undefined>> = p.revisions.marks;
+  const script = new Set(p.blocks.map((b) => b.id));
+  return itemBlocks(p, itemId).map((b) => ({ ...b, rev: fitRev(marks[stashRevKey(b.id)] ?? (script.has(b.id) ? undefined : marks[b.id]), b.text.length) }));
 }
 
 function toBlock(x: StashPara): MBlock {
@@ -186,6 +233,7 @@ export function addItem(p: Project, blocks: readonly MBlock[], title = '', now =
     if (used.has(x.id)) x.id = uid();
     used.add(x.id);
     s.paras.push(x);
+    keepRev(p, x.id, b.rev);
   });
   return { item };
 }
@@ -224,6 +272,7 @@ export function saveItemDoc(p: Project, itemId: string, base: readonly MBlock[],
 export function removeItem(p: Project, itemId: string): boolean {
   const s = p.stash;
   if (!s || !s.items.some((x) => x.id === itemId)) return false;
+  for (const id of [itemId, ...itemParas(p, itemId).map((x) => x.id)]) keepRev(p, id, undefined);
   s.items = s.items.filter((x) => x.id !== itemId);
   s.paras = s.paras.filter((x) => x.s !== itemId);
   return true;
@@ -240,7 +289,8 @@ export function renameItem(p: Project, itemId: string, title: string): boolean {
 
 /**
  * An item's paragraphs become exactly these (its small document edited): ids kept, places 0, 1, 2 … Paragraphs
- * of other items are never touched. False = no such item or nothing changed.
+ * of other items are never touched. The revision marks of a paragraph are changed only when it says them (`rev`).
+ * False = no such item or nothing changed.
  */
 export function setItemBlocks(p: Project, itemId: string, blocks: readonly MBlock[]): boolean {
   const s = p.stash;
@@ -258,7 +308,12 @@ export function setItemBlocks(p: Project, itemId: string, blocks: readonly MBloc
   const prev = new Map(now.map((x) => [`sblk/${x.id}`, x.o]));
   const o = stableOrder('sblk', list.map((b) => b.id), prev);
   const next = list.map((b, i) => toPara(b, itemId, o[i]));
-  if (stableStringify(now) === stableStringify(next)) return false;
+  const ids = new Set(list.map((b) => b.id));
+  const revs = [
+    ...list.map((b) => 'rev' in b && keepRev(p, b.id, fitRev(b.rev, b.text.length))),
+    ...now.map((x) => !ids.has(x.id) && keepRev(p, x.id, undefined)),
+  ].includes(true);
+  if (stableStringify(now) === stableStringify(next)) return revs;
   s.paras = [...s.paras.filter((x) => x.s !== itemId), ...next];
   return true;
 }
@@ -288,7 +343,7 @@ function freshIds(blocks: readonly MBlock[], script: readonly MBlock[], newId: (
  * paragraph of its type (the rest stays in the paragraph). A selection ending at the very start of a
  * paragraph does not take it. Null = nothing but blank text selected.
  */
-export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: () => string = uid): { script: MBlock[]; taken: MBlock[]; focus: Point } | null {
+export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: () => string = uid): { script: MBlock[]; taken: MBlock[]; focus: Point; revs: StashMarks } | null {
   let ia = script.findIndex((x) => x.id === a.id);
   let ib = script.findIndex((x) => x.id === b.id);
   if (ia < 0 || ib < 0) return null;
@@ -306,23 +361,32 @@ export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: (
   const out: MBlock[] = script.slice(0, ia).map((x) => ({ ...x }));
   const taken: MBlock[] = [];
   let focus: Point | null = null;
+  const away = new Map<string, string>();
+  const was = new Map<string, string>();
+  const now = new Map<string, string>();
+  const pieces: TextPiece[] = [];
   for (let i = ia; i <= ib; i++) {
     const x = script[i];
     const s = i === ia ? Math.max(0, Math.min(sa, x.text.length)) : 0;
     const e = i === ib ? Math.max(s, Math.min(sb, x.text.length)) : x.text.length;
     if (s === 0 && e === x.text.length) {
       taken.push({ ...x });
+      away.set(x.id, x.text);
       continue;
     }
     // A part: its formatting and footnotes go with it, the rest keeps its own (#359).
     if (e > s) {
       const part: MBlock = { id: newId(), type: x.type, text: x.text.slice(s, e) };
       setFmOf(part, sliceSpans(x.fm ?? [], s, e));
+      part.rev = sliceRev(x.rev, s, e);
       taken.push(part);
     }
     const rest: MBlock = { ...x, text: x.text.slice(0, s) + x.text.slice(e) };
     setFmOf(rest, joinSpans(sliceSpans(x.fm ?? [], 0, s), s, sliceSpans(x.fm ?? [], e, x.text.length), x.text.length - e));
     out.push(rest);
+    was.set(x.id, x.text);
+    now.set(x.id, rest.text);
+    pieces.push({ from: x.id, start: 0, end: s, to: x.id, at: 0 }, { from: x.id, start: e, end: x.text.length, to: x.id, at: s });
     focus ??= { id: rest.id, offset: s };
   }
   out.push(...script.slice(ib + 1).map((x) => ({ ...x })));
@@ -332,7 +396,7 @@ export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: (
     const next = out[Math.min(ia, out.length - 1)];
     focus = { id: next.id, offset: 0 };
   }
-  return { script: out, taken, focus };
+  return { script: out, taken, focus, revs: { move: { was, now, pieces }, away } };
 }
 
 /**
@@ -340,7 +404,7 @@ export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: (
  * it at its end, else the paragraph is split there (its rest after them, as Enter does). An empty paragraph at
  * the place is replaced. Ids already in the script are renewed. The caret goes to the end of the last one.
  */
-export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point; move?: TextMove } {
+export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point; move?: TextMove; revs?: StashMarks } {
   const out = script.map((x) => ({ ...x }));
   let i = out.findIndex((x) => x.id === at.id);
   if (i < 0) i = out.length - 1;
@@ -373,11 +437,11 @@ export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly 
     out.splice(i + 1, 0, ...fresh, tail);
   }
   const last = fresh[fresh.length - 1];
-  return { script: out, focus: { id: last.id, offset: last.text.length }, ...(move ? { move } : {}) };
+  return { script: out, focus: { id: last.id, offset: last.text.length }, ...(move ? { move } : {}), revs: { back: fresh } };
 }
 
-/** `move`: text of the script that went to another paragraph (#790). */
-export type ScriptResult = { script: MBlock[]; focus: Point; move?: TextMove } | { error: string };
+/** `move`: text of the script that went to another paragraph (#790); `revs`: what the revision marks do (#835). */
+export type ScriptResult = { script: MBlock[]; focus: Point; move?: TextMove; revs?: StashMarks } | { error: string };
 
 /** The selection moved into a new item of the stash. */
 export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {
@@ -385,7 +449,7 @@ export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b
   if (!cut) return { error: 'Není co odložit – označte text ve scénáři.' };
   const r = addItem(p, cut.taken, title, now, newId());
   if ('error' in r) return r;
-  return { script: cut.script, focus: cut.focus, item: r.item };
+  return { script: cut.script, focus: cut.focus, item: r.item, revs: cut.revs };
 }
 
 /**
@@ -406,10 +470,12 @@ export function omitScene(p: Project, script: readonly MBlock[], headingId: stri
   // The heading's formatting and footnotes (#359) wait with it.
   const hfm = spansRecord(head.fm, head.text.length);
   if (hfm) r.item.hfm = hfm;
+  keepRev(p, r.item.id, head.rev);
+  const revs: StashMarks = { move: { was: new Map([[headingId, head.text]]), now: new Map([[headingId, OMITTED]]), pieces: [] }, away: new Map(body.map((x) => [x.id, x.text])) };
   const omitted: MBlock = { ...head, text: OMITTED };
   delete omitted.fm;
   const out = [...script.slice(0, s.start).map((x) => ({ ...x })), omitted, ...script.slice(s.end).map((x) => ({ ...x }))];
-  return { script: out, focus: { id: headingId, offset: OMITTED.length }, item: r.item };
+  return { script: out, focus: { id: headingId, offset: OMITTED.length }, item: r.item, revs };
 }
 
 /**
@@ -420,8 +486,9 @@ export function omitScene(p: Project, script: readonly MBlock[], headingId: stri
 export function returnItem(p: Project, script: readonly MBlock[], itemId: string, at: Point | null, newId: () => string = uid): ScriptResult {
   const it = p.stash?.items.find((x) => x.id === itemId);
   if (!it) return { error: 'Položka už v odkladišti není.' };
-  const blocks = itemBlocks(p, itemId);
+  const blocks = itemRevBlocks(p, itemId);
   if (it.omit) {
+    const rev = fitRev((p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(itemId)], (it.heading ?? '').length);
     const i = script.findIndex((x) => x.id === it.omit);
     // Restored in place only while the heading reads OMITTED – a heading rewritten meanwhile is never overwritten
     // (the scene goes to the place with its old heading as a new one, freshIds).
@@ -435,9 +502,9 @@ export function returnItem(p: Project, script: readonly MBlock[], itemId: string
       out.splice(i + 1, 0, ...fresh);
       removeItem(p, itemId);
       const last = fresh[fresh.length - 1] ?? out[i];
-      return { script: out, focus: { id: last.id, offset: last.text.length } };
+      return { script: out, focus: { id: last.id, offset: last.text.length }, revs: { back: [{ id: out[i].id, text: out[i].text, rev }, ...fresh] } };
     }
-    const head: MBlock = { id: it.omit, type: 'scene', text: it.heading ?? '' };
+    const head: MBlock = { id: it.omit, type: 'scene', text: it.heading ?? '', rev };
     setFmOf(head, it.hfm);
     blocks.unshift(head);
   }
@@ -460,7 +527,7 @@ export function unomitScene(p: Project, script: readonly MBlock[], headingId: st
 
 // ------------------------------------------------------------------ history (Zpět / Znovu)
 
-/** key -> value: `i:<id>` an item, `p:<id>` a paragraph (JSON). */
+/** key -> value: `i:<id>` an item, `p:<id>` a paragraph, `r:<id>` the revision marks of either (JSON). */
 export type StashEntries = Map<string, string>;
 type Change = Map<string, string | undefined>;
 export interface StashStep {
@@ -468,11 +535,15 @@ export interface StashStep {
   after: Change;
 }
 
-export function stashEntries(p: Pick<Project, 'stash'>): StashEntries {
+export function stashEntries(p: Pick<Project, 'stash'> & WithRevs): StashEntries {
   const e: StashEntries = new Map();
   const s = stashOf(p);
   for (const x of s.items) e.set(`i:${x.id}`, stableStringify(x));
   for (const x of s.paras) e.set(`p:${x.id}`, stableStringify(x));
+  for (const { id } of [...s.items, ...s.paras]) {
+    const rev = p.revisions?.marks[stashRevKey(id)];
+    if (rev) e.set(`r:${id}`, JSON.stringify(rev));
+  }
   return e;
 }
 
@@ -508,11 +579,14 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
   let kept = false;
   const remove = new Set<string>();
   const put = new Map<string, StashItem | StashPara>();
+  const stay = new Set<string>();
   for (const [k, want] of to) {
+    if (k.startsWith('r:')) continue;
     const now = cur.get(k);
     if (now === want) continue;
     if (now !== from.get(k)) {
       kept = true;
+      stay.add(k.slice(2));
       continue;
     }
     if (want === undefined) remove.add(k);
@@ -528,6 +602,12 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
   };
   s.items = apply(s.items, 'i:');
   s.paras = apply(s.paras, 'p:');
+  // The revision marks go with what they are on; ones changed meanwhile (the revisions cleared) do not come back.
+  for (const [k, want] of to) {
+    const id = k.slice(2);
+    if (!k.startsWith('r:') || stay.has(id) || (want !== undefined && cur.get(k) !== from.get(k))) continue;
+    keepRev(p, id, want === undefined ? undefined : (JSON.parse(want) as BlockRevision));
+  }
   // Paragraphs kept (changed meanwhile) whose item the step removed: the item stays – never hidden text.
   for (const id of new Set(s.paras.map((x) => x.s))) {
     if (s.items.some((x) => x.id === id)) continue;
