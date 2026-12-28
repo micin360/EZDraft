@@ -179,7 +179,10 @@ export function conflictRecord(c: Candidate, at: string): [string, string] {
 
 /** A kept version (`anc:<uid>:<pid>:<id>` on the device). */
 export interface AncestorRow {
-  /** `<client>:<clock>` of the version; `c<client>` = a client this device wrote as; `d<version>` = deleted here; `s…`, `t…`: `kept`. */
+  /**
+   * `<client>:<clock>` of the version; `c<client>` = a client this device wrote as (`v` 0 = what it wrote last was not
+   * looked at since, #809); `d<version>` = deleted here; `s…`, `t…`, `w…`: `kept`.
+   */
   id: string;
   /** The item (`<collection>/<item>`). */
   k?: string;
@@ -206,6 +209,8 @@ const SERIES_MS = 60_000;
 const BACK_MAX = 3;
 /** Texts of one writing whose other side is remembered at most. */
 const OTHERS_MAX = 500;
+/** What a window wrote so long before its last edit it had looked at itself (`QUIET_MS` of sameplace.ts and more). */
+const LEFT_MS = 60_000;
 /** A record older than this is about another writing: a new one never takes its place. */
 const WRITING_AGE_MS = 10 * 60_000;
 
@@ -217,6 +222,8 @@ const WRITING_AGE_MS = 10 * 60_000;
 export class Ancestors {
   private rows = new Map<string, AncestorRow>();
   private mine = new Set<string>();
+  /** Clients of this device's windows whose last writing nobody looked at since (`LeftAt`). */
+  private left = new Set<string>();
   /** Versions this device deleted itself. */
   private removed = new Set<string>();
   /** What `paragraphs.ts` keeps: `t<paragraph>` this device's last text of it, `s<…>` a paragraph whose text went, `u<…>` a text somebody may cut. */
@@ -231,10 +238,13 @@ export class Ancestors {
     const old: string[] = [];
     for (const r of [...rows].sort((a, b) => a.t - b.t)) {
       // (Who wrote what is known for good: without it an edit made long offline would be nobody's.)
-      if (r.id.startsWith('c')) this.mine.add(r.id.slice(1));
+      if (r.id.startsWith('c')) {
+        this.mine.add(r.id.slice(1));
+        if (r.v === 0) this.left.add(r.id.slice(1));
+      }
       else if (r.t < Date.now() - ANC_DAYS * 86_400_000) old.push(r.id);
       else if (r.id.startsWith('d')) this.removed.add(r.id.slice(1));
-      else if (/^[nstu]/.test(r.id)) this.extra.set(r.id, r);
+      else if (/^[nstuw]/.test(r.id)) this.extra.set(r.id, r);
       else if (!this.rows.has(r.id)) this.add(r);
     }
     if (old.length) this.store?.del(old);
@@ -306,7 +316,16 @@ export class Ancestors {
   wroteAs(client: number) {
     if (this.mine.has(String(client))) return;
     this.mine.add(String(client));
-    this.store?.put([{ id: `c${client}`, t: Date.now() }]);
+    if (client) this.left.add(String(client));
+    this.store?.put([{ id: `c${client}`, t: Date.now(), ...(client ? { v: 0 } : {}) }]);
+  }
+  notLooked(): string[] {
+    return [...this.left];
+  }
+  /** What these clients wrote last is there, or told. */
+  looked(clients: readonly string[]) {
+    const now = clients.filter((c) => this.left.delete(c));
+    if (now.length) this.store?.put(now.map((c) => ({ id: `c${c}`, t: Date.now(), v: 1 })));
   }
   deleted(id: string) {
     if (this.removed.has(id)) return;
@@ -345,6 +364,10 @@ export class Ancestors {
   }
   get(id: string): unknown {
     return this.rows.get(id)?.v;
+  }
+  /** When a version was kept, about when the next one was written over it. */
+  timeOf(id: string | null): number | undefined {
+    return id === null ? undefined : this.rows.get(id)?.t;
   }
 }
 
@@ -552,6 +575,27 @@ export interface Watch {
   replaced(): string[];
   /** Whether both who wrote the two texts of a record wrote over this device's `text` there knowing it (#800). */
   knew(record: string, place: ConflictPlace, text: string): boolean;
+  /** What this device's windows closed since wrote last, and their clients: is all of it there? (#809) */
+  left(): { clients: string[]; at: LeftAt[] };
+  looked(clients: readonly string[]): void;
+  /**
+   * Whether what is missing of the version `v` was taken out by an edit of somebody who had it before them – nothing
+   * lost. `has` = whether a value of the place has it; in doubt false.
+   */
+  ordinary(place: ConflictPlace, v: string, has: (value: string) => boolean): boolean;
+  /** The user decided about the records of a place: what was written there before is not looked at any more. */
+  decided(place: ConflictPlace): void;
+}
+
+/** What one window wrote last at a place, edit by edit (#809). */
+export interface LeftAt {
+  place: ConflictPlace;
+  /** What was there before it. */
+  base: string;
+  /** The version of each edit, what it was written over and what it made of it. */
+  edits: { v: string; was: string; now: string }[];
+  /** The open records there made since it began. */
+  records: string[];
 }
 
 /**
@@ -2089,7 +2133,86 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   };
 
+  // ---------------------------------------------------------------- what closed windows wrote last (#809)
+
+  const placeId = (p: ConflictPlace) => `w${JSON.stringify([p.col, p.item, p.field])}`;
+  /** What the window `client` wrote in its last minute (and before that without such a pause), by place. */
+  const leftBy = (client: string): LeftAt[] => {
+    const structs = doc.store.clients.get(Number(client)) ?? [];
+    const names = new Map<unknown, string>();
+    for (const [n, t] of doc.share) names.set(t, n);
+    const made = new Map<string, ReadonlySet<string>>();
+    const madeAt = (item: string) => made.get(item) ?? made.set(item, new Set(marksOf('a', item).map((m) => m.v[0]))).get(item)!;
+    const out = new Map<string, LeftAt & { first: string; at: number }>();
+    let end = 0;
+    for (let i = structs.length - 1; i >= 0; i--) {
+      const s = structs[i];
+      if (!(s instanceof Y.Item) || s.parentSub === null || !(s.parent instanceof Y.AbstractType)) continue;
+      const where = placeOf(engine.blocks, names, s.parent, s.parentSub);
+      if (!where) continue;
+      for (let clock = s.id.clock + s.length - 1; clock >= s.id.clock; clock--) {
+        const v = `${client}:${clock}`;
+        const over = writtenOver(v);
+        const at = anc.timeOf(over) ?? anc.timeOf(v) ?? end;
+        end ||= at;
+        if (end - at > WRITING_AGE_MS) return [...out.values()];
+        if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
+        const [was, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
+        if (now === undefined || (was === undefined && (where.json || over !== null))) continue;
+        for (const { place } of fieldsOf(where, now, was ?? '')) {
+          const texts = [was ?? '', now].map((x) => fieldOf(where, x, fieldAt(place)));
+          if (texts[0] === undefined || texts[1] === undefined) continue;
+          const k = placeId(place);
+          const had = out.get(k);
+          if (had ? had.at - at > LEFT_MS : end - at > LEFT_MS) continue;
+          if (Number(anc.keptAt(k) ?? 0) >= at) continue;
+          out.set(k, { place, base: texts[0], edits: [{ v, was: texts[0], now: texts[1] }, ...(had?.edits ?? [])], records: [], first: over ?? '', at });
+        }
+      }
+    }
+    return [...out.values()];
+  };
+  const left: Watch['left'] = () => {
+    const clients = anc.notLooked().filter((c) => c !== String(doc.clientID));
+    const at = clients.flatMap(leftBy) as (LeftAt & { first: string })[];
+    if (at.length) for (const [id, raw] of mergeRecords(doc)) {
+      const rec = recordOf(raw) ?? noteRecordOf(raw);
+      if (rec?.kind !== 'value' || doc.getMap('cgone').has(id) || doc.getMap('cres').has(id)) continue;
+      for (const l of at) if (samePlace(rec.place, l.place) && versionsOf(id).slice(0, 2).some((v) => !l.first || !closureOf(l.first).set.has(v))) l.records.push(id);
+    }
+    return { clients, at };
+  };
+  const ordinary: Watch['ordinary'] = (place, v, has) => {
+    const where = place.col === 'footnote' ? noteOf(v) : whereOf(place);
+    const map = where && mapOf(where);
+    const tip = map && versionId(map, keyOf(where));
+    if (!where || !tip) return false;
+    const all = closure([tip, ...(pending.get(placeKey(where))?.others.keys() ?? [])]).set;
+    if (!all.has(v)) return false;
+    const field = fieldAt(place);
+    const known = new Map<string, boolean | undefined>();
+    const hasIt = (x: string) => {
+      if (!known.has(x)) known.set(x, ((t) => (t === undefined ? undefined : has(t)))(fieldOf(where, rawAt(x), field)));
+      return known.get(x);
+    };
+    const later = [...all].filter((x) => x !== v && closureOf(x).set.has(v));
+    const isMerge = (x: string) => merged(x).length > 0 || ownMerges.has(x) || marksOf('a', `${where.col}/${where.item}`).some((m) => m.v[0] === x);
+    // (Taken out by a merge: nobody did it.)
+    if (later.some((x) => isMerge(x) && hasIt(x) === false && (from(x) ?? []).some(hasIt))) return false;
+    // The last one known to have it: only edits since, or merges that found no conflict.
+    const told = [...mv().entries()].filter(([k]) => k.startsWith('r:')).map(([, x]) => String(x).split(' ').slice(0, 2)).filter((x) => x.some((y) => all.has(y)));
+    return [v, ...later].some((y) => {
+      if (!hasIt(y)) return false;
+      const { set } = closureOf(y);
+      return !later.some((x) => !set.has(x) && isMerge(x) && hasIt(x) === undefined) || told.every((x) => x.every((z) => set.has(z)));
+    });
+  };
+
   const hooks: ConcurrentHooks & Watch = {
+    left,
+    looked: (clients) => anc.looked(clients),
+    ordinary,
+    decided: (place) => anc.keepAt(placeId(place), Date.now()),
     ancestors: anc,
     replaced: () => {
       const out = replaced;

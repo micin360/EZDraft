@@ -103,6 +103,10 @@ export class Device {
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
       knew: (id, place, text) => this.watch.knew(id, place, text),
+      left: () => this.watch.left(),
+      looked: (clients) => this.watch.looked(clients),
+      ordinary: (place, v, has) => this.watch.ordinary(place, v, has),
+      decided: (place) => this.watch.decided(place),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });
@@ -177,6 +181,7 @@ export class Device {
       d.send(this.delay);
     }
     d.receive(Y.mergeUpdates(this.server));
+    this.clock.at(60, () => d.does(() => d.together.opened()));
     return d;
   }
   /** `f` in this window – later when it does nothing just now. */

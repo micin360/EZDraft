@@ -6,9 +6,9 @@ const TEXT = 'Ranní mlha leží nad řekou a rybář čeká u starého mostu.';
 const WORDS = ['schody', 'sklep', 'okno', 'lampa', 'zrcadlo', 'věšák', 'závěs', 'klavír', 'dveře', 'pult', 'kasa', 'hodiny', 'obraz', 'koberec', 'světlo', 'police', 'žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'hrana', 'ozvěna', 'běžela', 'křičela', 'seděla', 'mlčela', 'loďka', 'pára', 'jez', 'kámen', 'vítr', 'pes', 'kotě', 'zvon'];
 /**
  * `leaves`: one of them goes away for good, the others stay; `closed`: all of them close their windows within 2.5 s of
- * their last letter; `crash`: all the windows just stop. Then (not with `leaves`) the project is opened again on all of them.
+ * their last letter; `back`: only one of them does; `crash`: all the windows just stop. Then (not with `leaves`) the project is opened again on all of them.
  */
-export type How = 'leaves' | 'closed' | 'crash';
+export type How = 'leaves' | 'back' | 'closed' | 'crash';
 export interface Ran {
   k: number;
   lost: string[];
@@ -19,8 +19,6 @@ export interface Ran {
   words: number;
   /** Records made only once it was opened again. */
   more: number;
-  /** Lost before it was opened again. */
-  before: number;
   say: string;
 }
 
@@ -104,18 +102,24 @@ export const one = (k: number, how: How): Ran => {
     const has = (w: string) => t.some((x) => x.includes(w)) || [...w].some((_, i) => i > 0 && t.some((x) => new RegExp(`${w.slice(0, i)}.{1,40}${w.slice(i)}`, 'u').test(x)));
     return typed.flatMap((ws, i) => ws.filter((w) => w.length > 2 && seen[i].has(w) && !has(w)).map((w) => `${ids[i]}:${w}`));
   };
-  let [more, before] = [0, 0];
-  if (how === 'leaves') {
+  let more = 0;
+  if (how === 'leaves' || how === 'back') {
     const gone = rnd(3) ? rnd(people) : -1;
     if (gone >= 0) clock.at(ends[gone] + PUSH_MS + 20 + [0, 100, 800, 3_000, 8_000][rnd(5)], () => void (all[gone].closed = true));
     clock.run();
-    if (gone >= 0) all = all.filter((_, i) => i !== gone);
+    const had = Math.max(...all.map((d) => d.open.length));
+    if (how === 'leaves') all = all.filter((_, i) => i !== gone);
+    else if (gone >= 0) {
+      all[gone].close();
+      all[gone] = all[gone].reopen(all[gone].e.doc.clientID + 10);
+      clock.run();
+      more = Math.max(...all.map((d) => d.open.length)) - had;
+    }
   } else {
     all.forEach((d, i) => clock.at(ends[i] + PUSH_MS + 20 + rnd(2_300), () => d.close(how === 'crash')));
     clock.run();
     all.forEach((d, i) => (all[i] = d.reopen(d.e.doc.clientID + 10)));
     // (Nothing but what was left when they closed: the first look at it.)
-    before = 0;
     const had = Math.max(...all.map((d) => d.open.length));
     clock.run();
     more = Math.max(...all.map((d) => d.open.length)) - had;
@@ -131,7 +135,6 @@ export const one = (k: number, how: How): Ran => {
     told: Math.max(...all.map((d) => d.told.length)),
     words: seen.reduce((s, x) => s + x.size, 0),
     more,
-    before,
     say: `${k} ${ids.join('/')} ${most} ${log.join(' ¦ ')} => ${JSON.stringify(all[0].text)}${open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
   };
 };
