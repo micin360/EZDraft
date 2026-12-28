@@ -5,7 +5,7 @@
  *
  * - `fna/<key>` – the character it stands after: `[client, clock, element id, offset]`, the character's own id in the
  *   shared text. Written by whoever adds the footnote or whose edit takes its character elsewhere (a split, a join, a move).
- * - `fnt/<key>` – its text (the last writer wins).
+ * - `fnt/<key>` – its text. Rewritten by several people at once: merged, the same place changed twice is told (#791).
  * - `fngone/<key>` – deleted. Only ever added, so a deletion wins over any concurrent edit and over any mark left.
  *
  * `<key>` is the footnote's id; put back after a deletion (Zpět) it is a new issue of it: `<id>~2`, `<id>~3` …
@@ -86,7 +86,7 @@ function shownTexts(doc: Y.Doc): Map<string, Y.Text> {
 }
 
 /** The key of the living issue of a footnote. */
-function liveKey(doc: Y.Doc, id: string): string {
+export function liveKey(doc: Y.Doc, id: string): string {
   const g = gone(doc);
   let key = id;
   for (let n = 2; g.has(key); n++) key = `${id}~${n}`;
@@ -339,13 +339,29 @@ export function convertNotes(yt: Y.Text) {
   if (doc && marksIn(yt).some((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key))) convertAll(doc, yt);
 }
 
+/** The shared texts of the footnotes, for telling apart who wrote what (overwrites.ts, #791). */
+export const NOTE_TEXTS = TEXTS;
+/** The footnote a text's record is of; null = the one of a conversion (every device writes the same). */
+export const noteOfText = (key: string): string | null => (key.endsWith(BASE) ? null : idOf(key));
+/** The text a footnote had when it was converted: the one its first edits go from. */
+export const convertedText = (doc: Y.Doc, key: string): unknown => texts(doc).get(key + BASE);
+/** Whether this issue of a footnote was deleted. */
+export const isNoteGone = (doc: Y.Doc, key: string): boolean => gone(doc).has(key);
+
 export interface NoteContext {
+  /**
+   * A new text of the user's (`local`) about to be written over `there` (`key` = the issue, `seen` = the text the project
+   * here had): what to write, both of them merged; `done` = called after that (#791). null = nothing to merge.
+   */
+  merge?: (key: string, seen: string, local: string, there: string) => { value: string; done(): void } | null;
   /** The footnotes the local user's project had when it last agreed with the document, or that left it with their paragraph (id -> text). */
   known?: ReadonlyMap<string, string>;
   /** The footnotes the local user's project has now, anywhere (a footnote taken to another element isn't deleted). */
   now?: () => ReadonlySet<string>;
   /** The footnotes the user removed in this step (`removeNote`); the others gone went with their paragraph. */
   removed?: Set<string>;
+  /** A footnote removed (`removeNote`), `text` = what the user saw of it (#791). */
+  dropped?: (key: string, text: string) => void;
   /** A footnote removed (`removeNote`) with a collaborator's new text the user had not seen yet (#631). */
   unread?: (block: string, n: FootNote) => void;
 }
@@ -381,16 +397,22 @@ export function placeNote(yt: Y.Text, n: FootNote, c: CharId | null, pos: number
   if (!doc) return false;
   const key = liveKey(doc, n.id);
   const seen = had?.text ?? ctx.known?.get(n.id);
+  const write = (k: string) => {
+    const there: unknown = texts(doc).get(k);
+    const met = typeof there === 'string' && n.text ? ctx.merge?.(k, seen ?? '', n.text, there) : null;
+    texts(doc).set(k, met ? met.value : n.text);
+    met?.done();
+  };
   // Deleted by a collaborator, not read here yet: the deletion wins. (One the user hadn't, put back: a new issue.)
   // (The new text written for it is told, `unseenText`.)
   if (seen !== undefined && key !== n.id && !known(doc, key)) {
     if (seen === n.text || !n.text) return false;
-    texts(doc).set(n.id, n.text);
+    write(n.id);
     return true;
   }
   let wrote = false;
   if (seen === undefined ? textOf(doc, key) !== n.text : seen !== n.text) {
-    texts(doc).set(key, n.text);
+    write(key);
     wrote = true;
   }
   if (moved && c) {
@@ -517,6 +539,7 @@ export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
   if (!known(doc, key)) return false; // deleted by a collaborator already
   const text = textOf(doc, key);
   if (text && text !== n.text) ctx.unread?.(blockOf(yt), { id: n.id, text });
+  ctx.dropped?.(key, n.text);
   gone(doc).set(key, '1');
   for (const k of [key, key + BASE]) {
     anchors(doc).delete(k);
