@@ -110,17 +110,21 @@ export class MarkFollower {
 
   /**
    * Another version of the project was put in, its script `blocks` is shown next (a branch's merge, a choice in Konflikty):
-   * the marks whose places came with it are for its texts already. Call right before that text is shown.
+   * the marks whose places came with it are for its texts already – where it brought the text too; else they stay where
+   * they are here. Call right before that text is shown.
    */
   arrived(blocks: readonly { id: string; text: string }[]) {
     const texts = new Map(blocks.map((b) => [b.id, b.text]));
     putMarks(this.host.project(), (key, m) => {
       const was = this.known.get(key)?.at;
       const [a, b] = [this.texts.get(m.blockId), texts.get(m.blockId)];
-      if (b === undefined || !m.quote || !isAt(b, m) || (was && was.start === m.start && was.blockId === m.blockId)) return null;
+      if (b === undefined || !m.quote || (was && was.start === m.start && was.blockId === m.blockId)) return null;
+      const here = was && was.blockId === m.blockId && was.quote === m.quote && a !== undefined && isAt(a, was);
+      if (here && (a === b || !isAt(b, m))) return was;
+      if (!isAt(b, m)) return null;
       this.ahead.set(key, b);
       // (Zpět of it: where it was.)
-      if (was && was.blockId === m.blockId && was.quote === m.quote && a !== undefined && isAt(a, was)) this.remember(m.blockId, `${this.host.history().at}\n${a}`, key, was.start);
+      if (here) this.remember(m.blockId, `${this.host.history().at}\n${a}`, key, was.start);
       return null;
     });
   }
@@ -367,8 +371,8 @@ export class MarkFollower {
       return m;
     }
     // (Written by this device, or by one that did not know what was written here: this one puts it right – unless the one
-    // who writes now does it first.)
-    if (live && (by === 'mine' || (by === 'apart' && !k.unsure))) {
+    // who writes now does it first. Opened now: only a place its writer did not get to write; else the shared one is left.)
+    if (live ? by === 'mine' || (by === 'apart' && !k.unsure) : by === 'stale') {
       this.owed.add(key);
       this.awaited.delete(key);
       k.since = this.clock();

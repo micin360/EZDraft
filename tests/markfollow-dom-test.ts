@@ -169,9 +169,9 @@ class Device {
     if (places) this.places.sent();
     return all;
   }
-  /** Takes in what `o` has sent (controller.ts `remote`, main.ts `applyRemoteProject`). True = places to be written again. */
-  receive(o: Device) {
-    this.push();
+  /** Takes in what `o` has sent (controller.ts `remote`, main.ts `applyRemoteProject`; `live` false = opened just now). True = places to be written again. */
+  receive(o: Device, live = true) {
+    if (live) this.push();
     Y.applyUpdate(this.engine!.doc, Y.encodeStateAsUpdate(o.engine!.doc, Y.encodeStateVector(this.engine!.doc)), REMOTE_ORIGIN);
     const p = this.engine!.read(this.p);
     this.places.look();
@@ -179,7 +179,7 @@ class Device {
     this.p.notes = p.notes;
     this.p.research = p.research;
     this.p.bible = p.bible;
-    const again = this.places.remote((k, b) => this.engine!.placeRecord(k, b));
+    const again = this.places.remote((k, b) => this.engine!.placeRecord(k, b), live);
     this.refresh();
     return again;
   }
@@ -410,6 +410,10 @@ await fresh();
   d.type(0, 'Ano. ');
   d.refresh();
   eq('… written before it then', d.where(), 29);
+  // The branch's change of the text refused, its marks taken: they stay on their words.
+  const T2 = d.text();
+  merge(T2, T2.indexOf('slovo čtyři'));
+  eq('the text of the branch refused: the place stays', d.where(), 29);
   // A choice in Konflikty changes the text only.
   merge(`Ne. ${d.text()}`, 29);
   eq('only the text of the other version: the place goes with it', d.where(), 33);
@@ -630,6 +634,28 @@ e.type(0, FILL.slice(0, 13));
 e.push();
 d.receive(e);
 eq('an old place and a collaborator writing: with the nearest word', d.where(), MID + 13);
+{
+  // The owner's file opened on a device without the shared copy: `at` in the file.
+  const opened = async (at: number) => {
+    const file = clone({ ...d.p, blocks: d.ed.getBlocks() });
+    for (const m of [...file.notes, ...file.research!.cites, ...file.bible.marks!]) Object.assign(m, { start: at, end: at + 5 });
+    e.engine = null;
+    await e.load(file);
+    e.share(7, d);
+    e.receive(d, false);
+    e.records = 0;
+    e.push('all');
+    return [e.records, e.engine!.read(newProject([])).research!.cites[0].start];
+  };
+  await both();
+  d.type(MID, 'slovo ');
+  d.push('all');
+  eq('a file with an older place opened: the shared one is not written over', await opened(MID), [0, MID + 6]);
+  await both();
+  d.type(0, 'Ano. ');
+  d.push();
+  eq('… the one who wrote did not get to write the places: written from the file', await opened(MID + 5), [3, MID + 5]);
+}
 await both();
 {
   // The words themselves are rewritten: the one who reads writes nothing, whatever arrives.
@@ -754,7 +780,7 @@ eq('… with the caret', [carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', (
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
   const at = (s: string) => main.indexOf(s);
   eq('main.ts: every edit moves the places, then they are sent after a pause', [at('markPlaces.edited(editor.replaying)') > 0, at('if (places) cloud.placesMoved();') > 0, at('    markPlaces.step();') > 0], [true, true, true]);
-  eq('main.ts: another version put in', at('    markPlaces.arrived(p.blocks);\n    editor.replaceBlocks(p.blocks,') > 0, true);
+  eq('main.ts: another version put in', at('  markPlaces.arrived(p.blocks);\n  const now = editor.getBlocks();') > 0, true);
   eq('main.ts: a collaborator’s change', at('  markPlaces.look();\n  editor.applyExternal(') > 0 && at('if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();') > 0, true);
 }
 

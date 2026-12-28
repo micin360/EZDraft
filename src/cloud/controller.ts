@@ -2060,7 +2060,8 @@ export class CloudController {
       if (s.adoptedRescue && this.session === s)
         void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu – kolegům se odešlou po připojení.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
-      if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
+      // (Places of marks the file has elsewhere are not written over the shared ones, #805.)
+      if ((copied || own) && this.session === s && this.canSend) this.pushProject(s, 'all');
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
       if ((this.unsavedRemote || copied) && this.session === s && !this.docTooNew) {
         this.host.fileChanged(); // unsaved until written: saved with the next change or before a switch / closing

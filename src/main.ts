@@ -2358,6 +2358,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     updateRevisionButton();
     updateLockButton();
   }
+  markPlaces.arrived(p.blocks);
   const now = editor.getBlocks();
   // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
   // Changed by the panel itself (another version of a footnote's text, #688): so too.
@@ -2366,7 +2367,6 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   if (JSON.stringify(p.blocks) !== JSON.stringify(now) || marksDiffer) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
     // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
-    markPlaces.arrived(p.blocks);
     editor.replaceBlocks(p.blocks, focus, true, side, side || marksToo ? (p.textMarks ?? []) : undefined);
     state.noRevision = !revision;
     try {
