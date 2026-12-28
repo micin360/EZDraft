@@ -149,6 +149,8 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
     });
   };
   const log = new Map<string, { was: Place; now: Place; stays: boolean }>();
+  /** The end of these paragraphs stayed in them, nearer to their start (#804): its marks did move. */
+  const slid = new Set(move.pieces.filter((x) => x.from === x.to && x.at !== x.start).map((x) => x.from));
   const text = (blocks: readonly Block[] | undefined, id: string) => blocks?.find((b) => b.id === id)?.text;
   /** A mark through the pieces, from the texts `a` to the texts `b`. */
   const through = (m: Place, a: ReadonlyMap<string, string>, pieces: readonly TextPiece[], b: ReadonlyMap<string, string>, s?: Scripts): Place | null => {
@@ -160,7 +162,7 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
     const to = through(m, move.was, move.pieces, move.now, on);
     // Whole in its paragraph: its text did not move – a step taken back or made again does not touch the mark. (The first
     // time only its place is made exact: a citation's may be from before what was typed, and the same words joined there now.)
-    const stays = to?.blockId === m.blockId && to.quote === m.quote;
+    const stays = to?.blockId === m.blockId && to.quote === m.quote && !slid.has(m.blockId);
     log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays });
     if (stays) return on ? null : to;
     if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);

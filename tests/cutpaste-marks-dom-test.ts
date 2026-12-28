@@ -227,6 +227,7 @@ const MOVES: [string, Act, Act][] = [
   ['a line cut, pasted above another one', (d) => d.cut(['a1', 0], ['a2', 0]), (d) => d.paste('a3', 0)],
   ['a line cut, pasted right back', (d) => d.cut(['a1', 0], ['a2', 0]), (d) => d.paste('a2', 0)],
   ['cut into the middle of a paragraph', (d) => d.cut(['s1', 0], ['a2', 13]), (d) => d.paste('z', 6)],
+  ['cut into the middle of a paragraph, after one of the words', (d) => d.cut(['a1', 0], ['a2', 19]), (d) => d.paste('a3', 0)],
   ['cut from the middle of a paragraph', (d) => d.cut(['a1', 13], ['s2', 0]), (d) => d.paste('z', 6)],
   ['the scene pasted into the middle of a paragraph', (d) => d.cut(['s1', 0], ['a2', L]), (d) => d.paste('a3', 13)],
 ];
