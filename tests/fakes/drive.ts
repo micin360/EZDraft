@@ -43,7 +43,7 @@ export class FakeDrive {
   /** Requests seen: method + path (+ uploadType). */
   log: string[] = [];
   /** Answers a request before the Drive does (a failure to inject); undefined = go on. */
-  intercept: ((method: string, url: URL, body: string) => Response | Promise<Response> | undefined) | null = null;
+  intercept: ((method: string, url: URL, body: string) => Response | Promise<Response | undefined> | undefined) | null = null;
   /** Runs once a file is created, before the answer (e.g. the answer is lost). */
   afterCreate: ((f: FakeFile) => void) | null = null;
   private nextId = 1;
