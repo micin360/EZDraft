@@ -5,6 +5,7 @@ import { settle } from './dom-setup';
 import * as Y from 'yjs';
 import type { CutTies } from '../src/editor';
 import type { Block, BlockRevision, PageLock, Project } from '../src/types';
+import { cpuMs } from './cputime';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
 const { Revisions } = await import('../src/revisions');
@@ -114,8 +115,10 @@ const now = (q = p, blocks = ed.getBlocks()) => blocks.map((x) => `${x.id} ${x.t
 const of = (...ids: string[]) => now().filter((x) => ids.includes(x.split(' ')[0]));
 const same = (name: string, a: string[], b: string[]) => eq(name, a.filter((x) => !b.includes(x)).concat(b.filter((x) => !a.includes(x)).map((x) => `(missing) ${x}`), a.length === b.length && a.join() !== b.join() && a.every((x) => b.includes(x)) ? ['order'] : []), []);
 
+/** The script, or the small document of an item of the stash. */
+let field: HTMLElement = root;
 const point = (id: string, offset: number): [Node, number] => {
-  const el = root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const el = field.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let rest = offset;
   for (let n = w.nextNode(); n; n = w.nextNode()) {
@@ -126,7 +129,7 @@ const point = (id: string, offset: number): [Node, number] => {
   return [el, 0];
 };
 const select = (id: string, from: number, toId = id, to = from) => {
-  root.focus();
+  field.focus();
   const r = document.createRange();
   r.setStart(...point(id, from));
   r.setEnd(...point(toId, to));
@@ -134,13 +137,13 @@ const select = (id: string, from: number, toId = id, to = from) => {
   sel.removeAllRanges();
   sel.addRange(r);
 };
-const input = (inputType: string, data: string | null = null) => root.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data }));
+const input = (inputType: string, data: string | null = null) => field.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data }));
 const del = () => input('deleteContentBackward');
 const clip: Record<string, string> = {};
 const clipboard = (kind: 'cut' | 'paste') => {
   const ev = new Event(kind, { bubbles: true, cancelable: true });
   Object.defineProperty(ev, 'clipboardData', { value: { getData: (t: string) => clip[t] ?? '', setData: (t: string, v: string) => void (clip[t] = v) } });
-  root.dispatchEvent(ev);
+  field.dispatchEvent(ev);
 };
 const paste = (text: string) => {
   for (const k of Object.keys(clip)) delete clip[k];
@@ -165,6 +168,20 @@ const removeScene = (id: string) => {
 };
 const take = (id: string, from = 0, toId = id, to = from) => (select(id, from, toId, to), view.take());
 const item = () => p.stash!.items[p.stash!.items.length - 1].id;
+type Doc = { editor: InstanceType<typeof ScriptEditor>; root: HTMLElement };
+/** The small document of the last item opened, written into and closed. */
+const inDoc = (f: (doc: Doc['editor']) => void) => {
+  const v = view as unknown as { openDoc(id: string): void; doc: Doc };
+  v.openDoc(item());
+  field = v.doc.root;
+  try {
+    f(v.doc.editor);
+  } finally {
+    field = root;
+  }
+  view.endTyping();
+};
+const backToEnd = () => (select('e', p.blocks.find((b) => b.id === 'e')!.text.length), view.returnItem(item()));
 
 /** The edits, all taken back, made again, taken back – in both modes, with the app's refresh after every step or only at the end. */
 const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks = OLD, stays = false) => {
@@ -174,14 +191,21 @@ const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks 
       const step = (f: () => void) => (f(), slow && refresh());
       await load(on, blocks, marks);
       const start = now();
-      for (const f of edits) step(f);
+      const states = [start];
+      for (const f of edits) (step(f), states.push(now()));
       refresh();
       const done = now();
       eq(`${m}: something went`, done.join() === start.join(), stays);
-      for (const _ of edits) step(() => ed.undo());
+      for (const i of edits.keys()) {
+        step(() => ed.undo());
+        if (slow && i < edits.length - 1) same(`${m}, Zpět ${i + 1}×`, now(), states[edits.length - 1 - i]);
+      }
       refresh();
       same(`${m}, Zpět: exactly as before`, now(), start);
-      for (const _ of edits) step(() => ed.redo());
+      for (const i of edits.keys()) {
+        step(() => ed.redo());
+        if (slow && i < edits.length - 1) same(`${m}, Znovu ${i + 1}×`, now(), states[i + 1]);
+      }
       refresh();
       same(`${m}, Znovu: exactly as after`, now(), done);
       for (const _ of edits) step(() => ed.undo());
@@ -225,6 +249,10 @@ await both('a word written in a paragraph, then it goes with others', [() => typ
 await both('split, then a part of it gone', [() => (select('b', 6), input('insertParagraph')), () => (select('a', 5, 'c', 9), del())]);
 await both('new paragraphs pasted, then deleted', [() => (select('e', 14), paste('EXT. LES - NOC\n\nTicho.\n\nSova houká.')), () => (all(), del())]);
 await both('a scene left out and restored', [() => view.omit('s2'), () => view.unomit('s2')], SCRIPT, OLD, true);
+await both('put into the stash and back into the middle of a paragraph', [() => take('a', 5, 'c', 9), () => (select('e', 5), view.returnItem(item()))]);
+await both('put into the stash, the item deleted', [() => take('a', 5, 'c', 9), () => view.remove(item())]);
+await both('put into the stash with a part of a caption', [() => take('a', 5, 'i', 6)], PIC, PICS);
+await both('from the middle of a paragraph into the caption, cut out', [() => (select('a', 5, 'i', 6), clipboard('cut'))], PIC, PICS);
 await both('put into the stash and back elsewhere', [() => take('a', 5, 'c', 9), () => (select('e', 14), view.returnItem(item()))]);
 
 // ---- the locked pages keep their numbers and starts
@@ -277,6 +305,93 @@ for (const on of [false, true]) {
   refresh();
   eq(`a part returned${m}`, now().slice(-1)[0].split(' ').slice(1).join(' '), 'Zvoní tel|0-6-r2');
 
+  await load(on);
+  take('c', 3, 'c', 25);
+  refresh();
+  await reopen();
+  backToEnd();
+  refresh();
+  eq(`… from the middle of it${m}`, now().slice(-1)[0].split(' ').slice(1).join(' '), 'ní telefon. Nikdo ho n|0-3-r2 18-22-r1');
+
+  // Returned, taken back, the project closed, returned again.
+  await load(on);
+  take('b');
+  refresh();
+  backToEnd();
+  refresh();
+  ed.undo();
+  refresh();
+  await reopen();
+  backToEnd();
+  refresh();
+  eq(`returned, taken back, closed, returned again${m}`, of('b'), ['b Venku prší a hřmí.|6-10-r2']);
+
+  // A colleague marks a paragraph between Zpět and Znovu: the marks go and come with it.
+  const THEIRS: BlockRevision = { m: [[0, 5, 'r1'], [6, 10, 'r2']], l: 'r1' };
+  const theirs = ['b Venku prší a hřmí.|0-5-r1 6-10-r2 *r1'];
+  const step = (f: () => void) => (f(), refresh());
+  await load(on);
+  step(() => take('b'));
+  step(() => ed.undo());
+  p.revisions.marks.b = clone(THEIRS);
+  step(() => ed.redo());
+  step(() => ed.undo());
+  eq(`into the stash, Zpět, a colleague's marks, Znovu, Zpět${m}`, of('b'), theirs);
+  step(() => ed.redo());
+  await reopen();
+  step(backToEnd);
+  eq(`… Znovu, closed, returned${m}`, of('b'), theirs);
+  await load(on);
+  step(() => take('b'));
+  step(backToEnd);
+  p.revisions.marks.b = clone(THEIRS);
+  step(() => ed.undo());
+  step(() => ed.redo());
+  eq(`returned, a colleague's marks, Zpět, Znovu${m}`, of('b'), theirs);
+  step(() => ed.undo());
+  await reopen();
+  step(backToEnd);
+  eq(`… Zpět, closed, returned${m}`, of('b'), theirs);
+  // … also the heading of a scene left out.
+  const HEAD: BlockRevision = { m: [[0, 4, 'r2'], [5, 12, 'r1']] };
+  const scene = ['s2 EXT. KUCHYNĚ - NOC|0-4-r2 5-12-r1', 'd Tma.|0-3-r2'];
+  const mark = () => Object.assign(p.revisions.marks, { s2: clone(HEAD), d: { m: [[0, 3, 'r2']] } });
+  await load(on);
+  step(() => view.omit('s2'));
+  step(() => ed.undo());
+  mark();
+  step(() => ed.redo());
+  step(() => ed.undo());
+  eq(`a scene left out, Zpět, a colleague's marks, Znovu, Zpět${m}`, of('s2', 'd'), scene);
+  step(() => ed.redo());
+  await reopen();
+  step(() => view.unomit('s2'));
+  eq(`… Znovu, closed, restored${m}`, of('s2', 'd'), scene);
+  await load(on);
+  step(() => view.omit('s2'));
+  const left = of('s2');
+  step(() => view.unomit('s2'));
+  mark();
+  step(() => ed.undo());
+  eq(`restored, a colleague's marks, Zpět: the heading left out is as it was${m}`, of('s2'), left);
+  step(() => ed.redo());
+  eq(`… Znovu${m}`, of('s2', 'd'), scene);
+  step(() => ed.undo());
+  await reopen();
+  step(() => view.unomit('s2'));
+  eq(`… Zpět, closed, restored${m}`, of('s2', 'd'), scene);
+
+  // A colleague marks a paragraph of the item open here, then it is written into here.
+  await load(on);
+  step(() => take('b'));
+  inDoc((doc) => {
+    p.revisions.marks['stash:b'] = { m: [[0, 5, 'r1']] };
+    view.refresh();
+    doc.setBlock('b', 'action', 'Venku prší a hodně hřmí.');
+  });
+  step(backToEnd);
+  eq(`marked by a colleague while the item is open${m}`, of('b'), [`b Venku prší a hodně hřmí.|0-5-r1${on ? ' 13-19-r3' : ''}`]);
+
   // Its id is in the script meanwhile, with other marks there: under a new id, with its own.
   await load(on);
   take('b');
@@ -307,7 +422,7 @@ for (const on of [false, true]) {
   refresh();
   eq(`written into in the stash: only that is new${m}`, of('b'), [`b Venku hodně prší a hřmí.|${on ? '6-12-r3 ' : ''}12-16-r2`]);
 
-  // Deleted in the item's own document and taken back there, split there.
+  // Deleted in the item's own document and taken back there.
   await load(on);
   take('a', 0, 'b', 18);
   refresh();
@@ -332,6 +447,42 @@ select('e', 14);
 view.returnItem(item());
 refresh();
 eq('an older file: a paragraph returned has its marks', of('b'), ['b Venku prší a hřmí.|6-10-r2']);
+
+// … and once its colours are gone in the item, the old ones do not come back.
+await load(false);
+take('b');
+refresh();
+p.revisions.marks = { ...clone(OLD) };
+await reopen();
+inDoc((doc) => doc.setBlock('b', 'action', 'Venku a hřmí.'));
+await reopen();
+backToEnd();
+refresh();
+eq('an older file: the coloured word deleted in the item', of('b'), ['b Venku a hřmí.|']);
+
+// Split, joined, cut and pasted in the document of the item.
+for (const on of [false, true]) {
+  const m = on ? ' (the revision mode)' : ' (the mode off)';
+  await load(on);
+  take('a', 0, 'b', 18);
+  refresh();
+  inDoc(() => (select('b', 6), input('insertParagraph')));
+  backToEnd();
+  refresh();
+  eq(`split in the item${m}`, now().filter((x) => /Petr vaří|prší/.test(x)).map((x) => x.slice(x.indexOf(' ') + 1)), ['Petr vaří. Jana spí.|0-4-r1 11-15-r2 *r1', 'prší a hřmí.|0-4-r2']);
+  await load(on);
+  take('a', 0, 'b', 18);
+  refresh();
+  inDoc(() => {
+    select('b', 0, 'b', 18);
+    clipboard('cut');
+    select('a', 20);
+    clipboard('paste');
+  });
+  backToEnd();
+  refresh();
+  eq(`cut and pasted in the item${m}: its colours`, now().filter((x) => x.includes('prší')).map((x) => x.split('|')[1].split(' ').filter((y) => y.endsWith('r2')).length), [2]);
+}
 
 // The revisions cleared while it was in the stash: nothing of them comes back.
 await load(false);
@@ -436,10 +587,9 @@ for (const on of [false, true]) {
   const last = revisions as unknown as { gone: Map<string, string> };
   const gone = many.slice(0, 3000);
   const time = (f: () => void) => {
-    const t = process.cpuUsage();
+    const t = cpuMs();
     f();
-    const d = process.cpuUsage(t);
-    return (d.user + d.system) / 1000;
+    return cpuMs() - t;
   };
   const rest = many.slice(3000);
   const ms = time(() => {
@@ -449,7 +599,7 @@ for (const on of [false, true]) {
       revisions.track(many);
     }
   });
-  eq(`3000 paragraphs gone and back 20 times is quick (${Math.round(ms)} ms)`, [ms < 2000, last.gone?.size ?? 0, look(p.revisions.marks[gone[7].id])], [true, 0, '0-8-r1']);
+  eq(`3000 paragraphs gone and back 20 times is quick (${Math.round(ms)} ms)`, [ms < 2000, last.gone?.size ?? -1, look(p.revisions.marks[gone[7].id])], [true, 0, '0-8-r1']);
 }
 
 {

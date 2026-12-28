@@ -43,6 +43,7 @@ import { textDiff } from '../textdiff';
 import { REF_COLLECTIONS } from './doclayout';
 import { convertedText, isNoteGone, liveKey, NOTE_TEXTS, noteOfText, noteTextNow, placedNotes } from './noterecords';
 import { watchParagraphs } from './paragraphs';
+import { shiftStashMarks } from './stashmarks';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
 const CHECKED = new Set<string>([...COLLECTIONS.filter((c) => !(CONFLICT_COLLECTIONS as readonly string[]).includes(c)), 'f']);
@@ -1883,6 +1884,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     for (const w of writes) {
       const was = versionId(w.map, w.key)!;
       const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
+      const col = w.map === doc.getMap('sblk') ? 'sblk' : w.map === doc.getMap('stash') ? 'stash' : '';
+      if (col) shiftStashMarks(doc, col, w.key, w.map.get(w.key), w.value);
       w.map.set(w.key, w.value);
       const now = versionId(w.map, w.key)!;
       ownMerges.add(now);

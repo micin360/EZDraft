@@ -235,6 +235,28 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('rejected: none (the main version had none)', pick(pl, { 'chg:a1': 'reject' }).revisions.marks.a1, undefined);
 }
 
+// ---- marks of paragraphs not in the script (#835): the main version's stay as they were, so do those of what is in the stash
+{
+  const b0 = base();
+  b0.revisions.list = [{ id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-22', locked: false }];
+  b0.revisions.marks = { a3: { m: [[0, 4, 'r1']] }, pryc: { m: [[0, 2, 'r1']] } };
+  const main = clone(b0);
+  main.stash = { items: [{ id: 'i1', title: '', at: 1, o: 0, omit: 's9', heading: 'INT. LES' }], paras: [{ id: 'q1', s: 'i1', type: 'action', text: 'Sova.', o: 0 }] };
+  main.revisions.marks['stash:q1'] = { m: [[0, 4, 'r1']] };
+  main.revisions.marks['stash:i1'] = { m: [[5, 8, 'r1']] };
+  main.revisions.marks['stash:nic'] = { m: [[0, 1, 'r1']] };
+  const br = clone(b0);
+  br.blocks.splice(br.blocks.findIndex((x) => x.id === 'a3'), 1);
+  delete br.revisions.marks.pryc;
+  const got = pick(plan(b0, main, br), {});
+  eq('a paragraph the merge deletes keeps its marks for Zpět, one gone before too', [text(got, 'a3'), got.revisions.marks.a3, got.revisions.marks.pryc], [undefined, { m: [[0, 4, 'r1']] }, { m: [[0, 2, 'r1']] }]);
+  eq('what is in the stash keeps its marks, of what is not nothing stays', Object.keys(got.revisions.marks).filter((x) => x.startsWith('stash:')).sort(), ['stash:i1', 'stash:q1']);
+  // The next base: the stash is the branch's, with its marks.
+  const old = clone(b0);
+  old.revisions.marks['stash:old'] = { m: [[0, 1, 'r1']] };
+  eq('the next base: the marks of the branch’s stash', Object.keys(partBase(old, main).revisions.marks).filter((x) => x.startsWith('stash:')).sort(), ['stash:i1', 'stash:nic', 'stash:q1']);
+}
+
 // ---- the formatting of the text (#353) follows the paragraph's version
 {
   const b0 = base();

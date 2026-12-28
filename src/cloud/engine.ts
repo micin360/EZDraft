@@ -28,6 +28,8 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { type Alt, Block, cleanAlt, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
+import { stashRevKey } from '../stash';
+import { shiftStashMarks } from './stashmarks';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, shiftMany, sliceSpans, Span, spansRecord } from '../textmarks';
@@ -2104,10 +2106,13 @@ export class SyncEngine {
     const notesWritten = new Set<string>();
     /** Items deleted here since the last read and back now. */
     const returned = new Set<string>();
+    /** Revision marks written by this push: they fit the texts as they are here (they go before the stash's). */
+    const marksWritten = new Set<string>();
     this.doc.transact((tr) => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
+        if (col === 'revmarks') marksWritten.add(key);
         if (col === 'alt' && this.altTwins.has(key) && altVersion(v) !== altVersion(this.shadowKV.get(k))) this.dropTwins(key);
         if (col === 'rnote') notesWritten.add(key);
         // A record already deleted in the document (an older list sent again) isn't written back.
@@ -2163,6 +2168,7 @@ export class SyncEngine {
         const seen = this.docSeen.get(k) ?? this.goneSeen.get(k) ?? join?.get(k);
         const m = this.concurrent && typeof there === 'string' && (there !== seen || this.concurrent.waits(col === 'meta' ? `f/meta/${key}` : `${k}/`)) && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
+          shiftStashMarks(this.doc, col, key, marksWritten.has(stashRevKey(key)) ? v : there, m.value);
           this.map(col).set(key, m.value);
           m.done();
           // The project here still has its own value: the next push before a read merges against it again – against
@@ -2198,6 +2204,8 @@ export class SyncEngine {
           this.shadowKV.delete(k);
           continue;
         }
+        // The marks of an unknown stash (#835) stay with it.
+        if (col === 'revmarks' && keep.has('sblk') && !own && key.startsWith(stashRevKey(''))) continue;
         if (col === 'pord' && ((keep.has(key.slice(0, key.indexOf(':'))) && !(own && partial.has(key.slice(0, key.indexOf(':'))))))) continue;
         if (keep.has(col) && !(own && partial.has(col)) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         // Edited by a collaborator since this session saw it (#571, D-199): the edit wins over the deletion, as in a

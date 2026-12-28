@@ -69,6 +69,31 @@ export interface StashMarks {
   away?: ReadonlyMap<string, string>;
   /** The paragraphs back in the script, with the marks they were put aside with. */
   back?: readonly { id: string; text: string; rev?: BlockRevision }[];
+  /** What is there whole on both sides: the paragraph, its text and the id its marks have in the stash. */
+  same?: readonly StashSame[];
+}
+export interface StashSame {
+  id: string;
+  text: string;
+  key: string;
+}
+
+/**
+ * The paragraphs that go (back) into the stash by Zpět / Znovu of a step take the marks they have in the script then (a
+ * collaborator's may be among them): `now` = the script before it. What it gives is put on them once they are there.
+ */
+export function marksToStash(p: Project, same: readonly StashSame[], now: readonly Block[]): () => void {
+  const text = new Map(now.map((b) => [b.id, b.text]));
+  const marks: Readonly<Record<string, BlockRevision | undefined>> = p.revisions.marks;
+  const revs = new Map(same.filter((x) => text.get(x.id) === x.text).map((x) => [x.key, { text: x.text, rev: fitRev(marks[x.id], x.text.length) }]));
+  return () => {
+    const put = (id: string, its: string) => {
+      const x = revs.get(id);
+      if (x?.text === its) keepRev(p, id, x.rev);
+    };
+    for (const it of stashOf(p).items) if (it.omit) put(it.id, it.heading ?? '');
+    for (const x of stashOf(p).paras) put(x.id, x.text);
+  };
 }
 
 /** Script paragraphs with their formatting (the editor's, by element) and their revision marks (`revs`). */
@@ -309,8 +334,11 @@ export function setItemBlocks(p: Project, itemId: string, blocks: readonly MBloc
   const o = stableOrder('sblk', list.map((b) => b.id), prev);
   const next = list.map((b, i) => toPara(b, itemId, o[i]));
   const ids = new Set(list.map((b) => b.id));
+  const script = new Set(p.blocks.map((b) => b.id));
+  /** Marks under the paragraph's own id (a file from before #835) are read from there no more. */
+  const moved = (id: string): boolean => !script.has(id) && !!(p.revisions?.marks as Record<string, BlockRevision | undefined> | undefined)?.[id] && delete p.revisions.marks[id];
   const revs = [
-    ...list.map((b) => 'rev' in b && keepRev(p, b.id, fitRev(b.rev, b.text.length))),
+    ...list.map((b) => 'rev' in b && [keepRev(p, b.id, fitRev(b.rev, b.text.length)), moved(b.id)].includes(true)),
     ...now.map((x) => !ids.has(x.id) && keepRev(p, x.id, undefined)),
   ].includes(true);
   if (stableStringify(now) === stableStringify(next)) return revs;
@@ -404,13 +432,13 @@ export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: (
  * it at its end, else the paragraph is split there (its rest after them, as Enter does). An empty paragraph at
  * the place is replaced. Ids already in the script are renewed. The caret goes to the end of the last one.
  */
-export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point; move?: TextMove; revs?: StashMarks } {
+export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point; move?: TextMove; revs?: StashMarks; fresh: MBlock[] } {
   const out = script.map((x) => ({ ...x }));
   let i = out.findIndex((x) => x.id === at.id);
   if (i < 0) i = out.length - 1;
   const x = out[i];
   const fresh = freshIds(blocks, out, newId);
-  if (!fresh.length) return { script: out, focus: { id: x.id, offset: Math.min(at.offset, x.text.length) } };
+  if (!fresh.length) return { script: out, focus: { id: x.id, offset: Math.min(at.offset, x.text.length) }, fresh };
   const off = Math.max(0, Math.min(at.offset, x.text.length));
   const before = x.text.slice(0, off);
   const after = x.text.slice(off);
@@ -437,11 +465,14 @@ export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly 
     out.splice(i + 1, 0, ...fresh, tail);
   }
   const last = fresh[fresh.length - 1];
-  return { script: out, focus: { id: last.id, offset: last.text.length }, ...(move ? { move } : {}), revs: { back: fresh } };
+  return { script: out, focus: { id: last.id, offset: last.text.length }, ...(move ? { move } : {}), revs: { back: fresh }, fresh };
 }
 
 /** `move`: text of the script that went to another paragraph (#790); `revs`: what the revision marks do (#835). */
 export type ScriptResult = { script: MBlock[]; focus: Point; move?: TextMove; revs?: StashMarks } | { error: string };
+
+/** The paragraphs an item was just made of, with the ids they have in it. */
+const sameIn = (p: Project, itemId: string, blocks: readonly MBlock[]): StashSame[] => itemParas(p, itemId).map((x, i) => ({ id: blocks[i].id, text: x.text, key: x.id }));
 
 /** The selection moved into a new item of the stash. */
 export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {
@@ -449,7 +480,7 @@ export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b
   if (!cut) return { error: 'Není co odložit – označte text ve scénáři.' };
   const r = addItem(p, cut.taken, title, now, newId());
   if ('error' in r) return r;
-  return { script: cut.script, focus: cut.focus, item: r.item, revs: cut.revs };
+  return { script: cut.script, focus: cut.focus, item: r.item, revs: { ...cut.revs, same: sameIn(p, r.item.id, cut.taken).filter((x) => cut.revs.away?.has(x.id)) } };
 }
 
 /**
@@ -471,7 +502,7 @@ export function omitScene(p: Project, script: readonly MBlock[], headingId: stri
   const hfm = spansRecord(head.fm, head.text.length);
   if (hfm) r.item.hfm = hfm;
   keepRev(p, r.item.id, head.rev);
-  const revs: StashMarks = { move: { was: new Map([[headingId, head.text]]), now: new Map([[headingId, OMITTED]]), pieces: [] }, away: new Map(body.map((x) => [x.id, x.text])) };
+  const revs: StashMarks = { move: { was: new Map([[headingId, head.text]]), now: new Map([[headingId, OMITTED]]), pieces: [] }, away: new Map(body.map((x) => [x.id, x.text])), same: [{ id: headingId, text: head.text, key: r.item.id }, ...sameIn(p, r.item.id, body)] };
   const omitted: MBlock = { ...head, text: OMITTED };
   delete omitted.fm;
   const out = [...script.slice(0, s.start).map((x) => ({ ...x })), omitted, ...script.slice(s.end).map((x) => ({ ...x }))];
@@ -487,6 +518,8 @@ export function returnItem(p: Project, script: readonly MBlock[], itemId: string
   const it = p.stash?.items.find((x) => x.id === itemId);
   if (!it) return { error: 'Položka už v odkladišti není.' };
   const blocks = itemRevBlocks(p, itemId);
+  const keys = blocks.map((b) => b.id);
+  const same = (fresh: readonly MBlock[]): StashSame[] => fresh.map((b, i) => ({ id: b.id, text: b.text, key: keys[i] }));
   if (it.omit) {
     const rev = fitRev((p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(itemId)], (it.heading ?? '').length);
     const i = script.findIndex((x) => x.id === it.omit);
@@ -502,11 +535,12 @@ export function returnItem(p: Project, script: readonly MBlock[], itemId: string
       out.splice(i + 1, 0, ...fresh);
       removeItem(p, itemId);
       const last = fresh[fresh.length - 1] ?? out[i];
-      return { script: out, focus: { id: last.id, offset: last.text.length }, revs: { back: [{ id: out[i].id, text: out[i].text, rev }, ...fresh] } };
+      return { script: out, focus: { id: last.id, offset: last.text.length }, revs: { back: [{ id: out[i].id, text: out[i].text, rev }, ...fresh], same: [{ id: out[i].id, text: out[i].text, key: itemId }, ...same(fresh)] } };
     }
     const head: MBlock = { id: it.omit, type: 'scene', text: it.heading ?? '', rev };
     setFmOf(head, it.hfm);
     blocks.unshift(head);
+    keys.unshift(itemId);
   }
   if (!at) return { error: 'Klikněte do scénáře na místo, kam se má položka vrátit.' };
   if (!blocks.length) {
@@ -515,7 +549,7 @@ export function returnItem(p: Project, script: readonly MBlock[], itemId: string
   }
   const r = insertAt(script, at, blocks, newId);
   removeItem(p, itemId);
-  return r;
+  return { ...r, revs: { ...r.revs, same: same(r.fresh) } };
 }
 
 /** The omitted scene restored: its item returned (its heading must be in the script). */

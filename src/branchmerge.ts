@@ -162,7 +162,9 @@ export function partBase(base: Project, branch: Project, items: readonly MergeIt
   const marks = [...(base.textMarks ?? []).filter((m) => !same.has(m.blockId)), ...(branch.textMarks ?? []).filter((m) => same.has(m.blockId))];
   if (marks.length) p.textMarks = clone(marks);
   else delete p.textMarks;
-  p.revisions.marks = clone(base.revisions.marks);
+  // (The stash is the branch's, so are the marks of what is in it, #835.)
+  const stashed = (x: Project, its: boolean) => Object.entries(x.revisions.marks).filter(([id]) => id.startsWith(stashRevKey('')) === its);
+  p.revisions.marks = clone(Object.fromEntries([...stashed(base, false), ...stashed(branch, true)]));
   for (const id of same) {
     // A revision mark cleared in the main version since does not come back.
     if (branch.revisions.marks[id]) p.revisions.marks[id] = clone(branch.revisions.marks[id]);
@@ -791,11 +793,12 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
     insertAfterPrev(out, branchOrder, clone(b));
     setMarks(b.id, plan.branch);
   }
-  // Marks only of paragraphs in the script and the stash (#835), and those the main version keeps of ones gone (for Zpět).
-  const inMain = new Set(mainOrder);
-  const ids = new Set([...out.map((x) => x.id), ...Object.keys(plan.main.revisions.marks).filter((id) => !inMain.has(id) && !id.startsWith(stashRevKey('')))]);
+  // Marks only of paragraphs in the script and the stash (#835); of the others the main version's as they were (for Zpět,
+  // also of this merge).
+  const ids = new Set(out.map((x) => x.id));
   for (const x of [...(p.stash?.items ?? []), ...(p.stash?.paras ?? [])]) ids.add(stashRevKey(x.id));
   for (const id of Object.keys(marks)) if (!ids.has(id)) delete marks[id];
+  for (const [id, br] of Object.entries(plan.main.revisions.marks)) if (!ids.has(id) && !id.startsWith(stashRevKey(''))) marks[id] = clone(br);
   marksFrom(p, fromMain, plan.main);
   marksFrom(p, fromBranch, plan.branch);
   // „Z větve“: the alternate an earlier merge of this branch made of the same text („Obojí“) says nothing any more (#618).

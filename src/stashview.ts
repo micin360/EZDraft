@@ -28,6 +28,7 @@ import {
   itemLabel,
   itemParas,
   itemRevBlocks,
+  marksToStash,
   omitScene,
   omittedScenes,
   removeItem,
@@ -236,16 +237,27 @@ export class StashView {
       return false;
     }
     const step = diffStash(before, stashEntries(p));
-    const side = step ? this.side(step) : undefined;
+    const revs = typeof out === 'object' ? out.revs : undefined;
+    const into = revs?.away ? 'redo' : 'undo';
+    /** The marks of what goes into the stash now (of `into`), before the step's other parts change them. */
+    let hand: (() => void) | null = null;
+    const look = (dir: 'undo' | 'redo', on?: StepScripts) => {
+      if (dir === into && revs?.same && on) hand = marksToStash(this.host.project(), revs.same, on.now);
+    };
+    const handed = () => {
+      hand?.();
+      hand = null;
+    };
+    const side = step ? this.side(step, handed) : undefined;
     if (typeof out === 'object') {
       this.host.showScript();
-      const { revs } = out;
-      this.host.editor.replaceBlocks(plainBlocks(out.script), undefined, false, side, marksOf(out.script), out.move, () => {
+      const first = side && { undo: side.undo, redo: (on?: StepScripts) => (look('redo', on), side.redo()) };
+      this.host.editor.replaceBlocks(plainBlocks(out.script), undefined, false, first, marksOf(out.script), out.move, () => {
         const done = revs && this.host.revisions?.stashed(revs);
         if (!done) return null;
         const told = (changed: boolean) => void (changed && this.host.marked?.());
         told(done.changed);
-        return { undo: (on) => told(done.undo(on)), redo: (on) => told(done.redo(on)) };
+        return { undo: (on) => (look('undo', on), told(done.undo(on))), redo: (on) => told(done.redo(on)) };
       });
       this.host.editor.selectRange(out.focus.id, out.focus.offset, out.focus.offset);
     } else if (side) this.host.editor.recordSide(side);
@@ -254,11 +266,12 @@ export class StashView {
     return true;
   }
 
-  private side(step: StashStep) {
+  private side(step: StashStep, done: () => void) {
     const run = (dir: 'undo' | 'redo') => {
       this.saveDoc();
       const p = this.host.project();
       if (applyStashStep(p, step, dir) === 'kept') this.host.say(STASH_KEPT_MSG);
+      done();
       // The step removed the open item (undone move, redone return): its text is where the step put it.
       if (this.doc && !stashOf(p).items.some((x) => x.id === this.doc!.id)) this.doc = null;
       this.host.changed();
@@ -417,11 +430,12 @@ export class StashView {
     if (!d || !shown) return;
     const now = itemRevBlocks(this.host.project(), d.id);
     d.base = now;
-    if (said(now) === said(shown)) return;
+    const { marks } = this.docProject.revisions;
+    const same = said(now) === said(shown);
+    if (same && now.every((b) => JSON.stringify(b.rev) === JSON.stringify(marks[b.id]))) return;
     this.saving = true;
     try {
-      d.editor.applyExternal(plainBlocks(now), true, marksOf(now));
-      const { marks } = this.docProject.revisions;
+      if (!same) d.editor.applyExternal(plainBlocks(now), true, marksOf(now));
       for (const b of now) {
         if (b.rev) marks[b.id] = b.rev;
         else delete marks[b.id];

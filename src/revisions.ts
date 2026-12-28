@@ -50,6 +50,13 @@ function tidy(marks: [number, number, string][]): [number, number, string][] {
   return out;
 }
 
+/** Of the elements with these texts, those that read so before the step (without it: all). */
+function sameBefore(texts: ReadonlyMap<string, string>, on?: StepScripts): Map<string, string> {
+  if (!on) return new Map(texts);
+  const now = new Map(on.now.map((b) => [b.id, b.text]));
+  return new Map([...texts].filter(([id, text]) => now.get(id) === text));
+}
+
 /**
  * Updates the revision marks of one element after its text changed from `oldText` to `newText`.
  * `rev` = current revision id while Revisions Mode is on, otherwise null (edit is not attributed).
@@ -518,50 +525,79 @@ export class Revisions {
    * stash has them), what stayed of the others keeps its own, and what came back has those it was put aside with.
    */
   stashed({ move, away, back }: StashMarks): { changed: boolean; undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } {
-    const parts = [...(move ? [this.moveText(move)] : []), ...(away?.size ? [this.putAway(away)] : []), ...(back?.length ? [this.putBack(back)] : [])];
+    const parts = [...(move ? [move.pieces.length ? this.moveText(move) : this.replaceText(move)] : []), ...(away?.size ? [this.putAway(away)] : []), ...(back?.length ? [this.putBack(back)] : [])];
     return {
       changed: parts.some((x) => x.changed),
       undo: (on) => [...parts].reverse().map((x) => x.undo(on)).includes(true),
       redo: (on) => parts.map((x) => x.redo(on)).includes(true),
     };
   }
+  /** The heading of a scene left out: nothing of its text stays; Zpět gives it the marks it had just before, also a collaborator's. */
+  private replaceText(move: TextMove) {
+    const { changed, undo, redo } = this.moveText(move);
+    let had: ReturnType<Revisions['cutOut']> | null = null;
+    return {
+      changed,
+      undo: (on?: StepScripts) => [undo(on), had?.undo(on)].includes(true),
+      redo: (on?: StepScripts) => {
+        const texts = sameBefore(move.was, on);
+        had = texts.size ? this.cutOut(texts) : null;
+        const done = redo(on);
+        had?.now();
+        return done;
+      },
+    };
+  }
   private putAway(texts: ReadonlyMap<string, string>) {
-    const { undo } = this.cutOut(texts);
-    const redo = (on?: StepScripts) =>
-      this.here(() => [...texts.keys()].map((id) => !on?.next.some((b) => b.id === id) && this.put(id, undefined)).includes(true));
-    return { changed: redo(), undo, redo };
+    let cut = this.cutOut(texts);
+    const redo = (on?: StepScripts) => {
+      // Znovu: put aside with the marks they have now (a collaborator's among them) – Zpět brings those.
+      if (on) cut = this.cutOut(sameBefore(texts, on));
+      const stay = new Set(on?.next.map((b) => b.id));
+      const done = this.here(() => [...texts.keys()].map((id) => !stay.has(id) && this.put(id, undefined)).includes(true));
+      cut.now();
+      return done;
+    };
+    return { changed: redo(), undo: (on?: StepScripts) => cut.undo(on), redo };
   }
   private putBack(paras: NonNullable<StashMarks['back']>) {
     this.attributed(true); // (of this project)
     const texts = new Map(paras.map((x) => [x.id, x.text]));
     const to = new Map(paras.map((x) => [x.id, JSON.stringify(x.rev ?? null)]));
-    const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
+    const others = () => new Map([...texts.keys()].map((id) => [id, this.others(id)]));
     /** What was there before: the heading reading OMITTED, else nothing (a paragraph gone had this text). */
     let was = new Map<string, string>();
     let marks = new Map<string, string>();
     const redo = (on?: StepScripts) => {
       was = new Map([...texts.keys()].map((id) => [id, this.carried.get(id) ?? this.last.get(id) ?? this.gone.get(id) ?? '']));
       marks = this.snap(texts.keys());
-      return this.putWhole(to, sameAfter(texts, on), others);
+      return this.putWhole(to, sameAfter(texts, on), others());
     };
     const undo = (on?: StepScripts) => {
       const next = new Map(on?.next.map((b) => [b.id, b.text]));
-      return this.putWhole(marks, new Map([...was].filter(([id, text]) => (next.get(id) ?? text) === text)), others);
+      // (They go back into the stash with the marks they have now, a collaborator's among them: Znovu brings those.)
+      for (const [id, v] of this.snap(sameBefore(texts, on).keys())) to.set(id, v);
+      return this.putWhole(marks, new Map([...was].filter(([id, text]) => (next.get(id) ?? text) === text)), others());
     };
     return { changed: redo(), undo, redo };
   }
 
   /**
    * Paragraphs about to be cut whole (#804): `undo` of the cut and `back` (they are pasted back: moved, so nothing in them is
-   * new) give them the marks they have now. All say whether a mark changed.
+   * new) give them the marks they have now. All say whether a mark changed. `now`: what others changed till now is no reason
+   * to leave a paragraph out.
    */
-  cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
+  cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; now(): void; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
     this.attributed(true); // (of this project)
     const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
     const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>) => this.putWhole(to, now, others);
     const was = this.snap(texts.keys());
     return {
       undo: (on) => put(was, sameAfter(texts, on)),
+      // (The marks as they are now are the step's own.)
+      now: () => {
+        for (const id of texts.keys()) others.set(id, this.others(id));
+      },
       back: (ids) => {
         const back = new Map([...texts].filter(([id]) => ids.has(id)));
         let empty = new Map<string, string>();
