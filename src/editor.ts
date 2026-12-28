@@ -3365,17 +3365,18 @@ export class ScriptEditor {
   }
 
   /** The cut being made (its step recorded, nothing taken away yet) is remembered: `text` = what the clipboard has. */
-  private keepCut(text: string, parts: CutText['parts'], left: HTMLElement | null, lines = false): CutTies | null {
+  private keepCut(text: string, parts: CutText['parts'], from: Point, left: HTMLElement | null, lines = false): CutTies | null {
     const whole = parts.filter((x) => x.whole);
     if (!whole.length) return null;
     const ties = this.ev.cutOut?.(whole.map(({ block: { id, text: t } }) => ({ id, text: t }))) ?? null;
     const c: CutText = { text: text.replace(/\r\n?/g, '\n'), live: true, parts, left: left?.dataset.id ?? null, lines, ties };
     this.cutText = c;
-    const lock = this.lockFrom;
+    // „Jen piš dál“ follows the caret: Zpět puts it to where the cut began – what comes back is writable as it was.
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (this.lockFrom !== null && top) top.caret = { id: from.el.dataset.id ?? null, index: this.els().indexOf(from.el), offset: from.offset };
     this.addSide({
       undo: (on) => {
         c.live = false;
-        this.lockFrom &&= lock;
         ties?.cut.undo(on);
       },
       redo: (on) => {
@@ -3413,7 +3414,7 @@ export class ScriptEditor {
       e.clipboardData.setData('text/plain', text);
       if (spans.length) e.clipboardData.setData('text/html', toHtml([{ text: t, spans }]));
       this.record();
-      this.keepCut(text, [this.cutPart(one, 0, t.length)], one);
+      this.keepCut(text, [this.cutPart(one, 0, t.length)], { el: one, offset: 0 }, one);
       this.setText(one, '');
       this.setFm(one.dataset.id!, [], '');
       this.setCaret(one, 0);
@@ -3468,7 +3469,7 @@ export class ScriptEditor {
         const [s, x] = [k ? 0 : a.offset, el === b.el ? b.offset : textOf(el).length];
         return s && s === x ? [] : [this.cutPart(el, s, x)];
       });
-      const ties = this.keepCut(text, parts, a.offset === 0 ? a.el : null, apart);
+      const ties = this.keepCut(text, parts, a, a.offset === 0 ? a.el : null, apart);
       const bt = textOf(b.el);
       // (Cut from a paragraph's start into another one: that one keeps its end.)
       const into = a.offset === 0 && b.offset > 0 && b.offset < bt.length && this.typeOf(b.el) !== 'image';
