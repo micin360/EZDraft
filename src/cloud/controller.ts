@@ -2522,7 +2522,7 @@ export class CloudController {
   }
 
   /** A rename finished before the project was joined to its sharing (#822): the shared title follows once it is. */
-  private titleFollows: Promise<void> | null = null;
+  private titleFollows: { loads: number } | null = null;
   private renamedBefore: { title: string; old: string; loads: number } | null = null;
   renamedEarly(title: string, old: string): void {
     if (this.info?.pid && !this.info.local) return void this.renamed(title, old);
@@ -2778,12 +2778,14 @@ export class CloudController {
     this.renamedBefore = null;
     if (before?.loads === this.loads) {
       // (Asked again meanwhile – the project shown – nothing is told: its title is just changing.)
-      const going = (this.titleFollows = this.renamed(before.title, before.old));
-      return void (await going.finally(() => {
+      const going = (this.titleFollows = { loads: this.loads });
+      try {
+        return await this.renamed(before.title, before.old);
+      } finally {
         if (this.titleFollows === going) this.titleFollows = null;
-      }));
+      }
     }
-    if (this.titleFollows && !within) return;
+    if (this.titleFollows?.loads === this.loads && !within) return;
     const told = titleToldKey(uid, info.pid);
     const differs = () => {
       const name = this.host.projectName?.();

@@ -4737,6 +4737,8 @@ async function renameNow(name: string, cutOff = false): Promise<boolean> {
         void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
         return false;
       }
+      // (A rename the app ended after: what is kept by the old place can be brought now, #822.)
+      await store.leftBehind().catch(() => undefined);
       if (!here()) return false;
       await store.rename(name);
     }

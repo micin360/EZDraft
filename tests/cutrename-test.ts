@@ -314,7 +314,7 @@ native = true;
   await putDoc({ key: `wrote:local:${BASE}/Misto/Misto${EXT}`, content: 'otisk', version: `local:${BASE}/Misto/Misto${EXT}` });
   brought = [];
   await t.store.createLocal('Misto', BASE);
-  const gone = [brought, !!(await getDoc(`wrote:local:${BASE}/Misto/Misto${EXT}`)), (await getDoc(`wrote:local:${BASE}/Misto nove/Misto${EXT}`))?.content];
+  const gone = [[...brought], !!(await getDoc(`wrote:local:${BASE}/Misto/Misto${EXT}`)), (await getDoc(`wrote:local:${BASE}/Misto nove/Misto${EXT}`))?.content];
   const s = win();
   await open(s, moved);
   eq('another project at the old place: that one gets nothing of what was kept there, it is brought to the one renamed; finished, that one stays', [gone, await finish(s), went, tree('Misto'), tree('Misto nove')], [[[['Misto/Misto', 'Misto nove/Misto']], false, 'otisk'], 'Misto nove', [], { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
@@ -326,7 +326,7 @@ native = true;
   await open(w7, put(`Prijde/Prijde${EXT}`, project('Jiný.')));
   brought = [];
   await w7.store.rename('Obsaz');
-  const first = brought;
+  const first = [...brought];
   const v7 = win();
   await open(v7, path7);
   eq('F2 of another project to the old place: first what is kept there goes to the one renamed, then its own comes', [first, (await getDoc(`wrote:local:${BASE}/Obsaz nove/Obsaz${EXT}`))?.content, await finish(v7), went], [[['Obsaz/Obsaz', 'Obsaz nove/Obsaz'], ['Prijde/Prijde', 'Obsaz/Obsaz']], 'otisk', 'Obsaz nove', []]);
@@ -429,6 +429,10 @@ native = true;
   forbidden.clear();
   eq('the old place not permitted: by itself nothing, F2 asks for the folder around', [auto, why, Object.keys(tree('Pristup novy'))], [null, ['FileForbidden', BASE], [`Pristup${EXT}`]]);
 
+  brought = [];
+  await y.store.rename('Pristup jiny');
+  eq('… permitted then: F2 takes along what is kept by the old place too', [brought, Object.keys(tree('Pristup jiny'))], [[['Pristup/Pristup', 'Pristup novy/Pristup'], ['Pristup novy/Pristup', 'Pristup novy/Pristup novy'], ['Pristup novy/Pristup novy', 'Pristup jiny/Pristup jiny']], [`Pristup jiny${EXT}`]]);
+
   // A rename that fails leaves nothing to finish
   const z = win();
   await open(z, put(`Nejde/Nejde${EXT}`, project('Moje.')));
@@ -456,10 +460,10 @@ native = true;
   brought = [];
   await open(win(), same);
   // A rename that got to its end: what was kept there went along then
+  const zustal = brought;
   const z2 = win();
   await open(z2, put(`Radne/Radne${EXT}`, project('Moje.')));
   await z2.store.rename('Radne nove');
-  const zustal = brought;
   brought = [];
   await open(win(), put(`Radne/Radne${EXT}`, project('Jiný.')));
   eq('another project at the place of a finished rename: nothing is brought', brought, []);

@@ -5143,6 +5143,8 @@ export class ProjectStore {
     // (Nothing waited for with a project named as its folder: the rename takes its turn for the file at once.)
     const cut = at.kind === 'local' && !namedAsFolder(at) ? await this.unfinishedRename() : null;
     if (this.readOnly) throw new Error(this.readOnlyWhy); // (editing went to another window meanwhile)
+    // (Also what is kept by the place it had: nothing brought it when that couldn't be read yet.)
+    if (cut?.own) await this.host.placeMoved?.(locKeyOf(cut.from)!, locKeyOf(at)!);
     // What a rename cut off left is finished first (#822): the folder and the file go on together again.
     if (cut?.free && cut.name !== name) await this.renameStep(at, cut.name).catch(() => undefined);
     const now = this.moves.get(locKeyOf(at) ?? '')?.loc ?? at;
@@ -5389,7 +5391,7 @@ export class ProjectStore {
     }
     // The sync base follows the file (this window's and the device's).
     const nl = at;
-    await (moveKey(nl) === moveKey(loc) ? placeTaken(nl, was) : this.takePlace(nl, was));
+    if (moveKey(nl) !== moveKey(loc)) await this.takePlace(nl, was);
     const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
     this.bases.delete(`local:${loc.dir}/${loc.file}`);
     if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
@@ -5402,6 +5404,7 @@ export class ProjectStore {
       await this.host.placeMoved?.(locKeyOf(loc)!, locKeyOf(nl)!);
       if (!isProjectFolder) await this.cutOffDone(loc, newFile);
       else if (!half) await moveDone(loc, { dir: newDir, file: newFile });
+      if (moveKey(nl) === moveKey(loc)) await placeTaken(nl, was); // (only the letter case changed)
     } catch {
       /* brought when the project is opened next */
     }
@@ -5461,7 +5464,8 @@ export class ProjectStore {
             if (own && (await exists(path))) {
               const there = tryParse(await readTextFile(path));
               if (!there || ours(there)) {
-                await writeMoves(loc, list.slice(0, -1)); // never renamed, or back again
+                // Never renamed, or back again (only the letter case changing: the note is still needed, `takePlace`).
+                if (!to.going || moveKey(to) !== moveKey(loc)) await writeMoves(loc, list.slice(0, -1));
                 return null;
               }
               own = false; // another project was put there (not by this app)
