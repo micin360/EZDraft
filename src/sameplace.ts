@@ -446,7 +446,7 @@ export class SamePlace {
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
     const [there, old, mine] = [wordsOf(t.last), wordsOf(w.base), wordsOf(now?.last ?? '')];
-    const grown = [...(t.words ?? [])].filter(([x, n]) => n < Infinity && n > (there.get(x) ?? 0) - (x.length > 2 ? (old.get(x) ?? 0) : 0)).map(([x]) => x);
+    const grown = [...(t.words ?? [])].filter(([x, n]) => x.length > 2 ? n > (there.get(x) ?? 0) - (old.get(x) ?? 0) : n < Infinity && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
       return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && (x.length < 3 || !mine.has(x))) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
