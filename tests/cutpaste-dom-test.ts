@@ -190,11 +190,12 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('s1', 0, 'a2', 5);
   fire('cut');
   undo();
-  eq('the mode off: Zpět of the cut gives the marks back', p.revisions.marks, marks);
+  const kept = () => Object.keys(marks).map((id) => p.revisions.marks[id]);
+  eq('the mode off: Zpět of the cut gives the marks back', kept(), Object.values(marks));
   redo();
   select('a3', 4);
   fire('paste');
-  eq('… and the paste too', p.revisions.marks, marks);
+  eq('… and the paste too', kept(), Object.values(marks));
 }
 
 // ---- what is a copy
@@ -384,7 +385,7 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   fire('cut');
   select('a3', 4);
   fire('paste');
-  eq('the first writable paragraph is the one now in its place', root.querySelector<HTMLElement>('.kw-from')?.dataset.id, 's2');
+  eq('cut and pasted below: moved, what is pasted is writable', [rows(), ed.writeLocked, ['s1', 'a1', null].includes(root.querySelector<HTMLElement>('.kw-from ~ .el:last-child')?.dataset.id ?? null)], [[...MOVED.slice(4), ...MOVED.slice(0, 4)], true, true]);
   ed.setWriteLock(false);
 
   await load(TWO());
@@ -393,7 +394,18 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('a3', 4);
   ed.setWriteLock(true);
   fire('paste');
-  eq('locked after the cut: the empty heading above is not touched', [rows()[0], rows().slice(-2)], ['s1|scene||=Petr vaří|#l1', ['*|scene|INT. BYT - DEN', 'a1|action|Petr vaří a Petr zpívá.']]);
+  eq('locked after the cut: moved as well, the empty heading above goes', rows(), [...MOVED.slice(4), ...MOVED.slice(0, 4)]);
+  ed.setWriteLock(false);
+
+  // Pasted at the very start of the writable part: what is pasted is writable, what is above stays locked.
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  select('s3', 0);
+  ed.setWriteLock(true);
+  fire('paste');
+  const from = (ed as unknown as { lockFrom: string }).lockFrom;
+  eq('… at the start of the writable part', [rows().slice(0, 4), ['s1', 'a1'].includes(from)], [[...MOVED.slice(4), ...MOVED.slice(2, 4)], true]);
   ed.setWriteLock(false);
 }
 

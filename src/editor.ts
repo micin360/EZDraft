@@ -3110,16 +3110,15 @@ export class ScriptEditor {
     e.preventDefault();
     if (!e.clipboardData?.getData('text/plain') || !this.mayEdit('insert')) return;
     const lb = this.lockIndex();
-    const from = lb >= 0 ? this.els()[lb] : null;
+    // (The locked elements and their texts: the paste changes none, only the empty rest of a cut may leave them – #804.)
+    const locked = new Map(lb >= 0 ? this.els().slice(0, lb).map((el) => [el, textOf(el)]) : []);
     this.pasteText(e);
     // „Jen piš dál“ (#343): elements pasted at the very start of the writable one went above it – they are the
     // user's new text, so it is written from the first of them.
-    if (from) {
-      const els = this.els();
-      // (Or it went: an empty one the paste took the place of, or moved down – #804.)
-      if (els.indexOf(from) !== lb && els[lb]) {
-        if (!els[lb].dataset.id) els[lb].dataset.id = uid();
-        this.lockFrom = els[lb].dataset.id!;
+    if (lb >= 0) {
+      const el = this.els().find((x) => locked.get(x) !== textOf(x));
+      if (el && el.dataset.id !== this.lockFrom) {
+        this.lockFrom = el.dataset.id ||= uid();
         this.markLock();
       }
     }
@@ -3260,13 +3259,12 @@ export class ScriptEditor {
   /** The ids of whole paragraphs cut that may be given back: not in the script (or only on the empty rest of the cut), nor elsewhere. */
   private freeIds(c: CutText): Set<string> {
     const now = this.blockIds();
-    const lb = this.lockIndex();
     const free = (id: string) => {
       if (c.ties && !c.ties.free(id)) return false;
       if (!now.has(id)) return true;
-      // The empty rest of the cut – nobody wrote into it, and „Jen piš dál“ (#343) has not locked it meanwhile.
+      // The empty rest of the cut – nobody wrote into it.
       const el = id === c.left ? this.blockEl(id) : null;
-      return !!el && textOf(el) === '' && (lb < 0 || this.els().indexOf(el) >= lb);
+      return !!el && textOf(el) === '';
     };
     return new Set(c.parts.flatMap((x) => (x.whole && free(x.block.id) ? [x.block.id] : [])));
   }
@@ -3320,6 +3318,7 @@ export class ScriptEditor {
       return to;
     });
     let last = nodes[nodes.length - 1];
+    if (left && left !== el) left.remove();
     if (nodes[0] === el) el.after(...nodes.slice(1));
     else last = this.putAt(at, nodes, cut, keep);
     if (c.ties) {
