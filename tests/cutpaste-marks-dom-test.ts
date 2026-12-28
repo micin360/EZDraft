@@ -182,6 +182,10 @@ class Device {
     (this.ed as unknown as { endBurst(): void }).endBurst();
     this.done();
   }
+  enter() {
+    this.root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    this.done();
+  }
   undo() {
     this.ed.undo();
     this.done();
@@ -282,24 +286,26 @@ for (const [name, cut, paste] of MOVES)
       if (!part) eq('… and none of them lost after the paste', seen[acts.length], 0);
     }
 
-// ---- a collaborator: each step sent as it was made; both have every mark on its word, with the same places in the document
+// ---- a collaborator: both have every mark on its word, with the same places in the document. The places are written after a
+// pause (D-285): until then the text alone cannot tell the collaborator which of the same words came back.
 {
   const e = new Device();
   for (const [name, cut, paste] of MOVES)
-    for (const ids of [[1, 2], [2, 1]]) {
+    for (const [c1, c2, pause] of [[1, 2, true], [2, 1, true], [1, 2, false], [2, 1, false]] as const) {
       await fresh();
-      d.share(ids[0]);
+      d.share(c1);
       await e.load(clone(d.p));
-      e.share(ids[1], d);
+      e.share(c2, d);
       const wrong: string[] = [];
       const steps: [string, Act][] = [['written before', FIRST], ['cut', cut], ['pasted', paste], ['Zpět', (x) => x.undo()], ['Zpět twice', (x) => x.undo()], ['Znovu', (x) => x.redo()], ['Znovu twice', (x) => x.redo()]];
       for (const [what, act] of steps) {
         act(d);
-        d.push();
+        if (pause) d.now += 6_000;
+        d.push(pause);
         e.receive(d);
         const [a, b] = [d.wrong(), e.wrong()];
         if (a.out.length) wrong.push(`${what}, here: ${a.out[0]} (${a.out.length})`);
-        if (b.out.length) wrong.push(`${what}, the collaborator: ${b.out[0]} (${b.out.length})`);
+        if (pause && b.out.length) wrong.push(`${what}, the collaborator: ${b.out[0]} (${b.out.length})`);
         if (a.gone !== b.gone) wrong.push(`${what}: without their word ${a.gone} here, ${b.gone} there`);
       }
       for (let i = 0; i < 4; i++)
@@ -311,7 +317,47 @@ for (const [name, cut, paste] of MOVES)
       if (d.wrong().out.length || e.wrong().out.length) wrong.push(`after the pause: ${[...d.wrong().out, ...e.wrong().out][0]}`);
       const where = (x: Device) => [x.p.notes, x.p.research!.cites, x.p.bible.marks!].map((l) => l.map((m) => `${m.id} ${m.blockId} ${m.start}`).sort());
       if (JSON.stringify(where(d)) !== JSON.stringify(where(e))) wrong.push('the places differ');
-      eq(`shared, clients ${ids.join(' ')}: ${name}`, wrong.slice(0, 4), []);
+      eq(`shared, clients ${c1} ${c2}${pause ? '' : ', one step right after another'}: ${name}`, wrong.slice(0, 4), []);
+    }
+}
+
+// ---- a collaborator writes before the word and after it, then Zpět and Znovu of the step
+{
+  const e = new Device();
+  const steps: [string, Act][] = [
+    ['cut into the middle of the paragraph', (x) => x.cut(['a1', 0], ['a2', 13])],
+    ['Enter over a word further in it', (x) => (x.select(['a2', 26], ['a2', 31]), x.enter())],
+  ];
+  for (const [name, act] of steps)
+    for (const [before, after] of [['Včera večer ', ' tam'], ['Ó ', ' tam u lesa, kde stál dům'], ['', ' tam'], ['Včera večer ', '']]) {
+      await fresh();
+      d.share(1);
+      await e.load(clone(d.p));
+      e.share(2, d);
+      act(d);
+      d.now += 6_000;
+      d.push(true);
+      e.receive(d);
+      if (after) e.type('a2', e.text('a2')!.indexOf('dva') + 3, after);
+      if (before) e.type('a2', 0, before);
+      e.now += 6_000;
+      e.push(true);
+      d.receive(e);
+      const wrong: string[] = [];
+      const look = (what: string) => {
+        const at = d.text('a2')!.indexOf('slovo dva');
+        // (The marks on the middle one of the same words.)
+        for (const [kind, m] of [['note', d.p.notes[7]], ['cite', d.p.research!.cites[7]], ['mark', d.p.bible.marks![7]]] as const) if (m.blockId !== 'a2' || m.start !== at) wrong.push(`${what}: ${kind} ${m.blockId} ${m.start}, not ${at}`);
+        if (!d.text('a2')!.includes(before) || !d.text('a2')!.includes(`dva${after}`)) wrong.push(`${what}: ${d.text('a2')}`);
+      };
+      look('the collaborator wrote');
+      d.undo();
+      look('Zpět');
+      d.redo();
+      look('Znovu');
+      d.undo();
+      look('Zpět again');
+      eq(`${name}, a collaborator wrote „${before}“ before and „${after}“ after`, wrong.slice(0, 4), []);
     }
 }
 
