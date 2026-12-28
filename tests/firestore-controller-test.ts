@@ -144,11 +144,13 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   priv.info = { pid: pid3, title: 'Film po pádu', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
   const first = names.tellRenamed();
   await names.tellRenamed();
+  await wait(50);
   const during = [...said];
   go();
   await first;
   delete stub.renamed;
   await names.tellRenamed();
+  for (let i = 0; i < 100 && !said.length; i++) await wait(20);
   eq('#822: … asked again while it is changing: nothing is told, only after', [during, said.length], [[], 1]);
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
   await ctrl.renamed('Cizí název', 'Film po přejmenování');

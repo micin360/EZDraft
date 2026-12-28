@@ -476,7 +476,7 @@ native = true;
   eq('another project at the place of a finished rename: nothing is brought', brought, []);
   brought = zustal;
   // Its stamp without an id (older versions), saved since at the old place: maybe the very project
-  const bareRev = (version: number) => ({ ...p, rev: { ...p.rev!, id: undefined, version } }) as unknown as Project;
+  const bareRev = (version: number) => ({ ...p, rev: { updatedAt: p.rev!.updatedAt, version, lv: p.rev!.lv, rw: p.rev!.rw } }) as unknown as Project;
   await writeMoves({ dir: `${BASE}/Snad`, file: `Snad${EXT}` }, [{ dir: `${BASE}/Snad nove`, file: `Snad nove${EXT}`, name: 'Snad nove', rev: bareRev(3).rev, going: true }]);
   await open(win(), put(`Snad/Snad${EXT}`, bareRev(4)));
   eq('maybe the very project at the old place, no other one found: everything stays', brought, []);
