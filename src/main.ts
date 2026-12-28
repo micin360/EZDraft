@@ -2366,6 +2366,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   if (JSON.stringify(p.blocks) !== JSON.stringify(now) || marksDiffer) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
     // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
+    markPlaces.arrived(p.blocks);
     editor.replaceBlocks(p.blocks, focus, true, side, side || marksToo ? (p.textMarks ?? []) : undefined);
     state.noRevision = !revision;
     try {

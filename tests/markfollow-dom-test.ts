@@ -15,7 +15,7 @@ const { MarkFollower } = await import('../src/markfollow');
 const { newProject, normalizeProject } = await import('../src/types');
 const { addCite, addRef, applyResearchStep, diffResearch, researchEntries } = await import('../src/research');
 const { addMark } = await import('../src/breakdowntags');
-const { decideOwnerOf, placelessPrint, workPrint } = await import('../src/cloud/ownersync');
+const { decideOpened, decideOwnerOf, placelessPrint, workPrint } = await import('../src/cloud/ownersync');
 const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
 const { watchOverwrites } = await import('../src/cloud/overwrites');
 type Move = import('../src/anchormove').TextMove;
@@ -387,6 +387,34 @@ await fresh();
   eq('… never where it was once', d.p.research!.cites[0].start, at);
 }
 
+// ---- another version of the project put in with its places: a branch's merge
+{
+  const T = 'slovo jedna, slovo dva, slovo tři, slovo čtyři.';
+  await fresh(T, 13);
+  d.pause();
+  const merge = (text: string, start: number) => {
+    const p = clone({ ...d.p, blocks: d.ed.getBlocks() });
+    p.blocks[0].text = text;
+    for (const m of [...p.notes, ...p.research!.cites, ...p.bible.marks!]) Object.assign(m, { start, end: start + m.quote.length });
+    Object.assign(d.p, { notes: p.notes, research: p.research, bible: p.bible });
+    d.places.arrived(p.blocks);
+    d.ed.replaceBlocks(p.blocks, undefined, true);
+    d.refresh();
+  };
+  merge(`Tma a zima ${T}`, 24);
+  eq('a branch merged: the place it came with', d.where(), 24);
+  d.undo();
+  eq('… Zpět', [d.text(), d.where()], [T, 13]);
+  d.redo();
+  eq('… Znovu', d.where(), 24);
+  d.type(0, 'Ano. ');
+  d.refresh();
+  eq('… written before it then', d.where(), 29);
+  // A choice in Konflikty changes the text only.
+  merge(`Ne. ${d.text()}`, 29);
+  eq('only the text of the other version: the place goes with it', d.where(), 33);
+}
+
 // ---- the same text twice in the history, the words at another place
 await fresh('Jana slovo slovo dva', 11);
 d.put(5, 11, '');
@@ -603,6 +631,26 @@ e.push();
 d.receive(e);
 eq('an old place and a collaborator writing: with the nearest word', d.where(), MID + 13);
 await both();
+{
+  // The words themselves are rewritten: the one who reads writes nothing, whatever arrives.
+  const words = e.text().slice(0, 9);
+  e.p.notes[0].quote = d.p.notes[0].quote = words;
+  for (const x of [d, e]) Object.assign(x.p.notes[0], { start: 0, end: 9 });
+  d.push('all');
+  exchange(d, e);
+  d.refresh();
+  e.refresh();
+  e.records = 0;
+  for (let i = 0; i < 5; i++) {
+    d.type(3 + i, 'x');
+    d.push();
+    e.receive(d);
+    e.refresh();
+    e.push();
+  }
+  eq('words rewritten by a collaborator: the reader writes nothing', [e.records, e.p.notes[0].start, e.p.notes[0].end], [0, 0, e.text().length]);
+}
+await both();
 d.type(0, 'Tma. ');
 d.push();
 e.receive(d);
@@ -618,8 +666,12 @@ e.receive(d);
   const typed = clone(file);
   typed.blocks[1].text = 'Konec. A dál.';
   eq('… typed on in the file: goes to the shared project', decideOwnerOf(typed, there, none, { loc, synced, wrote: { print: workPrint(typed), loc } }), 'replay');
+  // Opened and typed on at once, not saved yet.
+  const asLoaded = (l: Project, wroteIt: Project, sync: typeof synced | null) => decideOpened(typed, l, none, { loc, synced: sync, wrote: { print: workPrint(wroteIt), loc } }, workPrint(file), placelessPrint(file));
+  eq('… typed on right after it was opened: the same', [asLoaded(there, file, synced), asLoaded(there, file, null)], ['replay', 'replay']);
   const other = clone(there);
   other.blocks[1].text = 'Jinak.';
+  eq('… and written there meanwhile: a copy as before', asLoaded(other, file, synced), 'copy');
   eq('… both changed: a copy as before', decideOwnerOf(typed, other, none, { loc, synced, wrote: { print: workPrint(typed), loc } }), 'copy');
 }
 await both();
@@ -702,6 +754,7 @@ eq('… with the caret', [carry(2, 7, 'slovo', 'A slovo B', 'A slovo slovo B', (
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
   const at = (s: string) => main.indexOf(s);
   eq('main.ts: every edit moves the places, then they are sent after a pause', [at('markPlaces.edited(editor.replaying)') > 0, at('if (places) cloud.placesMoved();') > 0, at('    markPlaces.step();') > 0], [true, true, true]);
+  eq('main.ts: another version put in', at('    markPlaces.arrived(p.blocks);\n    editor.replaceBlocks(p.blocks,') > 0, true);
   eq('main.ts: a collaborator’s change', at('  markPlaces.look();\n  editor.applyExternal(') > 0 && at('if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();') > 0, true);
 }
 

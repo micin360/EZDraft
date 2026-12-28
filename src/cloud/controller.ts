@@ -325,7 +325,7 @@ const SHARE_WAIT_MS = 10_000;
 const LATER = 'Část vašich posledních úprav se ukáže až po připojení. Nic se neztratilo.';
 
 /** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window, `held` = how far that goes (from a backup, #742). */
-type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; held: string | null };
+type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; rest?: string | null; held: string | null };
 
 export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
 
@@ -639,7 +639,7 @@ export class CloudController {
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
-  private loadedPrint: { pid: string; print: string; held: string | null } | null = null;
+  private loadedPrint: { pid: string; print: string; held: string | null; rest?: string } | null = null;
 
   /** Its own live copy again, unless something is being opened already. */
   reconnectIdle() {
@@ -1717,7 +1717,8 @@ export class CloudController {
           this.host.refresh?.();
           const there = s.peek(this.host.project());
           const print = workPrint(there);
-          this.loadedPrint = placelessPrint(this.host.project()) === placelessPrint(there) ? { pid: this.info.pid, print, held: null } : null;
+          const rest = placelessPrint(there);
+          this.loadedPrint = placelessPrint(this.host.project()) === rest ? { pid: this.info.pid, print, held: null, rest } : null;
         } catch {
           this.loadedPrint = null;
         }
@@ -1939,7 +1940,7 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null, held: this.loadedPrint?.pid === pid ? this.loadedPrint.held : null };
+      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null, rest: this.loadedPrint?.pid === pid ? this.loadedPrint.rest : null, held: this.loadedPrint?.pid === pid ? this.loadedPrint.held : null };
       // Edits of this device follow up on what only the server has, and the file isn't simply shown: decided once it
       // answers, as without a copy (#742).
       const waits = persisted && own && this.undecided(s, keepCanvas, prints);
@@ -1994,7 +1995,7 @@ export class CloudController {
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
           const d1 = this.decideOwn(s, file, server, keepCanvas, prints, true);
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
-          const typedOn = d1 === 'replay' && !this.docTooNew && (prints.loaded === workPrint(server) || waits || this.fillsIn(s, file, prints));
+          const typedOn = d1 === 'replay' && !this.docTooNew && (prints.loaded === workPrint(server) || (!!prints.rest && prints.rest === placelessPrint(server)) || waits || this.fillsIn(s, file, prints));
           if (typedOn) {
             s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
             s.pushData(file, keepCanvas);
@@ -2158,7 +2159,7 @@ export class CloudController {
       void this.endSession();
     }
     const pid = p.share?.pid;
-    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p) } : null;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p), rest: placelessPrint(p) } : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -2277,7 +2278,7 @@ export class CloudController {
    * filled in; 'wait' = only the server can tell (`asked`: it has answered).
    */
   private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints, asked = false): OwnerDecision | 'wait' {
-    const d = decideOpened(file, shared, keep, prints, prints.loaded);
+    const d = decideOpened(file, shared, keep, prints, prints.loaded, prints.rest);
     if (d === 'same' || d === 'show') return d;
     const held = this.heldBy(file, prints);
     const r = s.relation(held, asked);

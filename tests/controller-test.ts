@@ -716,9 +716,9 @@ CollabSession.prototype.pushBlocks = function (this: CollabSession, b: Block[]) 
   pushCalls++;
   return origPushBlocks.call(this, b);
 };
-CollabSession.prototype.pushData = function (this: CollabSession, pr: Project, keep?: ReadonlySet<'bpos' | 'btype'>) {
+CollabSession.prototype.pushData = function (this: CollabSession, pr: Project, keep?: ReadonlySet<'bpos' | 'btype'>, hold?: (k: string) => boolean) {
   pushCalls++;
-  return origPushData.call(this, pr, keep);
+  return origPushData.call(this, pr, keep, hold);
 };
 
 connectivity.report(false); // A–D: offline, opened from the local copy

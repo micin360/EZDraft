@@ -83,14 +83,21 @@ export function decideOwnerOf(
 /**
  * As decideOwnerOf, also over `loaded` – the work print of the project as it was loaded into this window, or as
  * its live copy was made or left here: when that is the shared state, only what was typed here since differs (e.g. right after editing was taken over from
- * another window, D-203) and goes to the shared project – never into a conflict copy.
+ * another window, D-203) and goes to the shared project – never into a conflict copy. `rest`: its print without the
+ * places of the marks (#805).
  */
-export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], loaded: string | null): OwnerDecision {
+export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], loaded: string | null, rest?: string | null): OwnerDecision {
   const d = decideOwnerOf(file, shared, keep, prints);
   if (d !== 'copy' || !loaded) return d;
   // What was loaded is what this device wrote and the shared copy has not changed since: typed on as well.
   const onWritten = () => decideOwner({ file: workPrint(file, { keep, shared }), fileOwn: loaded, shared: workPrint(shared), ...prints }) === 'replay';
-  return loaded === workPrint(shared) || onWritten() ? 'replay' : d;
+  if (loaded === workPrint(shared) || onWritten()) return 'replay';
+  if (!rest) return d;
+  // The same, the places of the marks aside.
+  const there = placelessPrint(shared);
+  const { synced } = prints;
+  const onWrittenRest = () => !!synced?.rest && decideOwner({ file: placelessPrint(file, { keep, shared }), fileOwn: loaded, shared: there, ...prints, synced: { ...synced, print: synced.rest } }) === 'replay';
+  return rest === there || onWrittenRest() ? 'replay' : d;
 }
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {

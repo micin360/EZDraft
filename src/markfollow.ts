@@ -108,6 +108,23 @@ export class MarkFollower {
     });
   }
 
+  /**
+   * Another version of the project was put in, its script `blocks` is shown next (a branch's merge, a choice in Konflikty):
+   * the marks whose places came with it are for its texts already. Call right before that text is shown.
+   */
+  arrived(blocks: readonly { id: string; text: string }[]) {
+    const texts = new Map(blocks.map((b) => [b.id, b.text]));
+    putMarks(this.host.project(), (key, m) => {
+      const was = this.known.get(key)?.at;
+      const [a, b] = [this.texts.get(m.blockId), texts.get(m.blockId)];
+      if (b === undefined || !m.quote || !isAt(b, m) || (was && was.start === m.start && was.blockId === m.blockId)) return null;
+      this.ahead.set(key, b);
+      // (Zpět of it: where it was.)
+      if (was && was.blockId === m.blockId && was.quote === m.quote && a !== undefined && isAt(a, was)) this.remember(m.blockId, `${this.host.history().at}\n${a}`, key, was.start);
+      return null;
+    });
+  }
+
   private reset(p: Project) {
     this.p = p;
     for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited]) x.clear();
@@ -371,7 +388,9 @@ export class MarkFollower {
   hold(k: string): boolean {
     const at = k.indexOf('/');
     const key = `${COLS[k.slice(0, at)]}:${k.slice(at + 1)}`;
-    return this.awaited.has(key) || (this.owed.has(key) && (!this.open || this.doubted(key)));
+    if (this.owed.has(key)) return !this.open || this.doubted(key);
+    // (Words rewritten by somebody else: each device shows the note on the whole line by itself.)
+    return this.awaited.has(key) || !!this.known.get(key)?.lost;
   }
   private doubted(key: string): boolean {
     const since = this.known.get(key)?.since;

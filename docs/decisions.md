@@ -1237,3 +1237,9 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Pojistky zůstávají:** záznam, který přijde pozdě s dřívější podobou textu, se srovná na jeho poslední podobu. Zmizí-li do minuty záznam, který jediný měl text uživatele, založí se znovu. Dorazí-li verze kolegy do pole do 5 s po hlášce, platí ještě za totéž psaní.
 **Smazaná značka rozpisu** (zbytek z #790): smaže-li ji jeden, zatímco druhý její text přesune do jiného odstavce, zůstane smazaná. Smazání má v `mv` značku `c:` jako vymazaná pole (D-248). Úprava značky samé (jiná položka) nebo vrácené smazání ji nechá. Smazání ze starší verze aplikace nemá svou značku: přesun, který o něm ještě neví, pak značku vrátí jako dřív.
 **Formát:** ne.
+
+**D-285 – Poznámky, citace a značky rozpisu se posouvají s každou změnou textu; do sdíleného projektu jejich místo zapíše jen ten, kdo psal, po pauze** · 2026-12-28 · platí (issue #805, rozhodla relace v mezích issue; **navazuje na #790**) · `src/markfollow.ts`, `src/anchormove.ts`, `src/cloud/controller.ts`, `src/cloud/engine.ts`, `src/cloud/ownersync.ts`
+**Dřív** se místo značky po psaní před ní hledalo jako nejbližší stejné slovo. V odstavci se stejným slovem vícekrát značka přeskočila na jiné.
+**Teď** se místo posune přesně o to, co před ním přibylo nebo ubylo, i při Zpět a Znovu. Hledání nejbližšího slova zůstává jen jako záloha tam, kde místo není známo (projekt ze starší verze, přepsaná slova). Co poznat nejde, zůstane, kde je.
+**Sdílený projekt:** každé zařízení si místa posouvá samo s textem, který dostane. Zapíše je jen ten, kdo psal: 1,5 s po posledním písmenu, nejpozději po 10 s, a při zavření. Kdo jen čte, nezapisuje nic. Soubor, který se od sdíleného projektu liší jen místy značek, je tentýž projekt a kopie z něj nevzniká.
+**Formát:** ne.
