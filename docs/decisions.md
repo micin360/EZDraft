@@ -1236,3 +1236,9 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Pojistky zůstávají:** záznam, který přijde pozdě s dřívější podobou textu, se srovná na jeho poslední podobu. Zmizí-li do minuty záznam, který jediný měl text uživatele, založí se znovu. Dorazí-li verze kolegy do pole do 5 s po hlášce, platí ještě za totéž psaní.
 **Smazaná značka rozpisu** (zbytek z #790): smaže-li ji jeden, zatímco druhý její text přesune do jiného odstavce, zůstane smazaná. Smazání má v `mv` značku `c:` jako vymazaná pole (D-248). Úprava značky samé (jiná položka) nebo vrácené smazání ji nechá. Smazání ze starší verze aplikace nemá svou značku: přesun, který o něm ještě neví, pak značku vrátí jako dřív.
 **Formát:** ne.
+
+**D-283 – Slovo rozdělené cizím textem v poli není: celé je v Konfliktech** · 2026-12-28 · platí (issue #800, rozhodl koordinátor za vlastníka; **upřesňuje D-248 a D-281**) · `src/local/mergetext.ts` (`allIn`), `src/sameplace.ts`, `src/cloud/overwrites.ts`
+**Dřív** stačilo, že z textu nechybí žádné písmeno. „žena“ se tak brala za celou i v „žen a Jana“, záznam nevznikl nebo se stáhl a konec slova zmizel beze stopy.
+**Teď** musí být každé slovo v jednom kuse. Rozdělí-li si slovo mezerou jeho autor („spolupráce“ na „spolu práce“), je to dál jen další psaní: žádný záznam ani hláška. V nejistotě platí záznam navíc.
+**Stažený záznam:** když zařízení záznam stáhne, protože je v poli všechno, pamatuje si text uživatele do první cizí změny toho místa a minutu po ní. Kolega totiž o stažení ještě nemusí vědět, třeba při výpadku připojení, a jeho verze slovo z pole vezme. Potom se záznam založí znovu. Paměť trvá, jen dokud je projekt otevřený.
+**Text, který oba znali a přepsali,** vlastní záznam nedostane. Platí to, jen když obě verze v záznamu prokazatelně vznikly nad ním a nebylo mezi tím žádné slučování; jinak záznam navíc zůstane. **Formát:** ne.
