@@ -434,7 +434,7 @@ export class SamePlace {
    * Whether `v` has all the user wrote in `t`: what is missing there of the rest of that text – somebody's slip put right
    * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: an old
    * word nothing came instead of may be a third one's, and one with the user's in it („ženax“, „ženka“ of „žena“) is theirs too.
-   * `now` = the user's latest text: a word at 0 there they took out again themselves (one that is still in it: maybe not).
+   * `now` = the user's latest text: a word at 0 there they took out again themselves (a longer one that is still in it: maybe not).
    */
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, now?: Text): boolean {
     if (this.inside(w, t.last, v)) return true;
@@ -450,7 +450,7 @@ export class SamePlace {
     const grown = [...(t.words ?? [])].filter(([x, n]) => (x.length > 2 || n < Infinity) && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
-      return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && !mine.has(x)) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
+      return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && (x.length < 3 || !mine.has(x))) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
     });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {

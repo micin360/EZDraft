@@ -985,13 +985,13 @@ for (const wait of [0, 200_000]) {
     // (The other one took a word of the user's, there in both of their texts.)
     const x = setup('Stará věta.');
     x.type('Mlha. Zvon');
-    x.remote('Mlhux. Zvon');
-    x.type('Mlhux. Zvon zní');
-    x.remote('Mlhy. Zvon zní');
-    x.type('Mlhy. Zvon zní dál');
-    x.remote('Mlhy. Pes zní dál', ['Mlhy. Pes zní dál', 'Mlhy. Kos zní dál']);
+    x.remote('Mlha hux. Zvon');
+    x.type('Mlha hux. Zvon zní');
+    x.remote('Mlha hustá. Zvon zní');
+    x.type('Mlha hustá. Zvon zní dál');
+    x.remote('Mlha hustá. Pes zní dál', ['Mlha hustá. Pes zní dál', 'Mlha hustá. Kos zní dál']);
     x.rest();
-    eq('a word of the user taken out, it was in several texts of theirs: the last one is told, once', [kept(x, 'Mlhy. Zvon zní dál'), x.open().length], [true, 2]);
+    eq('a word of the user taken out, it was in several texts of theirs: the last one is told, once', [kept(x, 'Mlha hustá. Zvon zní dál'), x.open().length], [true, 2]);
   }
   {
     // (A step back of the user brought the word in again: it is theirs.)
