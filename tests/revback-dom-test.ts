@@ -180,13 +180,13 @@ const both = async (name: string, edits: (() => void)[], blocks = SCRIPT, marks 
       eq(`${m}: something went`, done.join() === start.join(), false);
       for (const _ of edits) step(() => ed.undo());
       refresh();
-      same('… Zpět: exactly as before', now(), start);
+      same(`${m}, Zpět: exactly as before`, now(), start);
       for (const _ of edits) step(() => ed.redo());
       refresh();
-      same('… Znovu: exactly as after', now(), done);
+      same(`${m}, Znovu: exactly as after`, now(), done);
       for (const _ of edits) step(() => ed.undo());
       await reopen();
-      same('… Zpět, saved and opened', now(), start);
+      same(`${m}, Zpět, saved and opened`, now(), start);
     }
 };
 
