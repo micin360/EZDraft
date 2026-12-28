@@ -2157,11 +2157,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         end ||= at;
         if (end - at > WRITING_AGE_MS) return [...out.values()];
         if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
-        const [was, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
+        const [there, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
+        // (Written over a version not read yet: made of the one the window had, and merged with that one.)
+        const seen = merged(v).filter((h) => mv().get(`${v}>${h}`) === '1' && rawAt(h) !== undefined).sort((x, y) => Number(anc.isMine(x)) - Number(anc.isMine(y)) || Number(x.split(':')[1]) - Number(y.split(':')[1])).pop();
+        const was = seen === undefined ? there : rawAt(seen);
         if (now === undefined || (was === undefined && (where.json || over !== null))) continue;
         for (const { place } of fieldsOf(where, now, was ?? '')) {
           const texts = [was ?? '', now].map((x) => fieldOf(where, x, fieldAt(place)));
           if (texts[0] === undefined || texts[1] === undefined) continue;
+          const before = seen === undefined ? undefined : fieldOf(where, there, fieldAt(place));
+          if (before !== undefined) texts[1] = mergeTyped(before, texts[1], texts[0]).text;
+          if (texts[0] === texts[1]) continue;
           const k = placeId(place);
           const had = out.get(k);
           if (had ? had.at - at > LEFT_MS : end - at > LEFT_MS) continue;
