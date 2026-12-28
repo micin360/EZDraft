@@ -416,7 +416,7 @@ for (const [base, own, there, rec] of [
   x.type('Vchází žen');
   x.type('Vchází žena');
   x.remote('Vchází žen a Jana', ['Vchází žen a Jana', 'Vchází žen']);
-  x.type('Vchází žen a Jana.');
+  x.type('Dnes Vchází žen a Jana');
   x.rest();
   eq('… also when the user writes on after it', x.open().some((c) => c.includes('Vchází žena')), true);
 }

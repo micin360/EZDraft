@@ -727,6 +727,7 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
       eq(`${name}: one record, none with the sentence`, [was, all.map((d) => d.open.length), texts(a).some((t) => t.includes('štěká'))], [Array(2).fill(`${TEXT} Vzadu štěká pes`), [1, 1, 1], false]);
       eq(`${name}: who wrote it is told nothing, the others once`, all.map((d) => d.told.length), [0, 1, 1]);
     } else eq(`${name}: the whole sentence is there`, all.map((d) => texts(d).some((t) => t.includes('štěká pes'))), [true, true, true]);
+    eq(`${name}: ${seen ? 'known' : 'not known'} to both`, a.open.every((x) => a.watch.knew(x.id, NOTE_PLACE, `${TEXT} Vzadu štěká pes`)), seen);
   }
 }
 
