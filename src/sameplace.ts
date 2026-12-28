@@ -213,7 +213,7 @@ export class SamePlace {
   private next(w: Writing, v?: string): void {
     const now = this.host.now();
     const there = [w.shown ?? '', ...(v === undefined ? [] : [v])];
-    w.rounds.push({ at: now, ids: w.ids, base: w.base, texts: w.texts.map((t) => ({ ...t, told: !there.every((x) => this.has(w, t, x)) })) });
+    w.rounds.push({ at: now, ids: w.ids, base: w.base, texts: w.texts.map((t) => ({ ...t, told: !there.every((x) => this.inside(w, t.last, x)) })) });
     [w.ids, w.texts, w.base, w.had, w.tidied, w.done] = [new Set(), [], undefined, false, 0, undefined];
   }
   /** The place has another value since it was last seen here: the user's too (a button, a step back). */
@@ -232,12 +232,12 @@ export class SamePlace {
   /** The user's last text was in the place when its writing was over, and is not now (`v`): told, if it is nowhere. */
   private pushedOut(w: Writing, v: string): void {
     const r = w.texts.length ? undefined : [...w.rounds].reverse().find((x) => x.texts.length && !x.theirs);
-    for (const t of r?.texts ?? []) t.told ||= !this.has({ place: w.place, base: r!.base }, t, v);
+    for (const t of r?.texts ?? []) t.told ||= !this.inside({ place: w.place, base: r!.base }, t.last, v);
   }
   private mine(w: Writing, value: string): void {
     const last = w.texts[w.texts.length - 1];
     // (Written a moment ago, before the notice: theirs too.)
-    const { words, at } = wroteWords(last ?? this.last(w)?.texts.at(-1), (last ? w.shown : w.base) ?? value, value);
+    const { words, at } = wroteWords(last ?? this.last(w)?.texts.slice(-1)[0], (last ? w.shown : w.base) ?? value, value);
     // (A number is rewritten as a whole: what it was before is no text to keep.)
     if (last && (last.open || (isNumber(value) && isNumber(last.last)) || allIn(last.last, value))) {
       last.forms.add(valueHash(value));
@@ -360,7 +360,7 @@ export class SamePlace {
         last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
         // (A word of the user's gone, the same one is elsewhere: that one taken out by them later is not this one.)
         const [had, has] = [wordsOf(last.last), wordsOf(v)];
-        if (!last.open) for (const [x, n] of last.words ?? []) if (n > 0 && has.has(x) && has.get(x)! < (had.get(x) ?? 0)) last.words!.set(x, Infinity);
+        if (!last.open) for (const [x, n] of last.words ?? []) if (n > 0 && has.has(x) && has.get(x)! < (had.get(x) ?? 0) && !(last.at !== undefined && v.includes(last.at + x))) last.words!.set(x, Infinity);
       }
       w.shown = v;
       if (ids.length || gone.length) {
@@ -424,7 +424,7 @@ export class SamePlace {
    * nothing came instead of may be a third one's, and one with the user's in it („ženax“ of „žena“) is theirs too.
    * `words` = the user's by now: a word at 0 they took out again themselves.
    */
-  private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words = t.words): boolean {
+  private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, words: Text['words']): boolean {
     if (this.inside(w, t.last, v)) return true;
     if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
     if ([w.base, t.last, v].some((x) => x.length > CONFLICT_LIMITS.value)) return false;
@@ -477,13 +477,13 @@ export class SamePlace {
       const same = k === c.kept && o === c.other;
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
-    const words = w.texts[w.texts.length - 1]?.words;
+    const words = this.last(w)?.texts.slice(-1)[0].words;
     // (All the user's own words of it are there, or in a later text of theirs: that one is looked at itself.)
     const known = (x: Text, i: number) => this.has(w, x, now, words) || w.texts.slice(i + 1).some((y) => this.has(w, x, y.last, words));
     for (const t of new Set(w.texts.filter((x, i) => !known(x, i)).map((x) => whole(x.last)))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
     const told = [...pairs, ...(p.mergeConflicts ?? []).flatMap((c) => (c.state === 'open' && !w.ids.has(c.id) && samePlace(c.place, w.place) && c.kept !== undefined && c.other !== undefined ? [{ kept: c.kept, other: c.other }] : []))];
     // (The latest first: it has the earlier ones in it.)
-    for (const t of [...past].reverse()) if (t.told && t.last !== now && !(!t.theirs && this.has(t, t, now)) && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => this.inside(t, t.last, x))) {
+    for (const t of [...past].reverse()) if (t.told && t.last !== now && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => (t.theirs ? this.inside(t, t.last, x) : this.has(t, t, x, words)))) {
       pairs.push({ same: false, kept: now, other: t.last });
       told.push(pairs[pairs.length - 1]);
     }

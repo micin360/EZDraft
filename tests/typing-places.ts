@@ -530,7 +530,7 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
     clock.run();
     const added = (d: Device) => d.records().filter((r) => !before.includes(r));
     // (Both within one another's letters: one word of the two, „křevěného“. It is so without any slip too: a second record may be there.)
-    const texts = [...all.map((d) => d.text), ...all.flatMap(added)];
+    const texts = [...all.map((d) => d.text), ...all.flatMap(added).map((r) => r.slice(r.indexOf(' ')))];
     const last = texts.flatMap((t) => [...t.matchAll(/ mostu (\p{L}+)/gu)].map((m) => m[1]));
     const both = last.some((w) => ![C, D].some((t) => t.trim().startsWith(w)));
     mixed += Number(both);

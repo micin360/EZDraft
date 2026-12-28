@@ -835,6 +835,13 @@ for (const wait of [0, 200_000]) {
     x.remote('Ranní mlha hustá a. Rybář čeká tu. Zvoní', ['Ranní mlha hustá a. Rybář čeká tu. Zvoní', 'Ranní mlha hustá a. Rybář čeká tam. Zvoní']);
     x.rest();
     eq(`slips of both put right, then a conflict: one record of it${how}`, x.open(), [['Ranní mlha hustá a. Rybář čeká tu. Zvoní', 'Ranní mlha hustá a. Rybář čeká tam. Zvoní']]);
+    x.type('Ranní mlha hustá a. Rybář čeká tu. Zvoní dál');
+    x.remote('Ranní mlha hustá a. Rybář čeká tu. Zvoní dál', ['Ranní mlha hustá a. Rybář čeká tu. Zvoní dál', 'Ranní mlha hustá a. Rybář čeká tu. Zvoní pak']);
+    x.rest();
+    eq('… and another conflict within a minute: two records', x.open(), [
+      ['Ranní mlha hustá a. Rybář čeká tu. Zvoní', 'Ranní mlha hustá a. Rybář čeká tam. Zvoní'],
+      ['Ranní mlha hustá a. Rybář čeká tu. Zvoní dál', 'Ranní mlha hustá a. Rybář čeká tu. Zvoní pak'],
+    ]);
   }
   const told = (name: string, base: string, mine: string[], v: string) => eq(`${name}: told`, kept(ends(base, mine, v), mine[mine.length - 1]), true);
   told('a word of the user taken out by the other one', NOTE, ['Ranní mlha. Rybář čeká. Zvoní zvon.'], 'Ranní mlha hustá. Rybář čeká. Zvoní.');
