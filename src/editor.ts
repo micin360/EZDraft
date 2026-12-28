@@ -358,10 +358,11 @@ export class ScriptEditor {
       seen: () => {
         kept = this.keepRange();
         last = this.lastCaret;
+        return kept;
       },
-      back: () => {
+      back: (range) => {
         // The nodes replaced meanwhile: the range is only near them.
-        const k = this.ranges.find((x) => x.range === kept);
+        const k = this.ranges.find((x) => x.range === (range ?? kept));
         if (k && root.contains(k.from) && k.range.startContainer === k.from && k.range.endContainer === k.to) return void this.restoreSelection(k.range);
         // (The focus alone has put the caret at the start – maybe already noted as the last one.)
         const index = last?.id ? this.els().findIndex((e) => e.dataset.id === last!.id) : -1;
@@ -873,7 +874,7 @@ export class ScriptEditor {
     if (!r || !this.root.contains(r.startContainer) || !this.root.contains(r.endContainer)) return null;
     const range = r.cloneRange();
     // (Nobody says when a menu is done with it: the last few, one may be open over another.)
-    this.ranges = [...this.ranges.slice(-3), { range, from: r.startContainer, to: r.endContainer, backward: this.isBack(sel!) }];
+    this.ranges = [...this.ranges.slice(-7), { range, from: r.startContainer, to: r.endContainer, backward: this.isBack(sel!) }];
     return range;
   }
   private ranges: KeptRange[] = [];
@@ -2120,7 +2121,8 @@ export class ScriptEditor {
     const inEl = (...n: (Node | null)[]) => n.some((x) => el.contains(x));
     const sel = window.getSelection();
     const live = !!sel?.rangeCount && inEl(sel.anchorNode, sel.focusNode);
-    const [a, f] = live ? [this.pointFor(sel!.anchorNode, sel!.anchorOffset), this.pointFor(sel!.focusNode, sel!.focusOffset)] : [null, null];
+    const ends = live ? [this.pointFor(sel!.anchorNode, sel!.anchorOffset), this.pointFor(sel!.focusNode, sel!.focusOffset)] : [null, null];
+    const [a, f] = live && this.isBack(sel!) && !isBackward(sel!) ? [ends[1], ends[0]] : ends;
     const ranges = this.ranges.flatMap((k) => {
       const { startContainer: n, endContainer: m } = k.range;
       const [s, e] = n === k.from && m === k.to && inEl(n, m) ? [this.pointFor(n, k.range.startOffset), this.pointFor(m, k.range.endOffset)] : [null, null];

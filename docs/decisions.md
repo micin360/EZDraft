@@ -1242,7 +1242,7 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Dřív** z výběru po každé cizí změně zbyl jen kurzor, takže Ctrl+X, kopírování i formát neměly s čím pracovat.
 **Teď** zůstanou oba konce výběru na svých slovech a výběr si nechá směr. Drží i při rozdělení odstavce, připojení k předchozímu, změně typu a přesunu celé vybrané části. Výběr, na který cizí změna nesáhla, se znovu nenastavuje, takže tažení myší běží dál.
 **Kdy se zkrátí:** zmizí-li nebo se odsune odstavec s jedním koncem, výběr skončí u nejbližšího zbylého vybraného textu. Výběr nikdy nezabere odstavec, který v něm nebyl: přesune-li ho kolega doprostřed, zůstane vybraná nepřesunutá, jinak delší část. Zmizí-li celý označený text, zůstane kurzor na jeho místě. Nový text, který kolega napíše dovnitř výběru, k výběru patří.
-**Otevřené menu a paleta příkazů** si výběr drží stejně. Je-li fokus na tlačítku nebo v poli, výběr ve scénáři se posune, ale fokus nebere (směr výběru se v tom případě nezachová).
+**Otevřené menu a paleta příkazů** si výběr drží stejně. Je-li fokus na tlačítku nebo v poli, výběr ve scénáři se posune, ale fokus nebere.
 **Formát:** ne.
 
 **D-281 – Dopsaným psaním jeho záznam končí: co se na tom místě píše potom, ho nemění** · 2026-12-27 · platí (issue #782, rozhodl koordinátor za vlastníka; **upřesňuje D-248**) · `src/sameplace.ts`, `src/cloud/overwrites.ts`, `src/writingplace.ts`

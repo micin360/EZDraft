@@ -108,6 +108,10 @@ const CASES: Case[] = [
   ['a whole paragraph selected, deleted from its middle into the next one', [['a2', 0], ['a2', 23]], (l) => without('a3')(write('a2', () => 'Vítr fouká na jih.')(l)), ['a2', 0], ['a2', 11], 'Vítr fouká '],
   ['joined and written into at once', [['a2', 5], ['a3', 5]], (l) => write('a2', (t) => t.replace('fouká', 'silně fouká'))(join('a3')(l)), ['a2', 11], ['a2', 34], 'fouká mezi stromy.Ptáci'],
   ['split twice at once', [['a2', 7], ['a2', 15]], (l) => split('new', 5, 'new2')(split('a2', 5)(l)), ['new', 2], ['new2', 4], 'uká|mezi'],
+  ['the paragraph with the start deleted, the one above written into at once', [['a3', 6], ['s3', 4]], (l) => without('a3')(write('a2', (t) => t.replace('fouká', 'silně fouká'))(l)), ['s3', 0], ['s3', 4], 'INT.'],
+  ['… the one above ending with the same words', [['a3', 6], ['s3', 4]], (l) => without('a3')(write('a2', () => 'Silně fouká. Ptáci letí na jih.')(l)), ['s3', 0], ['s3', 4], 'INT.'],
+  ['its paragraph replaced by a new one with the same text', [['a3', 6], ['s3', 4]], (l) => l.map((b) => (b.id === 'a3' ? { ...b, id: 'new' } : b)), ['new', 6], ['s3', 4]],
+  ['a paragraph in the middle written into', MANY, write('c1', () => 'PETR (V.O.)'), ...MANY],
   ['whole lines up to the next paragraph, which is written into', [['s1', 0], ['s2', 0]], write('s2', (t) => 'X' + t), ['s1', 0], ['s2', 0]],
 ];
 for (const [what, [a, f], edit, na, nf, text] of CASES)
@@ -232,6 +236,37 @@ for (const back of [false, true]) {
   theirs(write('d1', (t) => 'No ' + t));
   getSelection()!.removeAllRanges();
   eq(`the range kept for a menu${back ? ', backwards' : ''}`, [ed.restoreSelection(range), sel(), document.activeElement === root], [true, back ? ['d1', 6, 'a1', 13] : ['a1', 13, 'd1', 6], true]);
+}
+
+// ---- a panel's change in the script (replaceBlocks): the selection stays; with a paragraph to go to, the caret is there
+await load();
+select(...MANY);
+ed.replaceBlocks(moveAfter('a3', 's1', 'a1', 'c1', 'd1')(ed.getBlocks()));
+eq('a scene moved by a panel: what is selected stays', sel(), ['a1', 7, 'd1', 3]);
+ed.replaceBlocks(moveAfter('s1', 'a4')(ed.getBlocks()), 'a4');
+eq('… moved with a paragraph to go to: the caret there', sel(), ['a4', 0, 'a4', 0]);
+{
+  // A range kept, its paragraph drawn again by a page break and by formatting, then deleted.
+  await load();
+  select(['a1', 7], ['a1', 13]);
+  const range = ed.keepRange()!;
+  ed.toggleFormat('bold');
+  ed.applyPagination({ breaks: new Map(), splits: new Map([[1, [{ offset: 9, page: 2, pad: 0 }]]]), linesPerPage: 50, lastUsed: 1 } as never);
+  select(['a4', 0]);
+  ed.restoreSelection(range);
+  eq('a kept range, its paragraph drawn again', sel(), ['a1', 7, 'a1', 13]);
+  theirs(without('a1'));
+  ed.restoreSelection(range);
+  eq('… deleted: a caret in its place', sel(), ['c1', 0, 'c1', 0]);
+}
+{
+  await load();
+  select(...MANY);
+  root.contentEditable = 'false';
+  root.blur();
+  theirs(write('a1', (t) => 'Staré ' + t));
+  eq('a script only to read: what is selected stays', sel(), ['a1', 13, 'd1', 3]);
+  root.contentEditable = 'true';
 }
 
 // ---- „Jen piš dál“: the first writable paragraph, selected, deleted by a colleague

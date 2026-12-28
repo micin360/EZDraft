@@ -3,6 +3,7 @@
 import './offline-setup';
 import { movedSelection, type Place } from '../src/keepselection';
 import { movedRange } from '../src/livefield';
+import { cpuMs } from './cputime';
 import { rndFrom } from './rnd';
 
 let fails = 0;
@@ -51,16 +52,18 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   const j = i + n(was.length - i);
   let [s, e] = [point(i), point(j)];
   if (i === j && s.offset > e.offset) [s, e] = [e, s];
-  const full = (list: readonly P[], text: (p: P) => string, a: Place<P>, b: Place<P>): Set<string> => {
+  const full = (list: readonly P[], text: (p: P) => string, a: Place<P>, b: Place<P>, part = false): Set<string> => {
     const [x, y] = [list.indexOf(a.el), list.indexOf(b.el)];
     const out = new Set<string>();
     for (let k = x; k <= y; k++) {
       const t = text(list[k]);
-      for (const m of t.matchAll(/[wn]\d+;/g)) if ((k > x || m.index >= a.offset) && (k < y || m.index + m[0].length <= b.offset)) out.add(m[0]);
+      for (const m of t.matchAll(/[wn]\d+;/g)) if ((k > x || (part ? m.index + m[0].length > a.offset : m.index >= a.offset)) && (k < y || (part ? m.index < b.offset : m.index + m[0].length <= b.offset))) out.add(m[0]);
     }
     return out;
   };
   const before = full(was, (p) => p.t, s, e);
+  /** Also those selected only partly. */
+  const some0 = full(was, (p) => p.t, s, e, true);
   const now = [...was];
   const text = new Map(was.map((p) => [p, p.t]));
   const ops = 1 + (n(3) ? 0 : n(3));
@@ -112,7 +115,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   const all = now.map((p) => text.get(p)!).join('|');
   const ends = to && [to.s, to.e].every((p) => now.includes(p.el) && p.offset >= 0 && p.offset <= text.get(p.el)!.length) && now.indexOf(to.s.el) <= now.indexOf(to.e.el);
   const after = ends ? full(now, (p) => text.get(p)!, to.s, to.e) : new Set<string>();
-  const extra = mixed ? [] : [...after].filter((x) => x[0] === 'w' && !before.has(x));
+  const extra = mixed ? [] : [...(ends ? full(now, (p) => text.get(p)!, to.s, to.e, true) : [])].filter((x) => x[0] === 'w' && !some0.has(x));
   const lost = ops === 1 && !moved ? [...before].filter((x) => all.includes(x) && !after.has(x)) : [];
   kept += after.size;
   if (ends && !extra.length && !lost.length) continue;
@@ -120,6 +123,18 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   console.log(`FAIL seed ${seed}: ${did.join(', ')}\n  was ${JSON.stringify(texts)} ${i}:${s.offset}–${j}:${e.offset}\n  now ${JSON.stringify(now.map((p) => text.get(p)))} ${to && `${now.indexOf(to.s.el)}:${to.s.offset}–${now.indexOf(to.e.el)}:${to.e.offset}`}\n  more ${extra} lost ${lost}`);
 }
 eq('random changes: nothing more selected, nothing lost', [bad, kept > 5000], [0, true]);
+
+// ---- a whole script replaced: quickly, a caret or a place in it
+{
+  const mk = (tag: string) => Array.from({ length: 3000 }, (_, k) => ({ t: `${tag}${k} jde pomalu přes náměstí a dívá se do oken, kde se svítí. ` }));
+  const [was, now] = [mk('Petr'), mk('Jana')];
+  const t0 = cpuMs();
+  const all = movedSelection(was, was.map((p) => p.t), now, (p) => p.t, { el: was[10], offset: 3 }, { el: was[2990], offset: 5 });
+  const kept = movedSelection(was, was.map((p) => p.t), [was[0], ...now], (p) => p.t, { el: was[0], offset: 3 }, { el: was[2990], offset: 5 });
+  const ms = cpuMs() - t0;
+  eq('another script under the selection: a caret, or what stayed', [all?.s === all?.e, kept?.s.offset, kept?.e.el === was[0], kept?.e.offset === was[0].t.length], [true, 3, true, true]);
+  eq(`… in no time (${Math.round(ms)} ms)`, ms < 400, true);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
