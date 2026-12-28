@@ -76,6 +76,11 @@ const texts = (p: unknown) => ((p as Project | undefined)?.blocks ?? []).map((b)
 const hub = new FakeLockHub();
 const bus = new FakeBusHub();
 const ls = new FakeStorage();
+// What a test takes out of localStorage is gone for good: its journal in the database too (#826).
+{
+  const remove = ls.removeItem.bind(ls);
+  ls.removeItem = (k) => (remove(k), k.startsWith(`${LEGACY_KEY}:`) ? bigBackups().unlog!(k.slice(LEGACY_KEY.length + 1)) : undefined);
+}
 let nId = 0;
 
 /** A window as main.ts builds it (that file starts the whole UI and can't be loaded here). */
@@ -85,13 +90,15 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
   let hidden = 'visible';
   Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
   const script = doc.body.appendChild(doc.createElement('div'));
-  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[], same: [] as boolean[] };
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, wrote: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[], same: [] as boolean[] };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
     io,
     { locks: new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue: new SyncQueue() },
   );
   const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big ?? bigBackups(), ...(o.account ? { account: () => o.account! } : {}), ...(o.sent ? { inFile: async () => true } : {}), sudden: o.sudden });
+  const write = backups.write.bind(backups);
+  backups.write = (d) => (w.wrote++, write(d));
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   const timers = new Map<number, { fn: () => void; at: number }>();
   let tid = 0;
@@ -993,7 +1000,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
 {
   const A = open('P');
   await A.onDrive('p1', proj('Plynule', 'původní'));
-  const taken = A.w.taken;
+  const wrote = A.w.wrote;
   const start = A.w.at;
   let first = 0;
   let n = 0;
@@ -1006,28 +1013,28 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     if (!first && rawOf(A)?.pending) first = A.w.at - start;
   }
   eq('writing on: backed up within 5 s', [first > 0 && first <= BACKUP_LIMIT_MS + 200, texts(rawOf(A)?.project).length > 25], [true, true]);
-  eq('… again and again, not under every key', A.w.taken - taken, 2);
+  eq('… again and again, not under every key', A.w.wrote - wrote, 2);
   eq('… nothing goes to Drive for that', [A.store.pending, (await queued('p1')).length], [true, 0]);
   await A.go(1500);
   eq('a pause: written as before, the limit waits for the next change', [texts(rawOf(A)?.project).length, A.timers.size], [n + 1, 0]);
   await A.store.flush();
   // Between two keys, not right under one – unless they come without a gap
   await A.go(60_000);
-  const t0 = A.w.taken;
+  const t0 = A.w.wrote;
   A.writer.changed();
   await A.go(BACKUP_LIMIT_MS - 10);
   A.writer.changed();
   await A.go(20);
-  const under = A.w.taken - t0;
+  const under = A.w.wrote - t0;
   await A.go(60);
-  eq('not right after a key', [under, A.w.taken - t0], [0, 1]);
+  eq('not right after a key', [under, A.w.wrote - t0], [0, 1]);
   A.writer.cancel();
-  const t1 = A.w.taken;
+  const t1 = A.w.wrote;
   for (let i = 0; i < 200; i++) {
     A.writer.changed();
     await A.go(33);
   }
-  eq('a key held down: written all the same', A.w.taken - t1, 1);
+  eq('a key held down: written all the same', A.w.wrote - t1, 1);
   await A.store.flush();
   hub.crash('P');
 }

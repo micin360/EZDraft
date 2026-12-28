@@ -209,6 +209,7 @@ const outbox = async (pid: string) => (await db.sync_queue.where('key').equals(p
 /** A colleague's project joined in a window, all of it in its backup; the window ends. */
 async function joinedOnce(pid: string, big: boolean, session: FakeStorage): Promise<void> {
   ls = new FakeStorage();
+  await db.docs.where('key').startsWith('wlog').delete();
   const S = new SyncEngine();
   S.seed(shared(big));
   server.set(pid, Y.encodeStateAsUpdate(S.doc));
