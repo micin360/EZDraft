@@ -400,13 +400,9 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
 // ---- a shared project: the collaborator sees the paragraphs go and come back, both the same
 {
   await load(TWO());
-  const [d1, d2] = [new Y.Doc(), new Y.Doc()];
-  const other = newProject([]);
-  const e1 = new SyncEngine(d1);
-  e1.seed(p);
-  Y.applyUpdate(d2, Y.encodeStateAsUpdate(d1), REMOTE_ORIGIN);
-  const e2 = new SyncEngine(d2);
-  const send = () => (e1.push(p), Y.applyUpdate(d2, Y.encodeStateAsUpdate(d1), REMOTE_ORIGIN), e2.read(other).blocks.map((b) => [b.id, b.type, b.text, b.synopsis ?? ''].join('|')));
+  const [mine, theirs] = [new SyncEngine(), new SyncEngine()];
+  mine.seed(p);
+  const send = () => (mine.pushBlocks(p.blocks), mine.pushData(p), Y.applyUpdate(theirs.doc, Y.encodeStateAsUpdate(mine.doc), REMOTE_ORIGIN), theirs.read(newProject([])).blocks.map((b) => [b.id, b.type, b.text, b.synopsis ?? ''].join('|')));
   const own = () => ed.getBlocks().map((b) => [b.id, b.type, b.text, b.synopsis ?? ''].join('|'));
   eq('shared: the same at the start', send(), own());
   select('s1', 0, 'a2', 5);
