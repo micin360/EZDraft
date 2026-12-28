@@ -466,6 +466,18 @@ for (const [name, cut, paste] of MOVES)
   d.undo();
   eq('written before the cut words, after Znovu on both sides: Zpět', [d.text('a2'), new Set(at()).size], ['Včera večer slovo jedna, slovo dva tam u lesa, kde stál dům, slovo tri navíc.', 1]);
 
+  // … and one more of the same words, right where the marked one was before.
+  await start();
+  e.type('a2', 0, 'Včera ');
+  send(e, d);
+  d.undo();
+  d.redo();
+  send(d, e);
+  e.type('a2', e.text('a2')!.indexOf('dva') + 3, ', slovo tam');
+  send(e, d);
+  d.undo();
+  eq('… one more of the same words there: Zpět', [d.text('a2'), new Set(at()).size], ['Včera slovo jedna, slovo dva, slovo tam, slovo tri.', 1]);
+
   // A mark the collaborator made on what they wrote: it stays there, though the same word comes back.
   await start();
   e.type('a2', 0, 'jedna, ');

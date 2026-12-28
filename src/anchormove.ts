@@ -157,16 +157,19 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
     const to = placeAfter(shifted(placeOf(m), text(s?.now, m.blockId), a.get(m.blockId)), a, pieces);
     return to && shifted(to, b.get(to.blockId), text(s?.next, to.blockId));
   };
-  /** A mark on such an end in a step of Zpět / Znovu: as far from the end of the paragraph as it is now, whatever a collaborator wrote there. */
-  const slide = (m: Place, s?: Scripts): Place | null => {
+  /**
+   * A mark on such an end in a step of Zpět / Znovu: moved by what the step gives back or takes away before it, whatever a
+   * collaborator wrote there. `sure` = it is known to be on it (else: when all that is there now stays the end).
+   */
+  const slide = (m: Place, s: Scripts | undefined, sure: boolean): Place | null => {
     const [a, b] = [text(s?.now, m.blockId), text(s?.next, m.blockId)];
-    if (!slid.has(m.blockId) || a === undefined || b === undefined || !(b.endsWith(a) || a.endsWith(b))) return null;
+    if (!slid.has(m.blockId) || a === undefined || b === undefined || !(sure || a.endsWith(b))) return null;
     const [start, end] = [m.start + b.length - a.length, m.end + b.length - a.length];
-    return start >= 0 && a.slice(m.start, m.end) === m.quote ? { ...placeOf(m), start, end } : null;
+    return start >= 0 && a.slice(m.start, m.end) === m.quote && b.slice(start, end) === m.quote ? { ...placeOf(m), start, end } : null;
   };
   const changed = put((key, m) => {
     if (!move.was.has(m.blockId)) return null;
-    const end = slide(m, on);
+    const end = slide(m, on, false);
     const to = end ?? through(m, move.was, move.pieces, move.now, on);
     // Whole in its paragraph: its text did not move – a step taken back or made again does not touch the mark. (The first
     // time only its place is made exact: a citation's may be from before what was typed, and the same words joined there now.)
@@ -187,13 +190,10 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
     back: (q, s) =>
       put((key, m) => {
         const l = log.get(key);
-        const end = l?.slid ? slide(m, s) : null;
-        if (end) return end;
+        // (null: it goes on with its text, `markfollow.ts`.)
+        if (l?.slid && s) return slide(m, s, true);
         if (!l) return move.now.has(m.blockId) ? through(m, move.now, back, move.was, s) : null;
-        const next = text(s?.next, l.was.blockId);
-        const to = !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), next) : null;
-        // (Written on both sides of it since: it goes on with its text, `markfollow.ts`.)
-        return to && l.slid && next !== undefined && next.slice(to.start, to.end) !== to.quote ? null : to;
+        return !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
       })(q),
   };
 }
