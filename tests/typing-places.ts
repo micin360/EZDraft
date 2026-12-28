@@ -523,8 +523,8 @@ export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean)
     const between = all.flatMap((d) => d.records()).filter((r) => !before.includes(r));
     for (const [d, t] of [[x, C], [y, D]] as const) {
       d.caret = d.text.indexOf(' mostu') + 6;
-      const from = 3_000 + rnd(200);
-      [...t].forEach((c, i) => clock.at(from + i * (130 + rnd(60)), () => d.key(c)));
+      let at = 3_000 + rnd(200);
+      for (const c of t) clock.at((at += 130 + rnd(60)), () => d.key(c));
     }
     trace = null;
     clock.run();
