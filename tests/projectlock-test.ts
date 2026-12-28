@@ -1132,6 +1132,8 @@ onDrive('dA', proj('Začátek.'));
   S.states.length = S.said.length = 0;
   await openIn(S, 'dSW2');
   eq('SW1: another project opened – held before it is loaded, never said as a take-over that did not finish', [S.states.includes('taking'), S.said.includes('taking'), S.store.lockSaid], [true, false, 'own']);
+  const { readFileSync } = await import('node:fs');
+  eq('SW1: … main.ts: the bar goes by what is said', /function renderLockBanner\(\) \{\r?\n  const s = store\.lockSaid;/.test(readFileSync('src/main.ts', 'utf8')), true);
   // Taken over, but another project comes before it is loaded: that one isn't being taken over
   await openIn(T, 'dSW2');
   const r = await T.store.takeOver();

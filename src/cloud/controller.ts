@@ -358,6 +358,8 @@ export const NEWER_SHARED = 'sdílený projekt upravuje novější verze EZDraft
 /** #140: the edits not sent could not be kept as a copy – they stay shown here. */
 export const NEWER_SHARED_UNSAVED = `${NEWER_SHARED} – vaše neodeslané úpravy se nepodařilo uložit jako kopii, uložte je přes Soubor → Uložit jako`;
 const NEWER_SHARED_COPY = 'Sdílený projekt upravuje novější verze EZDraftu. Vaše úpravy, které se nestihly odeslat, jsou uložené jako konfliktní kopie.';
+/** How long the notice of a role that only reads waits for what the device knows of unsent edits (#819). */
+const VIEWER_WAIT_MS = 1_000;
 
 /** The colleague's project shown stays not joined (#767): why, and what to do. */
 const STAYS_APART = 'Otevřený projekt zůstal i s úpravami, které kolegové ještě nemají, ale ke sdílení se znovu nepřipojil. Uložte si ho přes Soubor → Uložit jako a sdílený projekt pak otevřete znovu.';
@@ -1211,8 +1213,12 @@ export class CloudController {
   /** Changes of a colleague's project not sent yet from this device (asked before leaving it, D-191). */
   async unsentFor(pid: string): Promise<number> {
     const uid = this.user?.uid;
-    if (!uid) return 0;
-    const rows = await db.sync_queue.where('key').equals(pid).toArray().catch(() => [] as QueueItem[]);
+    return uid ? this.queuedFor(pid, uid).catch(() => 0) : 0;
+  }
+
+  /** … throws when it can't be found out. */
+  private async queuedFor(pid: string, uid: string): Promise<number> {
+    const rows = await db.sync_queue.where('key').equals(pid).toArray();
     return rows.filter((i) => i.kind === 'yjs' && itemForAccount(i, uid)).length;
   }
 
@@ -1655,16 +1661,34 @@ export class CloudController {
       /* the reopening asks the server anyway when online */
     }
     if (this.user?.uid !== uid) return; // another account now: neither told nor opened
-    void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
+    if (role !== 'viewer') void notify('Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
     this.holdReadOnly = true;
     this.host.setReadOnly(true);
     try {
-      await this.openCloud(pid, own);
+      const s = this.session;
+      const tails = s?.tailsWaiting().catch(() => null); // (asked before the session ends)
+      const opened = this.openCloud(pid, own); // the session left right now puts its last edits into the queue
+      if (role === 'viewer') void this.tellViewer(pid, uid, s, tails);
+      await opened;
     } finally {
       this.holdReadOnly = false;
       const s = this.session;
       this.host.setReadOnly(!!s && (s.role === 'viewer' || !!s.noAccess || this.remoteApplyFailed || this.docTooNew));
     }
+  }
+
+  /** Only reading from now on; the edits that wait are spoken of only when there are some, or it isn't known (#819). */
+  private async tellViewer(pid: string, uid: string, s: CollabSession | null, tails?: Promise<number | null>) {
+    const waits = async (): Promise<boolean | null> => {
+      const all = await s?.allQueued();
+      const left = await tails; // (of windows closed before)
+      if ((await this.queuedFor(pid, uid)) || left) return true;
+      return all && left === 0 ? false : null;
+    };
+    const known = await Promise.race([waits().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), VIEWER_WAIT_MS))]);
+    if (this.user?.uid !== uid) return; // another account meanwhile: not told
+    const kept = known === false ? '' : ` ${known ? 'Vaše' : 'Případné'} neodeslané úpravy počkají, až vám úpravy znovu povolí.`;
+    void notify(`Vlastník vám u tohoto projektu nechal jen čtení.${kept}`);
   }
 
   /**
@@ -2441,7 +2465,7 @@ export class CloudController {
       state = await CollabSession.rescue(pid, uid, name);
     } catch {
       if (this.user?.uid !== uid) return;
-      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
+      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Případné neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
       back();
       return;
     }
@@ -2478,7 +2502,7 @@ export class CloudController {
     const ended = cached || title || state ? `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).` : 'Sdílený projekt neexistuje – sdílení skončilo, nebo odkaz není platný.';
     void notify(
       shown
-        ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
+        ? `${ended} Vaše verze projektu – včetně případných úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
         : here()
           ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
           : state

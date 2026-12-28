@@ -2106,6 +2106,8 @@ export class ProjectStore {
   lostCopy: 'copy' | 'none' | 'failed' = 'none';
   /** The shown project was loaded while holding its lock (only then may it be written, D-071). */
   private loadedOwn = false;
+  /** Editing was taken over from another window and the project not loaded since. */
+  private takenOver = false;
   /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
   private openingKeys = new Map<string, number>();
   /** This Drive project is being opened here (not bound yet). */
@@ -2326,6 +2328,12 @@ export class ProjectStore {
     this.lockChanged();
   }
 
+  /** The lock's state for the user: held only until the project being opened is loaded is no take-over that did not finish (#819). */
+  get lockSaid(): LockState {
+    const s = this.lockState;
+    return s === 'taking' && !this.takenOver ? 'none' : s;
+  }
+
   get lockState(): LockState {
     const k = this.editKey;
     if (!this.locks || !k) return 'none';
@@ -2490,6 +2498,7 @@ export class ProjectStore {
     if (r.ok) {
       this.lockFree = false;
       this.lockNote = 'opened';
+      this.takenOver = true;
     } else this.watchLock();
     this.lockChanged();
     return r;
@@ -2528,6 +2537,7 @@ export class ProjectStore {
     if (r.ok) {
       this.lockFree = false;
       this.lockNote = 'opened';
+      this.takenOver = true;
     } else this.watchLock();
     this.lockChanged();
     return r;
@@ -2608,6 +2618,7 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     this.pending = false;
+    this.takenOver = false;
     this.locks.release(k);
     this.watchLock();
     this.lockChanged();
@@ -2688,7 +2699,7 @@ export class ProjectStore {
     if (prevKey !== nextKey) {
       this.lockFree = false;
       this.lockNote = 'opened';
-      this.loadedOwn = false;
+      this.loadedOwn = this.takenOver = false;
       this.lastQueued = null;
       this.refusedNewest = null;
     }
@@ -2747,7 +2758,7 @@ export class ProjectStore {
       // The other project's state belongs to it: this one's comes back with its own lock.
       this.lockFree = false;
       this.lockNote = 'opened';
-      this.loadedOwn = false;
+      this.loadedOwn = this.takenOver = false;
       // It was edited here: its lock (given up when the other project was bound) taken again when
       // free – the content shown is still its own. Read-only before: stays read-only (what is shown
       // may be older than what the other window saved).
@@ -4617,6 +4628,7 @@ export class ProjectStore {
       this.fileOpened(content);
       if (sharedKey) {
         this.loadedOwn = own && L!.holds(sharedKey);
+        this.takenOver = false;
         if (own) this.lockFree = false;
         this.lockChanged();
       }
@@ -4859,6 +4871,7 @@ export class ProjectStore {
   private loadedFor(fileId: string, write: boolean) {
     const k = `drive:${fileId}`;
     this.loadedOwn = write && !!this.locks?.holds(k);
+    this.takenOver = false;
     if (this.loadedOwn) this.lockFree = false;
     this.host.lockChanged?.();
     this.host.changed();

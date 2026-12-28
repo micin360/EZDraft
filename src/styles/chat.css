@@ -11,7 +11,8 @@
   pointer-events: none;
 }
 
-/* The chat: a panel at the right edge over every workspace (not modal), under the top bar. */
+/* The chat: a panel at the right edge over every workspace (not modal), between the bars above and below the page
+   (chatview.ts). With little room left it scrolls, never over them (#819). */
 .chat-panel {
   position: fixed;
   z-index: 40;
@@ -23,6 +24,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
   background: var(--bg-panel);
   border-left: 1px solid var(--border);
   box-shadow: var(--sh-panel-r);

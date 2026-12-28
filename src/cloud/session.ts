@@ -1023,6 +1023,12 @@ export class CollabSession {
     return this.queued && !this.unstored.length && !this.unqueued;
   }
 
+  /** Once nothing is on its way into the queue: every edit made here is in it (also after the session ended). */
+  async allQueued(): Promise<boolean> {
+    await this.allStored();
+    return this.stored;
+  }
+
   /** Edits are on their way into the queue, or it had no room for one that is nowhere else on the device yet. */
   get storingEdits(): boolean {
     return this.unstored.length > 0 || (this.unqueued > 0 && this.savedAt < this.ownAt && this.tailThere < this.ownAt);

@@ -41,6 +41,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   return e;
 }
 
+/** What moves the page's place in the window. */
+const BARS = ['main', 'lock-banner', 'trash-banner', 'notice'];
+
 export class ChatView {
   readonly el: HTMLElement;
   private list: HTMLOListElement;
@@ -57,6 +60,8 @@ export class ChatView {
   private choice = 0;
   private returnTo: FocusReturn | null = null;
   private shownSig = '';
+  /** The bars around the page come and go (#819). */
+  private sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.place());
 
   constructor(private host: ChatViewHost) {
     const el = (this.el = h('aside', 'chat-panel'));
@@ -123,6 +128,10 @@ export class ChatView {
       this.returnTo = this.el.contains(document.activeElement) ? null : captureFocus(document, false);
       this.place();
       this.el.hidden = false;
+      for (const id of BARS) {
+        const bar = document.getElementById(id);
+        if (bar) this.sizes?.observe(bar);
+      }
       document.body.classList.add('chat-open');
     }
     this.shownSig = '';
@@ -132,16 +141,20 @@ export class ChatView {
     if (focus) (this.input.disabled ? this.list : this.input).focus();
   }
 
-  /** Between the top bars and the status bar (their heights vary with the workspace and the window). */
+  /** Over the page only, never over the bars above it (another window edits, the Drive trash), the messages and the status bar (#819). */
   private place() {
-    const tb = document.getElementById('toolbar')?.getBoundingClientRect();
+    const page = document.getElementById('main')?.getBoundingClientRect();
+    if (!page) return;
+    // (In the focus mode the status bar lies over the page.)
     const sb = document.getElementById('statusbar')?.getBoundingClientRect();
-    if (tb && tb.height) this.el.style.top = `${Math.round(tb.bottom)}px`;
-    if (sb && sb.height) this.el.style.bottom = `${Math.max(0, Math.round(window.innerHeight - sb.top))}px`;
+    const end = sb?.height ? Math.min(page.bottom, sb.top) : page.bottom;
+    this.el.style.top = `${Math.round(page.top)}px`;
+    this.el.style.bottom = `${Math.max(0, Math.round(window.innerHeight - end))}px`;
   }
 
   close() {
     if (!this.isOpen) return;
+    this.sizes?.disconnect();
     this.el.hidden = true;
     document.body.classList.remove('chat-open');
     this.hideSugg();
