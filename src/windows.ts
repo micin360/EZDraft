@@ -143,7 +143,8 @@ export interface AfterRestore {
   readonly newWindow: boolean;
 }
 
-export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; showingSample: boolean; collab: boolean; keep: boolean }): AfterRestore {
+export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; showingSample: boolean; collab: boolean; keep: boolean; /** The file is the restored project itself, under the name it had (#822). */ here?: boolean }): AfterRestore {
+  if (s.here) return { hub: false, open: null, newWindow: false };
   const userOpened = s.restored === 'stale' && !s.showingSample;
   return {
     hub: !userOpened && !s.collab,

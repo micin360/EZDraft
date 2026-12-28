@@ -1,4 +1,4 @@
-import { movedCaret } from './livefield';
+import { movedRange } from './livefield';
 
 /**
  * The focus and the caret of a field, kept while a dialog (the command palette) has the focus and put back after it
@@ -23,8 +23,9 @@ export interface FocusReturn {
  * (a collaborator's change), a Range into the old drawing would lead to the start of the text.
  */
 interface OwnCaret {
-  seen(): void;
-  back(): void;
+  /** A range given back follows the changes of the text by itself (#823): it is the one kept, `back` gets it. */
+  seen(): Range | null | void;
+  back(kept: Range | null): void;
   /** One that may be replaced by another editor of the same text (a note, #781): its selection as numbers. */
   at?(): { start: number; end: number; value: string };
   put?(start: number, end: number): void;
@@ -106,8 +107,8 @@ export function captureFocus(doc: Document = document, hold = true): FocusReturn
   }
   const sel = doc.getSelection?.();
   const r = !text && el.isContentEditable && sel?.rangeCount ? sel.getRangeAt(0) : null;
-  const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
-  carets.get(el)?.seen();
+  const own = carets.get(el)?.seen() ?? null;
+  const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? (own ?? r.cloneRange()) : null;
   if (hold) held = el;
   return { el, range, node: range?.startContainer ?? null, backward: !!range && isBackward(sel!), text };
 }
@@ -119,7 +120,7 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
   f.el.focus({ preventScroll: true });
   if (doc.activeElement !== f.el) return false;
   if (f.text && textField(f.el)) textBack(f.el, f.text);
-  else if (carets.has(f.el)) carets.get(f.el)!.back();
+  else if (carets.has(f.el)) carets.get(f.el)!.back(f.range);
   else toRange(f, doc);
   return doc.activeElement === f.el;
 }
@@ -129,9 +130,8 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
  * its caret at the start (#781). A value changed meanwhile (a collaborator's text taken in): between the same words.
  */
 function textBack(el: HTMLInputElement | HTMLTextAreaElement, t: NonNullable<FocusReturn['text']>): void {
-  const start = movedCaret(t.value, el.value, t.start, t.start !== t.end);
   try {
-    el.setSelectionRange(start, Math.max(start, movedCaret(t.value, el.value, t.end)), t.dir);
+    el.setSelectionRange(...movedRange(t.value, el.value, t.start, t.end), t.dir);
   } catch {
     /* no selection for this type */
   }
@@ -163,8 +163,8 @@ const selectedIn = (f: FocusReturn, doc: Document): boolean => {
 /** The caret of an editing host back, noted or – its text drawn again meanwhile – as the host itself knows it. */
 function caretBack(f: FocusReturn, doc: Document): void {
   const own = carets.get(f.el);
-  if (own && f.range?.startContainer !== f.node) own.back();
-  else if (!toRange(f, doc)) own?.back();
+  if (own && f.range?.startContainer !== f.node) own.back(f.range);
+  else if (!toRange(f, doc)) own?.back(f.range);
 }
 
 /**

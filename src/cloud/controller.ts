@@ -2540,12 +2540,20 @@ export class CloudController {
     const uid = this.user?.uid;
     const at = await this.wantedTitle(info);
     if (this.user?.uid !== uid) return;
-    if (this.sameName(at, t)) return this.tellRenamed(); // the same name again (taken over): told of the next other one
+    if (this.sameName(at, t)) return this.tellRenamed(true); // the same name again (taken over): told of the next other one
     if (!this.sameName(at, old)) {
       if (this.info !== info || !uid) return;
       return this.sayTitle(pid, `Projekt je přejmenovaný jen u vás. Sdílený se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`, { uid, shared: info.title, own: this.host.projectName?.() ?? t });
     }
     await this.setTitle(pid, t, info.title, loads);
+  }
+
+  /** A rename finished before the project was joined to its sharing (#822): the shared title follows once it is. */
+  private titleFollows: { loads: number } | null = null;
+  private renamedBefore: { title: string; old: string; loads: number } | null = null;
+  renamedEarly(title: string, old: string): void {
+    if (this.info?.pid && !this.info.local) return void this.renamed(title, old);
+    this.renamedBefore = { title, old, loads: this.loads };
   }
 
   // ------------------------------------------------------------------ the shared title (D-183, #660)
@@ -2789,10 +2797,22 @@ export class CloudController {
    * The owner is told – once for each name – that the shared project has another one than here. Never while an own name
    * is being sent; over the Projects page only when the project is shown again (`projectShown`).
    */
-  private async tellRenamed() {
+  private async tellRenamed(within = false) {
     const { info } = this;
     const uid = this.user?.uid;
     if (!info?.pid || info.local || info.role !== 'owner' || !uid) return;
+    const before = this.renamedBefore;
+    this.renamedBefore = null;
+    if (before?.loads === this.loads) {
+      // (Asked again meanwhile – the project shown – nothing is told: its title is just changing.)
+      const going = (this.titleFollows = { loads: this.loads });
+      try {
+        return await this.renamed(before.title, before.old);
+      } finally {
+        if (this.titleFollows === going) this.titleFollows = null;
+      }
+    }
+    if (this.titleFollows?.loads === this.loads && !within) return;
     const told = titleToldKey(uid, info.pid);
     const differs = () => {
       const name = this.host.projectName?.();
