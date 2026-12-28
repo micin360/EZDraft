@@ -998,9 +998,9 @@ export class FirestoreTransport implements Transport {
     /** One document that can't be applied never stops the others nor the connection (#61). */
     /** Update documents that could not be applied: a compaction never deletes them (G4). */
     const unreadableIds = this.unreadableIds;
-    const apply = (u: unknown, docId?: string): boolean => {
+    const apply = (u: unknown, client: unknown, docId?: string): boolean => {
       try {
-        h.update((u as import('firebase/firestore').Bytes).toUint8Array());
+        h.update((u as import('firebase/firestore').Bytes).toUint8Array(), typeof client === 'string' ? client : undefined);
         return true;
       } catch {
         this.unreadable = true;
@@ -1077,7 +1077,7 @@ export class FirestoreTransport implements Transport {
               // Only the documents this transport sent are skipped (`seenUpdates`, sendBatch) – never by the
               // page-wide clientId: an earlier session of this page may have sent what this one's
               // document lacks, and compaction would delete it without it in the snapshot (#62).
-              apply(ch.doc.data().u, ch.doc.id);
+              apply(ch.doc.data().u, ch.doc.data().client, ch.doc.id);
             }
             report(snap.metadata.fromCache);
             if (!snap.metadata.fromCache && !serverUpdates) {
@@ -1107,7 +1107,7 @@ export class FirestoreTransport implements Transport {
               } catch {
                 this.asm.reject(ch.doc.id); // never stops the other documents nor the connection
               }
-              if (whole && !apply({ toUint8Array: () => whole })) this.asm.reject(ch.doc.id);
+              if (whole && !apply({ toUint8Array: () => whole }, ch.doc.data().client)) this.asm.reject(ch.doc.id);
             }
             if (this.unreadable || this.asm.hasBad()) report(snap.metadata.fromCache);
             if (!snap.metadata.fromCache) serverParts = true;

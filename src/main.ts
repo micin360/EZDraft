@@ -266,6 +266,7 @@ const markPlaces: MarkFollower = new MarkFollower({
   project: () => state.project,
   text: (id) => editor.getBlock(id)?.text,
   history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
+  senders: () => cloud.senders,
   caret: (id) => {
     const at = editor.selectionInfo();
     return at?.blockId === id && at.start === at.end ? at.start : undefined;
@@ -2847,7 +2848,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent(), waits: () => markPlaces.waits(), takeOver: (peers, me) => markPlaces.takeOver(peers, me) },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),

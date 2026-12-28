@@ -785,7 +785,7 @@ const watch = (xs: Device[], peers: string[], ms = 120_000) => {
   for (let t = 0; t < ms; t += 10_000)
     for (const x of xs) {
       x.now += 10_000;
-      if (x.places.takeOver?.(peers.filter((id) => id !== x.id), x.id)) x.push(true);
+      if (x.places.takeOver(peers.filter((id) => id !== x.id), x.id)) x.push(true);
       for (const y of xs) if (y !== x) y.receive(x);
     }
 };
@@ -804,7 +804,180 @@ for (const n of [1, 13, 40]) {
   eq(`#817 the one who wrote ${n} characters is gone: a device opened then has the marks on their words`, [openedNow(e), e.where(), e.records], [[MID + n, MID + n, MID + n], MID + n, 3]);
 }
 
+eq('#817 … without a conflict', (e.engine!.read(e.p).mergeConflicts ?? []).length, 0);
+/** `f` opens the project `from` has now. */
+const f = new Device();
+const opens = async (from: Device, id = 3) => {
+  f.engine = null;
+  await f.load(newProject([]));
+  f.share(id, from);
+  f.now = from.now;
+  await f.load(f.engine!.read(newProject([])));
+  f.id = 'f';
+  f.records = f.updates = 0;
+};
+await both();
+d.type(0, FILL.slice(0, 13));
+d.push();
+e.receive(d);
+watch([e], ['e'], 20_000);
+eq('#817 not sooner than after half a minute', [e.records, openedNow(e)], [0, [MID, MID, MID]]);
+watch([e], ['d', 'e']);
+eq('#817 … nor while the one who wrote is connected', [e.records, openedNow(e)], [0, [MID, MID, MID]]);
+d.push(true);
+e.receive(d);
+watch([e], ['e']);
+eq('#817 … who wrote them later: nothing more is written', [e.records, d.records, openedNow(e), e.places.waits()], [0, 3, [MID + 13, MID + 13, MID + 13], false]);
+for (const peers of [['e', 'f'], ['e', 'f', 'a', 'b']]) {
+  await both();
+  await opens(e);
+  f.now += 600_000;
+  d.type(0, FILL.slice(0, 13));
+  d.push();
+  e.receive(d);
+  f.receive(d);
+  watch([f, e], peers, 300_000);
+  eq(`#817 two who know the places (${peers}): one of them writes each once`, [e.records + f.records, openedNow(e), openedNow(f), e.where(), f.where()], [3, [MID + 13, MID + 13, MID + 13], [MID + 13, MID + 13, MID + 13], MID + 13, MID + 13]);
+}
+await both();
+await opens(e);
+f.now += 600_000;
+d.type(0, FILL.slice(0, 13));
+d.push();
+e.receive(d);
+f.receive(d);
+e.now += 200_000;
+f.now += 200_000;
+// Neither knows of the other (their presence did not come): both write.
+for (const x of [e, f]) {
+  x.places.takeOver([], x.id);
+  if (x.places.takeOver([], x.id)) x.push(true);
+}
+for (const x of [e, f]) if (!x.records) x.push(true);
+eq('#817 both at once: each wrote', [e.records, f.records], [3, 3]);
+exchange(e, f);
+exchange(e, f);
+eq('… the same places: nothing more is written, no conflict', [e.records, f.records, openedNow(e), openedNow(f), (e.engine!.read(e.p).mergeConflicts ?? []).length], [3, 3, [MID + 13, MID + 13, MID + 13], [MID + 13, MID + 13, MID + 13], 0]);
+// What cannot be told is not written.
+await both();
+d.type(MID, 'slovo ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 the same word written right before the marked one: not known for sure, nothing is written', [e.records, openedNow(e), e.where()], [0, [MID, MID, MID], MID]);
+await both();
+d.type(0, 'Tma. ');
+d.type(d.text().length, ' Ano.');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 written in two places and read at once: nothing is written', e.records, 0);
+await both();
+d.type(0, 'Tma. ');
+d.push();
+d.id = ''; // (whose change it was is not known)
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 not known who wrote: nothing is written', e.records, 0);
+// Opened when the shared places were just waiting for somebody: this device has the wrong ones.
+await both();
+d.type(0, FILL.slice(0, 13));
+d.push();
+e.receive(d);
+await opens(e);
+const wrongOne = f.p.notes[0].start;
+e.type(0, 'Tma. ');
+e.push();
+f.receive(e);
+watch([f], ['f'], 150_000);
+eq('#817 a device that has just opened the project does not write', [wrongOne, f.records], [MID, 0]);
+// The one who wrote was only offline and comes back with places and text of their own.
+await both();
+d.type(0, FILL.slice(0, 13));
+d.push();
+e.receive(d);
+d.type(0, 'Ano. ');
+watch([e], ['e']);
+exchange(d, e);
+{
+  const wrote = [d.records, e.records];
+  exchange(d, e);
+  eq('#817 the one who wrote comes back: the right places, nobody goes on writing', [openedNow(d), openedNow(e), d.where(), e.where(), d.records === wrote[0], e.records === wrote[1]], [[MID + 18, MID + 18, MID + 18], [MID + 18, MID + 18, MID + 18], MID + 18, MID + 18, true, true]);
+}
+// The marked words are deleted here, or their paragraph, while the places are waited for.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+e.p.notes = [];
+e.push();
+watch([e], ['e']);
+eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProject([])).notes.length, e.engine!.read(newProject([])).research!.cites[0].start], [0, MID + 5]);
+{
+  // Anyone writes anywhere in the paragraph, then is gone; two others have the project open, a third opens it afterwards.
+  const wrong: string[] = [];
+  let [most, written] = [0, 0];
+  for (let seed = 1; seed <= 60; seed++) {
+    const rnd = rndFrom(seed);
+    const int = (n: number) => Math.floor(rnd() * n);
+    await both(LINE, MID, 'slovo', seed % 2 ? [1, 2] : [2, 1]);
+    await opens(e);
+    f.now += 600_000;
+    let want = MID;
+    for (let i = 1 + int(8); i > 0; i--) {
+      const t = d.text();
+      const s = FILL.slice(int(20), 20 + int(20));
+      if (int(3) || want < 3) {
+        const at = int(2) ? int(want) : want + 6 + int(t.length - want - 6);
+        d.put(at, at, s);
+        if (at < want) want += s.length;
+      } else {
+        const at = int(want - 2);
+        d.put(at, at + 2, '');
+        want -= 2;
+      }
+      d.push();
+      // (Some of it comes at once.)
+      if (int(4)) e.receive(d);
+      if (int(4)) f.receive(d);
+    }
+    e.receive(d);
+    f.receive(d);
+    const text = d.text();
+    const known = [e, f].filter((x) => x.where() === want && x.places.waits()).length;
+    watch(int(2) ? [e, f] : [f, e], ['e', 'f'], 200_000);
+    const got = openedNow(e);
+    const n = e.records + f.records;
+    most = Math.max(most, n);
+    if (n) written++;
+    if (e.text() !== text || f.text() !== text) wrong.push(`${seed}: the text changed`);
+    if (n && got.some((x) => x !== want)) wrong.push(`${seed}: written ${got} ≠ ${want}`);
+    if (known && want !== MID && !n) wrong.push(`${seed}: known, not written`);
+    if (JSON.stringify(openedNow(f)) !== JSON.stringify(got) || e.where() !== f.where()) wrong.push(`${seed}: ${[e.where(), f.where()]}`);
+  }
+  eq('#817 random texts: only right places are written, each once at most', [wrong.slice(0, 3), most, written > 20], [[], 3, true]);
+}
+
 // ---- how much is written
+{
+  // Two watch while one writes for two minutes: what is written with the watching and without it.
+  const count = async (watched: boolean) => {
+    await both();
+    await opens(e);
+    f.now += 600_000;
+    for (let i = 0; i < 120; i++) {
+      d.type(i, FILL[i % FILL.length]);
+      for (const x of [d, e, f]) x.now += 1_000;
+      d.push(i % 10 === 9);
+      for (const x of [e, f]) x.receive(d);
+      if (watched && i % 10 === 5) for (const x of [e, f]) if (x.places.takeOver(['d', 'e', 'f'].filter((id) => id !== x.id), x.id)) x.push(true);
+    }
+    d.push(true);
+    return [d.records, e.records, f.records, d.updates, e.updates, f.updates];
+  };
+  const [without, now] = [await count(false), await count(true)];
+  eq('#817 two minutes of writing, two others connected: not one write more', [now, without.slice(0, 3)], [without, [36, 0, 0]]);
+}
 {
   const count = async (held: boolean) => {
     await both();

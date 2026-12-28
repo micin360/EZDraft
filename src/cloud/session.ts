@@ -493,6 +493,8 @@ export class CollabSession {
   private cursor: Cursor | null = null;
   private view = 'editor';
   peers: Peer[] = [];
+  /** The connections whose changes came since `takeSenders` ('' = not known whose). */
+  private senders = new Set<string>();
   /** When the local copy was last written (Unix ms), 0 = no local copy. */
   persistedAt = 0;
   /** The document holds the local copy / the server state – only then may it be persisted. */
@@ -1170,6 +1172,18 @@ export class CollabSession {
 
   // ------------------------------------------------------------------ connection
 
+  /** Whose changes are read now (#817). */
+  takeSenders(): ReadonlySet<string> {
+    const s = this.senders;
+    this.senders = new Set();
+    return s;
+  }
+
+  /** Connected, and the server answers: what the others sent is here. */
+  get hearing(): boolean {
+    return this.connected && this.heard && !this.stopped;
+  }
+
   /** Connects; `seed` fills an empty shared document (the host of a local session). */
   async start(seed?: Project) {
     // A replica of what the server has, to find what it is missing afterwards.
@@ -1190,7 +1204,8 @@ export class CollabSession {
         title: (t, asked) => {
           if (!this.stopped) this.ev.title?.(t, asked);
         },
-        update: (u) => {
+        update: (u, from) => {
+          this.senders.add(from ?? '');
           if (server) Y.applyUpdate(server, u);
           Y.applyUpdate(this.engine.doc, u, REMOTE_ORIGIN);
         },
@@ -1270,6 +1285,7 @@ export class CollabSession {
       syncQueue.flushSoon('firebase');
       void this.persist();
     }
+    this.senders.clear(); // (all that was there: nobody's change now)
     this.connected = true;
     if (this.queueLacksFrom) this.refused();
     else this.ev.waits?.();

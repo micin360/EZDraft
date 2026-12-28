@@ -10,7 +10,7 @@ import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
 import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
-import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
+import { clientId, NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { withWriteLevel, writeLevelOf } from '../src/caps';
 import { notCarriedNotice } from '../src/local/merge';
@@ -136,7 +136,7 @@ fakePage(elById);
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));
 
-const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, putAwayMsg } = await import('../src/cloud/controller');
+const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, PLACES_LOOK_MS, putAwayMsg } = await import('../src/cloud/controller');
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -3301,6 +3301,60 @@ async function colleagueChange(edit: (cp: Project) => void) {
         eq('#805 … written when the window closes', [there(), sent, told], [17, 3, [false, false, true]]);
         await pause(1700);
         eq('#805 … and nothing more after that', sent, 3);
+        // The one who wrote is gone before their places were written (#817): looked at from time to time, sent only then.
+        {
+          const looks: (() => void)[] = [];
+          const real = window.setTimeout;
+          const now = Date.now;
+          let ahead = 0;
+          Date.now = () => now() + ahead;
+          window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === PLACES_LOOK_MS ? looks.push(f) + 1e9 : (real as (...a: unknown[]) => number)(f, ms, ...rest))) as typeof window.setTimeout;
+          let waits = false;
+          let take = false;
+          const asked: unknown[] = [];
+          Object.assign(h.places, { waits: () => waits, takeOver: (peers: string[], me: string) => (asked.push([peers, me === clientId]), take) });
+          doubt = false;
+          put(18);
+          h.places.hold = (k) => !open && k === 'notes/n805';
+          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine> };
+          const colleague = new Y.Doc();
+          const write = async (from?: string) => {
+            Y.applyUpdate(colleague, Y.encodeStateAsUpdate(s.engine.doc));
+            const sv = Y.encodeStateVector(colleague);
+            const at = colleague.getMap('f');
+            at.set('t817', String(Math.random()));
+            ftH.get(pid)!.update(Y.encodeStateAsUpdate(colleague, sv), from);
+            await pause(60);
+          };
+          const look = () => looks.shift()?.();
+          await write('okno-2');
+          eq('#817 whose change is shown; nothing waited for: nothing is looked at', [[...ctrl.senders], looks.length], [['okno-2'], 0]);
+          waits = true;
+          await write('okno-3');
+          await write();
+          eq('#817 places waited for: one look is planned', [[...ctrl.senders], looks.length, asked.length], [[''], 1, 0]);
+          ftH.get(pid)!.peers([{ id: 'okno-9' } as never]);
+          const before = sent;
+          look();
+          eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
+          take = true;
+          ftH.get(pid)!.status('offline');
+          look();
+          eq('#817 … not while the server does not answer', [asked.length, sent - before], [1, 0]);
+          ftH.get(pid)!.status('online');
+          ahead = 60_000;
+          look();
+          const slept = asked.length;
+          ahead = 0;
+          look();
+          eq('#817 … after a sleep only at the next look; then they are written', [slept, asked.length, sent - before, there()], [1, 2, 1, 18]);
+          waits = false;
+          look();
+          eq('#817 … nothing waited for any more: no more looks', looks.length, 0);
+          ftH.get(pid)!.peers([]);
+          window.setTimeout = real;
+          Date.now = now;
+        }
         delete h.places;
       }
       // Closing: written in that very step.
