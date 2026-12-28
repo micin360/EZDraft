@@ -44,10 +44,10 @@ const LATE_MS = 5_000;
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
 
-/** The words of a text (a time or a number is one, any other sign for itself), each with how many times it is there. */
+/** The words of a text (a time or a number is one, a sign for itself, no punctuation), each with how many times it is there. */
 function wordsOf(t: string): Map<string, number> {
   const out = new Map<string, number>();
-  for (const [w] of t.matchAll(/(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|\S/gu)) out.set(w, (out.get(w) ?? 0) + 1);
+  for (const [w] of t.matchAll(/(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu)) out.set(w, (out.get(w) ?? 0) + 1);
   return out;
 }
 /** `words` with those the user put in and took out when they made `now` of `was`. */
@@ -56,7 +56,9 @@ function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string,
   const [a, b] = [wordsOf(was), wordsOf(now)];
   for (const w of new Set([...a.keys(), ...b.keys()])) {
     const more = (b.get(w) ?? 0) - (a.get(w) ?? 0);
-    if (more > 0 || (more < 0 && out.has(w))) out.set(w, Math.max(0, (out.get(w) ?? 0) + more));
+    // (Written right before somebody's word, „žJana“, and then parted from it: that one is not the user's.)
+    const least = [...b.keys()].some((x) => x !== w && x.includes(w)) ? -Infinity : 0;
+    if (more > 0 || (more < 0 && (out.has(w) || least < 0))) out.set(w, Math.max(least, (out.get(w) ?? 0) + more));
   }
   return out;
 }
@@ -222,8 +224,8 @@ export class SamePlace {
 
   /** The user's own change: what they take out themselves is not to be told. */
   private own(place: ConflictPlace, value: string): void {
-    // (Written on, or a word of it changed, where the place had nothing but the user's text: that is their last one now.)
-    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && t.seen === t.text.last && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, words: wroteWords(t.text.words, t.seen, value) };
+    // (Written on, or a word of it changed: that is their last one now.)
+    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, words: wroteWords(t.text.words, t.seen, value) };
     this.taken = this.taken.filter((t) => !samePlace(t.place, place) || (t.text.last !== t.base && this.still(t, value)));
     for (const t of this.taken) if (samePlace(t.place, place)) t.seen = value;
   }
@@ -233,7 +235,7 @@ export class SamePlace {
     if (this.inside(t, last, v)) return true;
     if (!words) return t.base !== undefined && addedIn(t.base, last, v);
     const [had, has] = [wordsOf(last), wordsOf(v)];
-    return [...words].every(([w, n]) => !n || (has.get(w) ?? 0) >= (had.get(w) ?? 0));
+    return [...words].every(([w, n]) => n <= 0 || (has.get(w) ?? 0) >= (had.get(w) ?? 0));
   }
   /** The texts whose record was taken out here and that a collaborator's version took out of the place: told again. */
   private lookTaken(now: number): void {

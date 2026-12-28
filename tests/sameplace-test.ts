@@ -648,6 +648,50 @@ for (const [name, put, other, now] of [
   eq('a collaborator changes a word that came with the user\'s: nothing', [x.open(), x.t.said], [[], []]);
 }
 {
+  const x = setup('Stojí. Vchází');
+  x.type('Stojí. Vchází žena');
+  x.remote('Dnes Stojí. Vchází žena', ['Stojí. Vchází žena', 'Dnes Stojí. Vchází žen ']);
+  x.rest();
+  eq('a collaborator\'s word elsewhere: taken out', x.open(), []);
+  x.type('Dnes Stojí. Vchází ženy');
+  x.remote('Dnes Stojí. Vchází žen a Jana');
+  x.rest();
+  eq('… the user corrected theirs, then it is gone: told', x.open().some((c) => c.some((t) => t?.includes('ženy'))), true);
+}
+{
+  const x = setup('Rybář stojí. Vchází');
+  x.type('Rybář stojí tu. Vchází');
+  x.remote('Rybář stojí tu. Vchází žena');
+  x.type('Rybář stojí tu. Vchází žena.');
+  x.remote('Rybář stojí tu. Vchází žena.', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
+  x.rest();
+  eq('a record of two others where the user wrote too: taken out', x.open(), []);
+  x.remote('Rybář stojí tu. Vchází žen a Jana.');
+  x.rest();
+  eq('… the word of one of them gone: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+{
+  const x = setup('Vchází Jana');
+  for (const v of ['žJana', 'žeJana', 'ženJana', 'ženaJana', 'žena Jana']) x.type(`Vchází ${v}`);
+  x.remote('Vchází žena Jana sem', ['Vchází žena Jana', 'Vchází Jana sem']);
+  x.rest();
+  eq('written right before somebody\'s word: taken out', x.open(), []);
+  x.remote('Vchází žena Jany sem');
+  x.rest();
+  eq('… that word is not the user\'s: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází žena Jana', ['Vchází že', 'Vchází Jana']);
+  x.type('Vchází žena Jana.');
+  x.rest();
+  x.remote('Vchází žena Jana, sestra');
+  x.rest();
+  eq('a full stop of the user\'s written over: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
   // … after a step back.
   const x = after();
   const was = x.p.research!.notes[0].text;
