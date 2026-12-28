@@ -6044,7 +6044,7 @@ function loadPalette(): Promise<CommandPalette> {
           const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const sel = window.getSelection();
           const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
-          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el: captureFocus() };
+          paletteReturn = { range: inScript ? editor.keepRange() : null, el: captureFocus() };
         },
         closed: () => {
           const { range, el } = paletteReturn;
@@ -6298,7 +6298,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     const at = onPic ? null : spell.placeAt(e.clientX, e.clientY);
     if (at && spell.missAt(at)) {
       e.preventDefault();
-      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const caret = editor.keepRange();
       const { clientX: x, clientY: y } = e;
       void spell.menuFor(at).then((items) => {
         if (items)
@@ -6314,7 +6314,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     const bdItems = bdId && at ? bdMode.menuItemsAt(bdId, at.offset) : [];
     if (bdItems.length) {
       e.preventDefault();
-      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const caret = editor.keepRange();
       showContextMenu(e.clientX, e.clientY, bdItems, {
         label: 'Rozpis',
         restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
@@ -6345,7 +6345,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     if (!s) return;
     e.preventDefault();
     // Esc / Tab put the caret back into the script (D-099); a chosen item shows another window.
-    const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const caret = editor.keepRange();
     showContextMenu(e.clientX, e.clientY, [...revealMenu({ kind: 'scene', id: s.id }, ['editor', state.view]), ...stashSceneMenu(s.id)], {
       label: `Scéna ${s.label}`,
       restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
@@ -6358,7 +6358,7 @@ $('#script').addEventListener('contextmenu', (e) => {
   // Esc / a chosen item put the caret and the selection back (D-099) – before the item runs, so
   // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
   // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
-  const range = sel.getRangeAt(0).cloneRange();
+  const range = editor.keepRange() ?? sel.getRangeAt(0).cloneRange();
   const dual = dualUi?.menuItem();
   // Opened by a finger / pen (long press) – the event's own pointer; older WebViews: the device.
   const pt = (e as Partial<PointerEvent>).pointerType;
