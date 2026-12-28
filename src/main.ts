@@ -95,6 +95,7 @@ import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { moveMarks } from './anchormove';
+import { MarkFollower } from './markfollow';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -259,6 +260,16 @@ function trackTyped() {
 }
 /** Marks went with the text of the edit being made (#790). */
 let marksMoved = false;
+/** … and stay on their words when the text around them is edited (#805). */
+const markPlaces: MarkFollower = new MarkFollower({
+  project: () => state.project,
+  text: (id) => editor.getBlock(id)?.text,
+  history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
+  caret: (id) => {
+    const at = editor.selectionInfo();
+    return at?.blockId === id && at.start === at.end ? at.start : undefined;
+  },
+});
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -275,20 +286,31 @@ const editor = new ScriptEditor($('#script'), {
   knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
   // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
   // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
-  beforeStep: () => trackTyped(),
+  beforeStep: () => {
+    trackTyped();
+    markPlaces.step();
+  },
   // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790), and its
   // revisions' marks (#793).
   textMoved: (move) => {
     let done = moveMarks(state.project, move);
+    /** The places of the marks moved are for the texts of the step already. */
+    const placed = (on?: { next: readonly Block[] }, texts = move.now) => {
+      const next = on && new Map(on.next.map((b) => [b.id, b.text]));
+      markPlaces.moved(done.placed, (id) => (next ?? texts).get(id));
+    };
+    placed();
     const rev = revisions.moveText(move, !state.noRevision);
     marksMoved ||= done.changed || rev.changed;
     return {
       undo: (on) => {
         marksMoved = done.back(state.project, on) || marksMoved;
+        placed(on, move.was);
         marksMoved = rev.undo(on) || marksMoved;
       },
       redo: (on) => {
         done = moveMarks(state.project, move, on);
+        placed(on);
         marksMoved = rev.redo(on) || done.changed || marksMoved;
       },
     };
@@ -298,9 +320,11 @@ const editor = new ScriptEditor($('#script'), {
   highlightColor: () => getSetting('formatColor'),
   change: () => {
     state.localEdit = true;
+    const places = markPlaces.edited(editor.replaying);
     scenesEdited();
     cloud.localEdit();
     setDirty(true);
+    if (places) cloud.placesMoved();
     // The marks go to the others together with the text they are on, not a moment after it.
     if (marksMoved) cloud.sendSoon();
     marksMoved = false;
@@ -2336,6 +2360,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     updateRevisionButton();
     updateLockButton();
   }
+  markPlaces.arrived(p.blocks);
   const now = editor.getBlocks();
   // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
   // Changed by the panel itself (another version of a footnote's text, #688): so too.
@@ -2804,6 +2829,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
@@ -2820,7 +2846,7 @@ const cloud = new CloudController({
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
     const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById()), state.project, p);
-    applyRemoteProject(p, live);
+    applyRemoteProject(p, live, true);
     keepTyped(typed);
   },
   notCarried: (what) => showNotice(notCarriedNotice(what), 1),
@@ -3413,12 +3439,13 @@ function updateTitle() {
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 
-/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
-function applyRemoteProject(p: Project, keepHistory = false) {
+/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248); `shared`: as the shared document has them. */
+function applyRemoteProject(p: Project, keepHistory = false, shared = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   sameplace.before();
+  markPlaces.look();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // All of them: a comment may be started after the card is gone (its inspector stays while written in).
   const had = discussed(pr);
@@ -3500,6 +3527,8 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   sameplace.look();
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
+  // The marks go with the text as it is now (#805); the one who wrote it writes their places.
+  if (markPlaces.remote(shared ? (k, block) => cloud.placeRecord(k, block) : null, keepHistory)) cloud.placesMoved();
   state.localEdit = false;
   refresh();
   updateRevisionButton();
@@ -3559,6 +3588,7 @@ function scheduleRefresh() {
 function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
+  markPlaces.look();
   state.project.blocks = blocks;
   // The formatting (#353) goes with the text it belongs to, so collaboration and copies see the current one.
   const marks = editor.getTextMarks(blocks);

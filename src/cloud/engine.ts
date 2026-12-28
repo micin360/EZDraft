@@ -1207,6 +1207,56 @@ export class SyncEngine {
     return out;
   }
 
+  /**
+   * The marks of the script's text (#805) that differ from the shared ones by their place only, and `hold` keeps back:
+   * as they are in the shared document. (Every device moves a place with the text itself.)
+   */
+  private holdPlaces(cur: Map<string, string>, hold: (k: string) => boolean): Map<string, string> {
+    const rest = (v: string) => stableStringify({ ...(JSON.parse(v) as object), start: 0, end: 0 });
+    for (const [k, v] of cur) {
+      if (!/^(notes|rcite|bmark)\//.test(k)) continue;
+      const was = this.shadowKV.get(k);
+      if (was !== undefined && was !== v && hold(k) && rest(was) === rest(v)) cur.set(k, was);
+    }
+    return cur;
+  }
+
+  /**
+   * Who wrote the item `k` (a mark of the text of the element `block`) last: this device ('mine') or another one –
+   * after all it wrote into the element ('fresh'), or before some of it ('stale': its place is of an older text);
+   * 'apart' = after all it wrote, but without knowing all that was written there here.
+   */
+  placeRecord(k: string, block: string): 'mine' | 'fresh' | 'stale' | 'apart' | null {
+    const [col, key] = splitKey(k);
+    const it = this.map(col)._map.get(key);
+    if (!it || it.deleted) return null;
+    const { client, clock } = it.id;
+    const me = this.doc.clientID;
+    if (client === me) return 'mine';
+    // The last version written here that its writer saw: it knows all written here before that.
+    let known = -1;
+    for (let id = it.origin, i = 0; id && i < 50; i++) {
+      if (id.client === me) {
+        known = id.clock;
+        break;
+      }
+      const was: unknown = Y.getItem(this.doc.store, id);
+      id = was instanceof Y.Item ? was.origin : null;
+    }
+    let apart = false;
+    for (const m of this.blocks) {
+      if (blockId(m) !== block) continue;
+      const yt: unknown = m.get('text');
+      if (yt instanceof Y.Text)
+        for (let x = yt._start; x; x = x.right) {
+          if (x.id.client === client && x.id.clock > clock) return 'stale';
+          if (x.id.client === me && x.id.clock > known) apart = true;
+        }
+      break;
+    }
+    return apart ? 'apart' : 'fresh';
+  }
+
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
     p = { ...p, blocks: p.blocks.map(soundBlock) };
@@ -1215,7 +1265,7 @@ export class SyncEngine {
     const marks = groupMarks(p.textMarks);
     if (p.blocks.some((b) => !sameSpans(shiftMarks(marks.get(b.id) ?? [], b.text, b.text), this.shadowFmt.get(b.id)?.s ?? []))) return true;
     // The conversion of an old `f/meta` (#419) is no edit of the user's.
-    const cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
+    const cur = this.holdPlaces(docEntries(projectEntries(p, this.prevOrder()), p.meta), () => true);
     for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.metaJoin?.get(k) !== v) return true;
     for (const k of this.shadowKV.keys()) if (!cur.has(k) && !(k === 'f/meta' && this.metaJoin)) return true;
     for (const k of this.metaJoin?.keys() ?? []) if (!cur.has(k)) return true; // a field cleared
@@ -1942,9 +1992,11 @@ export class SyncEngine {
    * `keepCanvas`: canvas collections whose local section is known but may be incomplete – the owner's
    * file was loaded without the canvas (saved by an older app version) and cards were moved / typed
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
+   * `heldPlace`: marks of the text whose new place is not to be written now (#805).
    */
-  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>, heldPlace?: (k: string) => boolean) {
     let cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
+    if (heldPlace) cur = this.holdPlaces(cur, heldPlace);
     // #419: the old `f/meta` is converted to field items only along with a real edit (opening, collaborators'
     // updates and leaving write nothing); then all of it in this transaction.
     const join = this.metaJoin;

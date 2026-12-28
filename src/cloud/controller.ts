@@ -18,7 +18,7 @@ import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { forgetTails } from './tails';
 import { asTypedOn, heldNow, heldOf, typedOnHeld } from './heldstate';
-import { decideOpened, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
+import { decideOpened, placelessPrint, readPrint, workPrint, type decideOwner, type OwnerDecision } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { NO_CLOUD } from './nocloud';
@@ -85,6 +85,11 @@ export interface CloudHost {
   project(): Project;
   /** Its alternates only, nothing tracked (asked for with every key, #715). Missing = `project()`'s. */
   alts?(): Project['alts'];
+  /**
+   * Places of notes, citations and breakdown marks moved by edits of their text (#805): `hold` = not written now, `release` =
+   * those moved here may be written (false = some have to wait yet for a collaborator; `all` = they don't), `sent` = they were.
+   */
+  places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void };
   /** A colleague's shared project was opened (it has no location of its own yet). `same` = it is the one shown already. */
   loadShared(p: Project, title: string, same: boolean): void;
   /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
@@ -231,6 +236,9 @@ interface PendingTitle {
 type TitleSaid = { uid: string } & ({ shared: string; own: string } | { unsent: string });
 /** A name changed under the user's hand: a click sooner than this belongs to the one before. */
 export const TITLE_SEEN_MS = 1000;
+/** New places of marks are written after such a pause in writing, at the latest after so long (#805). */
+export const PLACES_QUIET_MS = 1500;
+export const PLACES_MAX_MS = 10_000;
 /** Not sent though the device is online (the server doesn't answer): tried again after this. */
 const TITLE_RETRY_MS = 60_000;
 /** … then less and less often, at least this often (a spent daily limit: hours). */
@@ -317,7 +325,7 @@ const SHARE_WAIT_MS = 10_000;
 const LATER = 'Část vašich posledních úprav se ukáže až po připojení. Nic se neztratilo.';
 
 /** What this device knows of the owner's file and the shared copy (F6b); `loaded` = the project as loaded into this window, `held` = how far that goes (from a backup, #742). */
-type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; held: string | null };
+type OwnPrints = Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null; rest?: string | null; held: string | null };
 
 export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
 
@@ -631,7 +639,7 @@ export class CloudController {
   }
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
-  private loadedPrint: { pid: string; print: string; held: string | null } | null = null;
+  private loadedPrint: { pid: string; print: string; held: string | null; rest?: string } | null = null;
 
   /** Its own live copy again, unless something is being opened already. */
   reconnectIdle() {
@@ -877,7 +885,7 @@ export class CloudController {
     const s = this.session;
     if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
     this.pushScript(s);
-    s.pushData(this.host.project());
+    this.pushProject(s, 'all');
     return s.persistNow().catch(() => false);
   }
 
@@ -1309,7 +1317,7 @@ export class CloudController {
 
   /** What `changed` waits with goes into the shared document – and the device's queue – now (the tab is hidden or closed, #720). */
   sendNow() {
-    this.sendData();
+    this.sendData('all');
     this.session?.storeNow();
   }
 
@@ -1322,7 +1330,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     this.pushScript(s);
-    s.pushData(this.host.project());
+    this.pushProject(s, true);
     return s.held();
   }
 
@@ -1333,13 +1341,51 @@ export class CloudController {
     return workPrint(p) === l.print ? l.held : asTypedOn(l.held);
   }
 
-  private sendData() {
-    if (!this.dataTimer) return;
+  private sendData(places: boolean | 'all' = false) {
+    if (!this.dataTimer && !(places && this.placesTimer)) return;
     clearTimeout(this.dataTimer);
     this.dataTimer = 0;
     if (!this.canSend) return;
-    if (this.session) this.pushScript(this.session);
-    this.session?.pushData(this.host.project());
+    if (!this.session) return;
+    this.pushScript(this.session);
+    this.pushProject(this.session, places);
+  }
+
+  /** Everything but the script goes into the shared document; the places of marks moved by typing only with `places` ('all' = the last time). */
+  private pushProject(s: CollabSession, places: boolean | 'all' = false) {
+    const m = this.host.places;
+    const all = !places || !m || m.release(places === 'all');
+    s.pushData(this.host.project(), undefined, m && ((k) => m.hold(k)));
+    if (!places) return;
+    m?.sent();
+    clearTimeout(this.placesTimer);
+    this.placesTimer = this.placesFrom = 0;
+    if (!all) this.placesMoved();
+  }
+
+  private placesTimer = 0;
+  private placesFrom = 0;
+  /**
+   * The text of marks was edited before them (#805): their new places are written once the writing pauses, not with every
+   * letter – until then each device has them from the text itself.
+   */
+  placesMoved() {
+    if (!this.session || !this.canSend) return;
+    const now = Date.now();
+    this.placesFrom ||= now;
+    clearTimeout(this.placesTimer);
+    this.placesTimer = window.setTimeout(() => {
+      this.placesTimer = this.placesFrom = 0;
+      const s = this.session;
+      if (!s || !this.canSend || !this.belongs()) return;
+      this.pushScript(s);
+      this.pushProject(s, true);
+    }, Math.max(0, Math.min(PLACES_QUIET_MS, this.placesFrom + PLACES_MAX_MS - now)));
+  }
+
+  /** The shared document's version of a mark (engine.ts `placeRecord`); null = no session. */
+  placeRecord(k: string, block: string) {
+    return this.session?.engine.placeRecord(k, block) ?? null;
   }
 
   /** Some of what the user changed in the colleague's project shown is not in the device's queue: said in the window's backup, which then keeps a copy of it when opened (#720, #767). `typed`: the last keys wait in the editor. */
@@ -1368,7 +1414,7 @@ export class CloudController {
       this.checkWriteLevel(s);
       await this.newerKeeping; // (what was not sent is being saved as a copy)
       if (this.newerKeepOwn) return 'unstored';
-      this.sendData();
+      this.sendData('all');
       const ok = await s.onDevice();
       return this.session === s ? (ok ? 'stored' : 'unstored') : this.guestAtClose(typed); // (ended meanwhile)
     }
@@ -1385,12 +1431,12 @@ export class CloudController {
       const pid = this.rejoinPid;
       return (!!pid || !!this.copyOwner) && (typed || (!backedUp() && (!pid || this.changedApart(pid))));
     }
-    return this.canSend && (typed || !!this.dataTimer || !!this.session?.storingEdits);
+    return this.canSend && (typed || !!this.dataTimer || !!this.placesTimer || !!this.session?.storingEdits);
   }
 
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
-    return this.isGuest && this.canSend && !this.dataTimer && !!this.session?.stored;
+    return this.isGuest && this.canSend && !this.dataTimer && !this.placesTimer && !!this.session?.stored;
   }
 
   /**
@@ -1486,7 +1532,7 @@ export class CloudController {
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
           this.pushScript(s);
-          s.pushData(this.host.project());
+          this.pushProject(s);
         }
         // Incoming: read and shown also while the session is still being opened.
         const r = readRemoteChanges(s, this.host.project());
@@ -1662,15 +1708,17 @@ export class CloudController {
     // or older than the shared one – never send it.
     if (this.canSend) {
       this.pushScript(s);
-      s.pushData(this.host.project());
+      this.pushProject(s, 'all');
       this.sayNotCarried(s);
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
       // – never when a colleague's change arrived that isn't shown here yet.
       if (this.info?.pid && this.info.role === 'owner') {
         try {
           this.host.refresh?.();
-          const print = workPrint(s.peek(this.host.project()));
-          this.loadedPrint = workPrint(this.host.project()) === print ? { pid: this.info.pid, print, held: null } : null;
+          const there = s.peek(this.host.project());
+          const print = workPrint(there);
+          const rest = placelessPrint(there);
+          this.loadedPrint = placelessPrint(this.host.project()) === rest ? { pid: this.info.pid, print, held: null, rest } : null;
         } catch {
           this.loadedPrint = null;
         }
@@ -1892,7 +1940,7 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null, held: this.loadedPrint?.pid === pid ? this.loadedPrint.held : null };
+      const prints: OwnPrints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null, rest: this.loadedPrint?.pid === pid ? this.loadedPrint.rest : null, held: this.loadedPrint?.pid === pid ? this.loadedPrint.held : null };
       // Edits of this device follow up on what only the server has, and the file isn't simply shown: decided once it
       // answers, as without a copy (#742).
       const waits = persisted && own && this.undecided(s, keepCanvas, prints);
@@ -1947,7 +1995,7 @@ export class CloudController {
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
           const d1 = this.decideOwn(s, file, server, keepCanvas, prints, true);
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
-          const typedOn = d1 === 'replay' && !this.docTooNew && (prints.loaded === workPrint(server) || waits || this.fillsIn(s, file, prints));
+          const typedOn = d1 === 'replay' && !this.docTooNew && (prints.loaded === workPrint(server) || (!!prints.rest && prints.rest === placelessPrint(server)) || waits || this.fillsIn(s, file, prints));
           if (typedOn) {
             s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
             s.pushData(file, keepCanvas);
@@ -2012,7 +2060,8 @@ export class CloudController {
       if (s.adoptedRescue && this.session === s)
         void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu – kolegům se odešlou po připojení.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
-      if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
+      // (Places of marks the file has elsewhere are not written over the shared ones, #805.)
+      if ((copied || own) && this.session === s && this.canSend) this.pushProject(s, 'all');
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
       if ((this.unsavedRemote || copied) && this.session === s && !this.docTooNew) {
         this.host.fileChanged(); // unsaved until written: saved with the next change or before a switch / closing
@@ -2111,7 +2160,7 @@ export class CloudController {
       void this.endSession();
     }
     const pid = p.share?.pid;
-    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p) } : null;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p), held: heldOf(p), rest: placelessPrint(p) } : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -2230,7 +2279,7 @@ export class CloudController {
    * filled in; 'wait' = only the server can tell (`asked`: it has answered).
    */
   private decideOwn(s: CollabSession, file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: OwnPrints, asked = false): OwnerDecision | 'wait' {
-    const d = decideOpened(file, shared, keep, prints, prints.loaded);
+    const d = decideOpened(file, shared, keep, prints, prints.loaded, prints.rest);
     if (d === 'same' || d === 'show') return d;
     const held = this.heldBy(file, prints);
     const r = s.relation(held, asked);
@@ -2340,18 +2389,22 @@ export class CloudController {
       .then(async () => {
         if (!ok()) return;
         let print: string;
+        let rest: string;
         try {
-          print = workPrint(normalizeProject(JSON.parse(content)));
+          const p = normalizeProject(JSON.parse(content));
+          print = workPrint(p);
+          rest = placelessPrint(p);
         } catch {
           return;
         }
-        if (print !== workPrint(s.peek(this.host.project()))) return;
+        // (The places of the marks may wait for the collaborator who writes, #805.)
+        if (rest !== placelessPrint(s.peek(this.host.project()))) return;
         const held = s.held(); // (of this very content: writing the copy takes a while)
         if (!(await s.persistNow()) || !ok()) return;
         // The location verified to hold this content: an older file there later (a restored backup)
         // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).
         if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc, ...(held ? { info: { held } } : {}) })) || !ok()) return;
-        await putDoc({ key: `synced:${pid}`, content: print, version: loc });
+        await putDoc({ key: `synced:${pid}`, content: print, version: loc, info: { rest } });
       })
       .catch(() => undefined);
   }
