@@ -298,10 +298,8 @@ export class MarkFollower {
       k.alt = to.alt;
       k.since = this.clock();
     } else if (!to.sure) k.theirs = true;
-    if (m.start === to.start && m.end === to.start + own.end - own.start) {
-      if (k.alt !== undefined && record(this.shared(key), m.blockId) === 'fresh') delete k.alt;
-      return m;
-    }
+    // (The same place there proves nothing about the other one: it may be put together from two versions.)
+    if (m.start === to.start && m.end === to.start + own.end - own.start) return m;
     const by = record(this.shared(key), m.blockId);
     // Theirs: written after all they wrote here, and this device cannot tell or wrote nothing there itself.
     if (shared && (by === null ? !to.sure : by === 'fresh' && (k.theirs || k.alt === m.start))) {
@@ -309,7 +307,7 @@ export class MarkFollower {
       return m;
     }
     // (Written by this device, or by one that did not know what was written here: this one puts it right.)
-    if ((by === 'mine' || by === 'apart') && k.alt === undefined) {
+    if (by === 'mine' || by === 'apart') {
       this.owed.add(key);
       this.awaited.delete(key);
     }

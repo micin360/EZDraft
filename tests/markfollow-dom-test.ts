@@ -541,17 +541,25 @@ eq('a note written into while its text moves: both kept, no conflict', [d.p.note
   const many = Array.from({ length: 2700 }, (_, i) => B(`b${i}`, `Odstavec ${i}: Petr jde a Petr stojí, pak Petr mluví o tom, co se stalo včera v lese za městem.`));
   d.engine = null;
   await d.load(project(...many));
-  const cost = (id: string) => {
-    const from = cpuMs();
-    for (let i = 0; i < 200; i++) d.put(0, 0, 'x', id);
-    return (cpuMs() - from) / 200;
+  /** What following the marks costs with a key (the rest of a key is the same without it). */
+  let spent = 0;
+  const edited = d.places.edited.bind(d.places);
+  d.places.edited = (replay) => {
+    const from = performance.now();
+    const r = edited(replay);
+    spent += performance.now() - from;
+    return r;
   };
-  const bare = cost('b1000');
+  const cost = (id: string) => {
+    spent = 0;
+    const from = cpuMs();
+    for (let i = 0; i < 100; i++) d.put(0, 0, 'x', id);
+    return [spent / 100, (cpuMs() - from) / 100].map((x) => Math.round(x * 100) / 100);
+  };
   for (let i = 0; i < 300; i++) d.mark(d.text(`b${i * 9}`).indexOf('Petr stojí'), 'Petr', `b${i * 9}`);
   d.refresh();
-  const [inside, beside] = [cost('b900'), cost('b1000')];
-  console.log(`     a key in 2700 paragraphs: ${bare.toFixed(2)} ms without marks; with 900 of them ${inside.toFixed(2)} ms in a paragraph with a mark, ${beside.toFixed(2)} ms in another`);
-  eq('900 marks: a key costs at most a few ms more', [inside, beside, bare], [true, true]);
+  const [inside, beside, again] = [cost('b900'), cost('b1000'), cost('b900')];
+  eq('900 marks: following them takes a small part of a key', [inside, beside, again], 0);
   eq('… and the marks stay', [d.p.notes[100].start, d.text('b900').slice(d.p.notes[100].start, d.p.notes[100].end)], [d.text('b900').indexOf('Petr stojí'), 'Petr']);
 }
 
