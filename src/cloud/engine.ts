@@ -1223,21 +1223,38 @@ export class SyncEngine {
 
   /**
    * Who wrote the item `k` (a mark of the text of the element `block`) last: this device ('mine') or another one –
-   * after all it wrote into the element ('fresh'), or before some of it ('stale': its place is of an older text).
+   * after all it wrote into the element ('fresh'), or before some of it ('stale': its place is of an older text);
+   * 'apart' = after all it wrote, but without knowing all that was written there here.
    */
-  placeRecord(k: string, block: string): 'mine' | 'fresh' | 'stale' | null {
+  placeRecord(k: string, block: string): 'mine' | 'fresh' | 'stale' | 'apart' | null {
     const [col, key] = splitKey(k);
     const it = this.map(col)._map.get(key);
     if (!it || it.deleted) return null;
     const { client, clock } = it.id;
-    if (client === this.doc.clientID) return 'mine';
+    const me = this.doc.clientID;
+    if (client === me) return 'mine';
+    // The last version written here that its writer saw: it knows all written here before that.
+    let known = -1;
+    for (let id = it.origin, i = 0; id && i < 50; i++) {
+      if (id.client === me) {
+        known = id.clock;
+        break;
+      }
+      const was: unknown = Y.getItem(this.doc.store, id);
+      id = was instanceof Y.Item ? was.origin : null;
+    }
+    let apart = false;
     for (const m of this.blocks) {
       if (blockId(m) !== block) continue;
       const yt: unknown = m.get('text');
-      if (yt instanceof Y.Text) for (let x = yt._start; x; x = x.right) if (x.id.client === client && x.id.clock > clock) return 'stale';
+      if (yt instanceof Y.Text)
+        for (let x = yt._start; x; x = x.right) {
+          if (x.id.client === client && x.id.clock > clock) return 'stale';
+          if (x.id.client === me && x.id.clock > known) apart = true;
+        }
       break;
     }
-    return 'fresh';
+    return apart ? 'apart' : 'fresh';
   }
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */

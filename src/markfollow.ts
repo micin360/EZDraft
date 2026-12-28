@@ -21,7 +21,7 @@ export interface MarkFollowHost {
   caret(id: string): number | undefined;
 }
 /** Who wrote a mark's version in the shared document last (`SyncEngine.placeRecord`); null = not shared. */
-export type PlaceRecord = (key: string, block: string) => 'mine' | 'fresh' | 'stale' | null;
+export type PlaceRecord = (key: string, block: string) => 'mine' | 'fresh' | 'stale' | 'apart' | null;
 
 /** What is known of a mark. */
 interface Known {
@@ -280,17 +280,19 @@ export class MarkFollower {
   private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord): Place {
     const own = k.at;
     const shared = isAt(b, m);
-    const to = !isAt(a, own) ? null : a === b ? { start: own.start, sure: true } : carry(own.start, own.end, own.quote, a, b);
-    if (!to) {
-      if (m.quote && isAt(a, own)) k.lost ??= { text: a, start: own.start };
-      const back = !k.lost ? null : k.lost.text === b ? { start: k.lost.start, sure: true } : carry(k.lost.start, k.lost.start + m.quote.length, m.quote, k.lost.text, b);
+    if (k.lost) {
+      const { text, start } = k.lost;
+      const back = text === b ? { start, sure: true } : carry(start, start + m.quote.length, m.quote, text, b);
       if (back?.sure) {
         delete k.lost;
         return this.at(m, back.start);
       }
+    }
+    const to = !isAt(a, own) ? null : a === b ? { start: own.start, sure: true } : carry(own.start, own.end, own.quote, a, b);
+    if (!to) {
+      if (m.quote && isAt(a, own)) k.lost ??= { text: a, start: own.start };
       return shared ? m : own;
     }
-    delete k.lost;
     if (k.alt !== undefined) k.alt += to.start - own.start;
     if (to.alt !== undefined) {
       k.alt = to.alt;
@@ -306,7 +308,8 @@ export class MarkFollower {
       delete k.alt;
       return m;
     }
-    if (by === 'mine' && k.alt === undefined) {
+    // (Written by this device, or by one that did not know what was written here: this one puts it right.)
+    if ((by === 'mine' || by === 'apart') && k.alt === undefined) {
       this.owed.add(key);
       this.awaited.delete(key);
     }

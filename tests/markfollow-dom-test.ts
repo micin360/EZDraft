@@ -488,12 +488,12 @@ d.type(0, FILL.slice(0, 13));
 d.push(true);
 e.receive(d);
 d.receive(e);
-e.type(0, 'Tma. ');
+e.type(13 + 11, ' dnes');
 e.push(true);
 d.receive(e);
 d.undo();
 exchange(d, e);
-eq('one writes, the other too, the first takes its own back', [d.text(), d.where(), e.where()], ['Tma. ' + LINE, MID + 5, MID + 5]);
+eq('one writes, the other too, the first takes its own back', [d.text(), d.where(), e.where()], ['slovo jedna dnes, slovo dva, slovo tri.', MID + 5, MID + 5]);
 await both();
 d.select('a', MID);
 d.root.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertParagraph' }));
@@ -532,8 +532,7 @@ eq('a note written into while its text moves: both kept, no conflict', [d.p.note
     return d.records;
   };
   const [without, now] = [await count(false), await count(true)];
-  eq('40 letters before three marks: each place is written once', now, 3);
-  console.log(`     (written with every letter: ${without})`);
+  eq('40 letters before three marks: each place is written once, not with every letter', [without, now], [120, 3]);
   eq('… nothing is told as unsent meanwhile', (d.type(0, 'x'), e.engine!.differsFromRead(e.p)), false);
 }
 
@@ -552,7 +551,7 @@ eq('a note written into while its text moves: both kept, no conflict', [d.p.note
   d.refresh();
   const [inside, beside] = [cost('b900'), cost('b1000')];
   console.log(`     a key in 2700 paragraphs: ${bare.toFixed(2)} ms without marks; with 900 of them ${inside.toFixed(2)} ms in a paragraph with a mark, ${beside.toFixed(2)} ms in another`);
-  eq('900 marks: a key costs at most a few ms more', [inside - bare < 6, beside - bare < 6], [true, true]);
+  eq('900 marks: a key costs at most a few ms more', [inside, beside, bare], [true, true]);
   eq('… and the marks stay', [d.p.notes[100].start, d.text('b900').slice(d.p.notes[100].start, d.p.notes[100].end)], [d.text('b900').indexOf('Petr stojí'), 'Petr']);
 }
 

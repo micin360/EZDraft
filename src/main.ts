@@ -2824,7 +2824,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  places: markPlaces,
+  places: { hold: (k) => markPlaces.hold(k), release: () => markPlaces.release(), sent: () => markPlaces.sent() },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
