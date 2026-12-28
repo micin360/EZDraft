@@ -937,33 +937,24 @@ e.receive(d);
   const looks = [0, 1, 2].map(() => ((e.now += 60_000), e.places.takeOver([], 'e', true)));
   eq('#817 a hidden window writes too', looks, [false, true, false]);
 }
-// Two guess the same place, one of them writes it; the one who knows comes later.
-for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) {
-  await both(LINE, MID, 'slovo', ids);
-  await opens(e, ids[2]);
-  f.now += 600_000;
-  d.type(MID, 'slovo ');
-  d.push();
-  e.receive(d);
-  f.receive(d);
-  f.type(0, 'Tma. ');
-  f.now += 6_000;
-  f.push(true);
-  e.receive(f);
-  e.type(e.text().length, ' Ano.');
-  e.push();
-  // (The one who knows was offline: hears the others first, then writes.)
-  d.receive(e);
-  d.now += 6_000;
-  d.push(true);
-  for (let i = 0; i < 4; i++)
-    for (const x of [e, f, d]) {
-      for (const y of [d, e, f]) if (x !== y) x.receive(y);
-      x.now += 6_000;
-      x.push(true);
-    }
-  eq(`#817 a guess written by one, the right place by another later (${ids}): the right one stays`, [d.where(), e.where(), f.where(), openedNow(d)], [MID + 11, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
-}
+// Two guess the same place and one of them writes it: that makes the other one no surer.
+await both();
+await opens(e);
+f.now += 600_000;
+d.type(MID, 'slovo ');
+d.push();
+e.receive(d);
+f.receive(d);
+f.type(0, 'Tma. ');
+f.now += 6_000;
+f.push(true);
+e.receive(f);
+d.receive(f);
+d.type(0, 'Ne. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 a guess written by another one does not count as known', e.records, 0);
 // Once in doubt, then written by the one who wrote: known again.
 await both();
 d.type(0, 'Tma. ');
