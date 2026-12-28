@@ -889,6 +889,7 @@ export class ScriptEditor {
       this.ev.nothingToUndo?.();
       return;
     }
+    this.historyTo(-1);
     const r = this.rebase(s);
     if (!r) return;
     this.redoStack.push({ ...r.now, side: s.side });
@@ -903,6 +904,7 @@ export class ScriptEditor {
     this.endBurst();
     const s = this.redoStack.pop();
     if (!s) return;
+    this.historyTo(1);
     const r = this.rebase(s);
     if (!r) return;
     this.undoStack.push({ ...r.now, side: s.side });
@@ -948,6 +950,13 @@ export class ScriptEditor {
    * – then it belongs to no new step.
    */
   historyMoves = 0;
+  /** Which state of the history the script is in now, and which one it was in before the last step (#805). */
+  historyAt = 0;
+  historyFrom = 0;
+  private historyTo(d: 1 | -1) {
+    this.historyFrom = this.historyAt;
+    this.historyAt += d;
+  }
   private replay(f: () => void) {
     this.replaying = true;
     try {
@@ -2483,6 +2492,7 @@ export class ScriptEditor {
       top.afterMarks = s.marks;
     }
     this.undoStack.push(s);
+    this.historyTo(1);
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];
   }

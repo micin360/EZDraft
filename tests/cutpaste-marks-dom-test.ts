@@ -1,0 +1,318 @@
+// A scene cut and pasted (#804) whose paragraphs have a ScriptNote, a citation and a mark of the breakdown on one of several
+// same words (#805): after the cut, the paste, Zpět and Znovu each is on its own word – also when text was written before it
+// in between, when a part of a paragraph was cut or pasted into, and at a collaborator's. The wiring of main.ts.
+import { settle } from './dom-setup';
+import * as Y from 'yjs';
+import type { CutTies } from '../src/editor';
+import type { Block, Project } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { ScriptNotes } = await import('../src/scriptnotes');
+const { Revisions } = await import('../src/revisions');
+const { moveMarks } = await import('../src/anchormove');
+const { MarkFollower } = await import('../src/markfollow');
+const { cutTies, DeletedShots, pointedTo } = await import('../src/cutpaste');
+const { newProject } = await import('../src/types');
+const { addCite, addRef } = await import('../src/research');
+const { addMark } = await import('../src/breakdowntags');
+const { REMOTE_ORIGIN, SyncEngine } = await import('../src/cloud/engine');
+const { watchOverwrites } = await import('../src/cloud/overwrites');
+type Move = import('../src/anchormove').TextMove;
+type Scripts = import('../src/anchormove').Scripts;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const div = () => document.body.appendChild(document.createElement('div'));
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+/** Which of the same words: told by the one after it. */
+const NTH = ['jedna', 'dva', 'tri'];
+const LINE = 'slovo jedna, slovo dva, slovo tri.';
+const HEAD = 'INT. SLOVO JEDNA, SLOVO DVA, SLOVO TRI';
+const START: Block[] = [
+  { id: 's1', type: 'scene', text: HEAD },
+  { id: 'a1', type: 'action', text: LINE },
+  { id: 'a2', type: 'action', text: LINE },
+  { id: 's2', type: 'scene', text: HEAD },
+  { id: 'a3', type: 'action', text: LINE },
+  { id: 'z', type: 'action', text: 'Konec.' },
+];
+
+class Device {
+  p: Project = newProject([]);
+  root = div();
+  now = 0;
+  /** The app's refresh follows every edit (else: edits come faster than it). */
+  slow = true;
+  clip: Record<string, string> = {};
+  engine: InstanceType<typeof SyncEngine> | null = null;
+  places = new MarkFollower({ project: () => this.p, text: (id) => this.ed.getBlock(id)?.text, caret: (id) => this.caret(id), history: () => ({ at: this.ed.historyAt, from: this.ed.historyFrom }) }, () => this.now);
+  lost = new DeletedShots();
+  ed: InstanceType<typeof ScriptEditor>;
+  revisions: InstanceType<typeof Revisions>;
+  notes: InstanceType<typeof ScriptNotes>;
+  constructor() {
+    this.root.contentEditable = 'true';
+    this.ed = new ScriptEditor(this.root, {
+      beforeStep: () => {
+        this.revisions.track(this.ed.getBlocks());
+        this.places.step();
+      },
+      change: () => {
+        this.places.edited(this.ed.replaying);
+        this.engine?.pushBlocks(this.ed.getBlocks());
+      },
+      caret: () => {},
+      textMoved: (move: Move) => {
+        let done = moveMarks(this.p, move);
+        const placed = (on?: Scripts, texts = move.now) => {
+          const next = on && new Map(on.next.map((b) => [b.id, b.text]));
+          this.places.moved(done.placed, (id) => (next ?? texts).get(id));
+        };
+        placed();
+        const rev = this.revisions.moveText(move);
+        return {
+          undo: (on) => (done.back(this.p, on), placed(on, move.was), void rev.undo(on)),
+          redo: (on) => ((done = moveMarks(this.p, move, on)), placed(on), void rev.redo(on)),
+        };
+      },
+      cutOut: (paras): CutTies =>
+        cutTies({ project: () => this.p, revisions: this.revisions, shots: this.lost, shotSide: () => ({ undo: () => {}, redo: () => {} }), marked: () => {}, shotsBack: () => {} }, paras),
+      pointedTo: (id) => pointedTo(this.p, id),
+    });
+    this.revisions = new Revisions({ editor: this.ed, paperWrap: div(), project: () => this.p, change: () => {} });
+    this.notes = new ScriptNotes({ editor: this.ed, paperWrap: div(), panel: div(), project: () => this.p, change() {}, showPanel() {}, count() {} });
+  }
+  private caret(id: string) {
+    const at = this.ed.selectionInfo();
+    return at?.blockId === id && at.start === at.end ? at.start : undefined;
+  }
+  refresh() {
+    this.places.look();
+    this.p.blocks = this.ed.getBlocks();
+    this.revisions.track(this.p.blocks);
+    this.notes.refresh();
+  }
+  async load(p: Project) {
+    this.p = p;
+    this.ed.load(p.blocks);
+    await settle();
+    this.revisions.accept(p.blocks);
+    this.refresh();
+  }
+  text(id: string) {
+    return this.ed.getBlock(id)?.text;
+  }
+  /** A note, a citation and a breakdown mark on every one of the same words. */
+  markAll() {
+    const ref = addRef(this.p, { title: 'Kronika', authors: [], type: 'book' })!;
+    this.p.bible.entities.push({ id: 'e1', kind: 'prop', name: 'Nůž', aliases: [], category: '', description: '', images: [] } as unknown as Project['bible']['entities'][number]);
+    for (const b of START)
+      for (const m of b.text.matchAll(/slovo(?= )/gi)) {
+        const at = { blockId: b.id, start: m.index, end: m.index + 5, quote: m[0] };
+        this.p.notes.push({ id: `n${this.p.notes.length}`, ...at, tag: 'tfix', text: 'Poznámka', author: 'Eva', created: '', draft: '', resolved: false, replies: [] });
+        addCite(this.p, at, ref.id);
+        addMark(this.p.bible, at, 'e1');
+      }
+    this.refresh();
+  }
+  /** Marks not on their word; those whose word is not in the script now are left out (`gone` = how many). */
+  wrong() {
+    const out: string[] = [];
+    let gone = 0;
+    for (const [kind, list] of [['note', this.p.notes], ['cite', this.p.research!.cites], ['mark', this.p.bible.marks!]] as const) {
+      if (list.length !== 15) out.push(`${kind}s: ${list.length}`);
+      list.forEach((m, i) => {
+        // (In the order they were made: three in each paragraph.)
+        const words = `${m.quote} ${m.quote === 'SLOVO' ? NTH[i % 3].toUpperCase() : NTH[i % 3]}`;
+        const at = this.text(m.blockId)?.indexOf(words) ?? -1;
+        if (at < 0) gone++;
+        else if (m.start !== at || m.end !== at + 5) out.push(`${kind} ${words} in ${m.blockId}: ${m.start}–${m.end}, not ${at}`);
+      });
+    }
+    return { out, gone };
+  }
+  select(from: [string, number], to = from) {
+    const point = ([id, offset]: [string, number]): [Node, number] => {
+      const el = this.ed.blockEl(id)!;
+      const n = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+      return n ? [n, offset] : [el, 0];
+    };
+    this.root.focus();
+    const r = document.createRange();
+    r.setStart(...point(from));
+    r.setEnd(...point(to));
+    const sel = getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  private done() {
+    if (this.slow) this.refresh();
+  }
+  cut(from: [string, number], to: [string, number]) {
+    this.select(from, to);
+    this.fire('cut');
+  }
+  paste(...at: [string, number]) {
+    this.select(at);
+    this.fire('paste');
+  }
+  private fire(type: 'cut' | 'paste') {
+    if (type === 'cut') this.clip = {};
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => (this.clip[t] = v), getData: (t: string) => (this.clip[t] ?? '').replace(/\n/g, '\r\n') } });
+    this.root.dispatchEvent(ev);
+    this.done();
+  }
+  /** Written at a place, as the browser does it; a step of its own. */
+  type(id: string, at: number, text: string) {
+    this.select([id, at]);
+    const ev = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text });
+    this.root.dispatchEvent(ev);
+    if (!ev.defaultPrevented) {
+      const el = this.ed.blockEl(id)!;
+      const t = el.textContent ?? '';
+      el.textContent = t.slice(0, at) + text + t.slice(at);
+      this.select([id, at + text.length]);
+      this.root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    }
+    (this.ed as unknown as { endBurst(): void }).endBurst();
+    this.done();
+  }
+  undo() {
+    this.ed.undo();
+    this.done();
+  }
+  redo() {
+    this.ed.redo();
+    this.done();
+  }
+  share(id: number, from?: Device) {
+    const e = (this.engine = new SyncEngine());
+    e.doc.clientID = id;
+    watchOverwrites(e, [REMOTE_ORIGIN]);
+    if (from) Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(from.engine!.doc), REMOTE_ORIGIN);
+    else e.seed(this.p);
+  }
+  push(places = false) {
+    this.engine!.pushBlocks(this.ed.getBlocks());
+    if (places) this.places.release();
+    this.engine!.pushData(this.p, undefined, (k) => this.places.hold(k));
+    if (places) this.places.sent();
+  }
+  receive(o: Device) {
+    this.push();
+    Y.applyUpdate(this.engine!.doc, Y.encodeStateAsUpdate(o.engine!.doc, Y.encodeStateVector(this.engine!.doc)), REMOTE_ORIGIN);
+    const p = this.engine!.read(this.p);
+    this.places.look();
+    this.ed.applyExternal(p.blocks, true, p.textMarks ?? []);
+    this.p.notes = p.notes;
+    this.p.research = p.research;
+    this.p.bible = p.bible;
+    this.places.remote((k, b) => this.engine!.placeRecord(k, b), true);
+    this.refresh();
+  }
+}
+
+type Act = (d: Device) => void;
+const L = LINE.length;
+const MOVES: [string, Act, Act][] = [
+  ['the scene cut to its end, pasted at the end', (d) => d.cut(['s1', 0], ['a2', L]), (d) => d.paste('z', 6)],
+  ['the scene cut up to the next one, pasted above another', (d) => d.cut(['s1', 0], ['s2', 0]), (d) => d.paste('a3', 0)],
+  ['the scene cut and pasted right back', (d) => d.cut(['s1', 0], ['s2', 0]), (d) => d.paste('s1', 0)],
+  ['a heading alone, back to its place', (d) => d.cut(['s1', 0], ['s1', HEAD.length]), (d) => d.paste('s1', 0)],
+  ['a line cut, pasted above another one', (d) => d.cut(['a1', 0], ['a2', 0]), (d) => d.paste('a3', 0)],
+  ['a line cut, pasted right back', (d) => d.cut(['a1', 0], ['a2', 0]), (d) => d.paste('a2', 0)],
+  ['cut into the middle of a paragraph', (d) => d.cut(['s1', 0], ['a2', 13]), (d) => d.paste('z', 6)],
+  ['cut from the middle of a paragraph', (d) => d.cut(['a1', 13], ['s2', 0]), (d) => d.paste('z', 6)],
+  ['the scene pasted into the middle of a paragraph', (d) => d.cut(['s1', 0], ['a2', L]), (d) => d.paste('a3', 13)],
+];
+const FIRST: Act = (d) => d.type('a1', 0, 'Ráno ');
+const LAST: Act = (d) => d.type('a1', 0, 'Večer ');
+
+const d = new Device();
+const fresh = async (x = d) => {
+  await x.load(newProject(clone(START)));
+  x.markAll();
+};
+await fresh();
+eq('at the start every mark is on its word', d.wrong(), { out: [], gone: 0 });
+
+for (const [name, cut, paste] of MOVES)
+  for (const typed of [false, true])
+    for (const slow of [true, false]) {
+      d.slow = true;
+      await fresh();
+      d.slow = slow;
+      const wrong: string[] = [];
+      const seen: number[] = [];
+      const look = (what: string, gone?: number) => {
+        const w = d.wrong();
+        if (w.out.length) wrong.push(`${what}: ${w.out[0]} (${w.out.length})`);
+        if (gone !== undefined && w.gone !== gone) wrong.push(`${what}: ${w.gone} without their word, not ${gone}`);
+        return w.gone;
+      };
+      // (Written into the line only where it is moved whole: else it is a new text.)
+      const acts: [string, Act][] = [...(typed ? [['written before', FIRST] as [string, Act]] : []), ['cut', cut], ['pasted', paste], ...(typed && d.ed.getBlock('a1') ? [['written after', LAST] as [string, Act]] : [])];
+      seen.push(look('start', 0));
+      for (const [what, act] of acts) {
+        act(d);
+        seen.push(look(what));
+      }
+      for (const round of ['1st', '2nd']) {
+        for (let i = acts.length; i > 0; i--) {
+          d.undo();
+          look(`${round} Zpět of ${acts[i - 1][0]}`, seen[i - 1]);
+        }
+        eq(`${name}${typed ? ', written into' : ''}${slow ? '' : ', at once'}: ${round} time all taken back: the script as at the start`, d.ed.getBlocks().map((b) => [b.id, b.text]), START.map((b) => [b.id, b.text]));
+        for (let i = 0; i < acts.length; i++) {
+          d.redo();
+          look(`${round} Znovu of ${acts[i][0]}`, seen[i + 1]);
+        }
+      }
+      d.slow = true;
+      d.refresh();
+      eq('… every mark on its word all the time', wrong.slice(0, 4), []);
+      // What was cut whole is back with all its marks.
+      const part = /middle/.test(name);
+      if (!part) eq('… and none of them lost after the paste', seen[acts.length], 0);
+    }
+
+// ---- a collaborator: each step sent as it was made; both have every mark on its word, with the same places in the document
+{
+  const e = new Device();
+  for (const [name, cut, paste] of MOVES)
+    for (const ids of [[1, 2], [2, 1]]) {
+      await fresh();
+      d.share(ids[0]);
+      await e.load(clone(d.p));
+      e.share(ids[1], d);
+      const wrong: string[] = [];
+      const steps: [string, Act][] = [['written before', FIRST], ['cut', cut], ['pasted', paste], ['Zpět', (x) => x.undo()], ['Zpět twice', (x) => x.undo()], ['Znovu', (x) => x.redo()], ['Znovu twice', (x) => x.redo()]];
+      for (const [what, act] of steps) {
+        act(d);
+        d.push();
+        e.receive(d);
+        const [a, b] = [d.wrong(), e.wrong()];
+        if (a.out.length) wrong.push(`${what}, here: ${a.out[0]} (${a.out.length})`);
+        if (b.out.length) wrong.push(`${what}, the collaborator: ${b.out[0]} (${b.out.length})`);
+        if (a.gone !== b.gone) wrong.push(`${what}: without their word ${a.gone} here, ${b.gone} there`);
+      }
+      for (let i = 0; i < 4; i++)
+        for (const [x, y] of [[d, e], [e, d]]) {
+          x.now += 6_000;
+          x.push(true);
+          y.receive(x);
+        }
+      if (d.wrong().out.length || e.wrong().out.length) wrong.push(`after the pause: ${[...d.wrong().out, ...e.wrong().out][0]}`);
+      const where = (x: Device) => [x.p.notes, x.p.research!.cites, x.p.bible.marks!].map((l) => l.map((m) => `${m.id} ${m.blockId} ${m.start}`).sort());
+      if (JSON.stringify(where(d)) !== JSON.stringify(where(e))) wrong.push('the places differ');
+      eq(`shared, clients ${ids.join(' ')}: ${name}`, wrong.slice(0, 4), []);
+    }
+}
+
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
+process.exit(fails ? 1 : 0);

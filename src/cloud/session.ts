@@ -9,7 +9,7 @@
  *    computed from state vectors and queued, so nothing is lost even if a queue entry was lost
  */
 import * as Y from 'yjs';
-import type { Alt, Block, Project } from '../types';
+import type { Alt, Block, ConflictPlace, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
@@ -1453,15 +1453,20 @@ export class CollabSession {
     if (this.ready && this.canWrite) this.engine.pushBlocks(blocks, marks, alts);
   }
 
-  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>, hold?: (k: string) => boolean) {
     if (!this.ready || !this.canWrite) return;
-    this.engine.pushData(p, keepCanvas);
+    this.engine.pushData(p, keepCanvas, hold);
     dropReplaced(p, this.watch?.replaced() ?? []);
   }
 
   /** Plot lines / dual marks set here whose line a collaborator joined or deleted meanwhile (#624); each told once. */
   notCarried() {
     return this.engine.concurrent?.paras.notCarried() ?? [];
+  }
+
+  /** Whether both who wrote the two texts of a record wrote over this device's `text` there knowing it (#800). */
+  knew(record: string, place: ConflictPlace, text: string): boolean {
+    return this.watch?.knew(record, place, text) ?? false;
   }
 
   /** The last read took images the shared document lacks from the local project: a push writes them back (D-084). */

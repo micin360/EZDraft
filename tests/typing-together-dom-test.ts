@@ -106,6 +106,7 @@ class Device {
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push([text, this.writing ? placeValue(this.p, this.writing.place) : undefined]),
+      knew: (id, place, text) => this.watch.knew(id, place, text),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, f),
     });
@@ -637,6 +638,112 @@ for (const f of FIELDS) {
   // (Pauses let the text of one of them be replaced, wrong letters go into the other's text, a quarter of them is
   // delivered after 3 to 10 seconds: in doubt more records stay.)
   eq('… and a few records in the worst of them, three or so on average', [most <= 12 || most, records / N <= 3.5 || records / N], [true, true]);
+}
+
+/// ---- One's word and the other's right after its beginning, both with the same end (#800): the field has the beginning of
+// the one and the end of the other – no whole word. It is in the list then.
+{
+  /** A word on its own in one of the texts. */
+  const whole = (all: readonly string[], w: string) => all.some((t) => new RegExp(`(?<![\\p{L}\\p{N}])${w}(?![\\p{L}\\p{N}])`, 'u').test(t));
+  const TEXT = 'Rybář stojí u řeky.';
+  // (`alone`: nobody's window puts the records right – the shared document alone.)
+  for (const [first, second, alone] of [[' žena', ' a Jana'], [' běžela', ' a křičela'], [' b41iy', ' c51iy'], [' spí', ' a bdí'], [' žena', ' a Jana', true], [' b41iy', ' c51iy', true]] as const) {
+    const lost: string[] = [];
+    let runs = 0;
+    let records = 0;
+    for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
+      for (const delay of [40, 150]) {
+        for (const seen of [first.length - 1, first.length - 2, 3]) {
+          for (const off of [0, 60, 200, 480, null]) {
+            const { clock, a, b, more } = pair([ids[0], ids[1]], delay, NOTES, TEXT);
+            const c = more(ids[2]);
+            for (const d of [a, b, c]) d.caret = TEXT.length;
+            if (alone) for (const d of [a, b, c]) Object.assign(d.together, { typed: () => {}, before: () => {}, look: () => {}, isOver: () => false });
+            write(clock, b, first, 170);
+            // (The other one has just been shown so many letters of it.)
+            const at = (seen - 1) * 170 + PUSH_MS + delay + 20;
+            clock.at(at - 1, () => void (c.caret = c.text.length));
+            write(clock, c, second, 160, at);
+            if (off !== null) {
+              clock.at(at + off, () => void (b.waiting = []));
+              clock.at(at + off + 3_000, () => b.online());
+            }
+            clock.run();
+            runs++;
+            records = Math.max(records, a.open.length);
+            const gone = [a, b, c].map((d) => [first, second.split(' ').pop()!].map((w) => w.trim()).filter((w) => !whole(texts(d), w)));
+            if (gone.some((x) => x.length) || new Set([a, b, c].map((d) => d.text)).size > 1) lost.push(`${ids.join('/')} ${delay} ${seen} ${off}: ${JSON.stringify([gone, a.text, b.text, c.text, b.open.map((x) => [x.kept, x.other])])}`);
+          }
+        }
+      }
+    }
+    eq(`„${first.trim()}“ and „${second.trim()}“ right after its beginning${alone ? ', the document alone' : ''}, ${runs} runs: both words whole in the field or in the list, the same text everywhere`, [lost.length, lost.slice(0, 3)], [0, []]);
+    eq('… and few records', records <= 3 || records, true);
+  }
+}
+for (const ids of [[1, 2], [2, 1]] as const) {
+  for (const delay of [60, 700]) {
+    // The user parts their own word: nothing to tell – not when the other one writes elsewhere meanwhile either.
+    const { clock, a, b } = pair(ids, delay);
+    a.caret = b.caret = NOTE.length;
+    write(clock, a, ' spolupráce', 170);
+    clock.at(2_500, () => void (a.caret = a.text.indexOf('práce')));
+    write(clock, a, ' ', 170, 2_600);
+    clock.at(1_000, () => void (b.caret = AT));
+    write(clock, b, ' vzadu', 200, 1_100);
+    clock.run();
+    eq(`one's own word parted, klienti ${ids.join('/')}, zpoždění ${delay} ms: no record, nothing said`, [a.text, b.text, a.open.length, b.open.length, a.told.length + b.told.length], [...Array(2).fill('Kavárna má dva vchody vzadu. Do sálu se chodí dvorem. spolu práce'), 0, 0, 0]);
+  }
+}
+
+// ---- A sentence two others have seen and both rewrite without a connection (#800): theirs is the conflict, not the sentence
+for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
+  for (const seen of [true, false]) {
+    const TEXT = 'Rybář stojí u řeky.';
+    const { clock, a, b, more } = pair([ids[0], ids[1]], 100, NOTES, TEXT);
+    const c = more(ids[2]);
+    a.caret = TEXT.length;
+    write(clock, a, ' Vzadu štěká pes', 170);
+    // (Not seen: the last word came to one of them only after their edit.)
+    const off = seen ? 6_000 : 2_500;
+    clock.at(off, () => void (c.waiting = []));
+    clock.at(6_000, () => void (b.waiting = []));
+    const rewrite = (d: Device, was: string, now: string) => {
+      const t = d.text;
+      d.field.set(d.p, t.replace(was, now));
+      d.together.typed(NOTE_PLACE, d.text, t);
+      d.changed();
+    };
+    const was: string[] = [];
+    clock.at(9_000, () => (was.push(b.text), rewrite(b, 'štěká', 'vrčí')));
+    clock.at(10_000, () => (was.push(c.text), rewrite(c, 'štěká', 'kňučí')));
+    clock.at(20_000, () => b.online());
+    clock.at(21_000, () => c.online());
+    clock.run();
+    const name = `a sentence ${seen ? 'both others had seen' : 'one of the others had only a part of'}, rewritten by both, klienti ${ids.join('/')}`;
+    const all = [a, b, c];
+    eq(`${name}: the same everywhere, both texts of the others there`, [new Set(all.map((d) => d.text)).size, all.map((d) => ['vrčí', 'kňučí'].filter((w) => !texts(d).some((t) => t.includes(w))))], [1, [[], [], []]]);
+    if (seen) {
+      eq(`${name}: one record, none with the sentence`, [was, all.map((d) => d.open.length), texts(a).some((t) => t.includes('štěká'))], [Array(2).fill(`${TEXT} Vzadu štěká pes`), [1, 1, 1], false]);
+      eq(`${name}: who wrote it is told nothing, the others once`, all.map((d) => d.told.length), [0, 1, 1]);
+    } else eq(`${name}: the whole sentence is there`, all.map((d) => texts(d).some((t) => t.includes('štěká pes'))), [true, true, true]);
+    eq(`${name}: ${seen ? 'known' : 'not known'} to both`, a.open.every((x) => a.watch.knew(x.id, NOTE_PLACE, `${TEXT} Vzadu štěká pes`)), seen);
+  }
+}
+
+// … a letter written and taken back while the other one rewrites the word: the user's own conflict, told to them (#800)
+for (const ids of [[1, 2], [2, 1]] as const) {
+  const { clock, a, b } = pair(ids, 700);
+  a.caret = b.caret = NOTE.length;
+  write(clock, a, ` žena${a.wrong}<`, 170);
+  clock.at(1_710, () => {
+    const t = b.text;
+    b.field.set(b.p, t.replace(`žena${a.wrong}`, 'muž'));
+    b.together.typed(NOTE_PLACE, b.text, t);
+    b.changed();
+  });
+  clock.run();
+  eq(`a letter taken back, the word rewritten meanwhile, klienti ${ids.join('/')}: both are there, both told once`, [a.text === b.text, ['žena', 'muž'].filter((w) => !texts(a).some((t) => t.endsWith(w))), a.open.length, a.told.length, b.told.length], [true, [], 1, 1, 1]);
 }
 
 // ---- Rozpočet: the rate of one item, digit by digit
