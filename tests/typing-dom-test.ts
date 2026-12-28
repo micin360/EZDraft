@@ -282,7 +282,7 @@ const type = (el: HTMLElement, s: string) => {
   eq('colleague: moves the paragraph with the caret, it stays in it', caret(), ['p1', 12, true]);
   sel.setBaseAndExtent(el('p1').firstChild!, 2, el('p1').firstChild!, 5);
   theirs((b) => (b.id === 'p6' ? { ...b, text: 'A znovu.' } : b));
-  eq('colleague: a selection ends as a caret at its end, as before', caret(), ['p1', 5, true]);
+  eq('colleague: writes elsewhere, a selection stays (#823)', [caret(), sel.anchorOffset], [['p1', 5, false], 2]);
 }
 
 // ---------------------------------------------------------------- what the browser leaves behind is still put right

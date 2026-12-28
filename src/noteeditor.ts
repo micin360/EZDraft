@@ -11,7 +11,7 @@ import { alignRuns, htmlRuns, toHtml } from './markcodec';
 import { runNodes } from './formatdom';
 import { MARK_LIMITS, mergeSpans, shift, shiftMany, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { keepsCaret } from './focusreturn';
-import { movedCaret } from './livefield';
+import { movedCaret, movedRange } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
@@ -171,8 +171,7 @@ export class NoteEditor {
         const k = this.kept;
         if (!k) return this.select(this.last.s, this.last.e);
         const [lo, hi] = [Math.min(k.start, k.end), Math.max(k.start, k.end)];
-        const s = movedCaret(k.value, this.value, lo, lo !== hi);
-        const e = Math.max(s, movedCaret(k.value, this.value, hi));
+        const [s, e] = movedRange(k.value, this.value, lo, hi);
         if (k.start > k.end) this.select(e, s);
         else this.select(s, e);
       },
@@ -243,8 +242,8 @@ export class NoteEditor {
     const back = !!sel?.rangeCount && this.el.contains(sel.anchorNode) && this.el.contains(sel.focusNode) && at.s < at.e && this.posOf(sel.anchorNode!, sel.anchorOffset) > this.posOf(sel.focusNode!, sel.focusOffset);
     const was = this.doc.text;
     const moved = (s: number, e: number) => {
-      const from = movedCaret(was, d.text, s, s !== e);
-      return { s: from, e: Math.max(from, movedCaret(was, d.text, e)) };
+      const [from, to] = movedRange(was, d.text, s, e);
+      return { s: from, e: to };
     };
     const { s, e } = moved(at.s, at.e);
     if (this.dragged) {

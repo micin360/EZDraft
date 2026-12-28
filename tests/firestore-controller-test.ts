@@ -114,9 +114,48 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   // Said once the server has it, a moment later (the owner renamed only the file).
   for (let i = 0; i < 100 && !said.length; i++) await wait(20);
   eq('#660: … and it is said', said, ['Sdílený projekt se teď jmenuje „\u2068Film po přejmenování\u2069“.']);
+  // #822: renamed before the project was joined (the app ended in the middle of it): it follows once it is
+  const names = priv as unknown as { tellRenamed(): Promise<void>; loads: number };
+  priv.info = null;
+  said.length = 0;
+  ctrl.renamedEarly('Film po pádu', 'Film po přejmenování');
+  await names.tellRenamed();
+  priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
+  (host as unknown as { projectName: () => string }).projectName = () => 'Film po pádu';
+  await Promise.all([names.tellRenamed(), ctrl.projectShown(), ctrl.projectShown()]);
+  await wait(30);
+  for (let i = 0; i < 100 && !said.length; i++) await wait(20);
+  eq('#822: a rename finished before the connection – the shared title follows after it', [store.get(key)?.title, said], ['Film po pádu', ['Sdílený projekt se teď jmenuje „\u2068Film po pádu\u2069“.']]);
+  priv.info = null;
+  ctrl.renamedEarly('Jiný projekt', 'Film po pádu');
+  names.loads++;
+  priv.info = { pid: pid3, title: 'Film po pádu', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
+  await names.tellRenamed();
+  eq('#822: … another project loaded meanwhile: nothing', store.get(key)?.title, 'Film po pádu');
+  // … asked again while the title is just changing (the project shown): nothing is told
+  let go!: () => void;
+  const stub = ctrl as unknown as { renamed?: unknown };
+  stub.renamed = () => new Promise<void>((r) => (go = r));
+  (host as unknown as { projectName: () => string }).projectName = () => 'Právě teď';
+  const told: string[] = [];
+  const h = host as unknown as { say?: (t: string) => void };
+  h.say = (t) => void told.push(t);
+  priv.info = null;
+  ctrl.renamedEarly('Právě teď', 'Film po pádu');
+  priv.info = { pid: pid3, title: 'Film po pádu', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
+  const first = names.tellRenamed();
+  await names.tellRenamed();
+  await wait(50);
+  const during = [...told];
+  go();
+  await first;
+  delete stub.renamed;
+  await names.tellRenamed();
+  delete h.say;
+  eq('#822: … asked again while it is changing: nothing is told, only after', [during, told.length], [[], 1]);
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
   await ctrl.renamed('Cizí název', 'Film po přejmenování');
-  eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po přejmenování');
+  eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po pádu');
 }
 
 // #581 (D-203): sharing is turned on only when no other window of this device edits the project

@@ -80,6 +80,7 @@ import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots, type ShotStep } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { finishCutRename } from './cutrename';
 import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
 import { translatedProject, TR_KEYS } from './translation';
@@ -132,7 +133,7 @@ import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
 import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
 import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
-import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
+import { addRecent, moveRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
@@ -157,7 +158,7 @@ import { afterRestore, endOfStart, frontWatcher, openNewWindow, reopenRoom, reop
 import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
-import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
+import { localLockKey, lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
@@ -2516,9 +2517,9 @@ const access: AccessGate | null =
           );
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
-        pick: async ({ defaultPath, directory }) => {
+        pick: async ({ defaultPath, directory, chosen }) => {
           // A folder: granted only after the check for a disk's root or the home folder (#123).
-          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce', chosen });
           const { open } = await import('@tauri-apps/plugin-dialog');
           // The type filter named in Czech on Windows: without one, its dialog shows „All Files (*.*)“ (#485).
           const filters = /Windows/.test(navigator.userAgent) ? [ALL_FILES] : undefined;
@@ -2586,8 +2587,12 @@ const store: ProjectStore = new ProjectStore({
   // Renamed in another window (#52): the backup records the new location; the user is told.
   locationMoved: (name) => {
     scheduleAutosave();
-    showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
+    const text = `Projekt byl v jiném okně přejmenován na „${name}“.`;
+    if (!hub.visible) return showNotice(text, 0);
+    sayOnceSeen(text);
+    void hub.show(false); // (its card)
   },
+  placeMoved: (from, to) => movePlace(from, to),
   // Its unsent changes were discarded in another window (#78): what is shown stays, unsaved.
   droppedElsewhere: () => {
     state.dirty = true;
@@ -3192,12 +3197,13 @@ const hub = new ProjectsHub({
   openLocal: async (p) => {
     const { join } = await import('@tauri-apps/api/path');
     // Reported by the opener already; the Hub doesn't wait for it (never an unhandled rejection, G4 #229).
-    await openFromPath(await join(p.dir, p.file)).catch(() => undefined);
+    await openFromPath(await store.nowAt(await join(p.dir, p.file))).catch(() => undefined);
   },
   openDrive: (f) => openFromDrive(f),
   openShared: (pid) => openShared(pid),
   trashDrive: (f) => trashDrive(f),
-  openRecent: async (r) => {
+  openRecent: async (at) => {
+    const r = { ...at, path: await store.nowAt(at.path) };
     try {
       // Told here only (why: gone, no access…) – never twice (G4 #229).
       await opener.openPath(r.path, false);
@@ -3801,10 +3807,7 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p, same) => loadProject(p, same),
   afterOpen: () => afterOpen(),
   beforeSwitch: (same) => beforeSwitch(same),
-  moved: (from, to) => {
-    carryVersions(from, to);
-    moveCheckIgnored(from, to);
-  },
+  moved: (from, to) => movePlace(from, to),
   startLeft: () => startOver(true),
   startChanged: () => hub.startChanged(),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
@@ -3818,7 +3821,10 @@ const opener: ProjectOpener = new ProjectOpener({
   setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
   opened: (n) => sayOpened(n),
-  addRecent: (path, name) => addRecent(path, name),
+  addRecent: (path, name) => {
+    // (A rename cut off may have been finished since it was opened.)
+    void store.nowAt(path).then((p) => addRecent(p, p === path ? name : p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1)));
+  },
   errMsg: (e) => errMsg(e),
   access: access ?? undefined,
   // No other project opened while a script import runs (#536): its preview would replace it.
@@ -3848,6 +3854,10 @@ function sayUnjoined() {
   restoredNote = unjoinedNote(restoredNote, unjoined.text, !!store.locKey);
   unjoined = null;
   if (!hub.visible) showRestoredNote();
+}
+/** … also this, the Projects page being over the project. */
+function sayOnceSeen(text: string) {
+  restoredNote = { ...restoredNote, text: restoredNote ? `${restoredNote.text} ${text}` : text };
 }
 function showRestoredNote() {
   if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup, !!restoredNote.stay);
@@ -4099,8 +4109,12 @@ function afterOpen() {
   endStart();
   setDirty(false);
   scheduleAutosave();
-  // Own shared project: reconnect to its live copy (not when another window edits it, D-071).
-  if (!store.readOnly) void cloud.reconnect();
+  // Own shared project: reconnect to its live copy (not when another window edits it, D-071) – once a rename the app
+  // ended in the middle of is finished (#822).
+  const still = sameProjectStill();
+  const join = () => void (!store.readOnly && cloud.reconnect());
+  if (store.maybeCutOff) void finishRename().finally(() => still() && join());
+  else join();
   // Conflict copies another device made that this one doesn't know yet (taken over without a merge
   // shown here): told once (#29).
   void store.announceCopies(state.project);
@@ -4415,8 +4429,11 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
         await store.createLocal(title, parent, still);
       } catch (e) {
         // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-        if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev' }))) throw e;
-        await store.createLocal(title, parent, still);
+        // (Closing the window waits from the moment the folder is confirmed, #822.)
+        await store.afterPick(async (chosen) => {
+          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev', chosen }))) throw e;
+          await store.createLocal(title, parent, still);
+        });
       }
     }
   } catch (e) {
@@ -4666,48 +4683,92 @@ async function cmdRename() {
 }
 
 /** The versions go with their project; the window isn't closed before (#765). */
-const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
+const carryVersions = (from: string, to: string) => store.place(() => moveVersions(from, to));
 
 /** … with the question about access and what follows it (#765). */
 const renameProject = (name: string) => store.place(() => renameNow(name));
-async function renameNow(name: string) {
+/** What the device keeps by a project's place goes with it (`to` null = it isn't known where: only the consent ends). */
+async function movePlace(from: string, to: string | null): Promise<void> {
+  const versions = to ? carryVersions(from, to) : null; // #176
+  if (to) {
+    moveCheckIgnored(from, to); // the hidden findings too (D-123)
+    moveRecent(from, to);
+  }
+  // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
+  moveConsent(from, to);
+  if (to) chatApp?.moved(from);
+  await versions;
+}
+/** A rename the app ended in the middle of (#822, D-269), of the project just opened; said once the project is seen. */
+async function finishRename(starting = () => false): Promise<boolean> {
+  const was = opener.placeKey;
+  const done = await finishCutRename({ store, still: sameProjectStill(), readOnly: () => isReadOnly(), movePlace, rename: (name) => store.place(() => renameNow(name, true)) }).catch(() => false);
+  if (!done) return false;
+  const text = `Dokončilo se přerušené přejmenování projektu na „${iso(store.name)}“.`;
+  // What the start had to say and nobody has seen goes with the project (#759).
+  const untold = backups.stillUntold(was);
+  if (untold !== null) {
+    backups.untold(was, null);
+    backups.untold(opener.placeKey, untold);
+  }
+  if (!hub.visible && !starting()) {
+    // What was said about the project just opened isn't replaced unread.
+    const shown = noticeBar.hidden ? null : notices.shown;
+    if (!shown || sticky(shown)) showNotice(text, 0);
+    else {
+      notices.retext((n) => n === shown, `${shown.text} ${text}`);
+      renderNotice(notices.shown!);
+    }
+    return true;
+  }
+  sayOnceSeen(text);
+  if (hub.visible) void hub.show(false); // its card has the new name
+  return true;
+}
+/** `cutOff`: one the app ended in the middle of, finished by itself. */
+async function renameNow(name: string, cutOff = false): Promise<boolean> {
   const old = store.name;
-  const here = holdsHere((t) => showNotice(t, 0));
+  let left: string | null = null; // the place whose things didn't go along yet
+  const here = holdsHere((t) => void (cutOff || showNotice(t, 0)));
+  const still = sameProjectStill();
   try {
-    const still = sameProjectStill();
     await store.flush();
-    if (!here()) return;
-    const fromKey = versionProj();
+    if (!here()) return false;
+    const fromKey = (left = versionProj());
     try {
       await store.rename(name);
     } catch (e) {
       // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-      if (!(e instanceof FileForbidden) || !access) throw e;
+      if (!(e instanceof FileForbidden) || !access || cutOff) throw e;
       if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
-        return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+        void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+        return false;
       }
-      if (!here()) return;
+      // (A rename the app ended after: what is kept by the old place can be brought now, #822.)
+      await store.leftBehind().catch(() => undefined);
+      if (!here()) return false;
       await store.rename(name);
     }
-    // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
-    const toKey = store.locKey;
-    if (still() && toKey) {
-      carryVersions(fromKey, toKey);
-      moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
-    }
-    // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
-    moveConsent(fromKey, still() ? toKey : null);
-    chatApp?.moved(fromKey);
+    // What is kept by its place goes with the project – only while it is still the open one (else its key is unknown here).
+    left = null;
+    movePlace(fromKey, still() ? store.locKey : null);
+    if (!still()) chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
-    if (!still()) return;
+    if (!still()) return false;
     // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
-    void cloud.renamed(store.name, old);
+    if (cutOff) cloud.renamedEarly(store.name, old);
+    else void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
     scheduleAutosave();
+    return true;
   } catch (e) {
-    void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
+    if (!cutOff) void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
+    return false;
+  } finally {
+    // Moved all the same (a rename cut off was finished first, or only the folder was renamed): they go there too.
+    if (left && still() && store.locKey && store.locKey !== left) movePlace(left, store.locKey);
   }
 }
 
@@ -4743,7 +4804,7 @@ async function openLaunched(o: NonNullable<StartPlan['open']>, newWindow = false
   }
   try {
     if (o.how === 'import') await scriptImport.fromPath(o.path);
-    else await openFromPath(o.path);
+    else await openFromPath(await store.nowAt(o.path));
   } catch {
     /* told already */
   }
@@ -5992,7 +6053,7 @@ function loadPalette(): Promise<CommandPalette> {
           const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const sel = window.getSelection();
           const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
-          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el: captureFocus() };
+          paletteReturn = { range: inScript ? editor.keepRange() : null, el: captureFocus() };
         },
         closed: () => {
           const { range, el } = paletteReturn;
@@ -6246,7 +6307,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     const at = onPic ? null : spell.placeAt(e.clientX, e.clientY);
     if (at && spell.missAt(at)) {
       e.preventDefault();
-      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const caret = editor.keepRange();
       const { clientX: x, clientY: y } = e;
       void spell.menuFor(at).then((items) => {
         if (items)
@@ -6262,7 +6323,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     const bdItems = bdId && at ? bdMode.menuItemsAt(bdId, at.offset) : [];
     if (bdItems.length) {
       e.preventDefault();
-      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const caret = editor.keepRange();
       showContextMenu(e.clientX, e.clientY, bdItems, {
         label: 'Rozpis',
         restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
@@ -6293,7 +6354,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     if (!s) return;
     e.preventDefault();
     // Esc / Tab put the caret back into the script (D-099); a chosen item shows another window.
-    const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const caret = editor.keepRange();
     showContextMenu(e.clientX, e.clientY, [...revealMenu({ kind: 'scene', id: s.id }, ['editor', state.view]), ...stashSceneMenu(s.id)], {
       label: `Scéna ${s.label}`,
       restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
@@ -6306,7 +6367,7 @@ $('#script').addEventListener('contextmenu', (e) => {
   // Esc / a chosen item put the caret and the selection back (D-099) – before the item runs, so
   // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
   // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
-  const range = sel.getRangeAt(0).cloneRange();
+  const range = editor.keepRange() ?? sel.getRangeAt(0).cloneRange();
   const dual = dualUi?.menuItem();
   // Opened by a finger / pen (long press) – the event's own pointer; older WebViews: the device.
   const pt = (e as Partial<PointerEvent>).pointerType;
@@ -6476,6 +6537,13 @@ void (async () => {
   if (restored === true && alone && cloud.pendingShared) unjoined = { pid: cloud.pendingShared, text: alone };
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
+  const from = store.loc.kind === 'local' ? localLockKey(`${store.loc.dir}/${store.loc.file}`, '') : null;
+  // A rename the last run ended in the middle of (#822): before the Projects page lists it and its live copy is joined.
+  const finished = restored === true && store.maybeCutOff && await finishRename(() => !startLate || hub.visible);
+  // The file the window was started with is that very project, under the name it had: shown, not opened again.
+  const was = finished ? plan.open?.path : undefined;
+  const here = !!was && localLockKey(was, '') === from;
+  if (here && !was.startsWith(await store.localBase())) addRecent(await store.nowAt(was), `${store.name}.aidraft.json`);
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
@@ -6486,12 +6554,16 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null || unjoined !== null });
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null || unjoined !== null, here });
   const end = endOfStart(next, { restored, showingSample: writer.showingSample, late: startLate, hubVisible: hub.visible });
   // Start page (not in the two-window collaboration test mode)
   if (end.show === 'hub') void hub.show(end.focus);
   else if (end.show === 'project') {
-    editor.focusStart();
+    if (here) {
+      hub.hide();
+      showView(state.view);
+    }
+    if (!here || state.view === 'editor') editor.focusStart();
     showRestoredNote();
   }
   decided();
