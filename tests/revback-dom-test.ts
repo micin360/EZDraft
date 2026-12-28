@@ -250,7 +250,7 @@ await both('split, then a part of it gone', [() => (select('b', 6), input('inser
 await both('new paragraphs pasted, then deleted', [() => (select('e', 14), paste('EXT. LES - NOC\n\nTicho.\n\nSova houká.')), () => (all(), del())]);
 await both('a scene left out and restored', [() => view.omit('s2'), () => view.unomit('s2')], SCRIPT, OLD, true);
 await both('put into the stash and back into the middle of a paragraph', [() => take('a', 5, 'c', 9), () => (select('e', 5), view.returnItem(item()))]);
-await both('put into the stash, the item deleted', [() => take('a', 5, 'c', 9), () => view.remove(item())]);
+await both('put into the stash, the item deleted', [() => take('a', 5, 'c', 9), () => (view as unknown as { remove(id: string, del: HTMLElement): void }).remove(item(), panel)]);
 await both('put into the stash with a part of a caption', [() => take('a', 5, 'i', 6)], PIC, PICS);
 await both('from the middle of a paragraph into the caption, cut out', [() => (select('a', 5, 'i', 6), clipboard('cut'))], PIC, PICS);
 await both('put into the stash and back elsewhere', [() => take('a', 5, 'c', 9), () => (select('e', 14), view.returnItem(item()))]);
