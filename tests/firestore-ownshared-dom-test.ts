@@ -61,6 +61,7 @@ let open: Project = newProject();
 let loc: string | null = null;
 let written: string | null = null;
 const onDisk = new Set<string>();
+let denied = false;
 let endWith: boolean | 'none' = true;
 const asks: string[] = [];
 const kept: string[] = [];
@@ -90,7 +91,10 @@ const host = {
   saveConflictCopy: async () => true,
   locKey: () => loc,
   currentFile: () => (written && loc ? { loc, content: written } : null),
-  localFile: async (l: string) => onDisk.has(l),
+  localFile: async (l: string) => {
+    if (denied) throw new Error('forbidden path');
+    return onDisk.has(l);
+  },
   fileChanged() {},
   saveCurrent: async () => true,
   endWithoutFile: async () => {
@@ -272,6 +276,28 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   const still = await seen();
   await settle(30);
   eq('… the old file into the trash on another device: told again that it has one', [still, doc('pPC')?.filed, await seen()], [false, true, false]);
+  // … its folder not allowed in this run: nothing is judged; then allowed
+  denied = true;
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: false });
+  const blind = [await seen(), (await settle(30), await seen()), doc('pPC')?.filed];
+  denied = false;
+  await seen();
+  await settle(30);
+  eq('… can’t be looked at now: no card, told once it can', [blind, doc('pPC')?.filed], [[false, false, false], true]);
+  // … what this device knew came from an earlier version
+  const old = (await getDoc(shareKey('uA', 'pPC')))!;
+  const { filed: _f, untold: _u, ...bare } = (old.info as { info: Record<string, unknown> }).info;
+  await putDoc({ ...old, info: { info: bare, role: 'owner' } });
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: false });
+  const first = await seen();
+  await settle(30);
+  eq('… also when this device never noted it', [first, doc('pPC')?.filed, await seen()], [false, true, false]);
+  // … the file here is gone as well
+  onDisk.clear();
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: false });
+  await seen();
+  await settle(30);
+  eq('… no file here either: the card', [doc('pPC')?.filed, await seen()], [false, true]);
   // Never opened here, the server doesn't answer: told with the next list
   onServer('pNikdy', 'Nikdy tady', { filed: true });
   await ctrl.listShared();

@@ -163,8 +163,8 @@ export interface CloudHost {
   claimShared?(): Promise<boolean>;
   /** Its sharing is to end and it has no file (#831): saved first, or the user ends it without; false = it goes on. */
   endWithoutFile?(): Promise<boolean>;
-  /** The local file `loc` (`local:…`) is there on this computer (#831). */
-  localFile?(loc: string): Promise<boolean>;
+  /** Is the local file `loc` (`local:…`) there (#831)? Throws, or null, when it can't be found out (its folder not allowed in this run). */
+  localFile?(loc: string): Promise<boolean | null>;
   /** The lock `claimShared` took is still this window's (D-203). Missing = true. */
   holdsShared?(): boolean;
   /** The sharing was not turned on after all. */
@@ -1341,9 +1341,14 @@ export class CloudController {
       if (p.owner !== uid) continue;
       const known = (await this.cachedShare(uid, p.id))?.info;
       if (p.filed === undefined && !known?.untold) continue;
-      if (known?.untold && !!known.filed !== p.filed) await this.sayFiled(uid, p.id, !!known.filed);
-      // Another device put an older file into the trash: the project still has the one here.
-      else if (known?.filed && p.filed === false && (await this.fileHere(p.id))) await this.sayFiled(uid, p.id, true);
+      if (known?.untold && !!known.filed !== p.filed) {
+        await this.sayFiled(uid, p.id, !!known.filed);
+        continue;
+      }
+      // Another device put an older file into the trash: the project still has the one here (null = can't tell now).
+      const here = known && !known.untold && known.filed !== false && p.filed === false ? await this.fileHere(p.id) : false;
+      if (here === null) continue;
+      if (here) await this.sayFiled(uid, p.id, true);
       else if (known && p.filed !== undefined && (known.filed !== p.filed || known.untold)) await this.keepFiled(uid, p.id, p.filed);
     }
   }
@@ -1351,9 +1356,10 @@ export class CloudController {
   /** The own projects of the last list that may have a file somewhere (#831). */
   private filedThere: { uid: string; list: CloudProjectInfo[] } | null = null;
 
-  private async fileHere(pid: string): Promise<boolean> {
+  private async fileHere(pid: string): Promise<boolean | null> {
     const loc = (await getDoc(`synced:${pid}`))?.version;
-    return !!loc?.startsWith('local:') && !!(await this.host.localFile?.(loc).catch(() => false));
+    if (!loc?.startsWith('local:')) return false;
+    return (await this.host.localFile?.(loc).catch(() => null)) ?? null;
   }
 
   /** Known here at once; the server told now, or with the next list when that fails. */
