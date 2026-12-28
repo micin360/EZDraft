@@ -3939,6 +3939,7 @@ export class ProjectStore {
     const turn = () => void (this.locKey === `drive:${fileId}` && this.driveTurn++);
     turn();
     let merged = false;
+    const told = this.news;
     await this.deliverDriveMerged(fileId, content, shown, a, () => (merged = true)).finally(turn).then(
       async () => {
         if (shown) await this.sentFrom(fileId, a).catch(() => undefined);
@@ -3949,9 +3950,10 @@ export class ProjectStore {
       },
       async (e) => {
         if (shown && this.locKey === `drive:${fileId}`) {
-          if (merged) await this.mergedNews(fileId, a).catch(() => undefined);
-          // „Načíst“ waits for it no more. (Saved again while it was merged: the same delivery goes on with that.)
-          if (!(e instanceof NotReady && e.why === 'merge')) this.newsGone?.();
+          if (merged) await this.mergedNews(fileId, a, told).catch(() => undefined);
+          // „Načíst“ waits for it no more. (Saved again while it was merged: that goes next, in this flush or in another one.)
+          if (e instanceof NotReady && e.why === 'merge') this.savedAgain = true;
+          else this.newsGone?.();
         }
         // Drive keeps refusing (#185: full, the file gone, no permission, a limit on items): a lasting
         // refusal – waits on the device, the open project told once (the status bar keeps saying it);
@@ -4098,22 +4100,24 @@ export class ProjectStore {
     const base = await versionOf(row);
     if (this.loc !== loc || !base || !this.knows(fileId, a.uid, base.content)) return;
     this.shownPlace = { loc, version: row?.version, rev: base.rev, h: base.h };
-    if (!this.news) return;
+    const had = this.news;
     this.news = null;
     this.newsGone?.();
-    this.host.changed();
+    if (had) this.host.changed();
   }
-  /** Drive's version merged and shown here, only the upload failed: it is news no more. */
-  private async mergedNews(fileId: string, a: DriveAcc): Promise<void> {
+  /** Drive's version merged and shown here, only the upload failed: it is news no more, nor is what was `told` before Drive was read for it. */
+  private async mergedNews(fileId: string, a: DriveAcc, told: DriveNews | null): Promise<void> {
     const row = await readDriveRow('base', fileId, a);
     const base = await versionOf(row);
     const { news } = this;
-    if (!news || news.loc !== this.loc || !base || (base.rev || row?.version) !== news.place) return;
+    if (!news || news.loc !== this.loc || (news !== told && (!base || (base.rev || row?.version) !== news.place))) return;
     this.news = null;
     this.host.changed();
   }
   /** „Načíst“ waiting for the unsent work: merged, or it couldn't be sent. */
   private newsGone: (() => void) | null = null;
+  /** What was being sent for it was saved again meanwhile: not a failure. */
+  private savedAgain = false;
 
   /**
    * „Načíst“: Drive's version into the project shown. With nothing unsent here it only takes the place of the one it was
@@ -4148,12 +4152,15 @@ export class ProjectStore {
       if (own.unsent) {
         await newestOnDevice(fileId, a); // (a save that never reached the outbox is queued)
         // (The whole outbox goes: the merge of this project is all that is waited for.)
+        // (Nothing to merge against: Drive's version is kept as a project of its own, which is said – it is not loaded.)
+        const based = !!(await readDriveRow('base', fileId, a))?.content;
+        this.savedAgain = false;
         const merged = new Promise<void>((r) => (this.newsGone = r));
         await Promise.race([this.queue.flush(), merged]).finally(() => (this.newsGone = null));
         // (A newer app's version there: nothing merged, its own bar says so.)
         if (!here() || this.newer) return 'left';
-        if (!this.driveNews) return 'loaded';
-        if ((await newestOnDevice(fileId, a, false)).unsent) throw new Error('vaše změny se teď nepodařilo odeslat. Zůstávají v zařízení a sloučí se, jakmile to půjde.');
+        if (!this.driveNews) return based ? 'loaded' : 'left';
+        if (!this.savedAgain && (await newestOnDevice(fileId, a, false)).unsent) throw new Error('vaše změny se teď nepodařilo odeslat. Zůstávají v zařízení a sloučí se, jakmile to půjde.');
         continue;
       }
       const base = await readDriveRow('base', fileId, a);

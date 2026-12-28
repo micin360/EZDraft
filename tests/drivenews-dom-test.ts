@@ -417,14 +417,15 @@ for (const low of [false, true]) {
   await other(f, add(1, 'Odjinud.'));
   await B.store.checkNewer();
   eq('… really newer: said', news(B)?.[1], true);
+  await other(f, add(2, 'Ještě.')); // (and once more, not asked about yet)
   const e = await B.store.loadNewer().catch((x: Error) => x.message);
-  eq('… merged here, only the sending is refused: loaded, not newer any more', [e, news(B), texts(B.shown)], ['loaded', null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']]);
+  eq('… merged here, only the sending is refused: loaded, not newer any more', [e, news(B), texts(B.shown)], ['loaded', null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři. Ještě.']]);
   await B.store.checkNewer();
   eq('… nor asked again', news(B), null);
   drive.intercept = null;
   B.queue.retryRefused(0);
   await B.send(f.id);
-  eq('… room again: both on Drive', texts(f.content!), ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']);
+  eq('… room again: both on Drive', texts(f.content!), ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři. Ještě.']);
   done(B);
 }
 {
@@ -443,6 +444,34 @@ for (const low of [false, true]) {
   await A.send(f.id);
   const all = ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři. Další.'];
   eq('saved again while it is merged: loaded, everything there', [e, texts(A.shown), texts(f.content!), news(A)], ['loaded', all, all, null]);
+}
+{
+  // „Načíst“ while the save before is being sent: that one ends for the newer save, no error said
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  A.type(1, 'Moje.');
+  await A.store.save();
+  D.scaleDriveTimeouts(1);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let started = false;
+  meanwhile(() => ((started = true), held));
+  const sending = A.queue.flush();
+  for (let i = 0; i < 200 && !started; i++) await wait(5);
+  A.type(2, 'Další.');
+  const loading = A.store.loadNewer().catch((x: Error) => x.message);
+  await wait(60);
+  const queued = (await A.queue.pendingFor('drive-save', f.id, 'u1')).length;
+  release();
+  const e = await loading;
+  await sending;
+  drive.intercept = null;
+  D.scaleDriveTimeouts(0.01);
+  await A.send(f.id);
+  const all = ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři. Další.'];
+  eq('asked for while an older save is being sent: loaded, everything there', [started, queued > 0, e, texts(A.shown), texts(f.content!)], [true, true, 'loaded', all, all]);
 }
 {
   // The upload got there, only its answer was lost: the own version is not news
@@ -480,6 +509,22 @@ for (const low of [false, true]) {
   await A.store.checkNewer();
   db.docs.hook('creating').unsubscribe(refuse as never);
   eq('no base in the device: a newer version is offered, opened anew', [!!(await db.docs.get(`base:drive:u1:${f.id}`)), same, !!news(A), await A.store.loadNewer()], [false, null, true, 'reopen']);
+}
+{
+  // … and written here: nothing to merge against, Drive's version is kept as a project of its own – not said to be loaded
+  const f = file();
+  const refuse = (key: unknown) => {
+    if (/^(base|cache):drive:/.test(String(key))) throw new Error('QuotaExceededError');
+  };
+  db.docs.hook('creating', refuse as never);
+  await A.open(f.id);
+  db.docs.hook('creating').unsubscribe(refuse as never);
+  await other(f, add(0, 'Jen tam a nikde jinde.'));
+  await A.store.checkNewer();
+  A.type(1, 'Moje.');
+  const r = await A.store.loadNewer();
+  await A.send(f.id);
+  eq('no base and work written here: both kept, not said to be loaded', [r, texts(f.content!)[1], [...drive.files.values()].some((x) => x.content?.includes('Jen tam a nikde jinde.'))], ['left', 'Dva. Moje.', true]);
 }
 {
   // Drive's content was read, then an own save was sent: what was read never becomes the base
