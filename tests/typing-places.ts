@@ -113,7 +113,11 @@ export class Device {
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
       knew: (id, place, text) => this.watch.knew(id, place, text),
-      left: () => this.watch.left(),
+      left: () => {
+        const x = this.watch.left();
+        if (trace) for (const l of x.at) trace.push(`LEFT ${this.e.doc.clientID} base ${l.base} records ${l.records.map((i) => i.slice(-6))}${l.edits.map((e) => `\n${e.v} ${e.was} -> ${e.now}`).join('')}`);
+        return x;
+      },
       looked: (clients) => this.watch.looked(clients),
       ordinary: (place, v, has) => this.watch.ordinary(place, v, has),
       decided: (place) => this.watch.decided(place),
