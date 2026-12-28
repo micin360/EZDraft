@@ -432,7 +432,7 @@ export class SamePlace {
     this.closed = [];
   }
   /** What the closed windows wrote at a place, as they would have it, joins this writing as one before it. */
-  private recover(w: Writing): void {
+  private recover(w: Writing, value: string): void {
     const now = this.host.now();
     const list = (this.host.project().mergeConflicts ?? []).filter((c) => c.kind === 'value' && !isBesides(c.id) && samePlace(c.place, w.place));
     for (const l of this.host.left?.().at ?? []) {
@@ -453,10 +453,15 @@ export class SamePlace {
       const texts = t.texts.filter((x, i) => {
         const has = (v: string) => this.has(t, x, v, mine);
         // (Decided by somebody, or taken out by one who had it before them.)
-        return x.last !== t.base && !list.some((c) => c.state === 'resolved' && [c.kept, c.other].some((y) => y !== undefined && has(y))) && !this.host.ordinary?.(w.place, last[i], has);
+        // (Or an earlier form of what they wrote later.)
+        return x.last !== t.base && !t.texts.slice(i + 1).some((y) => this.has(t, x, y.last, mine)) && !list.some((c) => c.state === 'resolved' && [c.kept, c.other].some((y) => y !== undefined && has(y))) && !this.host.ordinary?.(w.place, last[i], has);
       });
       if (!texts.length) continue;
-      w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: texts.map((x) => ({ ...x, told: true })) });
+      // (Nothing written there since: that writing itself goes on.)
+      if (!w.texts.length && !w.rounds.length) {
+        mine.open = this.inside(t, mine.last, value);
+        [w.texts, w.base, w.shown] = [texts, t.base, value];
+      } else w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: texts.map((x) => ({ ...x, told: true })) });
       const forms = new Set(texts.flatMap((x) => [...x.forms]));
       for (const c of list) if (c.state === 'open' && (l.records.includes(c.id) || [c.kept, c.other].some((y) => y !== undefined && y !== t.base && forms.has(valueHash(y))))) w.ids.add(c.id);
       [w.had, w.typed] = [true, now];
@@ -620,8 +625,8 @@ export class SamePlace {
     const w = this.writing.get(key)!;
     w.waits = false;
     const now = this.valueAt(w.place);
-    const left = w.left;
-    if (left && now !== undefined) this.recover(w);
+    const left = w.left && !w.texts.length;
+    if (w.left && now !== undefined) this.recover(w, now);
     w.left = false;
     if (now === undefined || !w.had || this.host.readOnly?.()) return this.looked();
     if (now !== w.shown && w.texts.length) this.stepped(w, now);
@@ -630,7 +635,7 @@ export class SamePlace {
     this.tidy(w, now);
     w.done = this.host.now();
     // (All was right already: it was told then.)
-    if (!left || w.texts.length || w.tidied > was) this.tell(key, w, now);
+    if (!left || w.tidied > was) this.tell(key, w, now);
     this.looked();
   }
 
