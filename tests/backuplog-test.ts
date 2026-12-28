@@ -52,7 +52,7 @@ const files = new Map<string, string>();
 /** The desktop app: a file on the computer can be opened. */
 const desktop = (on: boolean) => {
   const g = window as unknown as Record<string, unknown>;
-  if (on) g.__TAURI_INTERNALS__ = { invoke: async (cmd: string, a: { paths: string[] }) => (cmd === 'plugin:path|join' ? a.paths.join('/') : null) };
+  if (on) g.__TAURI_INTERNALS__ = { invoke: async (cmd: string, a: { paths: string[]; path: string }) => (cmd === 'plugin:path|join' ? a.paths.join('/') : cmd === 'plugin:path|basename' ? a.path.split('/').pop() : cmd === 'plugin:path|dirname' ? a.path.split('/').slice(0, -1).join('/') : null) };
   else delete g.__TAURI_INTERNALS__;
 };
 const DIR = 'C:/Film';

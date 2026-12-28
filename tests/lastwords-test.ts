@@ -39,9 +39,12 @@ connectivity.report(false); // nothing is delivered on its own
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (ok) lastName = name;
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)?.slice(0, 600)}\n     exp ${JSON.stringify(b)?.slice(0, 600)}`}`);
 };
+let lastName = '';
+for (const ev of ['uncaughtException', 'unhandledRejection']) process.on(ev, (e: Error) => (eq(`CRASH after ${lastName}`, String(e?.stack ?? e), 0), process.exit(1)));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => unknown, ms = 5000) {
   for (const end = Date.now() + ms; Date.now() < end; await wait(5)) if (await cond()) return true;
