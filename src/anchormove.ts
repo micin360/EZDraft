@@ -187,10 +187,13 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
     back: (q, s) =>
       put((key, m) => {
         const l = log.get(key);
-        const end = !l || l.slid ? slide(m, s) : null;
+        const end = l?.slid ? slide(m, s) : null;
         if (end) return end;
         if (!l) return move.now.has(m.blockId) ? through(m, move.now, back, move.was, s) : null;
-        return !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), text(s?.next, l.was.blockId)) : null;
+        const next = text(s?.next, l.was.blockId);
+        const to = !l.stays && m.blockId === l.now.blockId && m.quote === l.now.quote ? shifted(l.was, was(l.was.blockId), next) : null;
+        // (Written on both sides of it since: it goes on with its text, `markfollow.ts`.)
+        return to && l.slid && next !== undefined && next.slice(to.start, to.end) !== to.quote ? null : to;
       })(q),
   };
 }

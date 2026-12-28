@@ -442,6 +442,39 @@ for (const [name, cut, paste] of MOVES)
   eq('… Znovu', [d.text('a2'), new Set(at()).size], ['Včera večer slovo dva, slovo tri. Tma.', 1]);
   d.undo();
   eq('… Zpět', [d.text('a2'), new Set(at()).size], ['Včera večer slovo jedna, slovo dva, slovo tri. Tma.', 1]);
+
+  // Before the cut words, and after Znovu on both sides of the word: Zpět again.
+  const start = async () => {
+    await fresh();
+    d.share(1);
+    await e.load(clone(d.p));
+    e.share(2, d);
+    both(d, e);
+    d.cut(['a1', 0], ['a2', 13]);
+    send(d, e);
+  };
+  await start();
+  e.type('a2', 0, 'Včera večer ');
+  send(e, d);
+  d.undo();
+  d.redo();
+  send(d, e);
+  e.type('a2', e.text('a2')!.indexOf('dva') + 3, ' tam u lesa, kde stál dům');
+  send(e, d);
+  e.type('a2', e.text('a2')!.indexOf('tri') + 3, ' navíc');
+  send(e, d);
+  d.undo();
+  eq('written before the cut words, after Znovu on both sides: Zpět', [d.text('a2'), new Set(at()).size], ['Včera večer slovo jedna, slovo dva tam u lesa, kde stál dům, slovo tri navíc.', 1]);
+
+  // A mark the collaborator made on what they wrote: it stays there, though the same word comes back.
+  await start();
+  e.type('a2', 0, 'jedna, ');
+  e.p.notes = [...e.p.notes, { ...e.p.notes[8], id: 'new', start: 0, end: 5, quote: 'jedna' }];
+  e.refresh();
+  send(e, d);
+  d.undo();
+  const made = d.p.notes.find((n) => n.id === 'new');
+  eq('a mark made on a word written since: Zpět leaves it there', [d.text('a2'), made?.start], ['jedna, slovo jedna, slovo dva, slovo tri.', 0]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
