@@ -463,6 +463,20 @@ for (const [name, f, why] of [
     a.do('čtvrtý', (s) => moveStrip(s, 's4', 'd1', 0));
     eq('the number of our step by chance', [item(a.p.schedule, 'x1')!.rank, a.step('undo'), a.step('undo'), a.step('undo'), a.step('undo'), at(a.p.schedule, 'd1')], [5, 'Zpět: čtvrtý', 'Zpět: třetí', 'Zpět: druhý', `Nejde vrátit: první – ${WHY.order}.`, ['s2', 'b1', 's1', 's3']]);
   }
+  // A strip whose place in our step is no more known comes back alone: it still gets a number.
+  {
+    const a = new App();
+    a.p = base();
+    const items = () => day(a.p.schedule, 'd1')!.items;
+    a.do('do banky', (s) => moveStrip(s, 's2', BANK, 0));
+    a.do('smazání', (s) => removeDay(s, 'd1'));
+    a.step('undo');
+    for (const x of items()) x.rank = 0; // collaborators', at once
+    a.step('undo');
+    a.step('redo');
+    day(a.p.schedule, 'd3')!.items = items().splice(0, 2); // a collaborator's
+    eq('always a number', [a.step('redo'), a.step('undo')?.slice(0, 14), at(a.p.schedule, 'd1'), items().every((x) => Number.isFinite(x.rank))], ['Znovu: smazání', 'Zpět: smazání.', ['s3'], true]);
+  }
   // The same rank in two days: a new one in the second is no news for the step in the first.
   {
     const [a, b] = pair();

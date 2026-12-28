@@ -328,7 +328,7 @@ function rankPlaced(day: ShootingDay, placed: ReadonlySet<string>, to: Change) {
     if (!placed.has(it.id)) return;
     const lo = day.items[i - 1]?.rank;
     const hi = day.items.slice(i + 1).find((x) => !placed.has(x.id))?.rank;
-    const fits = (r: number) => (lo === undefined || r - lo > GAP) && (hi === undefined || hi - r > GAP);
+    const fits = (r: number) => Number.isFinite(r) && (lo === undefined || r - lo > GAP) && (hi === undefined || hi - r > GAP);
     const old = Number(to.get(`rank:${it.id}`) ?? NaN);
     it.rank = fits(old) ? old : lo === undefined ? (hi === undefined ? 1 : hi - 1) : hi === undefined ? lo + 1 : (lo + hi) / 2;
     room &&= fits(it.rank);
