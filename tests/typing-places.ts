@@ -98,6 +98,8 @@ export class Device {
   told: string[] = [];
   markers = 0;
   field = FIELDS[0];
+  /** What the closed windows wrote last, when it was looked at: what was there before it, and their last text. */
+  left: string[][] = [];
   /** What it wrote to the database beside the text. */
   stored: string[] = [];
   private putAt = new Map<string, number>();
@@ -127,6 +129,7 @@ export class Device {
       knew: (id, place, text) => this.watch.knew(id, place, text),
       left: () => {
         const x = this.watch.left();
+        this.left = x.at.map((l) => [l.base, l.edits[l.edits.length - 1].now]);
         if (trace) for (const l of x.at) trace.push(`LEFT ${this.e.doc.clientID} base ${l.base} records ${l.records.map((i) => i.slice(-6))}${l.edits.map((e) => `\n${e.v} ${e.was} -> ${e.now}`).join('')}`);
         return x;
       },
@@ -190,10 +193,6 @@ export class Device {
     if (lossy) for (const [id, at] of this.putAt) if (at >= this.clock.now - (crash ? 400 : 0)) this.disk.delete(id);
     this.closed = this.dead = true;
     this.cancel();
-  }
-  /** What the closed windows wrote last: what was there before it, and their last text. */
-  get left() {
-    return this.watch.left().at.map((x) => [x.base, x.edits[x.edits.length - 1].now]);
   }
   /** The user took the records of the place out themselves. */
   decides() {

@@ -105,10 +105,9 @@ for (const minutes of [0, 2, 15]) {
     type(all[1], minutes * 60_000 + 1_000, ' a pára', 'Ranní');
     clock.run();
     const back = all[0].reopen(11);
-    // (Taken into its document, not merged yet.)
+    clock.run();
     const was = 'Ranní mlha hodiny leží nad řekou';
     eq(`written ${minutes} min after what was there, opened ${minutes} min later${lossy ? ', the last rows lost' : ''}: all the window wrote last`, back.left, [[`${was}.`, `${was} zvon zní dál.`]]);
-    clock.run();
     eq('… nothing to put right', [back.text, back.records(), back.told], ['Ranní a pára mlha hodiny leží nad řekou zvon zní dál.', [], []]);
   }
 }
@@ -121,8 +120,11 @@ for (const minutes of [0, 2, 15]) {
   clock.run();
   type(all[0], 100, ' pes', 'zvon', 10);
   clock.at(400, () => all[0].close());
+  type(all[1], 3_000, ' a pára', 'Ranní');
   clock.run();
-  eq('written after the decision: looked at, what was before it not', all[0].reopen(11).left, [['Ranní mlha leží nad řekou zvon.', 'Ranní mlha leží nad řekou zvon pes.']]);
+  const back = all[0].reopen(11);
+  clock.run();
+  eq('written after the decision: looked at, what was before it not', back.left, [['Ranní mlha leží nad řekou zvon.', 'Ranní mlha leží nad řekou zvon pes.']]);
 }
 // Taken out by one who saw it, while a third one writes elsewhere: the two are merged, and it is an ordinary edit still.
 for (const first of [1, 2]) {
