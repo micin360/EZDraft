@@ -5164,10 +5164,12 @@ export class ProjectStore {
   private async takePlace(loc: { dir: string; file: string }, there?: Project | null) {
     try {
       const m = (await readMoves(loc)).pop();
-      const from: Location = { kind: 'local', dir: m?.was ?? loc.dir, file: loc.file };
+      const { basename } = await import('@tauri-apps/api/path');
+      const from: Location = { kind: 'local', dir: m?.was ?? loc.dir, file: m?.was ? (await basename(m.was)) + PROJECT_EXT : loc.file };
       if (m?.going && !m.until && moveKey(m) === moveKey(loc)) {
-        // A name changed only in letter case: the very same file.
-        if (there && surely(there, m) && from.dir !== loc.dir) {
+        // A name changed only in letter case: the very same file (opened by the old path, e.g. from a backup: the note waits).
+        if (there && surely(there, m)) {
+          if (from.dir === loc.dir) return;
           await this.bringPrints(from, { kind: 'local', ...loc }, there.share?.pid);
           await this.host.placeMoved?.(locKeyOf(from)!, `local:${loc.dir}/${loc.file}`);
         }

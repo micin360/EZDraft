@@ -460,7 +460,7 @@ native = true;
   brought = [];
   await open(win(), same);
   // A rename that got to its end: what was kept there went along then
-  const zustal = brought;
+  const zustal = [...brought];
   const z2 = win();
   await open(z2, put(`Radne/Radne${EXT}`, project('Moje.')));
   await z2.store.rename('Radne nove');
@@ -506,10 +506,13 @@ native = true;
   // Only the letter case changed (the note has the same key)
   const f = project('Písmena.');
   put(`Pismena/Pismena${EXT}`, f);
+  put(`pismena/pismena${EXT}`, f);
   await writeMoves({ dir: `${BASE}/pismena`, file: `Pismena${EXT}` }, [{ dir: `${BASE}/Pismena`, file: `Pismena${EXT}`, name: 'Pismena', rev: f.rev, going: true, was: `${BASE}/pismena` }]);
   brought = [];
+  await open(win(), `${BASE}/pismena/pismena${EXT}`);
+  eq('… only the letter case changed, opened by the old path first (a backup): the note waits', [brought, await going('Pismena')], [[], [true]]);
   await open(win(), `${BASE}/Pismena/Pismena${EXT}`);
-  eq('… only the letter case of the name changed: the same, once', [brought, await note('Pismena')], [[['pismena/Pismena', 'Pismena/Pismena']], []]);
+  eq('… only the letter case of the name changed: the same, once', [brought, await note('Pismena')], [[['pismena/pismena', 'Pismena/Pismena']], []]);
   // The rename is at its end only when what is kept by the place has gone
   const g = win();
   await open(g, put(`Az/Az${EXT}`, project('Až.')));
