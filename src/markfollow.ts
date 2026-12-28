@@ -42,8 +42,8 @@ interface Known {
   since?: number;
   /** The place the shared document had when it was read last. */
   doc?: number;
-  /** The place this device wrote there last. */
-  wrote?: number;
+  /** … unsure, but the one who wrote put it where it is here: known enough to write it for them later (#817). */
+  confirmed?: boolean;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
@@ -52,8 +52,10 @@ const TEXTS_MAX = 300;
 const WAIT_MS = 5_000;
 /** The one who wrote is not connected for so long, and nobody writes in the paragraph: then another device writes the places (#817). */
 export const GONE_MS = 60_000;
-/** Not looked for so long: the device slept or was offline (a hidden window looks once a minute), who is connected is not known. */
-export const LOOK_GAP_MS = 90_000;
+/** Not looked for so long: the device slept or was offline, who is connected is not known. */
+export const LOOK_GAP_MS = 30_000;
+/** … in a hidden window, which looks only once a minute. */
+export const LOOK_GAP_HIDDEN_MS = 90_000;
 /** … the devices one after another: each waits this much longer than the one before it. */
 export const TURN_MS = 20_000;
 /** A device knows the places only after such a time: when it opened the project, the shared ones may have just been waiting for that. */
@@ -330,7 +332,7 @@ export class MarkFollower {
       const was = a.get(m.blockId) ?? now;
       const exact = was !== undefined && isAt(was, k.at);
       const { start } = k.at;
-      const same = !this.awaited.has(key) && (start === k.doc || start === k.wrote);
+      const waited = this.awaited.has(key);
       const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live);
       k.at = placeOf(to);
       followTo(m.id, k.at);
@@ -343,7 +345,7 @@ export class MarkFollower {
       } else if (this.owed.has(key)) owes = true;
       else this.awaited.add(key);
       // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
-      const sure = this.awaited.has(key) && (same || this.late.has(key)) && exact && !k.lost && !k.unsure && now !== undefined && isAt(now, to);
+      const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && (!k.unsure || k.confirmed) && now !== undefined && isAt(now, to);
       if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
       else if (was !== now) {
         if (!this.late.size) this.looked = this.clock();
@@ -391,16 +393,14 @@ export class MarkFollower {
     const told = to.sure && (a === b || onePiece(a, b));
     if (!told) {
       k.unsure = true;
+      delete k.confirmed;
       k.alt = to.alt;
       k.since = this.clock();
     }
     const by = record?.(this.shared(key), m.blockId) ?? null;
     if (m.start === to.start && m.end === to.start + m.quote.length) {
-      // (Just written by one who knew the whole text: no doubt any more.)
-      if (live && by === 'fresh' && m.start !== before) {
-        delete k.unsure;
-        delete k.alt;
-      }
+      // (Never when the same words stand side by side: the other one may have only guessed as well.)
+      if (live && by === 'fresh' && m.start !== before && k.alt === undefined) k.confirmed = true;
       return m;
     }
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
@@ -448,12 +448,12 @@ export class MarkFollower {
   }
   /**
    * The places the one who wrote has not written for a long time, and is not connected any more (`peers` = who is, `me` = this
-   * device's connection): from now on this device's to write. True = there are some.
+   * device's connection, `hidden` = its window is): from now on this device's to write. True = there are some.
    */
-  takeOver(peers: readonly string[], me: string): boolean {
+  takeOver(peers: readonly string[], me: string, hidden = false): boolean {
     const now = this.clock();
     const wait = GONE_MS + peers.filter((id) => id < me).length * TURN_MS;
-    const slept = now - this.looked > LOOK_GAP_MS;
+    const slept = now - this.looked > (hidden ? LOOK_GAP_HIDDEN_MS : LOOK_GAP_MS);
     this.looked = now;
     let owes = false;
     for (const [key, l] of this.late) {
@@ -489,7 +489,6 @@ export class MarkFollower {
       this.owed.delete(key);
       const k = this.known.get(key);
       if (!k) continue;
-      k.wrote = k.at.start;
       delete k.unsure;
       delete k.alt;
       delete k.since;

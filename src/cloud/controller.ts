@@ -90,7 +90,7 @@ export interface CloudHost {
    * those moved here may be written (false = some have to wait yet for a collaborator; `all` = they don't), `sent` = they were.
    * Of a collaborator who did not write theirs (#817): `waits` = there are some, `takeOver` = true: some are written from here now.
    */
-  places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void; waits?(): boolean; takeOver?(peers: readonly string[], me: string): boolean };
+  places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void; waits?(): boolean; takeOver?(peers: readonly string[], me: string, hidden: boolean): boolean };
   /** A colleague's shared project was opened (it has no location of its own yet). `same` = it is the one shown already. */
   loadShared(p: Project, title: string, same: boolean): void;
   /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
@@ -1406,7 +1406,7 @@ export class CloudController {
       const s = this.session;
       if (!s || !this.canSend || !this.belongs()) return;
       const ready = s.hearing && this.remoteReadError === null;
-      if (ready && this.host.places?.takeOver?.(s.peers.map((p) => p.id), clientId) && !this.placesTimer) {
+      if (ready && this.host.places?.takeOver?.(s.peers.map((p) => p.id), clientId, document.hidden) && !this.placesTimer) {
         this.pushScript(s);
         this.pushProject(s, true);
       }

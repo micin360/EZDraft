@@ -794,6 +794,14 @@ const openedNow = (from: Device) => {
   const p = from.engine!.read(newProject([]));
   return [p.notes[0].start, p.research!.cites[0].start, p.bible.marks![0].start];
 };
+/** Nobody else is connected for a minute. */
+const gone = (x: Device) => {
+  x.places.takeOver([], x.id);
+  for (let i = 0; i < 3; i++) {
+    x.now += 20_000;
+    if (i < 2) x.places.takeOver([], x.id);
+  }
+};
 for (const n of [1, 13, 40]) {
   await both();
   d.type(0, FILL.slice(0, n));
@@ -848,8 +856,7 @@ e.receive(d);
 f.receive(d);
 // Neither knows of the other (their presence did not come): both write.
 for (const x of [e, f]) {
-  x.places.takeOver([], x.id);
-  x.now += 60_000;
+  gone(x);
   if (x.places.takeOver([], x.id)) x.push(true);
 }
 eq('#817 both at once: each wrote', [e.records, f.records], [3, 3]);
@@ -875,21 +882,21 @@ eq('… the same places: nothing more is written, no conflict', [e.records, f.re
   }
   eq('#817 two who look at the same time: the first in turn writes', [e.records, f.records, openedNow(f)], [3, 0, [MID + 13, MID + 13, MID + 13]]);
 }
-for (const ids of [[1, 2], [2, 1]]) {
+for (const [ids, sleep, hidden] of [[[1, 2], 3_600_000, false], [[2, 1], 3_600_000, true], [[1, 2], 80_000, false], [[2, 1], 80_000, false]] as [number[], number, boolean][]) {
   // The device slept while the one who wrote went on and wrote the places.
   await both(LINE, MID, 'slovo', ids);
   d.type(0, 'Tma. ');
   d.push();
   e.receive(d);
   e.now += 10_000;
-  const first = e.places.takeOver(['d'], 'e');
+  const first = e.places.takeOver([], 'e', hidden);
   d.type(MID + 5, 'slovo ');
   d.push(true);
-  e.now += 3_600_000;
-  const woken = e.places.takeOver([], 'e');
+  e.now += sleep;
+  const woken = e.places.takeOver([], 'e', hidden);
   e.receive(d);
   exchange(d, e);
-  eq(`#817 after a sleep nothing is written before the others are heard (${ids})`, [first, woken, e.records, d.where(), e.where(), openedNow(e)], [false, false, 0, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
+  eq(`#817 after a sleep nothing is written before the others are heard (${ids}, ${sleep / 1000} s)`, [first, woken, e.records, d.where(), e.where(), openedNow(e)], [false, false, 0, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
 }
 // The one who wrote comes and goes: a minute from when they are gone again.
 await both();
@@ -920,6 +927,34 @@ watch([e], ['d', 'e']);
   const early = e.records;
   watch([e], ['e', 'f']);
   eq('#817 another one writes behind the words: it is about the one who moved them', [early, e.records, openedNow(e)], [0, 3, [MID + 5, MID + 5, MID + 5]]);
+}
+// A hidden window looks once a minute.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+{
+  const looks = [0, 1, 2].map(() => ((e.now += 60_000), e.places.takeOver([], 'e', true)));
+  eq('#817 a hidden window writes too', looks, [false, true, false]);
+}
+// Two guess the same place, one of them writes it; the one who knows comes later.
+for (const ids of [[1, 2, 3], [3, 2, 1], [2, 3, 1]]) {
+  await both(LINE, MID, 'slovo', ids);
+  await opens(e, ids[2]);
+  f.now += 600_000;
+  d.type(MID, 'slovo ');
+  d.push();
+  e.receive(d);
+  f.receive(d);
+  f.type(0, 'Tma. ');
+  f.now += 6_000;
+  f.push(true);
+  e.receive(f);
+  e.type(e.text().length, ' Ano.');
+  e.push();
+  d.push(true);
+  for (let i = 0; i < 3; i++) for (const x of [d, e, f]) for (const y of [d, e, f]) if (x !== y) (x.now += 6_000), x.receive(y) && x.push(true);
+  eq(`#817 a guess written by one, the right place by another later (${ids}): the right one stays`, [d.where(), e.where(), f.where(), openedNow(d)], [MID + 11, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
 }
 // Once in doubt, then written by the one who wrote: known again.
 await both();
@@ -956,22 +991,12 @@ d.push();
 f.receive(d);
 watch([f], ['f'], 300_000);
 eq('#817 not known at first: not written later either', f.records, 0);
-// The places written last by the one who only reads now.
-await both();
-e.type(0, 'Ano. ');
-e.push(true);
-d.receive(e);
-e.records = 0;
-d.type(0, 'Tma. ');
-d.push();
-e.receive(d);
-watch([e], ['e']);
-eq('#817 the last places were written here: known', [e.records, openedNow(e)], [3, [MID + 10, MID + 10, MID + 10]]);
 // A place of an older app, only near its words.
 await both();
-for (const m of [...e.p.notes, ...e.p.research!.cites, ...e.p.bible.marks!]) Object.assign(m, { start: MID + 2, end: MID + 7 });
-e.engine!.pushData(e.p);
-e.refresh();
+for (const m of [...d.p.notes, ...d.p.research!.cites, ...d.p.bible.marks!]) Object.assign(m, { start: MID + 2, end: MID + 7 });
+d.engine!.pushData(d.p);
+e.receive(d);
+e.push();
 e.records = 0;
 d.type(0, 'Tma. ');
 d.push();
@@ -984,7 +1009,8 @@ d.type(0, 'Tma. ');
 d.push();
 e.receive(d);
 e.put(0, e.text().length, 'Jinak.');
-eq('#817 words not there any more: not taken over', [e.places.takeOver([], 'e'), (e.now += 60_000) && e.places.takeOver([], 'e')], [false, false]);
+gone(e);
+eq('#817 words not there any more: not taken over', e.places.takeOver([], 'e'), false);
 {
   // A note deleted by one while another writes its place.
   await both();
@@ -996,8 +1022,7 @@ eq('#817 words not there any more: not taken over', [e.places.takeOver([], 'e'),
   f.receive(d);
   f.p.notes = [];
   f.push();
-  e.places.takeOver([], 'e');
-  e.now += 60_000;
+  gone(e);
   if (e.places.takeOver([], 'e')) e.push(true);
   const wrote = e.records;
   exchange(e, f);
