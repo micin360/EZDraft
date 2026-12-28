@@ -50,6 +50,9 @@ let latency = 0;
       case 'plugin:fs|write_text_file':
         fs.writeFileSync(norm(decodeURIComponent(options!.headers!.path)), Buffer.from(args as unknown as Uint8Array));
         return;
+      case 'plugin:fs|mkdir':
+        fs.mkdirSync(p, { recursive: !!(args.options as { recursive?: boolean } | undefined)?.recursive });
+        return;
       case 'plugin:fs|rename':
         if (hung) return new Promise(() => undefined);
         fs.renameSync(norm(String(args.oldPath)), norm(String(args.newPath)));
@@ -122,6 +125,7 @@ const put = (path: string, p: Project | string, root = BASE) => {
   return full;
 };
 const open = async (w: W, path: string) => void (w.shown = normalizeProject(JSON.parse(await w.store.openLocal(path))));
+const read = (path: string) => (fs.existsSync(`${BASE}/${path}`) ? fs.readFileSync(`${BASE}/${path}`, 'utf8') : '');
 /** Everything in a folder of the projects, with what it holds. */
 const tree = (dir: string, root = BASE): Record<string, string> => {
   const full = `${root}/${dir}`;
@@ -167,7 +171,7 @@ for (const n of [true, false]) {
   eq(`${how}: one card, under the new name; nothing more to finish`, [await cards(b), (await note(a)).some((m) => (m as { going?: boolean }).going), await finish(w)], [[[b, `${b}${EXT}`]], false, null]);
   w.shown = { ...w.shown, blocks: [...w.shown.blocks, { id: 'x', type: 'action', text: 'Dál.' }] };
   w.store.changed();
-  eq(`${how}: saving goes there`, [await w.store.save(), fs.readFileSync(`${BASE}/${b}/${b}${EXT}`, 'utf8').includes('Dál.')], [true, true]);
+  eq(`${how}: saving goes there`, [await w.store.save(), read(`${b}/${b}${EXT}`).includes('Dál.')], [true, true]);
   await w.store.rename(`${b} dalsi`);
   eq(`${how}: the next rename takes the folder and the file`, [tree(b), Object.keys(tree(`${b} dalsi`))], [{}, [`${b} dalsi${EXT}`]]);
 }
@@ -317,7 +321,7 @@ native = true;
   b.shown = { ...b.shown, blocks: [...b.shown.blocks, { id: 'b', type: 'action', text: 'Z druhého okna.' }] };
   b.store.changed();
   await b.store.save();
-  eq('… and saves there', [Object.keys(tree('Okna nova')), fs.readFileSync(`${BASE}/Okna nova/Okna nova${EXT}`, 'utf8').includes('Z druhého okna.')], [[`Okna nova${EXT}`], true]);
+  eq('… and saves there', [Object.keys(tree('Okna nova')), read(`Okna nova/Okna nova${EXT}`).includes('Z druhého okna.')], [[`Okna nova${EXT}`], true]);
   // The file is being written by another window: nothing is renamed under it
   const busy = await cutOff('Zamek', 'Zamek novy', project('Zámek.'));
   const c = win();

@@ -212,6 +212,10 @@ export function sanitizeName(s: string): string {
 export const projectNameFromFile = (file: string) =>
   file.replace(/\.aidraft\.json$/i, '').replace(/\.(json|fountain|txt|cau)$/i, '') || 'Bez názvu';
 
+/** Is the file named as the folder it is in, as the app makes them? (Letter case aside.) */
+const namedAsFolder = (l: { dir: string; file: string }) =>
+  (l.dir.split(/[\\/]/).filter(Boolean).pop() ?? '').toLowerCase() + PROJECT_EXT === l.file.toLowerCase();
+
 /** Opening this file binds the store to it (`openLocal`); other files (Fountain, text) are imports. */
 export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
 
@@ -5102,7 +5106,8 @@ export class ProjectStore {
     const name = sanitizeName(newName);
     if (name === this.name) return;
     const at = this.loc;
-    const cut = await this.unfinishedRename();
+    // (Nothing waited for with a project named as its folder: the rename takes its turn for the file at once.)
+    const cut = at.kind === 'local' && !namedAsFolder(at) ? await this.unfinishedRename() : null;
     // What a rename cut off left is finished first (#822): the folder and the file go on together again.
     if (cut && cut.name !== name) await this.renameStep(at, cut.name).catch(() => undefined);
     const now = this.moves.get(locKeyOf(at) ?? '')?.loc ?? at;
@@ -5117,12 +5122,11 @@ export class ProjectStore {
    */
   async unfinishedRename(): Promise<{ name: string; from: Location & { kind: 'local' }; own: boolean } | null> {
     const loc = this.loc;
-    if (loc.kind !== 'local' || !isTauri() || !loc.file.toLowerCase().endsWith(PROJECT_EXT)) return null;
+    if (loc.kind !== 'local' || !isTauri() || namedAsFolder(loc) || !loc.file.toLowerCase().endsWith(PROJECT_EXT)) return null;
     try {
       const { exists, readTextFile } = await import('@tauri-apps/plugin-fs');
-      const { join, dirname, basename } = await import('@tauri-apps/api/path');
+      const { join, dirname } = await import('@tauri-apps/api/path');
       const was = loc.file.slice(0, -PROJECT_EXT.length);
-      if ((await basename(loc.dir)).toLowerCase() === was.toLowerCase()) return null;
       const from: Location & { kind: 'local' } = { kind: 'local', dir: await join(await dirname(loc.dir), was), file: loc.file };
       const m = (await readMoves(from)).reverse().find((x) => x.going && localLockKey(x.dir, '') === localLockKey(loc.dir, ''));
       if (!m || (await exists(await join(loc.dir, m.file)))) return null;

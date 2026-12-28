@@ -4663,7 +4663,7 @@ async function cmdRename() {
 const carryVersions = (from: string, to: string) => void store.place(() => moveVersions(from, to));
 
 /** … with the question about access and what follows it (#765). */
-const renameProject = (name: string, cutOff = false) => store.place(() => renameNow(name, cutOff));
+const renameProject = (name: string) => store.place(() => renameNow(name));
 /**
  * A rename the app ended in the middle of (#822) is finished once its project is open, the same way as a rename by the
  * user. When it can't be, the project stays as it is, nothing is asked or said.
@@ -4678,7 +4678,7 @@ async function finishRename() {
     carryVersions(locKeyOf(cut.from)!, here);
     moveCheckIgnored(locKeyOf(cut.from)!, here);
   }
-  await renameProject(cut.name, true);
+  await store.place(() => renameNow(cut.name, true));
 }
 /** `cutOff`: one the app ended in the middle of, finished by itself. */
 async function renameNow(name: string, cutOff = false) {
