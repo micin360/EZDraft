@@ -5,7 +5,7 @@
 import { locKeyOf, type ProjectStore } from './store';
 
 export interface CutRenameHost {
-  store: Pick<ProjectStore, 'placed' | 'unfinishedRename' | 'locKey'>;
+  store: Pick<ProjectStore, 'placed' | 'leftBehind' | 'unfinishedRename' | 'locKey'>;
   /** Is it still the project it began with? */
   still(): boolean;
   readOnly(): boolean;
@@ -18,12 +18,12 @@ export interface CutRenameHost {
 /** True = finished just now. When it can't be, the project stays as it is, nothing is asked or said. */
 export async function finishCutRename(h: CutRenameHost): Promise<boolean> {
   await h.store.placed(); // what is kept by the old place may be on its way here
+  await h.store.leftBehind().catch(() => undefined); // renamed whole, only that didn't go along
   const cut = await h.store.unfinishedRename().catch(() => null);
   const here = h.store.locKey;
   if (!cut || !here || !h.still() || h.readOnly()) return false;
   const from = locKeyOf(cut.from)!;
   if (cut.own) h.movePlace(from, here);
-  if (!cut.free || !(await h.rename(cut.name))) return false;
-  if (!cut.own) h.movePlace(from, null);
-  return true;
+  else if (!cut.given) h.movePlace(from, null);
+  return cut.free && (await h.rename(cut.name));
 }

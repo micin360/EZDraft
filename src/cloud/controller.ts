@@ -2521,6 +2521,13 @@ export class CloudController {
     await this.setTitle(pid, t, info.title, loads);
   }
 
+  /** A rename finished before the project was joined to its sharing (#822): the shared title follows once it is. */
+  private renamedBefore: { title: string; old: string; loads: number } | null = null;
+  renamedEarly(title: string, old: string): void {
+    if (this.info?.pid && !this.info.local) return void this.renamed(title, old);
+    this.renamedBefore = { title, old, loads: this.loads };
+  }
+
   // ------------------------------------------------------------------ the shared title (D-183, #660)
 
   /** A Správce may rename the open colleague's project (its owner's file keeps its name). */
@@ -2766,6 +2773,9 @@ export class CloudController {
     const { info } = this;
     const uid = this.user?.uid;
     if (!info?.pid || info.local || info.role !== 'owner' || !uid) return;
+    const before = this.renamedBefore;
+    this.renamedBefore = null;
+    if (before?.loads === this.loads) return this.renamed(before.title, before.old);
     const told = titleToldKey(uid, info.pid);
     const differs = () => {
       const name = this.host.projectName?.();

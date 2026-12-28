@@ -25,9 +25,11 @@ const MAX = 20;
 export const moveKey = (loc: { dir: string; file: string }) => `move:${localLockKey(loc.dir, loc.file)}`;
 
 /** Oldest first; at most the last one has no `until`. */
-export async function readMoves(loc: { dir: string; file: string }): Promise<Move[]> {
+export const readMoves = (loc: { dir: string; file: string }): Promise<Move[]> => movesAt(moveKey(loc));
+/** … by the note's own key. */
+export async function movesAt(key: string): Promise<Move[]> {
   try {
-    const list: unknown = JSON.parse((await getDoc(moveKey(loc)))?.content ?? '[]');
+    const list: unknown = JSON.parse((await getDoc(key))?.content ?? '[]');
     return Array.isArray(list) ? (list as Move[]) : [];
   } catch {
     return [];

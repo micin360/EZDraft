@@ -122,13 +122,17 @@ const EXT = '.aidraft.json';
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const lh = new FakeLockHub();
 const lb = new FakeBusHub();
+/** Asked for once a project is open; by the store itself. */
+let went: [string, string | null][] = [];
+let brought: [string, string | null][] = [];
+const short = (k: string | null) => k && k.replace(`local:${BASE}/`, '').replaceAll(EXT, '');
 type W = { id: string; shown: Project; store: InstanceType<typeof ProjectStore> };
 let ids = 0;
 const win = (): W => {
   const id = `W${++ids}`;
   const w = { id, shown: newProject() } as W;
   w.store = new ProjectStore(
-    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m) },
+    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m), placeMoved: (a, b) => void brought.push([short(a)!, short(b)]) },
     undefined,
     { locks: new ProjectLocks(lh.client(id), lb.client(id)), queue: new SyncQueue(), localIoWaitMs: 150 },
   );
@@ -159,12 +163,10 @@ const tree = (dir: string, root = BASE): Record<string, string> => {
 };
 const cards = async (dir: string, root?: string) => (await win().store.listLocal(root)).filter((p) => p.dir === `${root ?? BASE}/${dir}`).map((p) => [p.name, p.file]).sort();
 /** As main.ts does it once a project is open; what went with the project's place is noted. */
-let went: [string, string | null][] = [];
 let locked = false;
 let left = false;
 const finish = async (w: W): Promise<string | null> => {
   went = [];
-  const short = (k: string | null) => k && k.replace(`local:${BASE}/`, '').replaceAll(EXT, '');
   const done = await finishCutRename({
     store: w.store,
     still: () => !left,
@@ -306,10 +308,13 @@ native = true;
   const moved = await cutOff('Misto', 'Misto nove', project('Moje.'));
   const t = win();
   t.shown = project('Nový.');
+  await putDoc({ key: `wrote:local:${BASE}/Misto/Misto${EXT}`, content: 'otisk', version: '1' });
+  brought = [];
   await t.store.createLocal('Misto', BASE);
+  const gone = [brought, !!(await getDoc(`wrote:local:${BASE}/Misto/Misto${EXT}`)), (await getDoc(`wrote:local:${BASE}/Misto nove/Misto${EXT}`))?.content];
   const s = win();
   await open(s, moved);
-  eq('another project at the old place: finished, that one stays and keeps what is stored by its place', [await finish(s), went, tree('Misto'), tree('Misto nove')], ['Misto nove', [['Misto/Misto', null]], { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
+  eq('another project at the old place: that one gets nothing of what was kept there, it is brought to the one renamed; finished, that one stays', [gone, await finish(s), went, tree('Misto'), tree('Misto nove')], [[[['Misto/Misto', 'Misto nove/Misto']], false, 'otisk'], 'Misto nove', [], { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
 
   // A project of an old version, without its stamp
   const bare = await cutOff('Bez', 'Bez razitka', project('Stará verze.', false));
@@ -360,7 +365,7 @@ native = true;
   fs.rmSync(`${BASE}/Zas`, { recursive: true });
   const u = win();
   await open(u, path3);
-  eq('a project made at the old place, gone since: the same', [await finish(u), went], ['Zas nove', [['Zas/Zas', null]]]);
+  eq('a project made at the old place, gone since: what is kept there is that one’s', [await finish(u), went], ['Zas nove', []]);
 
   // The name taken: what is kept goes to where the project is all the same; then F2 to a taken name and to a free one
   const path4 = await cutOff('Kam', 'Kam nove', project('Moje.'));
@@ -417,6 +422,72 @@ native = true;
   await open(q, `${BASE}/Hotovo nove/Hotovo${EXT}`);
   eq('opened under the new name, then named back by the user: left so', [await finish(q), Object.keys(tree('Hotovo nove'))], [null, [`Hotovo${EXT}`]]);
   await deleteDocs(`wrote:${at('Cizi', 'Cizi')}`);
+
+  // Another project comes to the old place and it isn't known where the renamed one is: only the consent ends
+  await writeMoves({ dir: `${BASE}/Nikde`, file: `Nikde${EXT}` }, [{ dir: `${BASE}/Nikde nove`, file: `Nikde nove${EXT}`, name: 'Nikde nove', rev: p.rev, going: true }]);
+  brought = [];
+  await open(win(), put(`Nikde/Nikde${EXT}`, project('Jiný.')));
+  const lost = brought;
+  // The very project at the old place (never renamed): everything stays
+  const same = put(`Zustal/Zustal${EXT}`, p);
+  await writeMoves({ dir: `${BASE}/Zustal`, file: `Zustal${EXT}` }, [{ dir: `${BASE}/Zustal nove`, file: `Zustal nove${EXT}`, name: 'Zustal nove', rev: p.rev, going: true }]);
+  brought = [];
+  await open(win(), same);
+  eq('a file opened at the old place: another project, the renamed one not found; the very project', [lost, brought, await note('Zustal')], [[['Nikde/Nikde', null]], [], []]);
+}
+
+// ---- renamed whole, the app ended before what is kept by the old place went along
+{
+  const whole = async (from: string, to: string, p = project('Celé.'), extra: object = {}) => {
+    put(`${to}/${to}${EXT}`, p);
+    await writeMoves({ dir: `${BASE}/${from}`, file: `${from}${EXT}` }, [{ dir: `${BASE}/${to}`, file: `${to}${EXT}`, name: to, rev: p.rev, going: true, was: `${BASE}/${from}`, ...extra }]);
+    await putDoc({ key: `wrote:local:${BASE}/${from}/${from}${EXT}`, content: 'otisk', version: '1' });
+    brought = [];
+    const w = win();
+    await open(w, `${BASE}/${to}/${to}${EXT}`);
+    return w;
+  };
+  const print = async (n: string) => (await getDoc(`wrote:local:${BASE}/${n}/${n}${EXT}`))?.content ?? null;
+  const going = async (n: string) => (await note(n)).map((m) => !!m.going);
+  const a = await whole('Konec', 'Konec novy');
+  eq('renamed whole: opened from its card, what was kept by the old place goes along, once', [a.store.maybeCutOff, await finish(a), brought, await print('Konec'), await print('Konec novy'), await going('Konec'), await finish(a), brought.length], [true, null, [['Konec/Konec', 'Konec novy/Konec novy']], null, 'otisk', [false], null, 1]);
+  const b = await whole('Konec2', 'Konec2 novy');
+  put(`Konec2/Konec2${EXT}`, project('Zvenku.'));
+  await finish(b);
+  eq('… another file at the old place: only the consent there ends', [brought, await print('Konec2'), await going('Konec2')], [[['Konec2/Konec2', null]], 'otisk', [false]]);
+  const own = project('Celé.');
+  const c = await whole('Konec3', 'Konec3 novy', own);
+  put(`Konec3/Konec3${EXT}`, own);
+  await finish(c);
+  eq('… the project itself there: nothing', [brought, await print('Konec3'), await going('Konec3')], [[], 'otisk', [true]]);
+  const d = await whole('Konec4', 'Konec4 novy', project('Celé.'), { until: 5 });
+  await finish(d);
+  eq('… given to it already when another project came there: nothing more', [brought, await print('Konec4'), await going('Konec4')], [[], 'otisk', [false]]);
+  const e = await whole('Konec5', 'Konec5 novy', project('Celé.'), { rev: project('Jiný.').rev });
+  await finish(e);
+  eq('… the note is about another project: nothing', [brought, await going('Konec5')], [[], [true]]);
+}
+
+// ---- a card, a recent file or the file the app was started with name the place before
+{
+  const { addRecent, moveRecent, recentFiles } = await import('../src/templates');
+  const old = await cutOff('Karta', 'Karta nova', project('Karta.'));
+  const w = win();
+  await open(w, old);
+  const before = await w.store.nowAt(old);
+  await finish(w);
+  await w.store.rename('Karta dalsi');
+  const now = `${BASE}/Karta dalsi/Karta dalsi${EXT}`;
+  const after = await w.store.nowAt(old);
+  put(`Karta nova/Karta${EXT}`, project('Jiná.'));
+  eq('the path from before the rename: the file now; something there again: that one', [before === old, after === now, (await w.store.nowAt(old)) === old, await w.store.nowAt(`${BASE}/Nic${EXT}`)], [true, true, true, `${BASE}/Nic${EXT}`]);
+  localStorage.removeItem('aidraft.recent');
+  addRecent('D:\\Hry\\Nova\\Nova.aidraft.json', 'Nova.aidraft.json');
+  addRecent('D:\\Hry\\Nova\\Stara.aidraft.json', 'Stara.aidraft.json');
+  addRecent('/x/Jiny.aidraft.json', 'Jiny.aidraft.json');
+  moveRecent('local:D:\\Hry\\Nova/Stara.aidraft.json', 'local:D:\\Hry\\Nova/Nova.aidraft.json');
+  moveRecent('local:/neni/A.aidraft.json', 'local:/neni/B.aidraft.json');
+  eq('recent files: the new place in the old one’s order, once', recentFiles().map((r) => [r.path, r.name]), [['/x/Jiny.aidraft.json', 'Jiny.aidraft.json'], ['D:\\Hry\\Nova\\Nova.aidraft.json', 'Nova.aidraft.json']]);
 }
 
 // ---- main.ts (can't run here): finished before the live copy is joined and before the Projects page is read
@@ -428,7 +499,9 @@ native = true;
   eq('main.ts: after an opening and at the start', [
     opened.includes('if (store.maybeCutOff) void finishRename().finally(() => still() && join());\n  else join();'),
     order(start, 'await finishRename(', 'await cloud.init()', 'void hub.show(end.focus)'),
-  ], [true, true]);
+    /openLocal: async \(p\) => \{[^}]*await openFromPath\(await store\.nowAt\(/.test(main) && main.includes('path: await store.nowAt(at.path)'),
+    main.includes('localKeyOfPath(plan.open.path) === from;') && main.includes('placeMoved: (from, to) => movePlace(from, to),'),
+  ], [true, true, true, true]);
 }
 
 // ---- the end right after the whole rename: nothing is left to finish
