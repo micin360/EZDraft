@@ -249,6 +249,9 @@ native = true;
   const s = win();
   await open(s, `${BASE}/Davno novy/Davno${EXT}`);
   eq('a finished rename, the file named back by the user: left so', [await finish(s), Object.keys(tree('Davno novy'))], [null, [`Davno${EXT}`]]);
+  // … with nothing else remembered of it (a note of an older version of the app)
+  await deleteDocs(`base:local:${BASE}/Davno novy/Davno novy${EXT}`);
+  eq('… a note that doesn’t say the rename was under way: left so', [await finish(s), Object.keys(tree('Davno novy'))], [null, [`Davno${EXT}`]]);
 }
 
 // ---- more files, folders of something else
@@ -308,13 +311,32 @@ native = true;
   const moved = await cutOff('Misto', 'Misto nove', project('Moje.'));
   const t = win();
   t.shown = project('Nový.');
-  await putDoc({ key: `wrote:local:${BASE}/Misto/Misto${EXT}`, content: 'otisk', version: '1' });
+  await putDoc({ key: `wrote:local:${BASE}/Misto/Misto${EXT}`, content: 'otisk', version: `local:${BASE}/Misto/Misto${EXT}` });
   brought = [];
   await t.store.createLocal('Misto', BASE);
   const gone = [brought, !!(await getDoc(`wrote:local:${BASE}/Misto/Misto${EXT}`)), (await getDoc(`wrote:local:${BASE}/Misto nove/Misto${EXT}`))?.content];
   const s = win();
   await open(s, moved);
   eq('another project at the old place: that one gets nothing of what was kept there, it is brought to the one renamed; finished, that one stays', [gone, await finish(s), went, tree('Misto'), tree('Misto nove')], [[[['Misto/Misto', 'Misto nove/Misto']], false, 'otisk'], 'Misto nove', [], { [`Misto${EXT}`]: 'Nový.' }, { [`Misto nove${EXT}`]: 'Moje.' }]);
+
+  // Another project renamed to the old place
+  const path7 = await cutOff('Obsaz', 'Obsaz nove', project('Moje.'));
+  await putDoc({ key: `wrote:local:${BASE}/Obsaz/Obsaz${EXT}`, content: 'otisk', version: `local:${BASE}/Obsaz/Obsaz${EXT}` });
+  const w7 = win();
+  await open(w7, put(`Prijde/Prijde${EXT}`, project('Jiný.')));
+  brought = [];
+  await w7.store.rename('Obsaz');
+  const first = brought;
+  const v7 = win();
+  await open(v7, path7);
+  eq('F2 of another project to the old place: first what is kept there goes to the one renamed, then its own comes', [first, (await getDoc(`wrote:local:${BASE}/Obsaz nove/Obsaz${EXT}`))?.content, await finish(v7), went], [[['Obsaz/Obsaz', 'Obsaz nove/Obsaz'], ['Prijde/Prijde', 'Obsaz/Obsaz']], 'otisk', 'Obsaz nove', []]);
+
+  // … one without a stamp put there and opened first
+  const path8 = await cutOff('Holy', 'Holy nove', project('Stará verze.', false));
+  brought = [];
+  await open(win(), put(`Holy/Holy${EXT}`, project('Jiný.')));
+  eq('without a stamp: another file opened at the old place first', [brought, tree('Holy nove')], [[['Holy/Holy', 'Holy nove/Holy']], { [`Holy${EXT}`]: 'Stará verze.' }]);
+  void path8;
 
   // A project of an old version, without its stamp
   const bare = await cutOff('Bez', 'Bez razitka', project('Stará verze.', false));
@@ -355,7 +377,7 @@ native = true;
   put(`Cizi/Cizi${EXT}`, project('Zvenku.'));
   const v = win();
   await open(v, path2);
-  eq('another file put at the old place outside the app: only the consent there ends', [await finish(v), went, !!(await getDoc(`wrote:${at('Cizi', 'Cizi')}`)), tree('Cizi')], ['Cizi nove', [['Cizi/Cizi', null]], true, { [`Cizi${EXT}`]: 'Zvenku.' }]);
+  eq('another file put at the old place outside the app, not opened yet: what is kept there is still this project’s', [await finish(v), went, !!(await getDoc(`wrote:${at('Cizi', 'Cizi')}`)), tree('Cizi')], ['Cizi nove', [['Cizi/Cizi', 'Cizi nove/Cizi']], false, { [`Cizi${EXT}`]: 'Zvenku.' }]);
 
   // A project made at the old place and gone again: what is kept there may be of that one
   const path3 = await cutOff('Zas', 'Zas nove', project('Moje.'));
@@ -433,6 +455,20 @@ native = true;
   await writeMoves({ dir: `${BASE}/Zustal`, file: `Zustal${EXT}` }, [{ dir: `${BASE}/Zustal nove`, file: `Zustal nove${EXT}`, name: 'Zustal nove', rev: p.rev, going: true }]);
   brought = [];
   await open(win(), same);
+  // A rename that got to its end: what was kept there went along then
+  const z2 = win();
+  await open(z2, put(`Radne/Radne${EXT}`, project('Moje.')));
+  await z2.store.rename('Radne nove');
+  const zustal = brought;
+  brought = [];
+  await open(win(), put(`Radne/Radne${EXT}`, project('Jiný.')));
+  eq('another project at the place of a finished rename: nothing is brought', brought, []);
+  brought = zustal;
+  // Its stamp without an id (older versions), saved since at the old place: maybe the very project
+  const bareRev = (version: number) => ({ ...p, rev: { ...p.rev!, id: undefined, version } }) as unknown as Project;
+  await writeMoves({ dir: `${BASE}/Snad`, file: `Snad${EXT}` }, [{ dir: `${BASE}/Snad nove`, file: `Snad nove${EXT}`, name: 'Snad nove', rev: bareRev(3).rev, going: true }]);
+  await open(win(), put(`Snad/Snad${EXT}`, bareRev(4)));
+  eq('maybe the very project at the old place, no other one found: everything stays', brought, []);
   eq('a file opened at the old place: another project, the renamed one not found; the very project', [lost, brought, await note('Zustal')], [[['Nikde/Nikde', null]], [], []]);
 }
 
@@ -441,7 +477,7 @@ native = true;
   const whole = async (from: string, to: string, p = project('Celé.'), extra: object = {}) => {
     put(`${to}/${to}${EXT}`, p);
     await writeMoves({ dir: `${BASE}/${from}`, file: `${from}${EXT}` }, [{ dir: `${BASE}/${to}`, file: `${to}${EXT}`, name: to, rev: p.rev, going: true, was: `${BASE}/${from}`, ...extra }]);
-    await putDoc({ key: `wrote:local:${BASE}/${from}/${from}${EXT}`, content: 'otisk', version: '1' });
+    await putDoc({ key: `wrote:local:${BASE}/${from}/${from}${EXT}`, content: 'otisk', version: `local:${BASE}/${from}/${from}${EXT}` });
     brought = [];
     const w = win();
     await open(w, `${BASE}/${to}/${to}${EXT}`);
@@ -454,7 +490,7 @@ native = true;
   const b = await whole('Konec2', 'Konec2 novy');
   put(`Konec2/Konec2${EXT}`, project('Zvenku.'));
   await finish(b);
-  eq('… another file at the old place: only the consent there ends', [brought, await print('Konec2'), await going('Konec2')], [[['Konec2/Konec2', null]], 'otisk', [false]]);
+  eq('… another file at the old place, not opened yet: the same', [brought, await print('Konec2'), await going('Konec2')], [[['Konec2/Konec2', 'Konec2 novy/Konec2 novy']], null, [false]]);
   const own = project('Celé.');
   const c = await whole('Konec3', 'Konec3 novy', own);
   put(`Konec3/Konec3${EXT}`, own);
@@ -463,6 +499,20 @@ native = true;
   const d = await whole('Konec4', 'Konec4 novy', project('Celé.'), { until: 5 });
   await finish(d);
   eq('… given to it already when another project came there: nothing more', [brought, await print('Konec4'), await going('Konec4')], [[], 'otisk', [false]]);
+  // Only the letter case changed (the note has the same key)
+  const f = project('Písmena.');
+  put(`Pismena/Pismena${EXT}`, f);
+  await writeMoves({ dir: `${BASE}/pismena`, file: `Pismena${EXT}` }, [{ dir: `${BASE}/Pismena`, file: `Pismena${EXT}`, name: 'Pismena', rev: f.rev, going: true, was: `${BASE}/pismena` }]);
+  brought = [];
+  await open(win(), `${BASE}/Pismena/Pismena${EXT}`);
+  eq('… only the letter case of the name changed: the same, once', [brought, await note('Pismena')], [[['pismena/Pismena', 'Pismena/Pismena']], []]);
+  // The rename is at its end only when what is kept by the place has gone
+  const g = win();
+  await open(g, put(`Az/Az${EXT}`, project('Až.')));
+  let then: unknown = null;
+  (g.store as unknown as { host: { placeMoved: (a: string, b: string | null) => Promise<void> } }).host.placeMoved = async () => void (then = await going('Az'));
+  await g.store.rename('Az nove');
+  eq('F2: the note ends after what is kept by the place has gone along', [then, await going('Az')], [[true], [false]]);
   const e = await whole('Konec5', 'Konec5 novy', project('Celé.'), { rev: project('Jiný.').rev });
   await finish(e);
   eq('… the note is about another project: nothing', [brought, await going('Konec5')], [[], [true]]);
@@ -499,8 +549,8 @@ native = true;
   eq('main.ts: after an opening and at the start', [
     opened.includes('if (store.maybeCutOff) void finishRename().finally(() => still() && join());\n  else join();'),
     order(start, 'await finishRename(', 'await cloud.init()', 'void hub.show(end.focus)'),
-    /openLocal: async \(p\) => \{[^}]*await openFromPath\(await store\.nowAt\(/.test(main) && main.includes('path: await store.nowAt(at.path)'),
-    main.includes('localKeyOfPath(plan.open.path) === from;') && main.includes('placeMoved: (from, to) => movePlace(from, to),'),
+    main.includes('await openFromPath(await store.nowAt(await join(p.dir, p.file)))') && main.includes('path: await store.nowAt(at.path)'),
+    main.includes("const here = !!was && localLockKey(was, '') === from;") && main.includes('placeMoved: (from, to) => movePlace(from, to),'),
   ], [true, true, true, true]);
 }
 
@@ -511,7 +561,7 @@ native = true;
   put(`Cele nove/Cele nove${EXT}`, p);
   await writeMoves(key, [{ dir: `${BASE}/Cele nove`, file: `Cele nove${EXT}`, name: 'Cele nove', rev: p.rev, going: true } as never]);
   const found = await win().store.movedOff({ kind: 'local', ...key });
-  eq('the whole rename done, the app ended before it noted so: found, the note says finished', [found?.name, (await readMoves(key)).map((m) => (m as { going?: boolean }).going ?? null)], ['Cele nove', [null]]);
+  eq('the whole rename done, the app ended before what is kept by the old place went along: found; the note stays until it has', [found?.name, (await readMoves(key)).map((m) => (m as { going?: boolean }).going ?? null)], ['Cele nove', [true]]);
 }
 
 // ---- two windows with the project

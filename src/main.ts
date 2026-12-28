@@ -66,7 +66,7 @@ import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { isTitleKind, LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
-import { localKeyOfPath, newerKeys, noteOpened, rememberNewer } from './newerseen';
+import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -158,7 +158,7 @@ import { afterRestore, endOfStart, frontWatcher, openNewWindow, reopenRoom, reop
 import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
-import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
+import { localLockKey, lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
@@ -4693,10 +4693,10 @@ async function movePlace(from: string, to: string | null): Promise<void> {
   await versions;
 }
 /** A rename the app ended in the middle of (#822, D-269), of the project just opened; said once the project is seen. */
-async function finishRename(starting = () => false): Promise<void> {
+async function finishRename(starting = () => false): Promise<boolean> {
   const was = opener.placeKey;
   const done = await finishCutRename({ store, still: sameProjectStill(), readOnly: () => isReadOnly(), movePlace, rename: (name) => store.place(() => renameNow(name, true)) }).catch(() => false);
-  if (!done) return;
+  if (!done) return false;
   const text = `Dokončilo se přerušené přejmenování projektu na „${iso(store.name)}“.`;
   // What the start had to say and nobody has seen goes with the project (#759).
   const untold = backups.stillUntold(was);
@@ -4707,12 +4707,16 @@ async function finishRename(starting = () => false): Promise<void> {
   if (!hub.visible && !starting()) {
     // What was said about the project just opened isn't replaced unread.
     const shown = noticeBar.hidden ? null : notices.shown;
-    if (!shown || sticky(shown)) return showNotice(text, 0);
-    notices.retext((n) => n === shown, `${shown.text} ${text}`);
-    return renderNotice(notices.shown!);
+    if (!shown || sticky(shown)) showNotice(text, 0);
+    else {
+      notices.retext((n) => n === shown, `${shown.text} ${text}`);
+      renderNotice(notices.shown!);
+    }
+    return true;
   }
   sayOnceSeen(text);
   if (hub.visible) void hub.show(false); // its card has the new name
+  return true;
 }
 /** `cutOff`: one the app ended in the middle of, finished by itself. */
 async function renameNow(name: string, cutOff = false): Promise<boolean> {
@@ -4791,7 +4795,7 @@ async function openLaunched(o: NonNullable<StartPlan['open']>, newWindow = false
   }
   try {
     if (o.how === 'import') await scriptImport.fromPath(o.path);
-    else await openFromPath(o.path);
+    else await openFromPath(await store.nowAt(o.path));
   } catch {
     /* told already */
   }
@@ -6522,9 +6526,13 @@ void (async () => {
   if (restored === true && alone && cloud.pendingShared) unjoined = { pid: cloud.pendingShared, text: alone };
   // „Pokračovat v psaní“ chosen on the Projects page while it was being opened (D-242).
   if (restored === true && go && hub.visible) hub.goOn();
-  const from = store.locKey;
+  const from = store.loc.kind === 'local' ? localLockKey(`${store.loc.dir}/${store.loc.file}`, '') : null;
   // A rename the last run ended in the middle of (#822): before the Projects page lists it and its live copy is joined.
-  if (restored === true && store.maybeCutOff) await finishRename(() => !startLate || hub.visible);
+  const finished = restored === true && store.maybeCutOff && await finishRename(() => !startLate || hub.visible);
+  // The file the window was started with is that very project, under the name it had: shown, not opened again.
+  const was = finished ? plan.open?.path : undefined;
+  const here = !!was && localLockKey(was, '') === from;
+  if (here && !was.startsWith(await store.localBase())) addRecent(await store.nowAt(was), `${store.name}.aidraft.json`);
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
@@ -6535,13 +6543,11 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  const here = !!plan.open && restored === true && from !== store.locKey && localKeyOfPath(plan.open.path) === from;
   const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null || unjoined !== null, here });
   const end = endOfStart(next, { restored, showingSample: writer.showingSample, late: startLate, hubVisible: hub.visible });
   // Start page (not in the two-window collaboration test mode)
   if (end.show === 'hub') void hub.show(end.focus);
   else if (end.show === 'project') {
-    // (The file the window was started with is this project, renamed now, #822.)
     if (here) {
       hub.hide();
       showView(state.view);

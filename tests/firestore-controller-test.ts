@@ -122,7 +122,8 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   await names.tellRenamed();
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
   (host as unknown as { projectName: () => string }).projectName = () => 'Film po pádu';
-  await names.tellRenamed();
+  await Promise.all([names.tellRenamed(), ctrl.projectShown(), ctrl.projectShown()]);
+  await wait(30);
   for (let i = 0; i < 100 && !said.length; i++) await wait(20);
   eq('#822: a rename finished before the connection – the shared title follows after it', [store.get(key)?.title, said], ['Film po pádu', ['Sdílený projekt se teď jmenuje „\u2068Film po pádu\u2069“.']]);
   priv.info = null;
