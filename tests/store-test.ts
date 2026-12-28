@@ -2225,8 +2225,6 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       big = JSON.parse(mine) as Project;
       await qn.save();
       const cleared = retryOf('dNc');
-      const dbgD = (qn as unknown as { deliverDriveMerged(...a: unknown[]): Promise<unknown> }).deliverDriveMerged.bind(qn);
-      (qn as unknown as { deliverDriveMerged(...a: unknown[]): Promise<unknown> }).deliverDriveMerged = (...a) => (console.log('DBG deliver', a[0], version), dbgD(...a).then((x) => (console.log('DBG ok'), x), (e: Error) => (console.log('DBG', e.stack), Promise.reject(e))));
       for (let k = 0; k < 50 && (await outbox('dNc')).length; k++) await new Promise((r) => setTimeout(r, 20));
       eq('#192 made small again and saved: tried at once, delivered, refusal gone', [cleared, await outbox('dNc'), uploads.length > 0, syncQueue.refusedAs('drive-save', 'dNc') ?? null], [0, [], true, null]);
       qn.set({ kind: 'memory' }, 'x');

@@ -6,7 +6,7 @@ import { valueHash } from '../src/conflicts';
 import { contentHash, hashAhead, pieces, utf8Of } from '../src/bigtext';
 import { projectJson, sameContentExceptRev } from '../src/projecttext';
 import { sameExceptRev } from '../src/local/merge';
-import { stampOf, tooNew, tooNewJson, APP_LEVEL } from '../src/caps';
+import { nextRev, stampOf, tooNew, tooNewJson, APP_LEVEL } from '../src/caps';
 import { contentId } from '../src/local/drivelineage';
 
 let fails = 0;
@@ -178,7 +178,21 @@ const project = (n: number): Any => {
   eq('the same project apart from its stamp: as comparing it whole says', [bad, yes > 60], [0, true]);
 }
 {
-  const cases = [{ rev: { version: 1, updatedAt: 1, rw: APP_LEVEL } }, { rev: { version: 1, updatedAt: 1, rw: APP_LEVEL + 1 } }, { rev: { version: 1, updatedAt: 1, rw: 1.5e3 } }, { rw: 99, rev: { version: 1, updatedAt: 1 } }, { a: '"rw":99' }, { rev: { version: 1, updatedAt: 1, rw: '99' } }, { rev: null }, {}].flatMap((x) => [JSON.stringify(x), JSON.stringify(x, null, 2)]);
+  // The stamps as they are saved: big contents are told apart by their length, never read
+  const p = { ...newProject(), blocks: [{ id: 'b1', type: 'action', text: 'x'.repeat(1_000_100) } as Block] } as Project;
+  p.rev = nextRev(p);
+  const q = { ...p, rev: nextRev(p) };
+  const longer = { ...q, blocks: [...q.blocks, { id: 'b2', type: 'action', text: 'a' } as Block] };
+  const parse = JSON.parse;
+  let long = 0;
+  JSON.parse = ((t: string, ...r: []) => ((long += t.length > 100_000 ? 1 : 0), parse(t, ...r))) as typeof JSON.parse;
+  const same = await sameContentExceptRev(JSON.stringify(p), JSON.stringify(q));
+  const differs = await sameContentExceptRev(JSON.stringify(p), JSON.stringify(longer));
+  JSON.parse = parse;
+  eq('big contents with the stamps of real saves: told apart without being read', [same, differs, long, !!p.rev?.anc], [true, false, 0, true]);
+}
+{
+  const cases = [{ rev: { version: 1, updatedAt: 1, rw: APP_LEVEL } }, { rev: { version: 1, updatedAt: 1, rw: APP_LEVEL + 1 } }, { rev: { version: 1, updatedAt: 1, rw: 1.5e3 } }, { rw: 99, rev: { version: 1, updatedAt: 1 } }, { a: '"rw":99' }, { rev: { version: 1, updatedAt: 1, rw: '99' } }, ...[0, -1, 1.5, null].map((rw) => ({ rev: { version: 1, updatedAt: 1, rw } })), { rev: null }, {}].flatMap((x) => [JSON.stringify(x), JSON.stringify(x, null, 2)]);
   eq('a newer app’s version told as by reading it', cases.map((c) => tooNewJson(c)), cases.map((c) => tooNew(stampOf(c))));
   eq('… not JSON: no', [tooNewJson('{"rw":99'), tooNewJson(''), tooNewJson(undefined)], [false, false, false]);
 }

@@ -17,9 +17,9 @@ setCurrentAccount('uT');
 const { SyncQueue } = await import('../src/local/syncqueue');
 const { ProjectLocks } = await import('../src/local/projectlock');
 const { contentMark, ProjectStore } = await import('../src/store');
-const { BackupWriter, LOG_MS, OpenAttempts, ProjectOpener, weigh } = await import('../src/opening');
+const { BackupWriter, OpenAttempts, ProjectOpener, weigh } = await import('../src/opening');
 const { bigBackups } = await import('../src/local/bigbackup');
-const { LEGACY_KEY, slotKey, WindowBackups } = await import('../src/local/backup');
+const { LEGACY_KEY, parseBackup, slotKey, WindowBackups } = await import('../src/local/backup');
 const { nextRev } = await import('../src/caps');
 connectivity.report(false);
 
@@ -62,7 +62,7 @@ let ls = new FakeStorage();
 let nId = 0;
 let opened = 0;
 
-function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?: boolean; session?: FakeStorage } = {}) {
+function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?: boolean; session?: FakeStorage; wait?: number } = {}) {
   const w = { shown: newProject(), dirty: false, at: 1000, joins: null as string | null, quota: 0 };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
@@ -81,7 +81,7 @@ function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?:
     bases.set(`local:${path}`, { content, version: '1' });
     return content;
   };
-  const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big === null ? undefined : (o.big ?? bigBackups()), account: () => 'uT', sudden: true });
+  const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, logWaitMs: o.wait, big: o.big === null ? undefined : (o.big ?? bigBackups()), account: () => 'uT', sudden: true });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   const timers = new Map<number, { fn: () => void; at: number }>();
   let tid = 0;
@@ -198,7 +198,7 @@ for (const place of ['memory', 'drive', 'local', 'shared'] as const) {
       opened = 0;
       const r = await N.opener.restoreLast();
       desktop(false);
-      const all = ['původní', ...(big ? ['velký'] : []), 'předtím', ...(ms > LOG_MS ? ['poslední'] : [])];
+      const all = ['původní', ...(big ? ['velký'] : []), 'předtím', ...(ms >= 600 ? ['poslední'] : [])];
       got.push([r.r, texts(N.w.shown), N.store.locKey, N.store.pending, r.kept ?? null, opened, (place === 'drive' || place === 'local' ? /Doplnil jsem je ze zálohy/ : /Obnovena záloha/).test(r.note ?? '') || N.w.joins === 'pG']);
       want.push([true, all, place === 'drive' ? `drive:${id}` : place === 'local' ? `local:${DIR}/${id}.aidraft.json` : null, place === 'drive' || place === 'local', null, place === 'local' ? 1 : 0, true]);
       N.kill({});
@@ -415,6 +415,220 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   await N.opener.restoreLast();
   eq('big: ended while a new row was being stored – the state before is whole', texts(N.w.shown), ['původní', 'velký', 'zapsané']);
   N.kill({});
+}
+
+// ==================================================================== found by the independent reading
+{
+  // Two tabs crashed together: the first one started fills in the backups of both – the second one says it too
+  await clean();
+  const [s1, s2] = [new FakeStorage(), new FakeStorage()];
+  const A = await begin('G1', 'drive', false, { session: s1 });
+  const text = drive.get('G1')!;
+  const B = await begin('G2', 'drive', false, { session: s2 });
+  drive.set('G1', text);
+  const disk = ls.snapshot();
+  for (const W of [A, B]) {
+    W.type('konec');
+    await W.go(700);
+  }
+  await wait(10);
+  A.kill(disk);
+  B.kill(disk);
+  const said: unknown[] = [];
+  for (const [i, session] of [s1, s2].entries()) {
+    const N = open(`G${i + 1}n`, { session });
+    const r = await N.opener.restoreLast();
+    said.push([texts(N.w.shown), /Doplnil jsem je ze zálohy/.test(r.note ?? '')]);
+    N.kill(ls.snapshot());
+  }
+  eq('two tabs after a crash: both have the last words and say so', said, [[['původní', 'konec'], true], [['původní', 'konec'], true]]);
+}
+{
+  // A long project whole in localStorage (millions of characters): it stays as new there as before
+  await clean();
+  const W = await begin('G3', 'memory', false);
+  W.w.shown = { ...W.w.shown, blocks: [...W.w.shown.blocks, { id: 'dl', type: 'action', text: 'y'.repeat(2_000_000) } as Block] };
+  for (let i = 0; i < 60; i++) {
+    W.type(`v${i}`);
+    await W.go(400);
+  }
+  const at = JSON.parse(ls.getItem(slotKey(W.backups.id!))!) as BackupData;
+  const lag = 59 - Number(texts(at.project).at(-1)!.slice(1));
+  W.type('zavřeno');
+  W.writer.writeNow();
+  eq('a long project: localStorage at most some seconds behind, and nothing at the end', [lag <= 13, texts((JSON.parse(ls.getItem(slotKey(W.backups.id!))!) as BackupData).project).at(-1)], [true, 'zavřeno']);
+  W.kill({});
+}
+{
+  // The clock set back an hour: the journal still counts
+  await clean();
+  const W = await begin('G4', 'memory', false);
+  const now = Date.now;
+  Date.now = () => now() - 3_600_000;
+  try {
+    W.type('dřív');
+    await W.go(2000);
+    await W.backups.settled();
+    await wait(5);
+    const disk = ls.snapshot();
+    W.type('po posunu');
+    await W.go(700);
+    await wait(10);
+    W.kill(disk);
+    const N = open('G4n');
+    await N.opener.restoreLast();
+    eq('the clock set back: the last words are there', texts(N.w.shown), ['původní', 'dřív', 'po posunu']);
+    N.kill({});
+  } finally {
+    Date.now = now;
+  }
+}
+{
+  // The database doesn't answer at the start: the backup as the browser kept it, soon
+  await clean();
+  const W = await begin('G5', 'memory', false);
+  W.type('v prohlížeči');
+  await W.go(2000);
+  await W.backups.settled();
+  W.kill(ls.snapshot());
+  const never = () => new Promise<never>(() => undefined);
+  const N = open('G5n', { wait: 100, big: { ...bigBackups(), logs: never, readLog: never } });
+  const t0 = Date.now();
+  await N.opener.restoreLast();
+  eq('the database silent at the start: one short wait', [texts(N.w.shown), Date.now() - t0 < 1500], [['původní', 'v prohlížeči'], true]);
+  N.kill({});
+}
+{
+  // A project opened while the journals are still being read: their words get into it all the same
+  await clean();
+  const W = await begin('G6', 'drive', false);
+  const disk = ls.snapshot();
+  W.type('ještě');
+  await W.go(700);
+  await wait(10);
+  W.kill(disk);
+  const real = bigBackups();
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  const N = open('G6n', { big: { ...real, logs: async () => (await gate, real.logs!()) } });
+  const start = N.backups.start({ abandoned: false });
+  const opening = N.opener.openDrive({ id: 'G6', name: 'G6.aidraft.json' });
+  setTimeout(go, 60);
+  await Promise.all([start, opening]);
+  eq('opened while the journals are being read: nothing missing', texts(N.w.shown), ['původní', 'ještě']);
+  N.kill({});
+}
+{
+  // Tidying judges a backup by its journal too; one thrown away takes a journal left alone with it
+  await clean();
+  const W = await begin('G7', 'drive', false);
+  await W.store.flush();
+  await W.go(3000);
+  await W.writer.write();
+  await W.backups.settled();
+  const N = open('G7n');
+  await N.backups.start({ abandoned: false });
+  await N.opener.openDrive({ id: 'G7', name: 'G7.aidraft.json' });
+  const id = W.backups.id!;
+  const disk = ls.getItem(slotKey(id))!;
+  const saved = { ...(JSON.parse(disk) as BackupData), pending: false, dirty: false };
+  const project = { ...(saved.project as Project), blocks: [...(saved.project as Project).blocks, { id: 'zz', type: 'action', text: 'jen v žurnálu' } as Block] };
+  W.kill({ ...ls.snapshot(), [slotKey(id)]: JSON.stringify(saved) });
+  const big = bigBackups();
+  const { project: _p, ...rest } = saved;
+  await big.log!(id, { at: saved.at! + 50, content: JSON.stringify({ patch: null, rest: { ...rest, at: saved.at! + 50, pending: true } }), n: 'nz' }, { n: 'nz', content: JSON.stringify(project) });
+  const M = open('G7m');
+  await M.backups.cleanup();
+  eq('tidying: a backup whose journal has more stays', texts((parseBackup(ls.getItem(slotKey(id))) as BackupData | null)?.project).at(-1), 'jen v žurnálu');
+  ls.removeItem(slotKey(id));
+  await big.log!('sama1', { at: 5, content: JSON.stringify({ patch: null, rest: { ...rest, at: 5 } }), n: 'n5' }, null);
+  eq('thrown away with nothing in localStorage: its journal goes too', [await M.backups.discard('sama1'), (await journal()).some((k) => k.endsWith('sama1'))], ['done', false]);
+  M.kill({});
+  N.kill({});
+}
+{
+  // Hidden while a big project's row is being stored, then written on: the row stored later never takes the journal back
+  await clean();
+  const real = bigBackups();
+  let hold: ((ok: boolean) => void) | null = null;
+  const W = await begin('G8', 'memory', true, { big: { ...real, putNow: (...a) => { const p = real.putNow!(...a); return p && { key: p.key, stored: new Promise<boolean>((r) => (hold = r)) }; } } });
+  W.type('skryto');
+  W.writer.writeNow();
+  await wait(5);
+  W.type('a dál');
+  await W.go(700);
+  await wait(10);
+  hold!(true);
+  await wait(20);
+  const disk = ls.snapshot();
+  W.kill(disk);
+  const N = open('G8n');
+  await N.opener.restoreLast();
+  eq('a row stored after more was written: nothing of it lost', texts(N.w.shown), ['původní', 'velký', 'skryto', 'a dál']);
+  N.kill({});
+}
+{
+  // No row yet and the page ends before the one asked for is there: the journal still has it
+  await clean();
+  const real = bigBackups();
+  const W = await begin('G9', 'memory', false, { big: { ...real, putNow: () => ({ key: 'wbak:zzz-nikdy-abc', stored: new Promise<boolean>(() => undefined) }) } });
+  W.type('v žurnálu');
+  await W.go(700);
+  await wait(10);
+  W.type('q'.repeat(5.4 * 1024 * 1024));
+  W.writer.writeNow();
+  W.kill(ls.snapshot());
+  const N = open('G9n');
+  await N.opener.restoreLast();
+  eq('the page ended before the row asked for was there: the journal is read', texts(N.w.shown).slice(0, 2), ['původní', 'v žurnálu']);
+  N.kill({});
+}
+{
+  // A damaged backup never keeps a good file closed
+  await clean();
+  const text = JSON.stringify(proj('Dobrý', 'v souboru'));
+  drive.set('GA', text);
+  const N = open('GAn');
+  await N.backups.start({ abandoned: false });
+  const r = await N.opener.openBackupData({ project: { meta: { title: 'Dobrý' }, blocks: 5 }, loc: { kind: 'drive', fileId: 'GA' }, name: 'Dobrý', pending: true, at: 5, uid: 'uT' }, { onDiffers: 'unsaved' });
+  eq('a damaged backup: the file is opened', [r.r, texts(N.w.shown)], [true, ['v souboru']]);
+  N.kill({});
+}
+
+// ==================================================================== nothing long made again (#825)
+for (const place of ['memory', 'drive'] as const) {
+  await clean();
+  const W = await begin(place === 'drive' ? 'H2' : 'H1', place, true);
+  if (place === 'drive') await W.store.flush();
+  W.type('první');
+  await W.go(6000);
+  if (place === 'drive') await W.store.flush();
+  await W.backups.settled();
+  const { stringify } = JSON;
+  let long = 0;
+  JSON.stringify = ((...a: Parameters<typeof stringify>) => {
+    const r = stringify(...a);
+    if (r?.length > 1_000_000) long++;
+    return r;
+  }) as typeof stringify;
+  try {
+    for (let i = 0; i < 40; i++) {
+      const b = [...W.w.shown.blocks];
+      b[0] = { ...b[0], text: `${b[0].text}a` };
+      W.w.shown = { ...W.w.shown, blocks: b };
+      if (place === 'drive') W.store.changed();
+      W.writer.changed();
+      W.writer.schedule();
+      await W.go(400);
+    }
+    if (place === 'drive') await W.store.flush();
+    await W.writer.write();
+    await W.backups.settled();
+  } finally {
+    JSON.stringify = stringify;
+  }
+  eq(`writing in one paragraph of a big project (${place}): the rest is never converted again`, long, 0);
+  W.kill({});
 }
 
 // ==================================================================== to the letter (#825)

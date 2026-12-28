@@ -1711,11 +1711,16 @@ export function locKeyOf(loc: Location): string | null {
   return loc.kind === 'local' ? `local:${loc.dir}/${loc.file}` : loc.kind === 'drive' ? `drive:${loc.fileId}` : null;
 }
 
+/** How many times a location was written by this window: of two prints being made only the later one stays. */
+const wroteLast = new Map<string, number>();
+
 /** What this device last wrote to a location, as a work print (F6b, D-066). Unreadable content: nothing. */
 export async function recordWrote(loc: string, content: string, held: Held | null = null): Promise<void> {
   // Only a shared project needs it (no parsing of every autosave of the others).
   if (!content.includes('"share":{')) return;
   let print: string;
+  const n = (wroteLast.get(loc) ?? 0) + 1;
+  wroteLast.set(loc, n);
   try {
     const raw = JSON.parse(content) as unknown;
     await breathOver(content);
@@ -1725,6 +1730,7 @@ export async function recordWrote(loc: string, content: string, held: Held | nul
   } catch {
     return;
   }
+  if (wroteLast.get(loc) !== n) return; // written again meanwhile: that one says it
   await putDoc({ key: `wrote:${loc}`, content: print, version: loc, ...(held ? { info: { held } } : {}) });
 }
 

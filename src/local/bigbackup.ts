@@ -74,6 +74,7 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
           tx.onabort = () => r(false);
           const docs = tx.objectStore('docs');
           if (base) docs.put({ key: LOG_BASE + id, content: base.content, info: { n: base.n }, updatedAt: entry.at });
+          else if (entry.n === null) docs.delete(LOG_BASE + id); // (of a content it says nothing of any more)
           docs.put({ key: LOG_PREFIX + id, content: entry.content, info: { n: entry.n }, updatedAt: entry.at });
           tx.commit?.();
         } catch {

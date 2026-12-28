@@ -98,13 +98,18 @@ function sameJson(a: unknown, b: unknown): boolean {
 function withoutRev(text: string): string | null {
   const at = text.indexOf('"rev":{');
   if (at < 0 || text.indexOf('"rev":{', at + 1) >= 0) return null;
-  const end = text.indexOf('}', at) + 1;
-  try {
-    JSON.parse(text.slice(at + 6, end));
-  } catch {
-    return null; // a brace in a name, or the stamp has parts of its own
+  // (It has a part of its own, `anc`; a brace may be in a name.)
+  for (let end = at, i = 0; i < 4; i++) {
+    end = text.indexOf('}', end) + 1;
+    if (!end) return null;
+    try {
+      JSON.parse(text.slice(at + 6, end));
+      return text.slice(0, at) + text.slice(end);
+    } catch {
+      /* not its end */
+    }
   }
-  return text.slice(0, at) + text.slice(end);
+  return null;
 }
 
 /**

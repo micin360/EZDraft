@@ -339,8 +339,15 @@ export class BackupWriter {
       this.writtenPending = pending;
       this.noteHeld(key, data.project as Project);
     };
+    // Changed again before its row got there: the journal is told from it at once.
+    const again = (ok: boolean) => {
+      if (!ok || id !== this.id || at === this.changes) return;
+      this.logDue = true;
+      this.log();
+    };
     if (w.r === 'ok') {
       kept();
+      void w.done?.then(again);
       if (data.unsent) this.schedule(); // the tab stays: soon they are in the queue, and the backup says so
       return true;
     }
@@ -349,6 +356,7 @@ export class BackupWriter {
       if (this.storing === at) this.storing = -1;
       if (id !== this.id) return;
       if (ok) kept();
+      again(ok);
       if (!ok || data.unsent) this.schedule();
     });
     return false;
@@ -681,7 +689,7 @@ export function goesOn(file: Project, backup: Project): boolean {
 }
 
 /** What a backup's unsaved changes are to the content of its file: `kept` – not put into it, `lost` – not there. */
-type Weighed = { kept: boolean; lost: boolean; /** The project with them, when they only wait to be saved into it. */ ahead: Project | null };
+type Weighed = { kept: boolean; lost: boolean; /** Not a project. */ damaged?: true; /** The project with them, when they only wait to be saved into it. */ ahead: Project | null };
 
 /**
  * The one place that decides it, however the project is opened (D-073, D-256, D-263). `content`: the file as it is. A
@@ -696,7 +704,7 @@ export function weigh(data: BackupData, file: Project, content: string): Weighed
     const kept = !sameContent(file, own);
     return { kept, lost: false, ahead: kept && goesOn(file, own) && (data.loc?.kind === 'drive' || (data.loc?.kind === 'local' && data.base === contentMark(content))) ? own : null };
   } catch {
-    return { kept: true, lost: false, ahead: null };
+    return { kept: true, lost: false, damaged: true, ahead: null };
   }
 }
 
@@ -1363,7 +1371,7 @@ export class ProjectOpener {
         ? (content: string) => {
             try {
               const w = weigh(data, normalizeProject(JSON.parse(content)), content);
-              return !w.kept || !!w.ahead;
+              return !w.kept || !!w.damaged || !!w.ahead;
             } catch {
               return true;
             }

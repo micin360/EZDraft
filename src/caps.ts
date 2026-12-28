@@ -108,7 +108,7 @@ export const tooNewJson = (json: string | undefined): boolean => !!json && level
 function levelAbove(json: string): boolean {
   for (let at = json.indexOf('"rw"'); at >= 0; at = json.indexOf('"rw"', at + 4)) {
     const n = /^\s*:\s*(\d+)\s*[,}]/.exec(json.slice(at + 4, at + 40));
-    if (!n || Number(n[1]) > APP_LEVEL) return true;
+    if (!n || Number(n[1]) > APP_LEVEL || Number(n[1]) < 1) return true; // (0 = damaged: told by reading it)
   }
   return false;
 }
