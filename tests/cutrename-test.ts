@@ -482,7 +482,7 @@ native = true;
   const ways: [string, (w: W, name: string) => Promise<unknown>][] = [
     ['Uložit jako', (w, name) => (w.store.set({ kind: 'memory' }, name), w.store.saveAsLocal())],
     ['a new network project', (w, name) => {
-      const host = { store: w.store, attempts: new OpenAttempts(() => w.shown), load: (p: Project) => void (w.shown = p), beforeSwitch: async () => (await wait(5), true), afterOpen() {}, notify() {}, errMsg: String, rejoin() {} };
+      const host = { store: w.store, attempts: new OpenAttempts({ project: () => w.shown, store: w.store }), load: (p: Project) => void (w.shown = p), beforeSwitch: async () => (await wait(5), true), afterOpen() {}, notify() {}, errMsg: String, rejoin() {} };
       return new ProjectOpener(host as never).newProject(project('Nový.'), name, 'network');
     }],
   ];
