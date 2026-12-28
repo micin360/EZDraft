@@ -158,26 +158,31 @@ for (const first of [1, 2]) {
   clock.run();
   eq('a record decided about and deleted: not made again', [had > 0, back.records(), back.told], [true, [], []]);
 }
-// A note written for long: thousands of versions, the user's word taken out since.
-{
+// A note written for long: thousands of versions, the user's word taken out since – they wrote most of it, or the other one after them.
+for (const who of ['the user', 'the other one'] as const) {
   const { clock, all, type } = two();
   const [a, b] = all;
   const words = Array.from({ length: 700 }, (_, i) => ` slovo${i}`).join('');
-  for (let i = 1; i <= 5_000; i++) {
-    a.p.research!.notes[0].text = `Ranní mlha leží nad řekou${words.slice(0, i)}.`;
-    a.push();
-  }
+  const long = (d: Device, start: string) => {
+    for (let i = 1; i <= 5_000; i++) {
+      d.p.research!.notes[0].text = `${start}${words.slice(0, i)}.`;
+      d.push();
+    }
+  };
+  if (who === 'the user') long(a, 'Ranní mlha leží nad řekou');
   type(a, 100, ' zvon', 'mlha');
   clock.at(1_100, () => a.close());
   clock.run();
   type(b, 3_000, '<<<<<', 'zvon', 100);
+  clock.run();
+  if (who === 'the other one') long(b, 'Ranní mlha leží nad řekou');
   clock.run();
   const t0 = cpuMs();
   const back = a.reopen(11);
   const t1 = cpuMs();
   clock.run();
   const ms = cpuMs() - t1;
-  console.log(`TIME a note of 5000 versions opened again: ${Math.round(t1 - t0)} ms, looked at: ${Math.round(ms)} ms`);
-  eq('a note of 5000 versions: looked at in a moment', [ms < 3_000 || ms, back.records(), back.text === b.text], [true, [], true]);
+  console.log(`TIME a note of 5000 versions of ${who} opened again: ${Math.round(t1 - t0)} ms, looked at: ${Math.round(ms)} ms`);
+  eq(`a note of 5000 versions of ${who}: looked at in a moment`, [ms < 1_500 || ms, back.records(), back.text === b.text], [true, [], true]);
 }
 end();
