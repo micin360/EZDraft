@@ -1002,6 +1002,67 @@ d.push();
 e.receive(d);
 watch([e], ['e'], 300_000);
 eq('#817 an old place only near its words: not written', e.records, 0);
+// … the same in a project opened with it.
+await both();
+for (const m of [...d.p.notes, ...d.p.research!.cites, ...d.p.bible.marks!]) Object.assign(m, { start: MID + 2, end: MID + 7 });
+d.engine!.pushData(d.p);
+e.receive(d);
+await opens(d);
+f.now += 600_000;
+f.push();
+f.records = 0;
+d.type(0, 'Tma. ');
+d.push();
+f.receive(d);
+watch([f], ['f'], 300_000);
+eq('#817 … nor by one who opened the project with it', f.records, 0);
+// Read anew from the shared document (connected again): not known until some time passes.
+await both();
+e.receive(d, false);
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 taken in anew a moment ago: not written', e.records, 0);
+// In doubt with the places as they were: nobody confirmed them.
+for (const first of [false, true]) {
+  await both();
+  if (first) {
+    // (Confirmed once, then in doubt again.)
+    d.type(0, 'Tma. ');
+    d.type(d.text().length, ' Ano.');
+    d.push();
+    e.receive(d);
+    d.push(true);
+    e.receive(d);
+  }
+  const at = d.text().indexOf('tri');
+  d.type(at, 'x');
+  d.type(d.text().length, ' Konec');
+  d.push();
+  e.receive(d);
+  d.type(0, 'Ne. ');
+  d.push();
+  e.receive(d);
+  watch([e], ['e'], 300_000);
+  eq(`#817 in doubt, the places not written since${first ? ' (confirmed before)' : ''}: not written`, e.records, 0);
+}
+// Written before the marks here too: the places are this device's own to write, after its pause.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+gone(e);
+e.type(0, 'Ne. ');
+eq('#817 written here meanwhile: nothing to take over', e.places.takeOver([], 'e'), false);
+// Their paragraph is not in the script here any more.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+gone(e);
+e.ed.applyExternal(e.ed.getBlocks().filter((b) => b.id !== 'a'), true, []);
+eq('#817 the paragraph is gone: nothing to take over', e.places.takeOver([], 'e'), false);
 // The words are rewritten here while the places are waited for.
 await both();
 d.type(0, 'Tma. ');

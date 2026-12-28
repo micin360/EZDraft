@@ -348,7 +348,6 @@ export class MarkFollower {
       const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && (!k.unsure || k.confirmed) && now !== undefined && isAt(now, to);
       if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
       else if (was !== now) {
-        if (!this.late.size) this.looked = this.clock();
         // (Written after the words: the places are still the other one's to write.)
         const by = to.start === start ? this.late.get(key)?.by : this.host.senders?.();
         this.late.set(key, { by: by ?? new Set() });
