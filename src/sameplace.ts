@@ -3,6 +3,7 @@ import { isBesides } from './cloud/overwrites';
 import { isTextPlace } from './local/merge';
 import { addedIn, allIn, writtenOn } from './local/mergetext';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from './types';
+import { textDiff } from './textdiff';
 import { samePlace, WRITING_MS } from './writingplace';
 
 /**
@@ -53,11 +54,15 @@ function wordsOf(t: string): Map<string, number> {
 /** `words` with those the user put in and took out when they made `now` of `was`. */
 function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string, now: string): Map<string, number> {
   const out = new Map(words);
-  const [a, b] = [wordsOf(was), wordsOf(now)];
+  // (Only the words that were changed: this is done with every letter, in a long text too.)
+  let { p, oldEnd, newEnd } = textDiff(was, now);
+  while (p > 0 && /\S/.test(was[p - 1])) p--;
+  while (oldEnd < was.length && /\S/.test(was[oldEnd])) oldEnd++, newEnd++;
+  const [a, b] = [wordsOf(was.slice(p, oldEnd)), wordsOf(now.slice(p, newEnd))];
   for (const w of new Set([...a.keys(), ...b.keys()])) {
     const more = (b.get(w) ?? 0) - (a.get(w) ?? 0);
     // (Written right before somebody's word, „žJana“, and then parted from it: that one is not the user's.)
-    const least = [...b.keys()].some((x) => x !== w && x.includes(w)) ? -Infinity : 0;
+    const least = more < 0 && [...b.keys()].some((x) => x !== w && x.includes(w)) ? -Infinity : 0;
     if (more > 0 || (more < 0 && (out.has(w) || least < 0))) out.set(w, Math.max(least, (out.get(w) ?? 0) + more));
   }
   return out;
@@ -451,7 +456,7 @@ export class SamePlace {
     const own = [...w.texts.map((x) => ({ ...x, base: w.base })), ...past.filter((x) => !x.theirs)];
     // (An earlier form of theirs too, with what a collaborator put elsewhere meanwhile – not a text without any word of the user's.)
     // (Of the user's own conflict the other side is left to its writer. Of two others its writer's window may be closed or away; what the two texts differ in is what may be lost.)
-    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && [...wordsOf(t).keys()].some((y) => x.words?.has(y)))));
+    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && [...wordsOf(t).keys()].some((y) => (x.words?.get(y) ?? -1) >= 0))));
     for (const { base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...(sides.length === 2 ? sides : []).map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, base, words: undefined, theirs: true }))]) {
       const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false, words: t.words }, theirs, seen: now };
       if (t.last === base || !isTextPlace(w.place, !isNumber(t.last)) || !this.still(x, now)) continue;

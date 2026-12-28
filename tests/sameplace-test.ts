@@ -4,6 +4,7 @@ import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten } from '.
 import { writtenOn } from '../src/local/mergetext';
 import { newNote } from '../src/research';
 import { SamePlace } from '../src/sameplace';
+import { cpuMs } from './cputime';
 import { newProject, type ConflictPlace, type Project } from '../src/types';
 
 let fails = 0;
@@ -690,6 +691,30 @@ for (const [name, put, other, now] of [
   x.remote('Vchází žena Jana, sestra');
   x.rest();
   eq('a full stop of the user\'s written over: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
+  // A word that was there before, only written on by the user, makes nobody's text theirs.
+  const x = setup('Stojí Jan. Vchází');
+  x.type('Stojí Jana. Vchází');
+  x.remote('Stojí Jana. Vchází žena');
+  x.type('Stojí Jana. Vchází žena sama');
+  x.remote('Stojí Jana. Vchází žena sama', ['Stojí Jan. Vchází žena', 'Stojí Jan. Vchází žen ']);
+  x.rest();
+  eq('a record of two others, the user corrected a word elsewhere: taken out', x.open(), []);
+  x.remote('Stojí Jana. Vchází žen a Petr sama');
+  x.rest();
+  eq('… the word of one of them gone: told', x.open().some((c) => c.some((t) => t?.includes('žena'))), true);
+}
+{
+  // Writing in a long text costs nothing that grows with it.
+  const long = Array.from({ length: 2000 }, (_, i) => `slovo${i}`).join(' ');
+  const x = setup(`${long} ${long.slice(0, 20)}`);
+  let v = x.p.research!.notes[0].text;
+  const t0 = cpuMs();
+  for (let i = 0; i < 300; i++) x.type((v += i % 6 ? 'a' : ' '));
+  const ms = (cpuMs() - t0) / 300;
+  console.log(`TIME a letter in a text of 2000 words: ${ms.toFixed(3)} ms`);
+  eq('a letter in a text of 2000 words: well under 2 ms', ms < 2 || ms, true);
 }
 {
   // … after a step back.
