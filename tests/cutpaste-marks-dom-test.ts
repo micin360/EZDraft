@@ -387,5 +387,36 @@ for (const [name, cut, paste] of MOVES)
     }
 }
 
+// ---- … and on both sides of a word further in what stayed: the step is taken back, the marks go with the word
+{
+  const e = new Device();
+  await fresh();
+  d.share(1);
+  await e.load(clone(d.p));
+  e.share(2, d);
+  both(d, e);
+  d.cut(['a1', 0], ['a2', 13]);
+  d.now += 6_000;
+  d.push(true);
+  both(d, e);
+  e.type('a2', e.text('a2')!.indexOf('tri') + 3, ' a potom ještě jedno slovo navíc');
+  e.type('a2', e.text('a2')!.indexOf('dva') + 3, ' tam');
+  e.now += 6_000;
+  e.push(true);
+  both(e, d);
+  const look = (what: string, begin: string) => {
+    const t = d.text('a2')!;
+    const at = t.indexOf('slovo tri');
+    eq(`a collaborator wrote on both sides of a word that stayed: ${what}`, [t, d.p.notes[8].start, d.p.research!.cites[8].start, d.p.bible.marks![8].start], [`${begin}slovo dva tam, slovo tri a potom ještě jedno slovo navíc.`, at, at, at]);
+  };
+  look('before', '');
+  d.undo();
+  look('Zpět', 'slovo jedna, ');
+  d.redo();
+  look('Znovu', '');
+  d.undo();
+  look('Zpět again', 'slovo jedna, ');
+}
+
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
