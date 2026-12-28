@@ -87,6 +87,8 @@ function fewer(gone: string, put: string): string[] {
 }
 /** So many letters before a word say which one of the same words it is. */
 const BEFORE = 20;
+/** The same word at the same place – also with somebody's words put in further before it meanwhile (#811). */
+const sameEnds = (a: string, b?: string) => b !== undefined && (a === b || (Math.min(a.length, b.length) > 4 && (a.endsWith(b) || b.endsWith(a))));
 /** What the user wrote: the words they put in and how many times (0 = taken out again), and the last one with what is before it. */
 interface Wrote {
   words: Map<string, number>;
@@ -116,7 +118,7 @@ function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): 
     } else if (more < 0) {
       if (n <= 0 && within(b)) out.set(w, n + more);
       // (Is it there more times than the user put it in, the one taken out may be theirs – but for the one just written, #810.)
-      else if (n > 0 && (before + w === had?.at || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
+      else if (n > 0 && (sameEnds(before + w, had?.at) || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
     }
   }
   return { words: out, at };
