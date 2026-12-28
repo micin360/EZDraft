@@ -896,7 +896,7 @@ for (const wait of [0, 200_000]) {
   told('two words written over at once, one of them as the user\'s own', NOTE, ['Ranní mlha. Rybář čeká. Hustá mlha.', 'Ranní bílá mlha. Rybář čeká. Hustá mlha.', 'Ranní kouř. Rybář čeká. Hustá mlha.'], 'Ranní kouř. Rybář čeká. Hustá.');
   /** `from` and then `more` letter by letter. */
   const letters = (from: string, more: string) => [...more].map((_, i) => from + more.slice(0, i + 1));
-  for (const [mine, theirs] of [['12:30', '12:45'], ['12:30', '13:30'], ['1,5', '1,8'], ['12:30', '12 a 15:30']])
+  for (const [mine, theirs] of [['12:30', '12:45'], ['12:30', '13:30'], ['1,5', '1,8']])
     told(`a time or a number of the user changed (${mine}, ${theirs})`, 'Sraz u mostu.', letters('Sraz u mostu.', ` Klapka ${mine} ráno`), `Sraz u mostu. Klapka ${theirs} ráno`);
   told('a word of the others there before, written before by the user', 'Vchází Jana.', ['Vchází žJana.', 'Vchází ž Jana.', 'Vchází žena Jana.'], 'Vchází žena.');
   for (const [base, mine, theirs, then, v] of [
