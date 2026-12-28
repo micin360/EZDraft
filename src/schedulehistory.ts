@@ -110,8 +110,10 @@ export type Applied =
       separators: number;
       /** The step as it was really made (without what was left out): what the opposite step takes back. */
       step: ScheduleStep;
-      /** Strips whose rank is another one than the older steps know: id, that one, the one it has now. */
+      /** Strips whose rank is another one now: id, the old one, the new one. */
       ranks: [string, string, string][];
+      /** The same of the strips put back: the old one = the one the step had for them. */
+      placed: [string, string, string][];
     };
 
 /** The fields the step changed put into the record as it is now; null = one of them was changed meanwhile. */
@@ -126,13 +128,8 @@ function rebaseFields(from: string, to: string, cur: string): string | null {
   return stableStringify(c);
 }
 
-/** Whether a collaborator moved the strip within its day since the step: another place among the same strips and another rank. */
-function movedWithin(id: string, from: Change, cur: ScheduleEntries, day: string): boolean {
-  const rank = from.get(`rank:${id}`);
-  if (rank === undefined || rank === cur.get(`rank:${id}`)) return false;
-  const [was, now] = [ids(from.get(`order:${day}`)), ids(cur.get(`order:${day}`))];
-  return was.filter((x) => now.includes(x)).indexOf(id) !== now.filter((x) => was.includes(x)).indexOf(id);
-}
+/** Whether a collaborator moved the strip within its day since the step: our own new ranks the steps know (`reranked`). */
+const movedWithin = (id: string, from: Change, cur: ScheduleEntries): boolean => from.get(`rank:${id}`) !== cur.get(`rank:${id}`);
 
 /** Undoes / redoes a step on the plan as it is now. Nothing is changed unless `ok`. `scenes`: ids of the script's scenes. */
 export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 'undo' | 'redo', scenes: ReadonlySet<string>): Applied {
@@ -201,7 +198,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
       continue;
     }
     if (c === undefined) return no(WHY.stripGone);
-    if (day !== was && strip(c).day === was && movedWithin(id, from, cur, was)) return no(WHY.order);
+    if (day !== was && strip(c).day === was && movedWithin(id, from, cur)) return no(WHY.order);
     if (t === undefined) {
       if (c !== f) return no(WHY.changed);
       set.set(k, undefined);
@@ -227,7 +224,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
     const moved = both(f) !== both(want) && step.moved !== undefined && f.includes(step.moved) && want.includes(step.moved) ? step.moved : null;
     if (moved !== null) {
       if (!now.includes(moved)) return no(day === null ? WHY.dayGone : cur.has(`strip:${moved}`) ? WHY.moved : WHY.stripGone);
-      if (day === null ? movedAway(moved, f, now) : movedWithin(moved, from, cur, day)) return no(WHY.order);
+      if (day === null ? movedAway(moved, f, now) : movedWithin(moved, from, cur)) return no(WHY.order);
     }
     orders.set(k, relist(f, want, now, moved));
     if (day !== null) for (const id of want) if (id === moved || !f.includes(id)) placed.add(id);
@@ -238,19 +235,22 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
   write(s, set, orders, placed, to);
   const made = scheduleEntries(s);
   const ranks: [string, string, string][] = [];
+  const put: [string, string, string][] = [];
   for (const [k, v] of made) {
     if (!k.startsWith('rank:')) continue;
-    const was = placed.has(k.slice(5)) ? to.get(k) : cur.get(k);
-    if (was !== undefined && was !== v) ranks.push([k.slice(5), was, v]);
+    const id = k.slice(5);
+    const was = placed.has(id) ? to.get(k) : cur.get(k);
+    if (was !== undefined && was !== v) (placed.has(id) ? put : ranks).push([id, was, v]);
   }
-  return { ok: true, elsewhere, noScene, separators, step: asMade(step, dir, out, made), ranks };
+  return { ok: true, elsewhere, noScene, separators, step: asMade(step, dir, out, made), ranks, placed: put };
 }
 
-/** Whether a collaborator moved this day: the others stand as they did, it does not. */
+/** Whether a collaborator moved this day (days have no rank to tell it): only it stands elsewhere, or beside none of its neighbours. */
 function movedAway(id: string, was: string[], now: string[]): boolean {
   const [a, b] = [was.filter((x) => now.includes(x)), now.filter((x) => was.includes(x))];
   const rest = (l: string[]) => l.filter((x) => x !== id).join('\n');
-  return a.join('\n') !== b.join('\n') && rest(a) === rest(b);
+  const [i, j] = [a.indexOf(id), b.indexOf(id)];
+  return a.join('\n') !== b.join('\n') && (rest(a) === rest(b) || (a[i - 1] !== b[j - 1] && a[i + 1] !== b[j + 1]));
 }
 
 /** The step `from` → `to` made in the order as it is now: only what it moved, added or removed changes its place. */
@@ -258,10 +258,15 @@ function relist(from: string[], to: string[], cur: string[], moved: string | nul
   const out = cur.filter((x) => x !== moved && !(from.includes(x) && !to.includes(x)));
   to.forEach((id, i) => {
     if (id !== moved && (from.includes(id) || out.includes(id))) return;
-    // After the nearest one that stood before it, else before the nearest one after it.
-    for (let j = i - 1; j >= 0; j--) if (out.includes(to[j])) return void out.splice(out.indexOf(to[j]) + 1, 0, id);
-    const next = to.slice(i + 1).find((x) => out.includes(x));
-    out.splice(next === undefined ? out.length : out.indexOf(next), 0, id);
+    // Where the fewest of the others stand on the other side of it than they should (they may be in another order now).
+    const [before, after] = [to.slice(0, i), to.slice(i + 1)];
+    let wrong = out.filter((x) => before.includes(x)).length;
+    let [at, least] = [0, wrong];
+    out.forEach((x, k) => {
+      wrong += before.includes(x) ? -1 : after.includes(x) ? 1 : 0;
+      if (wrong < least) [at, least] = [k + 1, wrong];
+    });
+    out.splice(at, 0, id);
   });
   return out;
 }
@@ -306,32 +311,29 @@ function write(s: ShootingSchedule, set: Change, orders: Map<string, string[]>, 
   for (const d of s.days) {
     const o = orders.get(`order:${d.id}`);
     if (!o) continue;
-    const put = o.some((id) => placed.has(id));
-    // (As a move does: the others get valid ranks first – never in a day something is only taken from.)
-    if (put) {
-      d.items = d.items.filter((it) => !placed.has(it.id) && o.includes(it.id));
-      ensureRanks(d);
-    }
     d.items = o.flatMap((id) => items.get(id) ?? []);
-    if (put) rankPlaced(d, placed, to);
+    if (o.some((id) => placed.has(id))) rankPlaced(d, placed, to);
   }
   const days = orders.get('days');
   if (days) s.days.sort((a, b) => days.indexOf(a.id) - days.indexOf(b.id));
 }
 
-/** The strips put into the day get the rank they had, or one between their neighbours; no other strip changes. */
+/** The strips put into the day get the rank they had, or one between their neighbours; no other strip changes (unless there is no room). */
 function rankPlaced(day: ShootingDay, placed: ReadonlySet<string>, to: Change) {
   const GAP = 1e-9;
+  const others = day.items.filter((it) => !placed.has(it.id));
+  if (others.some((it) => it.rank === undefined)) ensureRanks({ ...day, items: others }); // (an older file)
+  let room = true;
   day.items.forEach((it, i) => {
     if (!placed.has(it.id)) return;
     const lo = day.items[i - 1]?.rank;
     const hi = day.items.slice(i + 1).find((x) => !placed.has(x.id))?.rank;
-    const old = to.get(`rank:${it.id}`);
     const fits = (r: number) => (lo === undefined || r - lo > GAP) && (hi === undefined || hi - r > GAP);
-    if (old !== undefined && fits(Number(old))) it.rank = Number(old);
-    else it.rank = lo === undefined ? (hi === undefined ? 1 : hi - 1) : hi === undefined ? lo + 1 : (lo + hi) / 2;
+    const old = Number(to.get(`rank:${it.id}`) ?? NaN);
+    it.rank = fits(old) ? old : lo === undefined ? (hi === undefined ? 1 : hi - 1) : hi === undefined ? lo + 1 : (lo + hi) / 2;
+    room &&= fits(it.rank);
   });
-  ensureRanks(day); // (no room between two of them: the day is numbered anew)
+  if (!room) day.items.forEach((it, i) => (it.rank = i + 1));
 }
 
 export type StepResult =
@@ -414,6 +416,8 @@ export class ScheduleHistory {
     if (!h) return { r: 'none' };
     const a = applyScheduleStep(s, h, dir, scenes);
     if (!a.ok) return { r: 'skipped', label: h.label, why: a.why };
+    // (What was put back stands where the next step of the same direction left it.)
+    for (const [id, was, now] of a.placed) reranked(one, dir === 'undo' ? 'after' : 'before', id, was, now);
     for (const [id, was, now] of a.ranks) {
       reranked(this.undoStack, 'after', id, was, now);
       reranked(this.redoStack, 'before', id, was, now);

@@ -336,7 +336,7 @@ for (const [name, f, why] of [
   }
   {
     const [a] = meet((s) => moveStrip(s, 's1', 'd1', 3), (s) => moveStrip(s, 's3', 'd1', 0));
-    eq('another strip they moved: undone, theirs stays', [a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['s3', 's1', 's2', 'b1']]);
+    eq('another strip they moved: undone, theirs stays', [a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['s1', 's3', 's2', 'b1']]);
   }
   // Their strip at the place (and rank) of the one that comes back.
   {
@@ -411,6 +411,56 @@ for (const [name, f, why] of [
     d1.items.push(...d1.items.splice(0, 1).map((x) => ({ ...x, rank: 99 }))); // a collaborator's move of s1
     eq('numbered anew by our own later step', [a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: první', ['s2', 'b1', 's3', 's1']]);
   }
+  // They moved the same strip, though it stands at the same number again.
+  {
+    const [a] = meet((s) => moveStrip(s, 's1', 'd1', 1), (s) => (moveStrip(s, 's2', 'd1', 3), moveStrip(s, 's1', 'd1', 1)));
+    eq('the same number among the others', [a.step('undo'), at(a.p.schedule, 'd1')], [`Nejde vrátit: krok – ${WHY.order}.`, ['b1', 's1', 's3', 's2']]);
+    const [c, d] = meet((s) => moveStrip(s, 's1', 'd1', 3), (s) => moveStrip(s, 's3', 'd1', 0));
+    c.step('undo');
+    sync(c, d);
+    d.do('kolega', (s) => moveStrip(s, 's1', 'd1', 2));
+    sync(c, d);
+    const was = cloud(c.p);
+    eq('… for Znovu too', [c.step('redo'), cloud(c.p) === was], [`Nejde zopakovat: krok – ${WHY.order}.`, true]);
+  }
+  {
+    const [a, b] = pair();
+    a.do('čtvrtý den', (s) => (addDay(s).id = 'd4'));
+    a.do('krok', (s) => shift(s, 'd1', 1));
+    sync(a, b);
+    b.do('kolega', (s) => (shift(s, 'd1', 2), shift(s, 'd4', -1)));
+    sync(a, b);
+    eq('a day they moved along with another one', [a.step('undo'), a.p.schedule.days.map((d) => d.id)], [`Nejde vrátit: krok – ${WHY.order}.`, ['d2', 'd4', 'd3', 'd1']]);
+  }
+  // Its neighbour went away: it goes where it stands among the most of the others, never after the neighbour.
+  {
+    const [a] = meet((s) => removeDay(s, 'd1'), (s) => shift(s, 'd2', 1));
+    eq('the first day comes back as the first one', [a.step('undo'), a.p.schedule.days.map((d) => d.id)], ['Zpět: krok', ['d1', 'd3', 'd2']]);
+    const [c] = meet((s) => moveStrip(s, 's1', 'd1', 2), (s) => moveStrip(s, 's2', 'd1', 3));
+    eq('the first scene is the first one again', [c.step('undo'), at(c.p.schedule, 'd1')], ['Zpět: krok', ['s1', 'b1', 's3', 's2']]);
+    const [e] = meet((s) => shift(s, 'd1', 1), (s) => shift(s, 'd2', 2));
+    eq('it is there already: nothing done, and nothing said as done', [e.step('undo'), e.p.schedule.days.map((d) => d.id)], [`Nejde vrátit: krok – ${WHY.changed}.`, ['d1', 'd3', 'd2']]);
+  }
+  // The same rank in two days: a new one in the second is no news for the step in the first.
+  {
+    const [a, b] = pair();
+    a.do('do banky', (s) => moveStrip(s, 's2', BANK, 0));
+    a.do('první', (s) => moveStrip(s, 's5', 'd1', 1));
+    a.do('druhý', (s) => moveStrip(s, 's5', 'd2', 1));
+    a.step('undo');
+    sync(a, b);
+    b.do('kolega', (s) => (moveStrip(s, 's6', 'd2', 1), moveStrip(s, 's1', 'd1', 2)));
+    sync(a, b);
+    eq('the same rank in two days', [a.step('redo'), a.step('undo'), a.step('undo'), a.step('redo'), a.step('redo'), at(a.p.schedule, 'd2')!.includes('s5')], ['Znovu: druhý', 'Zpět: druhý', 'Zpět: první', 'Znovu: první', 'Znovu: druhý', true]);
+  }
+  // Two strips with the same rank elsewhere in the day (put there at once by both): not written.
+  {
+    const a = new App();
+    a.p = base();
+    a.do('krok', (s) => moveStrip(s, 's2', BANK, 0));
+    item(a.p.schedule, 'b1')!.rank = 4;
+    eq('others that only stand there are not numbered anew', wrote(a, () => a.step('undo')), ['x2']);
+  }
   // Elsewhere, and in the Odkladiště since: it has no number to say.
   eq('a scene without a number', stepText('undo', { r: 'ok', label: 'krok', elsewhere: ['s1'], noScene: [], separators: 0 }, () => ''), 'Zpět: krok. Scény zařazené mezitím jinam zůstaly tam (počet: 1).');
   // They did the same: nothing done, nothing said as done.
@@ -421,7 +471,7 @@ for (const [name, f, why] of [
   // Undone into a day they reordered: Znovu goes as well.
   {
     const [a] = meet((s) => moveStrip(s, 's2', 'd2', 0), (s) => moveStrip(s, 's1', 'd1', 2));
-    eq('Zpět and Znovu over their order', [a.step('undo'), at(a.p.schedule, 'd1'), a.step('redo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['b1', 's3', 's1', 's2'], 'Znovu: krok', ['b1', 's3', 's1']]);
+    eq('Zpět and Znovu over their order', [a.step('undo'), at(a.p.schedule, 'd1'), a.step('redo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['s2', 'b1', 's3', 's1'], 'Znovu: krok', ['b1', 's3', 's1']]);
   }
 }
 // Two strips with no room between their ranks: the order holds, the ranks grow.
