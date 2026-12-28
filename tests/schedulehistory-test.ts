@@ -3,7 +3,7 @@
 // changed the same thing, refused with the reason and nothing written. Two devices over the real shared document.
 import * as Y from 'yjs';
 import { projectEntries, REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { addBanner, addDay, BANK, moveStrip, removeDay } from '../src/schedule';
+import { addBanner, addDay, BANK, moveStrip as move, removeDay } from '../src/schedule';
 import { scheduleEntries, ScheduleHistory, stepText, WHY } from '../src/schedulehistory';
 import { newProject, type Project, type ShootingSchedule } from '../src/types';
 
@@ -31,6 +31,19 @@ const day = (s: S, id: string) => s.days.find((d) => d.id === id);
 const at = (s: S, id: string) => day(s, id)?.items.map((x) => x.sceneId ?? x.id);
 const item = (s: S, id: string) => s.days.flatMap((d) => d.items).find((x) => x.id === id);
 
+/** What the edit moves, as the view tells it. */
+let moving: string | undefined;
+const moveStrip = (s: S, id: string, to: string, i: number) => {
+  moving = s.days.flatMap((d) => d.items).find((x) => x.id === id || x.sceneId === id)?.id;
+  return move(s, id, to, i);
+};
+/** ▲ / ▼ of a day, `by` places. */
+const shift = (s: S, id: string, by: number) => {
+  moving = id;
+  const i = s.days.findIndex((d) => d.id === id);
+  s.days.splice(i + by, 0, ...s.days.splice(i, 1));
+};
+
 class App {
   e = new SyncEngine();
   p!: Project;
@@ -44,8 +57,9 @@ class App {
   }
   do(label: string, f: (s: S) => unknown, group?: string) {
     const before = scheduleEntries(this.p.schedule);
+    moving = undefined;
     f(this.p.schedule);
-    this.h.record(before, this.p.schedule, label, scenesOf(this.p), group);
+    this.h.record(before, this.p.schedule, label, scenesOf(this.p), { group, moved: moving });
     this.push();
   }
   step(dir: 'undo' | 'redo') {
@@ -87,7 +101,7 @@ const drop = (id: string) => (s: S) => s.days.forEach((d) => (d.items = d.items.
 const KINDS: Kind[] = [
   { name: 'přidání dne', f: (s) => (addDay(s).id = 'dN'), other: note('d1'), stays: noteOf('d1'), clash: (s) => moveStrip(s, 's5', 'dN', 0), why: WHY.added },
   { name: 'smazání dne', f: (s) => removeDay(s, 'd1'), other: note('d2'), stays: noteOf('d2'), clash: () => {}, why: '' },
-  { name: 'pořadí dnů', f: (s) => s.days.splice(0, 0, ...s.days.splice(2, 1)), other: note('d3'), stays: noteOf('d3'), clash: (s) => s.days.push(s.days.shift()!), why: WHY.order },
+  { name: 'pořadí dnů', f: (s) => shift(s, 'd3', -2), other: note('d3'), stays: noteOf('d3'), clash: (s) => shift(s, 'd3', 2), why: WHY.order },
   { name: 'datum', f: (s) => (day(s, 'd1')!.date = '2027-02-02'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.date = '2027-03-03'), why: WHY.changed },
   { name: 'název dne', f: (s) => (day(s, 'd1')!.title = 'Nový'), other: note('d1'), stays: noteOf('d1'), clash: (s) => removeDay(s, 'd1'), why: WHY.dayGone },
   { name: 'sraz', f: (s) => (day(s, 'd1')!.callTime = '05:00'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.callTime = '06:00'), why: WHY.changed },
@@ -148,7 +162,7 @@ for (const k of KINDS) {
 }
 
 // The same for Znovu, and the step before a refused one is still there.
-for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': WHY.dayGone, 'sraz': WHY.changed, 'poznámky': WHY.changed, 'scéna z banky do dne': WHY.elsewhere, 'scéna mezi dny': WHY.changed, 'pořadí ve dni': WHY.order, 'pořadí dnů': WHY.changed, 'text oddělovače': WHY.changed, 'přesun oddělovače': WHY.stripGone, 'smazání oddělovače': WHY.stripGone, 'ruční délka': WHY.changed, 'délka podle scénáře': WHY.changed })) {
+for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': WHY.dayGone, 'sraz': WHY.changed, 'poznámky': WHY.changed, 'scéna z banky do dne': WHY.elsewhere, 'scéna mezi dny': WHY.changed, 'pořadí ve dni': WHY.order, 'pořadí dnů': WHY.order, 'text oddělovače': WHY.changed, 'přesun oddělovače': WHY.stripGone, 'smazání oddělovače': WHY.stripGone, 'ruční délka': WHY.changed, 'délka podle scénáře': WHY.changed })) {
   const k = KINDS.find((x) => x.name === name)!;
   const [a, b] = pair();
   a.do('dřív', (s) => (day(s, 'd2')!.title = 'dřív'));
@@ -178,7 +192,7 @@ for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': W
   b.p.blocks = b.p.blocks.filter((x) => x.id !== 's3');
   b.push();
   sync(a, b);
-  eq('back without the scene planned elsewhere and the one deleted, said', a.step('undo'), 'Zpět: smazání dne 1. Scény zařazené mezitím jinam zůstaly tam: 2. Scény, které už ve scénáři nejsou, se nevrátily: 1.');
+  eq('back without the scene planned elsewhere and the one deleted, said', a.step('undo'), 'Zpět: smazání dne 1. Scény zařazené mezitím jinam zůstaly tam: 2. Scény, které už ve scénáři nejsou, se nevrátily (počet: 1).');
   eq('… each scene once', [at(a.p.schedule, 'd1'), at(a.p.schedule, 'd3')], [['s1', 'b1'], ['s2']]);
   sync(a, b);
   eq('… also at the collaborator', [at(b.p.schedule, 'd1'), at(b.p.schedule, 'd3')], [['s1', 'b1'], ['s2']]);
@@ -253,7 +267,7 @@ for (const [name, f, why] of [
 // Days added by a collaborator keep their place when the order of days is undone.
 {
   const [a, b] = pair();
-  a.do('posunutí', (s) => s.days.splice(0, 0, ...s.days.splice(1, 1)));
+  a.do('posunutí', (s) => shift(s, 'd2', -1));
   sync(a, b);
   b.do('kolega', (s) => (addDay(s).id = 'dK'));
   sync(a, b);
@@ -304,7 +318,7 @@ for (const [name, f, why] of [
     eq('… or back to the bank', a.step('undo'), `Nejde vrátit: krok – ${WHY.stripGone}.`);
   }
   {
-    const [a] = meet((s) => s.days.push(s.days.shift()!), (s) => removeDay(s, 'd1'));
+    const [a] = meet((s) => shift(s, 'd1', 1), (s) => removeDay(s, 'd1'));
     eq('a moved day they deleted', a.step('undo'), `Nejde vrátit: krok – ${WHY.dayGone}.`);
   }
   // A strip they put between two others stays between them.
@@ -316,7 +330,7 @@ for (const [name, f, why] of [
     eq('… at both', at(b.p.schedule, 'd1'), at(a.p.schedule, 'd1'));
   }
   {
-    const [a] = meet((s) => s.days.push(s.days.shift()!), (s) => (s.days.splice(1, 0, { ...clone(s.days[0]), id: 'dK', items: [] })));
+    const [a] = meet((s) => shift(s, 'd1', 2), (s) => (s.days.splice(1, 0, { ...clone(s.days[0]), id: 'dK', items: [] })));
     a.step('undo');
     eq('a day they put between two others', a.p.schedule.days.map((d) => d.id), ['d1', 'd2', 'dK', 'd3']);
   }
@@ -351,8 +365,54 @@ for (const [name, f, why] of [
     a.do('krok', (s) => removeDay(s, 'd1'));
     day(a.p.schedule, 'd3')!.items.push({ id: 'b1', isBanner: true, bannerKind: 'lunch', label: '12:30', rank: 1 }, { id: 'zz', sceneId: 's3', rank: 2 });
     a.p.blocks = a.p.blocks.filter((x) => x.id !== 's3');
-    eq('a separator moved elsewhere is not doubled', [a.step('undo'), at(a.p.schedule, 'd1'), at(a.p.schedule, 'd3')], ['Zpět: krok. Scény, které už ve scénáři nejsou, se nevrátily: 1. Oddělovače přesunuté mezitím jinam zůstaly tam: 1.', ['s1', 's2'], ['b1', 's3']]);
+    eq('a separator moved elsewhere is not doubled', [a.step('undo'), at(a.p.schedule, 'd1'), at(a.p.schedule, 'd3')], ['Zpět: krok. Scény, které už ve scénáři nejsou, se nevrátily (počet: 1). Oddělovače přesunuté mezitím jinam zůstaly tam (počet: 1).', ['s1', 's2'], ['b1', 's3']]);
   }
+  // Two neighbours changed places: the one moved is known, also when they moved the same one on.
+  {
+    const [a] = meet((s) => shift(s, 'd1', 1), (s) => shift(s, 'd1', 1));
+    eq('▼ of the same day by both', [a.step('undo'), a.p.schedule.days.map((d) => d.id)], [`Nejde vrátit: krok – ${WHY.order}.`, ['d2', 'd3', 'd1']]);
+    const [c, d] = pair();
+    c.do('krok', (s) => shift(s, 'd2', -1));
+    c.step('undo');
+    sync(c, d);
+    d.do('kolega', (s) => shift(s, 'd2', 1));
+    sync(c, d);
+    eq('… and Znovu of ▲', [c.step('redo'), c.p.schedule.days.map((x) => x.id)], [`Nejde zopakovat: krok – ${WHY.order}.`, ['d1', 'd3', 'd2']]);
+  }
+  {
+    const a = new App();
+    a.p = base();
+    for (const x of day(a.p.schedule, 'd1')!.items) delete x.rank;
+    a.do('krok', (s) => moveStrip(s, 's1', 'd1', 1));
+    moveStrip(a.p.schedule, 's1', 'd1', 3); // a collaborator's
+    eq('neighbours without ranks', [a.step('undo'), at(a.p.schedule, 'd1')], [`Nejde vrátit: krok – ${WHY.order}.`, ['s2', 'b1', 's3', 's1']]);
+  }
+  // Two steps of one scene, its neighbour moved by them: its new rank is not taken for their move.
+  for (const [name, second] of [['into another day', (s: S) => moveStrip(s, 's5', 'd2', 0)], ['in the day', (s: S) => moveStrip(s, 's5', 'd1', 4)]] as const) {
+    const [a, b] = pair();
+    a.do('první', (s) => moveStrip(s, 's5', 'd1', 1));
+    a.do('druhý', second);
+    sync(a, b);
+    b.do('kolega', (s) => moveStrip(s, 's1', 'd1', 2));
+    sync(a, b);
+    const got = [a.step('undo'), a.step('undo'), at(a.p.schedule, 'd1')!.includes('s5'), at(a.p.schedule, 'd2')!.includes('s5')];
+    eq(`two steps of a scene, the second ${name}`, got, ['Zpět: druhý', 'Zpět: první', false, false]);
+    eq(`… and Znovu of both`, [a.step('redo'), a.step('redo'), a.step('undo'), a.step('undo')], ['Znovu: první', 'Znovu: druhý', 'Zpět: druhý', 'Zpět: první']);
+  }
+  // A day numbered anew by a later step of ours, their strip moved over the scene: it is still where we put it.
+  {
+    const a = new App();
+    a.p = base();
+    a.do('první', (s) => moveStrip(s, 's5', 'd1', 1)); // rank 1.5, then 2
+    item(a.p.schedule, 'b1')!.rank = 2;
+    a.do('druhý', (s) => moveStrip(s, 's6', 'd1', 0));
+    a.step('undo');
+    const d1 = day(a.p.schedule, 'd1')!;
+    d1.items.push(...d1.items.splice(0, 1).map((x) => ({ ...x, rank: 99 }))); // a collaborator's move of s1
+    eq('numbered anew by our own later step', [a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: první', ['s2', 'b1', 's3', 's1']]);
+  }
+  // Elsewhere, and in the Odkladiště since: it has no number to say.
+  eq('a scene without a number', stepText('undo', { r: 'ok', label: 'krok', elsewhere: ['s1'], noScene: [], separators: 0 }, () => ''), 'Zpět: krok. Scény zařazené mezitím jinam zůstaly tam (počet: 1).');
   // They did the same: nothing done, nothing said as done.
   {
     const [a] = meet((s) => moveStrip(s, 's1', 'd2', 0), (s) => moveStrip(s, 's1', 'd1', 0));

@@ -258,12 +258,12 @@ export class Stripboard {
     return this.schedule.days.find((x) => x.id === id);
   }
 
-  /** A change of the plan made here: a step of Zpět (`label` = what it does, `group`: see `HistStep`), saved. */
-  private edit(label: string, f: (s: ShootingSchedule) => unknown, group?: string): boolean {
+  /** A change of the plan made here: a step of Zpět (`label` = what it does, `o`: see `HistStep`), saved. */
+  private edit(label: string, f: (s: ShootingSchedule) => unknown, o?: { group?: string; moved?: string }): boolean {
     const s = this.schedule;
     const before = scheduleEntries(s);
     f(s);
-    const changed = this.history.record(before, s, label, this.sceneIds(), group);
+    const changed = this.history.record(before, s, label, this.sceneIds(), o);
     if (changed) this.host.change();
     return changed;
   }
@@ -300,7 +300,7 @@ export class Stripboard {
     if (!what) return false;
     const name = this.stripName(it, it ? it.sceneId : sceneId);
     const same = this.schedule.days.some((d) => d.id === to && d.items.some((x) => x.id === what || x.sceneId === what));
-    return this.edit(to === BANK ? `vrácení ${name} do banky` : same ? `pořadí ${name} (den ${this.dayNum(to)})` : `přesun ${name} na ${this.dayNum(to)}. den`, (s) => moveStrip(s, what, to, index));
+    return this.edit(to === BANK ? `vrácení ${name} do banky` : same ? `pořadí ${name} (den ${this.dayNum(to)})` : `přesun ${name} na ${this.dayNum(to)}. den`, (s) => moveStrip(s, what, to, index), { moved: (it ?? this.schedule.days.flatMap((d) => d.items).find((x) => x.sceneId === what))?.id });
   }
 
   private stripNow(id: string): StripItem | undefined {
@@ -502,7 +502,7 @@ export class Stripboard {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'date', date.value);
       // (Saved with every digit written: one step until the field is left.)
-      this.edit(`datum dne ${this.dayNum(d.id)}`, () => (day.date = date.value), `date:${d.id}`);
+      this.edit(`datum dne ${this.dayNum(d.id)}`, () => (day.date = date.value), { group: `date:${d.id}` });
       sayWeekday();
     });
     // Each field entered after a collaborator's change shows the day as it is now (#572).
@@ -526,7 +526,7 @@ export class Stripboard {
     call.addEventListener('change', () => {
       const day = this.dayNow(d.id);
       if (!day) return this.lost('sdays', d, 'callTime', call.value);
-      this.edit(`sraz štábu dne ${this.dayNum(d.id)}`, () => (day.callTime = call.value), `call:${d.id}`);
+      this.edit(`sraz štábu dne ${this.dayNum(d.id)}`, () => (day.callTime = call.value), { group: `call:${d.id}` });
     });
     followProject(fieldPlace(call, 'sdays', d.id, 'callTime'), () => this.dayNow(d.id)?.callTime);
     const notes = h('input', 'bible-input sched-day-title');
@@ -588,7 +588,7 @@ export class Stripboard {
         const days = this.schedule.days;
         const j = days.findIndex((x) => x.id === d.id);
         if (j < 1) return;
-        this.edit(`posunutí dne ${j + 1} dříve`, () => days.splice(j - 1, 0, ...days.splice(j, 1)));
+        this.edit(`posunutí dne ${j + 1} dříve`, () => days.splice(j - 1, 0, ...days.splice(j, 1)), { moved: d.id });
         this.redraw();
       });
       const down = btn('btn small-btn', '▼', 'Posunout den později');
@@ -597,7 +597,7 @@ export class Stripboard {
         const days = this.schedule.days;
         const j = days.findIndex((x) => x.id === d.id);
         if (j < 0 || j >= days.length - 1) return;
-        this.edit(`posunutí dne ${j + 1} později`, () => days.splice(j + 1, 0, ...days.splice(j, 1)));
+        this.edit(`posunutí dne ${j + 1} později`, () => days.splice(j + 1, 0, ...days.splice(j, 1)), { moved: d.id });
         this.redraw();
       });
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);

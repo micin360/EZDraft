@@ -21,6 +21,8 @@ export interface ScheduleStep {
   after: Change;
   /** Scenes of its strips that were not in the script already then (their strips come back all the same). */
   gone: ReadonlySet<string>;
+  /** The strip / day that was moved (between two neighbours either of them could be, by the order alone). */
+  moved?: string;
 }
 
 interface DayRec {
@@ -108,6 +110,8 @@ export type Applied =
       separators: number;
       /** The step as it was really made (without what was left out): what the opposite step takes back. */
       step: ScheduleStep;
+      /** Strips whose rank is another one than the older steps know: id, that one, the one it has now. */
+      ranks: [string, string, string][];
     };
 
 /** The fields the step changed put into the record as it is now; null = one of them was changed meanwhile. */
@@ -219,7 +223,8 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
     if (day !== null && going.has(day)) continue;
     if (day !== null && !coming.has(day) && !cur.has(k)) return no(WHY.dayGone);
     const [f, want, now] = [kept(from.get(k)), kept(t), ids(cur.get(k))];
-    const moved = movedOne(f, want, (id) => day !== null && from.get(`rank:${id}`) !== to.get(`rank:${id}`));
+    const both = (l: string[]) => l.filter((x) => f.includes(x) && want.includes(x)).join('\n');
+    const moved = both(f) !== both(want) && step.moved !== undefined && f.includes(step.moved) && want.includes(step.moved) ? step.moved : null;
     if (moved !== null) {
       if (!now.includes(moved)) return no(day === null ? WHY.dayGone : cur.has(`strip:${moved}`) ? WHY.moved : WHY.stripGone);
       if (day === null ? movedAway(moved, f, now) : movedWithin(moved, from, cur, day)) return no(WHY.order);
@@ -231,15 +236,14 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
   if ([...set].every(([k, v]) => cur.get(k) === v) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
 
   write(s, set, orders, placed, to);
-  return { ok: true, elsewhere, noScene, separators, step: asMade(step, dir, out, scheduleEntries(s)) };
-}
-
-/** The one item moved between two orders (the plan moves one at a time); null = none. `likely`: which of two swapped. */
-function movedOne(from: string[], to: string[], likely: (id: string) => boolean): string | null {
-  const [a, b] = [from.filter((x) => to.includes(x)), to.filter((x) => from.includes(x))];
-  if (a.join('\n') === b.join('\n')) return null;
-  const could = a.filter((id) => a.filter((x) => x !== id).join('\n') === b.filter((x) => x !== id).join('\n'));
-  return could.find(likely) ?? could[0] ?? null;
+  const made = scheduleEntries(s);
+  const ranks: [string, string, string][] = [];
+  for (const [k, v] of made) {
+    if (!k.startsWith('rank:')) continue;
+    const was = placed.has(k.slice(5)) ? to.get(k) : cur.get(k);
+    if (was !== undefined && was !== v) ranks.push([k.slice(5), was, v]);
+  }
+  return { ok: true, elsewhere, noScene, separators, step: asMade(step, dir, out, made), ranks };
 }
 
 /** Whether a collaborator moved this day: the others stand as they did, it does not. */
@@ -343,6 +347,22 @@ interface HistStep extends ScheduleStep {
 }
 const LIMIT = 200;
 
+/**
+ * A strip got another rank by a step of ours (no room at its old one, the day numbered anew): the steps that left it at
+ * the old one know the new one, else they would take it for a collaborator's move. From the nearest step on, as long as
+ * the strip stood there.
+ */
+function reranked(stack: HistStep[], near: 'before' | 'after', id: string, was: string, now: string) {
+  const k = `rank:${id}`;
+  for (const h of [...stack].reverse()) {
+    if (!h.before.has(k)) continue;
+    for (const side of [near, near === 'after' ? 'before' : 'after'] as const) {
+      if (h[side].get(k) !== was) return;
+      h[side].set(k, now);
+    }
+  }
+}
+
 /** Zpět / Znovu of the shooting plan (one per project; cleared when another project is loaded). */
 export class ScheduleHistory {
   private undoStack: HistStep[] = [];
@@ -359,8 +379,9 @@ export class ScheduleHistory {
     return this.redoStack.length > 0;
   }
 
-  /** After an edit: `before` = the entries before it (scheduleEntries). False = nothing changed. */
-  record(before: ScheduleEntries, s: ShootingSchedule, label: string, scenes: ReadonlySet<string>, group?: string): boolean {
+  /** After an edit: `before` = the entries before it (scheduleEntries), `moved` = what it moved. False = nothing changed. */
+  record(before: ScheduleEntries, s: ShootingSchedule, label: string, scenes: ReadonlySet<string>, o: { group?: string; moved?: string } = {}): boolean {
+    const { group, moved } = o;
     const d = diffSchedule(before, scheduleEntries(s), scenes);
     if (!d) return false;
     this.redoStack = [];
@@ -371,7 +392,11 @@ export class ScheduleHistory {
       if ([...top.after].every(([k, v]) => top.before.get(k) === v)) this.undoStack.pop(); // back where it was
       return true;
     }
-    this.undoStack.push({ ...d, label, group });
+    for (const [k, v] of d.before) {
+      const [id, now] = [k.slice(5), d.after.get(k)];
+      if (k.startsWith('rank:') && id !== moved && !d.before.has(`strip:${id}`) && v !== undefined && now !== undefined) reranked(this.undoStack, 'after', id, v, now);
+    }
+    this.undoStack.push({ ...d, label, group, moved });
     if (this.undoStack.length > LIMIT) this.undoStack.shift();
     return true;
   }
@@ -389,6 +414,10 @@ export class ScheduleHistory {
     if (!h) return { r: 'none' };
     const a = applyScheduleStep(s, h, dir, scenes);
     if (!a.ok) return { r: 'skipped', label: h.label, why: a.why };
+    for (const [id, was, now] of a.ranks) {
+      reranked(this.undoStack, 'after', id, was, now);
+      reranked(this.redoStack, 'before', id, was, now);
+    }
     other.push({ ...a.step, label: h.label });
     return { r: 'ok', label: h.label, elsewhere: a.elsewhere, noScene: a.noScene, separators: a.separators };
   }
@@ -398,11 +427,13 @@ export class ScheduleHistory {
 export function stepText(dir: 'undo' | 'redo', x: StepResult, scene: (id: string) => string): string | null {
   if (x.r === 'none') return null;
   if (x.r === 'skipped') return `${dir === 'undo' ? 'Nejde vrátit' : 'Nejde zopakovat'}: ${x.label} – ${x.why}.`;
-  const names = (list: string[]) => list.map(scene).join(', ');
+  // (One put into the Odkladiště has no number.)
+  const names = (list: string[]) => (list.every((id) => scene(id)) ? `: ${list.map(scene).join(', ')}` : many(list.length));
+  const many = (n: number) => ` (počet: ${n})`;
   const more = [
-    x.elsewhere.length ? `Scény zařazené mezitím jinam zůstaly tam: ${names(x.elsewhere)}.` : '',
-    x.noScene.length ? `Scény, které už ve scénáři nejsou, se nevrátily: ${x.noScene.length}.` : '',
-    x.separators ? `Oddělovače přesunuté mezitím jinam zůstaly tam: ${x.separators}.` : '',
+    x.elsewhere.length ? `Scény zařazené mezitím jinam zůstaly tam${names(x.elsewhere)}.` : '',
+    x.noScene.length ? `Scény, které už ve scénáři nejsou, se nevrátily${many(x.noScene.length)}.` : '',
+    x.separators ? `Oddělovače přesunuté mezitím jinam zůstaly tam${many(x.separators)}.` : '',
   ].filter(Boolean);
   return `${dir === 'undo' ? 'Zpět' : 'Znovu'}: ${x.label}${more.length ? `. ${more.join(' ')}` : ''}`;
 }

@@ -236,6 +236,25 @@ eq('the view shows the plan as it is', [...root.querySelectorAll<HTMLElement>('.
   remote((s) => (s.days[0].notes = 'kolega'));
   sb.undo();
   eq('theirs stays', [last(), p.schedule.days[0].callTime, p.schedule.days[0].notes], ['Zpět: sraz štábu dne 1', '07:00', 'kolega']);
+  // The very day / strip moved on by them: refused as such (the view says what it moved).
+  sb.history.clear();
+  remote((s) => s.days.push({ id: 'd3', date: '', title: '', callTime: '', notes: '', items: [] }));
+  await settle();
+  byLabel('Posunout den později').click();
+  remote((s) => s.days.push(...s.days.splice(1, 1)));
+  sb.undo();
+  eq('a day they moved on', [last(), p.schedule.days.map((d) => d.id)], ['Nejde vrátit: posunutí dne 1 později – pořadí mezitím někdo změnil.', ['d2', 'd3', 'd1']]);
+  remote((s) => s.days.sort((a, b) => (a.id < b.id ? -1 : 1)));
+  sb.history.clear();
+  const place = (sb as unknown as { place(id: string, s: string | undefined, to: string, i: number): void }).place.bind(sb);
+  place('x1', 's1', 'd1', 1);
+  remote((s) => {
+    const l = s.days[0].items;
+    l.push({ ...l.splice(1, 1)[0], rank: 99 });
+  });
+  sb.undo();
+  eq('a strip they moved on', [last(), p.schedule.days[0].items.map((x) => x.id)], ['Nejde vrátit: pořadí scény 1 (den 1) – pořadí mezitím někdo změnil.', ['b1', 'xx', 'x1']]);
+
   write(q(`${D1} .sched-call`), '04:00');
   remote((s) => (s.days[0].callTime = '09:00'));
   const n = changes;
