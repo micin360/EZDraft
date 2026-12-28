@@ -98,7 +98,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
   kept += after.size;
   if (ends && !extra.length && !lost.length) continue;
   bad++;
-  console.log(`seed ${seed}: ${did.join(', ')}\n  was ${JSON.stringify(texts)} ${i}:${s.offset}–${j}:${e.offset}\n  now ${JSON.stringify(now.map((p) => text.get(p)))} ${to && `${now.indexOf(to.s.el)}:${to.s.offset}–${now.indexOf(to.e.el)}:${to.e.offset}`}\n  more ${extra} lost ${lost}`);
+  console.log(`FAIL seed ${seed}: ${did.join(', ')}\n  was ${JSON.stringify(texts)} ${i}:${s.offset}–${j}:${e.offset}\n  now ${JSON.stringify(now.map((p) => text.get(p)))} ${to && `${now.indexOf(to.s.el)}:${to.s.offset}–${now.indexOf(to.e.el)}:${to.e.offset}`}\n  more ${extra} lost ${lost}`);
 }
 eq('random changes: nothing more selected, nothing lost', [bad, kept > 5000], [0, true]);
 

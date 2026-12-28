@@ -85,8 +85,8 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const [old, text, o] = [texts[i], textNow(was[i]), s.offset];
     const cut = split(i);
     if (cut && o >= cut.from) from = { el: cut.el, offset: Math.max(cut.to, o + cut.by) };
-    // (At the very end of its paragraph: what is written there goes before the selection.)
-    else from.offset = o === old.length ? movedCaret(old, text, o, true) : movedRange(old, text, o, i === j ? e.offset : old.length)[0];
+    // (At the very end of its paragraph: what is written there goes before the selection – unless the next one was joined to it.)
+    else from.offset = o === old.length ? movedCaret(old, text, o, i === j || !place || place.has(was[i + 1])) : movedRange(old, text, o, i === j ? e.offset : old.length)[0];
   } else if (!place!.has(was[i])) {
     // The start's paragraph joined to the one above, which is right above the selection still there.
     const up = joined(i, s.offset);
