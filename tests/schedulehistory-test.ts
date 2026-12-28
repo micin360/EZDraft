@@ -475,7 +475,7 @@ for (const [name, f, why] of [
     a.step('undo');
     a.step('redo');
     day(a.p.schedule, 'd3')!.items = items().splice(0, 2); // a collaborator's
-    eq('always a number', [a.step('redo'), a.step('undo')?.slice(0, 14), at(a.p.schedule, 'd1'), items().every((x) => Number.isFinite(x.rank))], ['Znovu: smazání', 'Zpět: smazání.', ['s3'], true]);
+    eq('always a number', [a.step('redo'), a.step('undo'), at(a.p.schedule, 'd1'), items().every((x) => Number.isFinite(x.rank))], ['Znovu: smazání', 'Zpět: smazání', ['s3'], true]);
   }
   // The same rank in two days: a new one in the second is no news for the step in the first.
   {
