@@ -73,8 +73,9 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
     // Selected in paragraphs that are gone, and what is left of it only looks so: a „.“, or words that were above it already.
-    const left = after.slice(a);
     const gone = m - from > 1 && i >= from && i < m && x >= (h < 0 ? 0 : texts[h].length);
+    if (gone && after[a] !== before[x]) a = Math.min(b, a + /^[^\p{L}\p{N}]*/u.exec(after.slice(a))![0].length);
+    const left = after.slice(a);
     if (gone && a < b && (!/[\p{L}\p{N}]/u.test(left) || after.split(left).length <= before.slice(0, x).split(left).length)) a = b = after.length;
     const find = (o: number): Place<T> => {
       let n = 0;
