@@ -166,12 +166,15 @@ export function moveMarks(p: Project, move: TextMove, on?: Scripts): { changed: 
   };
   const changed = put((key, m) => {
     if (!move.was.has(m.blockId)) return null;
-    const to = slide(m, on) ?? through(m, move.was, move.pieces, move.now, on);
+    const end = slide(m, on);
+    const to = end ?? through(m, move.was, move.pieces, move.now, on);
     // Whole in its paragraph: its text did not move – a step taken back or made again does not touch the mark. (The first
     // time only its place is made exact: a citation's may be from before what was typed, and the same words joined there now.)
-    const stays = to?.blockId === m.blockId && to.quote === m.quote && !slid.has(m.blockId);
-    log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays, slid: slid.has(m.blockId) && to?.quote === m.quote });
-    if (stays) return on ? null : to;
+    const whole = to?.blockId === m.blockId && to.quote === m.quote;
+    const stays = whole && !slid.has(m.blockId);
+    log.set(key, { was: placeOf(m), now: to ?? placeOf(m), stays, slid: whole && !stays });
+    // (A collaborator wrote before the cut as well: it goes on with its text, `markfollow.ts`.)
+    if (stays || (whole && on && !end)) return on ? null : to;
     if (to && to.blockId !== m.blockId) rememberPlaces(m.id, placeOf(m), to);
     return to;
   })(p);

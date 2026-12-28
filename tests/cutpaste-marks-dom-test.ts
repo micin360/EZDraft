@@ -416,6 +416,32 @@ for (const [name, cut, paste] of MOVES)
   look('Znovu', '');
   d.undo();
   look('Zpět again', 'slovo jedna, ');
+
+  // Before the cut words, and after Zpět at the end: Znovu.
+  await fresh();
+  d.share(1);
+  await e.load(clone(d.p));
+  e.share(2, d);
+  const send = (x: Device, y: Device) => {
+    x.now += 6_000;
+    x.push(true);
+    both(x, y);
+  };
+  both(d, e);
+  d.cut(['a1', 0], ['a2', 13]);
+  send(d, e);
+  e.type('a2', 0, 'Včera večer ');
+  send(e, d);
+  d.undo();
+  send(d, e);
+  e.type('a2', e.text('a2')!.length, ' Tma.');
+  send(e, d);
+  const at = () => [d.text('a2')!.indexOf('slovo tri'), d.p.notes[8].start, d.p.research!.cites[8].start, d.p.bible.marks![8].start];
+  eq('written before the cut words, after Zpět at the end', new Set(at()).size, 1);
+  d.redo();
+  eq('… Znovu', [d.text('a2'), new Set(at()).size], ['Včera večer slovo dva, slovo tri. Tma.', 1]);
+  d.undo();
+  eq('… Zpět', [d.text('a2'), new Set(at()).size], ['Včera večer slovo jedna, slovo dva, slovo tri. Tma.', 1]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
