@@ -1395,21 +1395,17 @@ export class CloudController {
   /** Whose changes are shown now (#817). */
   senders: ReadonlySet<string> = new Set();
   private lateTimer = 0;
-  private lateLook = false;
   /**
    * The app of the one who wrote may have ended before it wrote the places of the marks (#817): as long as some are waited
    * for, it is looked from time to time whether they are to be written from here (`MarkFollower.takeOver`).
    */
   private watchPlaces() {
     if (this.lateTimer || !this.canSend || !this.host.places?.waits?.()) return;
-    const due = Date.now() + PLACES_LOOK_MS;
     this.lateTimer = window.setTimeout(() => {
       this.lateTimer = 0;
       const s = this.session;
       if (!s || !this.canSend || !this.belongs()) return;
-      // (The device slept: what the others sent meanwhile comes first. Once – a hidden window's timers are always late.)
-      this.lateLook = !this.lateLook && Date.now() - due > PLACES_LOOK_MS;
-      const ready = !this.lateLook && s.hearing && this.remoteReadError === null;
+      const ready = s.hearing && this.remoteReadError === null;
       if (ready && this.host.places?.takeOver?.(s.peers.map((p) => p.id), clientId) && !this.placesTimer) {
         this.pushScript(s);
         this.pushProject(s, true);

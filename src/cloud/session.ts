@@ -1187,7 +1187,7 @@ export class CollabSession {
 
   /** Connected, and the server answers: what the others sent is here. */
   get hearing(): boolean {
-    return this.connected && this.heard && !this.stopped;
+    return this.connected && this.lastStatus === 'online' && !this.stopped;
   }
 
   /** Connects; `seed` fills an empty shared document (the host of a local session). */

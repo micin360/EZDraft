@@ -3305,9 +3305,6 @@ async function colleagueChange(edit: (cp: Project) => void) {
         {
           const looks: (() => void)[] = [];
           const real = window.setTimeout;
-          const now = Date.now;
-          let ahead = 0;
-          Date.now = () => now() + ahead;
           window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === PLACES_LOOK_MS && String(f).includes('lateTimer') ? looks.push(f) + 1e9 : (real as (...a: unknown[]) => number)(f, ms, ...rest))) as typeof window.setTimeout;
           let waits = false;
           let take = false;
@@ -3315,7 +3312,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           Object.assign(h.places, { waits: () => waits, takeOver: (peers: string[], me: string) => (asked.push([peers, me === clientId]), take) });
           doubt = false;
           h.places.hold = (k) => !open && k === 'notes/n805';
-          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; heard: boolean; peers: unknown[] };
+          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; lastStatus: string; peers: unknown[] };
           const colleague = new Y.Doc();
           const write = async (from?: string) => {
             Y.applyUpdate(colleague, Y.encodeStateAsUpdate(s.engine.doc));
@@ -3338,22 +3335,24 @@ async function colleagueChange(edit: (cp: Project) => void) {
           look();
           eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
           take = true;
-          s.heard = false;
+          s.lastStatus = 'offline';
+          look();
+          s.lastStatus = 'error';
           look();
           eq('#817 … not while the server does not answer', [asked.length, sent - before], [1, 0]);
-          s.heard = true;
-          ahead = 60_000;
+          s.lastStatus = 'online';
+          const c = ctrl as unknown as { remoteReadError: string | null };
+          c.remoteReadError = 'x';
           look();
-          const slept = asked.length;
-          ahead = 0;
+          c.remoteReadError = null;
+          eq('#817 … nor while the others’ changes cannot be read', [asked.length, sent - before], [1, 0]);
           look();
-          eq('#817 … after a sleep only at the next look; then they are written', [slept, asked.length, sent - before, there()], [1, 2, 1, 18]);
+          eq('#817 … then they are written', [asked.length, sent - before, there()], [2, 1, 18]);
           waits = false;
           look();
           eq('#817 … nothing waited for any more: no more looks', looks.length, 0);
           s.peers = [];
           window.setTimeout = real;
-          Date.now = now;
         }
         delete h.places;
       }

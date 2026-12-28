@@ -48,12 +48,14 @@ interface Known {
 const TEXTS_MAX = 300;
 /** How long a collaborator writing before a mark is waited for before this device writes its place. */
 const WAIT_MS = 5_000;
-/** The one who wrote has this long to write the places; then another device does it, if they are not connected any more (#817). */
-export const LATE_MS = 30_000;
+/** The one who wrote is not connected for so long, and nobody writes in the paragraph: then another device writes the places (#817). */
+export const GONE_MS = 60_000;
+/** Not looked for so long: the device slept or was offline (a hidden window looks once a minute), who is connected is not known. */
+export const LOOK_GAP_MS = 90_000;
 /** … the devices one after another: each waits this much longer than the one before it. */
 export const TURN_MS = 20_000;
 /** A device knows the places only after such a time: when it opened the project, the shared ones may have just been waiting for that. */
-export const SETTLED_MS = 180_000;
+export const SETTLED_MS = 300_000;
 const COLS: Record<string, string> = { notes: 'note', rcite: 'cite', bmark: 'mark' };
 const isAt = (text: string, m: Place, start = m.start): boolean => !m.quote || (start === m.start ? text.slice(m.start, m.end) === m.quote : text.startsWith(m.quote, start));
 const putAt = (m: Place, start: number): Place => ({ ...placeOf(m), start, end: start + m.end - m.start });
@@ -79,8 +81,10 @@ export class MarkFollower {
   private owed = new Set<string>();
   /** Marks moved by an edit of a collaborator, who writes their places. */
   private awaited = new Set<string>();
-  /** Those of them known for sure: since when, whose text moved them, and since when none of these is connected. */
-  private late = new Map<string, { since: number; by: ReadonlySet<string>; gone?: number }>();
+  /** Those of them known for sure: whose text moved them last, and since when none of these is connected. */
+  private late = new Map<string, { by: ReadonlySet<string>; gone?: number }>();
+  /** When it was looked last whether they are to be written here. */
+  private looked = 0;
   /** When the project was opened here. */
   private from = 0;
   private open = false;
@@ -324,6 +328,7 @@ export class MarkFollower {
       const was = a.get(m.blockId) ?? now;
       const exact = was !== undefined && isAt(was, k.at);
       const waited = this.awaited.has(key);
+      const { start } = k.at;
       const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live);
       k.at = placeOf(to);
       followTo(m.id, k.at);
@@ -338,7 +343,12 @@ export class MarkFollower {
       // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
       const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && !k.unsure && now !== undefined && isAt(now, to);
       if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
-      else if (was !== now) this.late.set(key, { since: this.clock(), by: this.host.senders?.() ?? new Set() });
+      else if (was !== now) {
+        if (!this.late.size) this.looked = this.clock();
+        // (Written after the words: the places are still the other one's to write.)
+        const by = to.start === start ? this.late.get(key)?.by : this.host.senders?.();
+        this.late.set(key, { by: by ?? new Set() });
+      }
       return k.at;
     });
     this.followRemoved(seen, (key, m) => {
@@ -382,8 +392,15 @@ export class MarkFollower {
       k.alt = to.alt;
       k.since = this.clock();
     }
-    if (m.start === to.start && m.end === to.start + m.quote.length) return m;
     const by = record?.(this.shared(key), m.blockId) ?? null;
+    if (m.start === to.start && m.end === to.start + m.quote.length) {
+      // (Just written by one who knew the whole text: no doubt any more.)
+      if (live && by === 'fresh' && m.start !== before) {
+        delete k.unsure;
+        delete k.alt;
+      }
+      return m;
+    }
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
     const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || k.unsure || k.alt === m.start) : !told;
     if (shared && theirs) {
@@ -433,7 +450,9 @@ export class MarkFollower {
    */
   takeOver(peers: readonly string[], me: string): boolean {
     const now = this.clock();
-    const turn = peers.filter((id) => id < me).length * TURN_MS;
+    const wait = GONE_MS + peers.filter((id) => id < me).length * TURN_MS;
+    const slept = now - this.looked > LOOK_GAP_MS;
+    this.looked = now;
     let owes = false;
     for (const [key, l] of this.late) {
       const at = this.known.get(key)?.at;
@@ -445,8 +464,9 @@ export class MarkFollower {
         delete l.gone;
         continue;
       }
+      if (slept) l.gone = now;
       l.gone ??= now;
-      if (now - l.since < LATE_MS || now - l.gone < turn) continue;
+      if (now - l.gone < wait) continue;
       this.late.delete(key);
       this.awaited.delete(key);
       this.owed.add(key);

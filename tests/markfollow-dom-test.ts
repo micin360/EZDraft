@@ -820,8 +820,8 @@ await both();
 d.type(0, FILL.slice(0, 13));
 d.push();
 e.receive(d);
-watch([e], ['e'], 20_000);
-eq('#817 not sooner than after half a minute', [e.records, openedNow(e)], [0, [MID, MID, MID]]);
+watch([e], ['e'], 60_000);
+eq('#817 not sooner than after a minute without them', [e.records, openedNow(e)], [0, [MID, MID, MID]]);
 watch([e], ['d', 'e']);
 eq('#817 … nor while the one who wrote is connected', [e.records, openedNow(e)], [0, [MID, MID, MID]]);
 d.push(true);
@@ -846,18 +846,153 @@ d.type(0, FILL.slice(0, 13));
 d.push();
 e.receive(d);
 f.receive(d);
-e.now += 200_000;
-f.now += 200_000;
 // Neither knows of the other (their presence did not come): both write.
 for (const x of [e, f]) {
   x.places.takeOver([], x.id);
+  x.now += 60_000;
   if (x.places.takeOver([], x.id)) x.push(true);
 }
-for (const x of [e, f]) if (!x.records) x.push(true);
 eq('#817 both at once: each wrote', [e.records, f.records], [3, 3]);
 exchange(e, f);
 exchange(e, f);
 eq('… the same places: nothing more is written, no conflict', [e.records, f.records, openedNow(e), openedNow(f), (e.engine!.read(e.p).mergeConflicts ?? []).length], [3, 3, [MID + 13, MID + 13, MID + 13], [MID + 13, MID + 13, MID + 13], 0]);
+{
+  // Both look at the same moments; what one wrote comes to the other only after that.
+  await both();
+  await opens(e);
+  f.now += 600_000;
+  d.type(0, FILL.slice(0, 13));
+  d.push();
+  e.receive(d);
+  f.receive(d);
+  for (let t = 0; t < 12; t++) {
+    for (const x of [e, f]) {
+      x.now += 10_000;
+      if (x.places.takeOver(['e', 'f'].filter((id) => id !== x.id), x.id)) x.push(true);
+    }
+    e.receive(f);
+    f.receive(e);
+  }
+  eq('#817 two who look at the same time: the first in turn writes', [e.records, f.records, openedNow(f)], [3, 0, [MID + 13, MID + 13, MID + 13]]);
+}
+for (const ids of [[1, 2], [2, 1]]) {
+  // The device slept while the one who wrote went on and wrote the places.
+  await both(LINE, MID, 'slovo', ids);
+  d.type(0, 'Tma. ');
+  d.push();
+  e.receive(d);
+  e.now += 10_000;
+  const first = e.places.takeOver(['d'], 'e');
+  d.type(MID + 5, 'slovo ');
+  d.push(true);
+  e.now += 3_600_000;
+  const woken = e.places.takeOver([], 'e');
+  e.receive(d);
+  exchange(d, e);
+  eq(`#817 after a sleep nothing is written before the others are heard (${ids})`, [first, woken, e.records, d.where(), e.where(), openedNow(e)], [false, false, 0, MID + 11, MID + 11, [MID + 11, MID + 11, MID + 11]]);
+}
+// The one who wrote comes and goes: a minute from when they are gone again.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 50_000);
+watch([e], ['d', 'e'], 10_000);
+watch([e], ['e'], 60_000);
+{
+  const early = e.records;
+  watch([e], ['e'], 10_000);
+  eq('#817 gone, back and gone again: waited for anew', [early, e.records], [0, 3]);
+}
+// Somebody else goes on behind the words: the places are still waited for from the one who moved them.
+await both();
+await opens(e);
+f.now += 600_000;
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+f.receive(d);
+f.type(f.text().length, ' Ano');
+f.push();
+e.receive(f);
+watch([e], ['d', 'e']);
+{
+  const early = e.records;
+  watch([e], ['e', 'f']);
+  eq('#817 another one writes behind the words: it is about the one who moved them', [early, e.records, openedNow(e)], [0, 3, [MID + 5, MID + 5, MID + 5]]);
+}
+// Once in doubt, then written by the one who wrote: known again.
+await both();
+d.type(0, 'Tma. ');
+d.type(d.text().length, ' Ano.');
+d.push();
+e.receive(d);
+d.push(true);
+e.receive(d);
+d.type(0, 'Ne. ');
+d.push();
+e.receive(d);
+watch([e], ['e']);
+eq('#817 in doubt once, then confirmed: written later', [e.records, openedNow(e)], [3, [MID + 9, MID + 9, MID + 9]]);
+await both();
+d.type(MID, 'slovo ');
+d.push();
+e.receive(d);
+d.type(0, 'Ne. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 in doubt and not confirmed: not written after another change either', e.records, 0);
+// Waited for without knowing for sure (opened a moment ago): not even when more is written later.
+await both();
+await opens(e);
+f.now += 10_000;
+d.type(0, 'Tma. ');
+d.push();
+f.receive(d);
+f.now += 600_000;
+d.type(0, 'Ne. ');
+d.push();
+f.receive(d);
+watch([f], ['f'], 300_000);
+eq('#817 not known at first: not written later either', f.records, 0);
+// A place of an older app, only near its words.
+await both();
+for (const m of [...e.p.notes, ...e.p.research!.cites, ...e.p.bible.marks!]) Object.assign(m, { start: MID + 2, end: MID + 7 });
+e.engine!.pushData(e.p);
+e.refresh();
+e.records = 0;
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+watch([e], ['e'], 300_000);
+eq('#817 an old place only near its words: not written', e.records, 0);
+// The words are rewritten here while the places are waited for.
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+e.put(0, e.text().length, 'Jinak.');
+eq('#817 words not there any more: not taken over', [e.places.takeOver([], 'e'), (e.now += 60_000) && e.places.takeOver([], 'e')], [false, false]);
+{
+  // A note deleted by one while another writes its place.
+  await both();
+  await opens(e);
+  f.now += 600_000;
+  d.type(0, 'Tma. ');
+  d.push();
+  e.receive(d);
+  f.receive(d);
+  f.p.notes = [];
+  f.push();
+  e.places.takeOver([], 'e');
+  e.now += 60_000;
+  if (e.places.takeOver([], 'e')) e.push(true);
+  const wrote = e.records;
+  exchange(e, f);
+  exchange(e, f);
+  eq('#817 a note deleted at the same moment stays deleted', [wrote, e.p.notes.length, f.p.notes.length, e.engine!.read(newProject([])).notes.length], [3, 0, 0, 0]);
+}
 // What cannot be told is not written.
 await both();
 d.type(MID, 'slovo ');
@@ -916,13 +1051,14 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
 {
   // Anyone writes anywhere in the paragraph, then is gone; two others have the project open, a third opens it afterwards.
   const wrong: string[] = [];
-  let [most, written] = [0, 0];
+  let [most, written, one] = [0, 0, 0];
   for (let seed = 1; seed <= 60; seed++) {
     const int = rndFrom(seed);
     await both(LINE, MID, 'slovo', seed % 2 ? [1, 2] : [2, 1]);
     await opens(e);
     f.now += 600_000;
     let want = MID;
+    let whole = true;
     for (let i = 1 + int(8); i > 0; i--) {
       const t = d.text();
       const s = FILL.slice(int(20), 20 + int(20));
@@ -937,7 +1073,8 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
       }
       d.push();
       // (Some of it comes at once.)
-      if (int(4)) e.receive(d);
+      if (seed % 3 === 0 || int(4)) e.receive(d);
+      else whole = false;
       if (int(4)) f.receive(d);
     }
     e.receive(d);
@@ -952,9 +1089,11 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
     if (e.text() !== text || f.text() !== text) wrong.push(`${seed}: the text changed`);
     if (n && got.some((x) => x !== want)) wrong.push(`${seed}: written ${got} ≠ ${want}`);
     if (known && want !== MID && !n) wrong.push(`${seed}: known, not written`);
+    if (whole && want !== MID && n !== 3) wrong.push(`${seed}: every change came alone, written ${n}`);
+    if (whole && want !== MID) one++;
     if (JSON.stringify(openedNow(f)) !== JSON.stringify(got) || e.where() !== f.where()) wrong.push(`${seed}: ${[e.where(), f.where()]}`);
   }
-  eq('#817 random texts: only right places are written, each once at most', [wrong.slice(0, 3), most, written > 20], [[], 3, true]);
+  eq('#817 random texts: only right places are written, each once at most', [wrong.slice(0, 3), most, written > 20, one > 10], [[], 3, true, true]);
 }
 
 // ---- how much is written
