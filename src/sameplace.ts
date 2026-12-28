@@ -50,8 +50,8 @@ const LATE_MS = 5_000;
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
 
-/** A word of a text (a time or a number is one, a sign for itself, no punctuation). */
-const WORD = /(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu;
+/** A word of a text (a time, a number, „e-mail“ is one, a sign for itself, no punctuation; as `inWord` of mergetext.ts). */
+const WORD = /(?:\d[.,:/](?=\d)|[\p{L}\p{M}\p{N}][-'’@](?=[\p{L}\p{N}])|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu;
 /** The words of a text, each with how many times it is there. */
 function wordsOf(t: string): Map<string, number> {
   const out = new Map<string, number>();
@@ -294,7 +294,12 @@ export class SamePlace {
   /** The user's own change: what they take out themselves is not to be told. */
   private own(place: ConflictPlace, value: string): void {
     // (Written on, or a word of it changed: that is their last one now.)
-    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, ...wroteWords(t.text, t.seen, value) };
+    for (const t of this.taken) {
+      if (t.theirs || !samePlace(t.place, place)) continue;
+      const wrote = wroteWords(t.text, t.seen, value);
+      // (More of it taken out at once: the words of theirs that stay are still to be there, #811.)
+      if (writtenOn(t.seen, value) !== null || [...wrote.words].some(([w, n]) => n > 0 && (t.text.words?.get(w) ?? 0) > 0)) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, ...wrote };
+    }
     this.taken = this.taken.filter((t) => !samePlace(t.place, place) || (t.text.last !== t.base && this.still(t, value)));
     for (const t of this.taken) if (samePlace(t.place, place)) t.seen = value;
   }
@@ -517,8 +522,8 @@ export class SamePlace {
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
     const [there, got, old, mine] = [t.last, v, w.base, now?.last ?? ''].map(wordsOf);
-    // (A time or a number is changed by its parts, „12:30“ to „12:45“.)
-    if ([...words].some(([x, n]) => n > 0 && /\d[.,:]\d/.test(x) && (there.get(x) ?? 0) > (got.get(x) ?? 0))) return false;
+    // (A time or a number is changed by its parts, „12:30“ to „12:45“, a word with a sign in it too.)
+    if ([...words].some(([x, n]) => n > 0 && /[^\s\p{P}]\p{P}[^\s\p{P}]/u.test(x) && (there.get(x) ?? 0) > (got.get(x) ?? 0))) return false;
     const grown = [...(t.words ?? [])].filter(([x, n]) => (x.length > 2 || n < Infinity) && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
@@ -614,7 +619,12 @@ export class SamePlace {
     const own = [...w.texts.map((x) => ({ ...x, base: w.base })), ...past.filter((x) => !x.theirs)];
     // (An earlier form of theirs too, with what a collaborator put elsewhere meanwhile – not a text without any word of the user's.)
     // (Of the user's own conflict the other side is left to its writer. Of two others its writer's window may be closed or away; what the two texts differ in is what may be lost.)
-    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && [...wordsOf(t).keys()].some((y) => (x.words?.get(y) ?? -1) >= 0))));
+    /** A word the user put in (also a part of one they wrote on since) is in `t`: more times than the others' are there – „s“ of „sám“ is not theirs, #811. */
+    const wroteIn = (t: string, x: Text) => {
+      const [has, last] = [wordsOf(t), wordsOf(x.last)];
+      return [...(x.words ?? [])].some(([y, n]) => n >= 0 && (has.get(y) ?? 0) > Math.max(0, (last.get(y) ?? 0) - n));
+    };
+    const sides = (c ? [[c.kept!, c.other!], [c.other!, c.kept!]] : []).filter(([t]) => !own.some((x) => x.forms.has(valueHash(t)) || (allIn(t, x.last) && wroteIn(t, x))));
     for (const { base, theirs, ...t } of [...own.map((x) => ({ ...x, theirs: false })), ...(sides.length === 2 ? sides : []).map(([last, base]) => ({ forms: new Set([valueHash(last)]), last, base, words: undefined, theirs: true }))]) {
       const x: Taken = { place: w.place, base, text: { forms: t.forms, last: t.last, open: false, words: t.words }, theirs, seen: now };
       if (t.last === base || !isTextPlace(w.place, !isNumber(t.last)) || !this.still(x, now)) continue;

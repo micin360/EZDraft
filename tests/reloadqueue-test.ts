@@ -652,13 +652,46 @@ const told = (s: CollabSession) => (s.peek(p0).mergeConflicts ?? []).map((c) => 
     const newer = (await readTails('u1', pid)).map((t) => t.at);
     // One too big for localStorage goes to the database, the older one stays until then.
     putTail({ ...one, state: new Uint8Array(TAIL_MAX), at: 300 });
-    const older = JSON.parse(localStorage.getItem(`aidraft.${one.key}`)!).at;
+    const older = JSON.parse(Object.values(kept(pid)).find((v) => v && JSON.parse(v).at < 300)!).at;
     await until(async () => !!(await getDoc(one.key)));
     const both = (await readTails('u1', pid)).map((t) => t.at);
     await dropTails([{ key: one.key, at: 299 }]);
     const left = (await readTails('u1', pid)).map((t) => t.at);
     await forgetTails('u1', pid);
     eq('… only what was read is removed; the newest is read, an older one stays until it is there', [newer, older, both, left, (await readTails('u1', pid)).length], [[200], 200, [300], [300], 0]);
+    // The other window writes a newer one right between the read of the older one and its removal (#807).
+    for (const legacy of [false, true]) {
+      if (legacy) localStorage.setItem(`aidraft.${one.key}`, JSON.stringify({ state: btoa('x'), bases: [], at: 100 }));
+      else putTail(one);
+      const get = localStorage.getItem;
+      let once = 0;
+      localStorage.getItem = (k: string) => {
+        const v = get.call(localStorage, k);
+        if (k.includes(one.key) && !once++) putTail({ ...one, at: 200 });
+        return v;
+      };
+      await dropTails([one]);
+      localStorage.getItem = get;
+      eq(`#807: a newer one written while the older${legacy ? ' (an earlier version\'s)' : ''} is being removed stays`, [once > 0, (await readTails('u1', pid)).map((t) => t.at), Object.keys(kept(pid)).length], [true, [200], 1]);
+      await forgetTails('u1', pid);
+    }
+    {
+      // No room for two: the newer one takes the place of the older one.
+      putTail(one);
+      const set = localStorage.setItem;
+      localStorage.setItem = (k: string, v: string) => {
+        if (get0(k) === null) throw new Error('plno');
+        set.call(localStorage, k, v);
+      };
+      const get0 = (k: string) => localStorage.getItem(k);
+      const put = putTail({ ...one, at: 200 });
+      localStorage.setItem = set;
+      eq('… no room for both: the newer one instead of the older one', [put, (await readTails('u1', pid)).map((t) => t.at), Object.keys(kept(pid)).length], ['there', [200], 1]);
+      await dropTails([{ key: one.key, at: 100 }]);
+      eq('… and only it is removed by its time', (await readTails('u1', pid)).map((t) => t.at), [200]);
+      await forgetTails('u1', pid);
+      eq('… nothing left', Object.keys(kept(pid)).length, 0);
+    }
     // The copy could not be written, nothing typed since: still left at closing.
     await a.persistNow();
     only(a, (p) => (p.blocks[1].text = 'Neuloženo.'));

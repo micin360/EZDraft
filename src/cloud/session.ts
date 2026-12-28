@@ -812,7 +812,8 @@ export class CollabSession {
    */
   storeNow() {
     if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.notQueued)) return;
-    const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
+    const key = tailKey(this.uid, this.pid, this.tagBase);
+    const at = (this.tailTime = Math.max(Date.now(), this.tailTime + 1)); // (never two of one time, #807)
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
     const lacks = Y.encodeStateAsUpdate(this.engine.doc, this.savedSv);
     const from = this.savedSv ? Y.decodeStateVector(this.savedSv) : new Map<number, number>();
@@ -829,6 +830,8 @@ export class CollabSession {
   // ------------------------------------------------------------------ what closed windows left (#788)
 
   private offTails: () => void = () => undefined;
+  /** When the last one was left. */
+  private tailTime = 0;
   private tailTimer = 0;
   private tailLooks = 0;
 
