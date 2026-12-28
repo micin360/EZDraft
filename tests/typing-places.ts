@@ -704,7 +704,11 @@ export const following = (n: number, alone = false, from = 0, reopened = false) 
     const typed = `${first}${second}`.split(' ').filter((w) => w.length > 1);
     /** The word whole, or in two pieces, none of them a part of another word written. */
     const there = (has: readonly string[], w: string, own: string) => {
-      const list = has.flatMap((t) => t.split(/[^\p{L}]+/u)).filter((x) => x && !known.includes(x));
+      const list = has.flatMap((t) => {
+        // (Those that were there, each as many times as it was: „se“ may be a piece of „seděla“ too.)
+        const old = [...known];
+        return t.split(/[^\p{L}]+/u).filter((x) => x && !(old.includes(x) && old.splice(old.indexOf(x), 1)));
+      });
       if (list.includes(w)) return true;
       const pieces = list.flatMap((x) => typed.filter((y) => y !== w).reduce((l, y) => l.flatMap((z) => z.split(y)), [x])).filter(Boolean);
       // (In more pieces only where its writer had it so before their eyes when they stopped.)
