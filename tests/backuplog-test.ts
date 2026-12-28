@@ -226,20 +226,21 @@ for (const place of ['memory', 'drive', 'local', 'shared'] as const) {
   eq('local: which file it was made from isn’t known – asked', says(d({ base: undefined })), [true, []]);
   eq('local: saved already – nothing', says(d({ pending: false })), [false, []]);
 }
-for (const [n, change] of [['jiným programem', (c: string) => c.replace('původní', 'přepsané')], ['jiným oknem', (c: string) => { const p = JSON.parse(c) as Project; return JSON.stringify({ ...p, blocks: [...p.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: nextRev(p) }); }]] as const) {
+for (const [n, change] of [['programem', (c: string) => c.replace('původní', 'přepsané')], ['oknem', (c: string) => { const p = JSON.parse(c) as Project; return JSON.stringify({ ...p, blocks: [...p.blocks, { id: 'z', type: 'action', text: 'odjinud' }], rev: nextRev(p) }); }]] as const) {
   await clean();
-  const W = await begin('LX', 'local', false);
+  const id = `LX${n.length}`;
+  const W = await begin(id, 'local', false);
   const disk = ls.snapshot();
   W.type('moje');
   await W.go(700);
   W.kill(disk);
-  files.set(`${DIR}/LX`, change(files.get(`${DIR}/LX`)!));
-  const N = open('LXn');
+  files.set(`${DIR}/${id}`, change(files.get(`${DIR}/${id}`)!));
+  const N = open(`${id}n`);
   desktop(true);
   const r = await N.opener.restoreLast();
   desktop(false);
   const list = await N.backups.list();
-  eq(`local: the file changed ${n} – it is opened, the backup offered with the last words`, [texts(N.w.shown).includes('moje'), !!r.kept, N.store.pending, list.length, texts((await N.backups.readFull(list[0]?.id))?.project)], [false, true, false, 1, ['původní', 'moje']]);
+  eq(`local: the file changed jiným ${n} – it is opened, the backup offered with the last words`, [texts(N.w.shown).includes('moje'), !!r.kept, N.store.pending, list.length, texts((await N.backups.readFull(list[0]?.id))?.project)], [false, true, false, 1, ['původní', 'moje']]);
   N.kill({});
 }
 
