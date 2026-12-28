@@ -1416,7 +1416,7 @@ export class ProjectsHub {
     head.id = 'hub-rescued-h';
     sec.append(
       head,
-      h('p', 'muted small hub-recovery-lead', 'Sdílení těchto projektů skončilo. Vaše verze včetně neodeslaných úprav zůstala v zařízení – otevřete ji a uložte, nebo ji zahoďte.'),
+      h('p', 'muted small hub-recovery-lead', 'Sdílení těchto projektů skončilo. Vaše verze včetně případných neodeslaných úprav zůstala v zařízení – otevřete ji a uložte, nebo ji zahoďte.'),
     );
     const grid = h('div', 'hub-grid');
     grid.append(...this.rescued.map((r) => this.rescuedCard(r)));
@@ -1456,7 +1456,7 @@ export class ProjectsHub {
     discard.addEventListener('click', () => {
       const ask = h('div', 'hub-backup-actions hub-backup-confirm');
       ask.setAttribute('role', 'group');
-      const q = h('p', 'small hub-confirm-text', 'Zahodit zachráněnou verzi? Neodeslané úpravy v ní nepůjde vrátit. Můžete ji nejdřív otevřít a uložit.');
+      const q = h('p', 'small hub-confirm-text', 'Zahodit zachráněnou verzi? Případné neodeslané úpravy v ní nepůjde vrátit. Můžete ji nejdřív otevřít a uložit.');
       q.id = `${id}-q`;
       ask.setAttribute('aria-labelledby', q.id);
       const yes = btn('btn hub-discard', 'Zahodit', `Opravdu zahodit zachráněnou verzi: ${r.title}`);

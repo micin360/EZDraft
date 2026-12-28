@@ -2715,7 +2715,7 @@ function applyReadOnly() {
 }
 
 function renderLockBanner() {
-  const s = store.lockState;
+  const s = store.lockSaid;
   const bar = $('#lock-banner');
   const btn = $<HTMLButtonElement>('#lock-take');
   // Written by a newer EZDraft (#128, D-099): read-only until this one is updated – the way out offered.

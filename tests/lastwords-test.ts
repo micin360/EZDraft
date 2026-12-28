@@ -1663,7 +1663,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
       hub.crash(`P4${Object.keys(x)}`);
     }
     // Restored by another tab, nothing left unsent: joined again, so no advice to save it elsewhere – unless that fails
-    const advice = 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
+    const advice = 'Obnovena záloha. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
     const start = async (id: string, account: string | null, x: object) => {
       await clean();
       put(x);
@@ -1681,6 +1681,8 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     eq('#739 a colleague’s project restored and joined again: nothing said, the advice only if joining fails', await start('QG1', 'uT', { unsent: false }), [true, both, 'pK', null, false, null, advice]);
     eq('#739 … its very last changes missing: only that', await start('QG2', 'uT', { unsent: false, next: ['wbak:zzz-neni-abc'] }), [true, both, 'pK', old, true, old, advice]);
     eq('#739 … not joined after all: the advice, beside what still waits to be said; saved meanwhile: no advice', [unjoinedNote(null, 'Rada.', false), unjoinedNote({ text: 'Chybí.', stay: true }, 'Rada.', false), unjoinedNote(null, 'Rada.', true), unjoinedNote({ text: 'Chybí.' }, 'Rada.', true)], [{ text: 'Rada.' }, { text: 'Rada. Chybí.', stay: true }, null, { text: 'Chybí.' }]);
+    const { restoreMessage } = await import('../src/opening');
+    eq('#819 the backup of a project with a file: how the window ended is not guessed either', restoreMessage({ info: { locKey: 'drive:x', title: 'Film' } } as never), 'Obnovena záloha projektu „Film“.');
     // The same tab again: said only when something is missing, so is the advice
     const sameTab = async (id: string, x: object) => {
       await clean();
@@ -1698,7 +1700,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     };
     eq('#739 … the same tab again', [await sameTab('QG5', {}), await sameTab('QG6', { next: ['wbak:zzz-neni-abc'] })], [[true, null, null], [true, old, advice]]);
     eq('#739 … nobody signed in to join it: the advice', await start('QG3', null, { unsent: false, owner: null }), [true, both, 'pK', advice, false, null, null]);
-    eq('#739 … not joined to any sharing: said, with the advice (#767)', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, `Obnovena záloha po neočekávaném ukončení. ${UNJOINED}`, true, null, null]);
+    eq('#739 … not joined to any sharing: said, with the advice (#767)', await start('QG4', 'uT', { unsent: false, guestPid: null }), [true, both, null, `Obnovena záloha. ${UNJOINED}`, true, null, null]);
   }
   await clean();
 }
