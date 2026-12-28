@@ -451,6 +451,18 @@ for (const [name, f, why] of [
     sync(a, b);
     eq('another rank for its old place, the earlier step goes as well', [a.step('undo'), at(a.p.schedule, 'd1'), a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: druhý', ['s1', 's5', 's6', 's2', 'b1', 's3'], 'Zpět: první', ['s1', 's6', 's2', 'b1', 's3']]);
   }
+  // They moved the scene; the day numbered anew by us gives it by chance the number our step had.
+  {
+    const [a, b] = pair();
+    a.do('první', (s) => moveStrip(s, 's1', 'd1', 3)); // rank 5
+    sync(a, b);
+    b.do('kolega', (s) => moveStrip(s, 's1', 'd1', 2)); // 3.5
+    a.do('druhý', (s) => moveStrip(s, 's5', 'd1', 2)); // 3.5 too
+    a.do('třetí', (s) => moveStrip(s, 's6', 'd1', 2));
+    sync(a, b);
+    a.do('čtvrtý', (s) => moveStrip(s, 's4', 'd1', 0));
+    eq('the number of our step by chance', [item(a.p.schedule, 'x1')!.rank, a.step('undo'), a.step('undo'), a.step('undo'), a.step('undo'), at(a.p.schedule, 'd1')], [5, 'Zpět: čtvrtý', 'Zpět: třetí', 'Zpět: druhý', `Nejde vrátit: první – ${WHY.order}.`, ['s2', 'b1', 's1', 's3']]);
+  }
   // The same rank in two days: a new one in the second is no news for the step in the first.
   {
     const [a, b] = pair();

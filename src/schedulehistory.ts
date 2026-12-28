@@ -352,15 +352,18 @@ const LIMIT = 200;
 /**
  * A strip got another rank by a step of ours (no room at its old one, the day numbered anew): the steps that left it at
  * the old one know the new one, else they would take it for a collaborator's move. From the nearest step on, as long as
- * the strip stood there.
+ * the strip stood there. The nearest one left it elsewhere = a collaborator moved it since: no number may ever equal
+ * that step's (by chance the new one could).
  */
 function reranked(stack: HistStep[], near: 'before' | 'after', id: string, was: string, now: string) {
   const k = `rank:${id}`;
+  let nearest = true;
   for (const h of [...stack].reverse()) {
     if (!h.before.has(k)) continue;
     for (const side of [near, near === 'after' ? 'before' : 'after'] as const) {
-      if (h[side].get(k) !== was) return;
+      if (h[side].get(k) !== was) return void (nearest && h[side].set(k, '?'));
       h[side].set(k, now);
+      nearest = false;
     }
   }
 }
