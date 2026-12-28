@@ -1587,38 +1587,59 @@ export class ScriptEditor {
 
   /**
    * `f` hides or shows what is around the text: the element with the caret (out of view: the first one in it) stays where
-   * it is on the screen. Hidden now, there is only the caret to go to.
+   * it is on the screen – its line with the caret, also when a page starts there now or the text before it changed (#828).
+   * Hidden now, there is only the caret to go to.
    */
   keepPlace(f: () => void) {
     const view = this.root.closest('.scroll');
     const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
     const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
-    const top = el?.getBoundingClientRect().top ?? 0;
+    const at = el && el === caret ? (this.getCaret()?.offset ?? this.lastCaret?.offset ?? null) : null;
+    const was = el ? textOf(el) : '';
+    const top = el ? this.topOf(el) : 0;
+    const line = el && at !== null ? this.lineAt(el, at) : null;
     // A merge may remove that very paragraph: another one in view is held on to then, the nearest first.
     const others: [HTMLElement, number][] = [];
     for (let i = 0, a = el?.nextElementSibling, b = el?.previousElementSibling; i < 60 && (a || b); i++) {
-      a = a instanceof HTMLElement && seen(a) ? (others.push([a, a.getBoundingClientRect().top]), a.nextElementSibling) : null;
-      b = b instanceof HTMLElement && seen(b) ? (others.push([b, b.getBoundingClientRect().top]), b.previousElementSibling) : null;
+      a = a instanceof HTMLElement && seen(a) ? (others.push([a, this.topOf(a)]), a.nextElementSibling) : null;
+      b = b instanceof HTMLElement && seen(b) ? (others.push([b, this.topOf(b)]), b.previousElementSibling) : null;
     }
     f();
     if (!view || !el) return;
     if (!el.isConnected) {
-      const [x, was] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
-      if (x && was !== undefined) view.scrollTop += x.getBoundingClientRect().top - was;
+      const [x, y] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
+      if (x && y !== undefined) view.scrollTop += this.topOf(x) - y;
       return;
     }
     if (!el.getBoundingClientRect().height) {
       if (caret) this.showCaret(caret);
       return;
     }
-    const off = () => el.getBoundingClientRect().top - top;
+    const to = line !== null && at !== null ? offsetAfter(was, textOf(el), at) : 0;
+    const off = () => {
+      const now = line !== null ? this.lineAt(el, to) : null;
+      return now !== null && line !== null ? now - line : this.topOf(el) - top;
+    };
     view.scrollTop += off();
     // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
     const short = -off();
     if (short < 1 || this.lockFrom === null) return;
     this.setSpace(this.space + short / cssZoomOf(this.root));
     view.scrollTop += off();
+  }
+  /** Where the text of `el` starts on the screen: below the rest of the page before it, when it starts a new one. */
+  private topOf(el: HTMLElement): number {
+    const { top } = el.getBoundingClientRect();
+    return el.dataset.break ? top + (parseFloat(getComputedStyle(el, '::before').height) || 0) * cssZoomOf(el) : top;
+  }
+  /** Where the line with this place of the text is on the screen; null = no text there to ask. */
+  private lineAt(el: HTMLElement, offset: number): number | null {
+    const r = document.createRange();
+    r.setStart(...this.nodeAt(el, offset));
+    r.collapse(true);
+    const rects = r.getClientRects();
+    return rects.length ? rects[rects.length - 1].top : null;
   }
   private space = 0;
 
@@ -1792,6 +1813,9 @@ export class ScriptEditor {
       }
     } else this.syncMarks(false);
     const keep = this.holdSelections();
+    const last = this.lastCaret;
+    const lastEl = last?.id ? this.blockEl(last.id) : null;
+    const lastText = lastEl ? textOf(lastEl) : '';
     const existing = new Map(this.els().map((el) => [el.dataset.id ?? '', el]));
     const frag: HTMLElement[] = [];
     for (const b of blocks) {
@@ -1821,6 +1845,8 @@ export class ScriptEditor {
     if (incoming) this.setAllMarks(blocks, incoming, true);
     this.syncMarks(true);
     keep();
+    // The caret to come back to (the focus is elsewhere, e.g. on „Načíst“, #828) stays at its words too.
+    if (last && lastEl && this.lastCaret === last) this.lastCaret = { ...last, offset: offsetAfter(lastText, textOf(lastEl), last.offset) };
     if (!keepHistory) {
       this.cutText = null;
       this.undoStack = [];

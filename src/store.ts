@@ -3938,7 +3938,8 @@ export class ProjectStore {
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     const turn = () => void (this.locKey === `drive:${fileId}` && this.driveTurn++);
     turn();
-    await this.deliverDriveMerged(fileId, content, shown, a).finally(turn).then(
+    let merged = false;
+    await this.deliverDriveMerged(fileId, content, shown, a, () => (merged = true)).finally(turn).then(
       async () => {
         if (shown) await this.sentFrom(fileId, a).catch(() => undefined);
         refusalTold.delete(`${a.uid}:full`);
@@ -3946,8 +3947,12 @@ export class ProjectStore {
         largeSeen.delete(`${a.uid}:${fileId}`);
         if (shown) this.verifySoon(fileId, a.uid);
       },
-      (e) => {
-        if (shown && this.locKey === `drive:${fileId}`) this.newsGone?.(); // „Načíst“ waits for it no more
+      async (e) => {
+        if (shown && this.locKey === `drive:${fileId}`) {
+          if (merged) await this.mergedNews(fileId, a).catch(() => undefined);
+          // „Načíst“ waits for it no more. (Saved again while it was merged: the same delivery goes on with that.)
+          if (!(e instanceof NotReady && e.why === 'merge')) this.newsGone?.();
+        }
         // Drive keeps refusing (#185: full, the file gone, no permission, a limit on items): a lasting
         // refusal – waits on the device, the open project told once (the status bar keeps saying it);
         // never retried every few seconds.
@@ -3982,7 +3987,7 @@ export class ProjectStore {
     );
   }
 
-  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc, onShown: () => void) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report, recorded) => {
       // … made from a snapshot this window knows (#117): another window's (no locks) would be merged against
       // as if this window had removed what only that one wrote – merged here when it saves (takeMissed).
@@ -3995,6 +4000,7 @@ export class ProjectStore {
           this.detachFailedMerge(fileId, snapshot);
           return; // this round still uploads the merged snapshot it recorded
         }
+        onShown();
         // Shown: the recorded snapshot is known here – the next save (with it) may replace it (D-096).
         // The snapshot it was made from too: what this window shows comes from it (never merged against again as unknown).
         if (recorded !== undefined) {
@@ -4075,7 +4081,10 @@ export class ProjectStore {
     }
     const row = await readDriveRow('base', loc.fileId, a);
     const base = await versionOf(row);
-    if (!base) return { newer: false, unsent };
+    // Its own upload got there, only the answer was lost: the next delivery finds that out.
+    if (unsent && pos.marks?.head && readLine((await getDoc(driveSentKey(a.uid, loc.fileId)))?.info)?.h === pos.marks.head.h) return { newer: false, unsent };
+    // No base (it never fitted into the device's storage): by what is shown.
+    if (!base) return { newer: !!own && newerThan(pos, own), unsent };
     // A version this window never showed (another window without locks loaded it): newer than what is here. (The newest on the
     // device is asked about: under this window's own unsent work the base may be one it never showed by itself.)
     return { newer: (typeof head === 'string' && !this.knows(loc.fileId, a.uid, head)) || newerThan(pos, { version: row?.version, rev: base.rev, h: base.h }), unsent };
@@ -4092,6 +4101,15 @@ export class ProjectStore {
     if (!this.news) return;
     this.news = null;
     this.newsGone?.();
+    this.host.changed();
+  }
+  /** Drive's version merged and shown here, only the upload failed: it is news no more. */
+  private async mergedNews(fileId: string, a: DriveAcc): Promise<void> {
+    const row = await readDriveRow('base', fileId, a);
+    const base = await versionOf(row);
+    const { news } = this;
+    if (!news || news.loc !== this.loc || !base || (base.rev || row?.version) !== news.place) return;
+    this.news = null;
     this.host.changed();
   }
   /** „Načíst“ waiting for the unsent work: merged, or it couldn't be sent. */

@@ -398,12 +398,89 @@ for (const low of [false, true]) {
   await B.store.checkNewer();
   eq('… really newer: said', news(B)?.[1], true);
   const e = await B.store.loadNewer().catch((x: Error) => x.message);
+  eq('… merged here, only the sending is refused: loaded, not newer any more', [e, news(B), texts(B.shown)], ['loaded', null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']]);
   await B.store.checkNewer();
-  eq('… merged here, only the sending is refused: not newer any more', [String(e).includes('nepodařilo odeslat') || e === 'loaded', news(B), texts(B.shown)], [true, null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']]);
+  eq('… nor asked again', news(B), null);
   drive.intercept = null;
   B.queue.retryRefused(0);
   await B.send(f.id);
   eq('… room again: both on Drive', texts(f.content!), ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']);
+}
+{
+  // Saved again while „Načíst“ merges what was unsent: it goes on with that, no error said
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  A.type(1, 'Moje.');
+  await A.store.checkNewer();
+  meanwhile(async () => {
+    A.type(2, 'Další.');
+    await A.store.save();
+  });
+  const e = await A.store.loadNewer().catch((x: Error) => x.message);
+  drive.intercept = null;
+  await A.send(f.id);
+  const all = ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři. Další.'];
+  eq('saved again while it is merged: loaded, everything there', [e, texts(A.shown), texts(f.content!), news(A)], ['loaded', all, all, null]);
+}
+{
+  // The upload got there, only its answer was lost: the own version is not news
+  const f = file();
+  await A.open(f.id);
+  const send = globalThis.fetch;
+  let lost = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const r = await send(input, init);
+    if ((init?.method ?? 'GET') === 'GET' || !String(input).includes('/upload/')) return r;
+    lost++;
+    throw new TypeError('Failed to fetch');
+  }) as typeof fetch;
+  A.type(0, 'Moje.');
+  await A.store.save();
+  await A.queue.flush();
+  globalThis.fetch = send;
+  const there = texts(f.content!)[0];
+  await A.store.checkNewer();
+  eq('its own upload whose answer was lost: nothing newer', [lost > 0, there, (await A.queue.pendingFor('drive-save', f.id, 'u1')).length, news(A)], [true, 'Jedna. Moje.', 1, null]);
+  connectivity.report(true, undefined, 'drive');
+  await A.send(f.id);
+}
+{
+  // Opened with no room in the device at all: there is no base, a newer version is known by what is shown
+  const f = file();
+  const refuse = (key: unknown) => {
+    if (/^(base|cache):drive:/.test(String(key))) throw new Error('QuotaExceededError');
+  };
+  db.docs.hook('creating', refuse as never);
+  await A.open(f.id);
+  await A.store.checkNewer();
+  const same = news(A);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  db.docs.hook('creating').unsubscribe(refuse as never);
+  eq('no base in the device: a newer version is offered, opened anew', [!!(await db.docs.get(`base:drive:u1:${f.id}`)), same, !!news(A), await A.store.loadNewer()], [false, null, true, 'reopen']);
+}
+{
+  // Drive's content was read, then an own save was sent: what was read never becomes the base
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  const old = f.content!;
+  drive.intercept = async (_m, url) => {
+    if (url.searchParams.get('alt') !== 'media') return undefined;
+    drive.intercept = null;
+    A.type(1, 'Moje.');
+    await A.send(f.id);
+    return new Response(old);
+  };
+  D.scaleDriveTimeouts(1);
+  const log = await asked(async () => eq('sent while it is being loaded: loaded', await A.store.loadNewer(), 'loaded'));
+  D.scaleDriveTimeouts(0.01);
+  const base = (await db.docs.get(`base:drive:u1:${f.id}`))?.content as string;
+  const n1 = uploads(log);
+  await A.send(f.id);
+  eq('… the base is what Drive has, nothing uploaded again', [texts(base), texts(f.content!), A.store.pending, n1 > 0], [['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.'], ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.'], false, true]);
 }
 {
   // A project just made there and renamed: its version grows, the content is the same
@@ -486,6 +563,22 @@ for (const low of [false, true]) {
   await E.store.checkNewer();
   eq('… not while the window that edits has something to send', news(E), null);
   await R.send(f.id);
+  {
+    // Its last save was sent by the window that took editing over: not news either
+    const [E2, R2] = ['edit3', 'read3'].map((w) => windowOf(new ProjectLocks(tabs.client(w), bus.client(w))));
+    const g = file();
+    await E2.open(g.id);
+    drive.intercept = (m) => (m === 'GET' ? undefined : new Response('{}', { status: 500 }));
+    E2.type(0, 'Uloženo, neodesláno.');
+    await E2.store.save();
+    await R2.open(g.id);
+    const t2 = await R2.store.takeOver();
+    drive.intercept = null;
+    await R2.open(g.id);
+    await R2.send(g.id);
+    await E2.store.checkNewer();
+    eq('… its save sent by the window that took over: not news', [t2.ok, E2.store.readOnly, texts(g.content!)[0], news(E2)], [true, true, 'Jedna. Uloženo, neodesláno.', null]);
+  }
   // Work this window lost editing with and that couldn't be kept: never replaced
   await E.store.checkNewer();
   E.shown.blocks[0].text += ' Neuloženo.';
