@@ -496,13 +496,36 @@ const takenOut = () => {
   eq('… a window asleep before it was told: told all the same', x.open().some((c) => c.includes('Rybář stojí. Vchází žena')), true);
 }
 {
+  // All of both was there: the other one corrects their own word later.
+  const x = setup();
+  x.type(text(' a za barem'));
+  x.remote(text(' a za barem i okno'), [text(' a za barem'), text(' i okno')]);
+  x.rest();
+  x.remote(text(' a za barem i okna'));
+  x.rest();
+  eq('the other one corrects their own word after the record was taken out: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
+  // … or what they put elsewhere while the user wrote.
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.remote('Venku pršy. Vchází že');
+  x.type('Venku pršy. Vchází žena');
+  x.remote('Venku pršy. Vchází žena', ['Venku pršy. Vchází že', 'Venku pršy. Vchází ž ']);
+  x.rest();
+  eq('… taken out', x.open(), []);
+  x.remote('Venku prší. Vchází žena');
+  x.rest();
+  eq('the other one corrects a word elsewhere: nothing', [x.open(), x.t.said], [[], []]);
+}
+for (const wait of [0, 200_000]) {
   // Of two others, taken out by this device, which writes elsewhere.
   const x = setup('Rybář stojí. Vchází');
   x.type('Rybář stojí tu. Vchází');
   x.remote('Rybář stojí tu. Vchází žena', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
   x.rest();
   eq('a record of two others, all of it in the place: taken out', [x.open(), x.t.said], [[], []]);
-  x.rest(200_000);
+  x.rest(wait);
   x.remote('Rybář stojí tu. Vchází žen a Jana');
   x.rest();
   eq('… the one\'s word is gone from it later: told, no word to this user', [x.open(), x.t.said], [[['Rybář stojí tu. Vchází žen a Jana', 'Rybář stojí. Vchází žena']], []]);
