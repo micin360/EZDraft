@@ -1,0 +1,435 @@
+// Cut and pasted in the same script = moved (#804, D-286): whole paragraphs come back with their ids, so the synopsis, notes,
+// citations, shots, revisions … go with them; a copy, a second paste, another text or another script is new text as before.
+// The real ScriptEditor and Revisions with the wiring of main.ts.
+import { settle } from './dom-setup';
+import type { Block, Project } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { Revisions } = await import('../src/revisions');
+const { newProject } = await import('../src/types');
+const { DeletedShots, markPlaces, pointedTo, sameAfter } = await import('../src/cutpaste');
+const { addShot, deleteGoneScenesShots, applyShotStep } = await import('../src/shots');
+const { flatMarks, groupMarks } = await import('../src/textmarks');
+const { SyncEngine, REMOTE_ORIGIN } = await import('../src/cloud/engine');
+const Y = await import('yjs');
+type Editor = InstanceType<typeof ScriptEditor>;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const B = (id: string, text: string, type: Block['type'] = 'action', more: Partial<Block> = {}): Block => ({ id, type, text, ...more });
+const div = () => document.body.appendChild(document.createElement('div'));
+
+let p: Project = newProject([]);
+let dirty = false;
+let linked = new Set<string>();
+let stashed = new Set<string>();
+const lost = new DeletedShots();
+const root = div();
+root.contentEditable = 'true';
+let known: ReadonlySet<string> = new Set();
+const ed = new ScriptEditor(root, {
+  change: () => {
+    dirty = true;
+    const before = known;
+    known = ed.blockIds();
+    if (ed.replaying) return;
+    const had = p.shots ?? [];
+    const del = deleteGoneScenesShots(p, before, known);
+    if (!del) return;
+    lost.add(had, p.shots ?? []);
+    ed.addSide({ undo: () => void applyShotStep(p, del.step, 'undo'), redo: () => void applyShotStep(p, del.step, 'redo') });
+  },
+  caret: () => {},
+  beforeStep: () => void (dirty && revisions.track(ed.getBlocks())),
+  textMoved: (move) => {
+    const rev = revisions.moveText(move);
+    return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };
+  },
+  cutOut: (paras) => {
+    const texts = new Map(paras.map((x) => [x.id, x.text]));
+    const ids = new Set(texts.keys());
+    const marks = revisions.cutOut(texts);
+    const places = markPlaces(p, ids);
+    lost.forget(ids);
+    return {
+      free: (id) => !stashed.has(id),
+      cut: { undo: (on) => (marks.undo(on), void places(p, new Set(sameAfter(texts, on).keys()))), redo: () => {} },
+      back: (back) => {
+        const own = marks.back(back);
+        const step = lost.back(p, back);
+        let first = true;
+        return {
+          undo: (on) => (step && applyShotStep(p, step, 'undo'), void own.undo(on)),
+          redo: (on) => {
+            if (!first && step) applyShotStep(p, step, 'redo');
+            first = false;
+            own.redo(on);
+            places(p, back);
+          },
+        };
+      },
+    };
+  },
+  pointedTo: (id) => linked.has(id) || pointedTo(p, id),
+});
+const revisions = new Revisions({ editor: ed, paperWrap: div(), project: () => p, change: () => {} });
+const refresh = () => {
+  p.blocks = ed.getBlocks();
+  if (dirty) revisions.track(p.blocks);
+  else revisions.accept(p.blocks);
+  dirty = false;
+};
+const load = async (blocks: Block[], set: (q: Project) => void = () => {}) => {
+  p = newProject(blocks);
+  set(p);
+  linked = new Set();
+  stashed = new Set();
+  lost.clear();
+  ed.load(p.blocks, p.textMarks);
+  known = ed.blockIds();
+  await settle();
+  dirty = false;
+  refresh();
+};
+const point = (r: HTMLElement, id: string, offset: number): [Node, number] => {
+  const el = r.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let rest = offset;
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const len = (n.nodeValue ?? '').length;
+    if (rest <= len) return [n, rest];
+    rest -= len;
+  }
+  return [el, 0];
+};
+const select = (id: string, from: number, toId = id, to = from, on = root) => {
+  on.focus();
+  const r = document.createRange();
+  r.setStart(...point(on, id, from));
+  r.setEnd(...point(on, toId, to));
+  const sel = getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+};
+let clip: Record<string, string> = {};
+const fire = (type: 'copy' | 'cut' | 'paste', on = root) => {
+  if (type !== 'paste') clip = {};
+  const ev = new Event(type, { bubbles: true, cancelable: true });
+  // (Windows gives lines back with CRLF.)
+  Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => (clip[t] = v), getData: (t: string) => (clip[t] ?? '').replace(/\n/g, '\r\n') } });
+  on.dispatchEvent(ev);
+  if (on === root) refresh();
+  return ev;
+};
+const rows = (e: Editor = ed) => e.getBlocks().map((b) => [b.id.length > 3 ? '*' : b.id, b.type, b.text, ...(b.synopsis ? [`=${b.synopsis}`] : []), ...(b.color ? [`#${b.color}`] : []), ...(b.dual ? ['^'] : [])].join('|'));
+const all = () => JSON.stringify([ed.getBlocks(), ed.getTextMarks(), p.notes, p.revisions.marks, [...(p.shots ?? [])].sort((a, b) => (a.id < b.id ? -1 : 1))]);
+const undo = () => (ed.undo(), refresh());
+const redo = () => (ed.redo(), refresh());
+
+const TWO = (): Block[] => [
+  B('s1', 'INT. BYT - DEN', 'scene', { synopsis: 'Petr vaří', color: 'l1' }),
+  B('a1', 'Petr vaří a Petr zpívá.'),
+  B('s2', 'EXT. LES - NOC', 'scene', { synopsis: 'Les' }),
+  B('a2', 'Vítr.'),
+  B('s3', 'INT. SKLEP - NOC', 'scene', { synopsis: 'Sklep' }),
+  B('a3', 'Tma.'),
+];
+const MOVED = ['s3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.', 's1|scene|INT. BYT - DEN|=Petr vaří|#l1', 'a1|action|Petr vaří a Petr zpívá.', 's2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.'];
+
+// ---- the reported case: two scenes cut and pasted at the end – everything with them; Zpět / Znovu both ways
+for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start of the next scene', 's3', 0]] as const) {
+  await load(TWO(), (q) => {
+    q.notes = [
+      { id: 'n1', blockId: 'a1', start: 12, end: 16, quote: 'Petr' },
+      { id: 'n2', blockId: 's1', start: 8, end: 9, quote: 'T' },
+    ] as unknown as Project['notes'];
+    q.revisions = { active: true, current: 'r2', list: ['r1', 'r2'].map((id) => ({ id, name: id, date: '' })) as unknown as Project['revisions']['list'], marks: { s1: { m: [[5, 8, 'r1']] }, a1: { m: [[0, 4, 'r1']], l: 'r1' } } };
+    q.shotOpts = { orphans: 'delete' };
+    addShot(q, 's1', undefined, { name: 'K1' });
+    addShot(q, 's2', undefined, { name: 'K2' });
+  });
+  const start = all();
+  select('s1', 0, toId, to);
+  fire('cut');
+  eq(`cut ${what}: only the empty heading stays, with its synopsis; the next scene is itself`, rows(), ['s1|scene||=Petr vaří|#l1', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.']);
+  const cut = all();
+  eq('… the option deletes the shots of the scene gone', p.shots?.map((s) => s.name), ['K1']);
+  p.notes[1].start = p.notes[1].end = 0; // as the notes' panel puts one on an emptied line
+  select('a3', 4);
+  fire('paste');
+  eq('… pasted: moved whole, the empty heading is gone', rows(), MOVED);
+  eq('… the shots too', p.shots?.map((s) => `${s.sceneId} ${s.name}`).sort(), ['s1 K1', 's2 K2']);
+  eq('… the notes on their words', p.notes.map((n) => [n.blockId, n.start, n.end]), [['a1', 12, 16], ['s1', 8, 9]]);
+  eq('… nothing in it is new for the revision', p.revisions.marks, { s1: { m: [[5, 8, 'r1']] }, a1: { m: [[0, 4, 'r1']], l: 'r1' } });
+  const done = all();
+  undo();
+  eq('Zpět: as after the cut', [rows(), p.shots?.map((s) => s.name)], [(JSON.parse(cut) as [Block[]])[0].map((b) => [b.id, b.type, b.text, ...(b.synopsis ? [`=${b.synopsis}`] : []), ...(b.color ? [`#${b.color}`] : [])].join('|')), ['K1']]);
+  undo();
+  eq('Zpět: exactly as at the start', all(), start);
+  redo();
+  redo();
+  eq('Znovu twice: exactly as after the paste', all(), done);
+  undo();
+  select('s3', 0);
+  fire('paste');
+  eq('pasted elsewhere after Zpět: moved again', rows(), [...MOVED.slice(2), ...MOVED.slice(0, 2)]);
+  fire('paste');
+  eq('a second paste is a copy: new ids, no synopsis', [ed.getBlocks().length, new Set(ed.getBlocks().map((b) => b.id)).size, ed.getBlocks().filter((b) => b.synopsis).length], [10, 10, 3]);
+}
+
+// ---- Zpět of a cut without the revision mode gives the older marks back too
+{
+  const marks = { s1: { m: [[5, 8, 'r1']] }, a1: { m: [[0, 4, 'r1']] }, s2: { m: [], l: 'r1' } };
+  await load(TWO(), (q) => {
+    q.revisions = { active: false, current: 'r1', list: [{ id: 'r1', name: 'r1', date: '' }] as unknown as Project['revisions']['list'], marks: JSON.parse(JSON.stringify(marks)) as Project['revisions']['marks'] };
+  });
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  undo();
+  eq('the mode off: Zpět of the cut gives the marks back', p.revisions.marks, marks);
+  redo();
+  select('a3', 4);
+  fire('paste');
+  eq('… and the paste too', p.revisions.marks, marks);
+}
+
+// ---- what is a copy
+{
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('copy');
+  select('a3', 4);
+  fire('paste');
+  eq('copied: new ids without a synopsis', rows().slice(6), ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']);
+
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  clip = { 'text/plain': 'EXT. MOST - DEN\n\nDéšť.' }; // another program wrote into the clipboard
+  select('a3', 4);
+  fire('paste');
+  eq('another text in the clipboard: new text, the empty heading stays', [rows()[0], ...rows().slice(-2)], ['s1|scene||=Petr vaří|#l1', '*|scene|EXT. MOST - DEN', '*|action|Déšť.']);
+
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  undo();
+  select('a3', 4);
+  fire('paste');
+  eq('the cut taken back, then pasted: a copy', [rows().slice(0, 2), rows().slice(6)], [['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', 'a1|action|Petr vaří a Petr zpívá.'], ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']]);
+
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  const other = div();
+  other.contentEditable = 'true';
+  const ed2 = new ScriptEditor(other, { change: () => {}, caret: () => {} });
+  ed2.load([B('x', 'Jiný.')]);
+  await settle();
+  select('x', 5, 'x', 5, other);
+  fire('paste', other);
+  eq('into another script: new text', rows(ed2).slice(1), ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']);
+  ed.load(TWO());
+  await settle();
+  ed.replaceBlocks(TWO().slice(4));
+  select('a3', 4);
+  fire('paste');
+  eq('another project opened meanwhile: new text', rows().slice(2), ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']);
+  other.remove();
+}
+
+// ---- the empty heading written into meanwhile (a collaborator): it stays, the pasted heading is new, the rest is moved
+{
+  await load(TWO());
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 's1' ? { ...b, text: 'EXT. MOST' } : b)), true);
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('text in the empty heading stays with it', rows(), ['s1|scene|EXT. MOST|=Petr vaří|#l1', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.', '*|scene|INT. BYT - DEN', ...MOVED.slice(3)]);
+
+  await load(TWO());
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 's1' ? { ...b, synopsis: 'Kolegova' } : b)), true);
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('a synopsis written there meanwhile goes with the scene', rows()[2], 's1|scene|INT. BYT - DEN|=Kolegova|#l1');
+
+  // An id used elsewhere (the stash) is not given twice; one a collaborator brought back neither.
+  await load(TWO());
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  stashed.add('s2');
+  ed.applyExternal([...ed.getBlocks(), B('a2', 'Vítr.')], true);
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('ids taken meanwhile: only the free ones', rows().slice(2), [MOVED[2], MOVED[3], '*|scene|EXT. LES - NOC', '*|action|Vítr.', 'a2|action|Vítr.']);
+}
+
+// ---- where it is pasted
+{
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  select('s1', 0);
+  fire('paste');
+  eq('back into the empty heading: as it was', rows(), TWO().map((b) => [b.id, b.type, b.text, ...(b.synopsis ? [`=${b.synopsis}`] : []), ...(b.color ? [`#${b.color}`] : [])].join('|')));
+
+  const empty = (type: Block['type']) => [...TWO(), B('e', '', type)];
+  for (const [type, link, want] of [['action', false, []], ['scene', false, []], ['scene', true, ['e|scene|']]] as const) {
+    await load(empty(type));
+    if (link) linked.add('e');
+    select('s1', 0, 'a2', 5);
+    fire('cut');
+    select('e', 0);
+    fire('paste');
+    eq(`into an empty ${type}${link ? ' something points to: it stays under it' : ': in its place'}`, rows(), [...MOVED, ...want]);
+  }
+
+  await load(TWO());
+  select('s2', 0, 'a2', 5);
+  fire('cut');
+  select('a1', 9);
+  fire('paste');
+  eq('into the middle of a paragraph', rows().slice(0, 5), ['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', 'a1|action|Petr vaří', 's2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.', '*|action|a Petr zpívá.']);
+
+  // Over a selection starting in the empty rest: the end of the other paragraph is never lost.
+  await load(TWO());
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  select('s1', 0, 's3', 5);
+  fire('paste');
+  eq('over a selection from the empty heading into the next one: no text is lost', [rows().some((r) => r.includes('SKLEP - NOC')), rows().filter((r) => r.includes('Vítr.')).length, new Set(ed.getBlocks().map((b) => b.id)).size === ed.getBlocks().length], [true, 1, true]);
+}
+
+// ---- a part of a paragraph
+{
+  await load(TWO());
+  select('a1', 5, 'a2', 5);
+  fire('cut');
+  eq('from the middle: its start stays', rows().slice(0, 3), ['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', 'a1|action|Petr ', 's3|scene|INT. SKLEP - NOC|=Sklep']);
+  select('a3', 4);
+  fire('paste');
+  eq('… the part is new text, the whole ones are moved', rows().slice(4), ['*|action|vaří a Petr zpívá.', 's2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.']);
+
+  await load(TWO());
+  select('a1', 23, 'a2', 5);
+  fire('cut');
+  select('a3', 4);
+  fire('paste');
+  eq('from the end of the paragraph before: the scene is moved, no empty line', rows(), ['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', 'a1|action|Petr vaří a Petr zpívá.', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.', 's2|scene|EXT. LES - NOC|=Les', 'a2|action|Vítr.']);
+}
+
+// ---- one paragraph alone
+{
+  await load([...TWO(), B('e', '')]);
+  select('s1', 0, 's1', 14);
+  fire('cut');
+  eq('one heading cut: empty, its synopsis on it', [rows()[0], clip['text/plain']], ['s1|scene||=Petr vaří|#l1', 'INT. BYT - DEN']);
+  select('e', 0);
+  fire('paste');
+  eq('… pasted on a new line: moved', [rows()[0], rows()[5]], ['a1|action|Petr vaří a Petr zpívá.', 's1|scene|INT. BYT - DEN|=Petr vaří|#l1']);
+  undo();
+  undo();
+  eq('… Zpět twice', rows()[0], 's1|scene|INT. BYT - DEN|=Petr vaří|#l1');
+
+  await load(TWO());
+  select('a2', 0, 'a2', 5);
+  fire('cut');
+  select('a3', 4);
+  fire('paste');
+  eq('… into another text: joined to it as before', rows().slice(3), ['a2|action|', 's3|scene|INT. SKLEP - NOC|=Sklep', 'a3|action|Tma.Vítr.']);
+
+  await load(TWO());
+  select('a1', 0, 's2', 0); // a triple click
+  fire('cut');
+  eq('a line cut up to the start of the next one: it goes, the next one is itself', rows().slice(0, 2), ['s1|scene|INT. BYT - DEN|=Petr vaří|#l1', 's2|scene|EXT. LES - NOC|=Les']);
+}
+
+// ---- formatting, footnotes, a dual dialogue, a picture
+{
+  const blocks = [
+    B('s1', 'INT. BYT', 'scene'), B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue'), B('c2', 'JANA', 'character', { dual: 1 }), B('d2', 'Nazdar.', 'dialogue'),
+    B('i1', 'Mapa', 'image', { img: { src: 'i-1', w: 100, h: 50 } as unknown as Block['img'] }), B('g1', '', 'action'), B('z', 'Konec.'),
+  ];
+  const marks = flatMarks(new Map([['d1', [{ s: 0, e: 4, k: 'bold' as const }, { s: 4, e: 5, k: 'footnote' as const, n: { id: 'f1', text: 'Pozn.' } }]]]), blocks);
+  await load(blocks, (q) => (q.textMarks = marks));
+  const start = all();
+  select('c1', 0, 'g1', 0);
+  fire('cut');
+  select('z', 6);
+  fire('paste');
+  const out = ed.getBlocks();
+  eq('all of it moved: types, the pair side by side, the picture, the empty line', [rows(), !!out.find((b) => b.id === 'i1')?.img], [['s1|scene|INT. BYT', 'z|action|Konec.', 'c1|character|PETR', 'd1|dialogue|Ahoj.', 'c2|character|JANA|^', 'd2|dialogue|Nazdar.', 'i1|image|Mapa', 'g1|action|'], true]);
+  eq('… the formatting and the footnote with its id', [...groupMarks(ed.getTextMarks())].map(([id, l]) => [id, l.map((m) => m.k), l.find((m) => m.n)?.n?.id]), [['d1', ['bold', 'footnote'], 'f1']]);
+  undo();
+  undo();
+  eq('… Zpět twice: as at the start', all(), start);
+}
+
+// ---- „Jen piš dál“: the text between the cut and the paste stays writable
+{
+  await load(TWO());
+  select('s1', 0);
+  ed.setWriteLock(true);
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  select('a3', 4);
+  fire('paste');
+  eq('the first writable paragraph is the one now in its place', root.querySelector<HTMLElement>('.kw-from')?.dataset.id, 's2');
+  ed.setWriteLock(false);
+
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  select('a3', 4);
+  ed.setWriteLock(true);
+  fire('paste');
+  eq('locked after the cut: the empty heading above is not touched', [rows()[0], rows().slice(-2)], ['s1|scene||=Petr vaří|#l1', ['*|scene|INT. BYT - DEN', 'a1|action|Petr vaří a Petr zpívá.']]);
+  ed.setWriteLock(false);
+}
+
+// ---- a shared project: the collaborator sees the paragraphs go and come back, both the same
+{
+  await load(TWO());
+  const [d1, d2] = [new Y.Doc(), new Y.Doc()];
+  const other = newProject([]);
+  const e1 = new SyncEngine(d1);
+  e1.seed(p);
+  Y.applyUpdate(d2, Y.encodeStateAsUpdate(d1), REMOTE_ORIGIN);
+  const e2 = new SyncEngine(d2);
+  const send = () => (e1.push(p), Y.applyUpdate(d2, Y.encodeStateAsUpdate(d1), REMOTE_ORIGIN), e2.read(other).blocks.map((b) => [b.id, b.type, b.text, b.synopsis ?? ''].join('|')));
+  const own = () => ed.getBlocks().map((b) => [b.id, b.type, b.text, b.synopsis ?? ''].join('|'));
+  eq('shared: the same at the start', send(), own());
+  select('s1', 0, 'a2', 5);
+  fire('cut');
+  eq('… after the cut', send(), own());
+  select('a3', 4);
+  fire('paste');
+  eq('… after the paste', [send(), rows()], [own(), MOVED]);
+  undo();
+  eq('… after Zpět', send(), own());
+  redo();
+  eq('… after Znovu', send(), own());
+}
+
+// ---- what points to a paragraph
+{
+  const q = newProject(TWO());
+  eq('nothing points to it', pointedTo(q, 's1'), false);
+  q.sceneLock = { locked: true, numbers: { s1: '1' } };
+  eq('a locked number', pointedTo(q, 's1'), true);
+  addShot(q, 's2');
+  eq('a shot', [pointedTo(q, 's2'), pointedTo(q, 's3')], [true, false]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nall ok');
+process.exit(fails ? 1 : 0);
