@@ -1388,7 +1388,7 @@ function partsWord(was: string, now: string, d: { p: number; newEnd: number }): 
 export function allIn(was: string, now: string): boolean {
   if (was === now) return true;
   const one = textDiff(was, now);
-  if (one.oldEnd === one.p && !partsWord(was, now, one)) return true;
+  if (one.oldEnd === one.p) return !partsWord(was, now, one);
   return wordEdits(was, now).every(({ gone, put }) => {
     const d = textDiff(gone, put);
     return !gone.slice(d.p, d.oldEnd).trim() && !partsWord(gone, put, d);
