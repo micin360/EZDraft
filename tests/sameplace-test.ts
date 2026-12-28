@@ -971,6 +971,29 @@ for (const wait of [0, 200_000]) {
     eq('a slip of the other one only taken out: the one record', x.open(), [['Mlha. Zv', 'Mlha. Zv Tam.']]);
   }
   {
+    // (Which „z“ was taken out is known by its place: the other one's stands far from it.)
+    const x = setup('Stará věta.');
+    x.type('Mlha z lesa. Rybář čeká na břehu. Šel z');
+    x.remote('Mlhy z lesa. Rybář čeká na břehu. Šel z');
+    x.type('Mlhy z lesa. Rybář čeká na břehu. Šel ');
+    x.type('Mlhy z lesa. Rybář čeká na břehu. Šel ven');
+    x.remote('Mlhy z lesa. Rybář čeká na břehu. Šel ven', ['Mlhy z lesa. Rybář čeká na břehu. Šel ven', 'Mlhy z lesa. Rybář čeká na břehu. Šel tam']);
+    x.rest();
+    eq('a letter the user put in and out, the same one elsewhere: the one record', x.open(), [['Mlhy z lesa. Rybář čeká na břehu. Šel ven', 'Mlhy z lesa. Rybář čeká na břehu. Šel tam']]);
+  }
+  {
+    // (The other one took a word of the user's, there in both of their texts.)
+    const x = setup('Stará věta.');
+    x.type('Mlha. Zvon');
+    x.remote('Mlhux. Zvon');
+    x.type('Mlhux. Zvon zní');
+    x.remote('Mlhy. Zvon zní');
+    x.type('Mlhy. Zvon zní dál');
+    x.remote('Mlhy. Pes zní dál', ['Mlhy. Pes zní dál', 'Mlhy. Kos zní dál']);
+    x.rest();
+    eq('a word of the user taken out, it was in several texts of theirs: the last one is told, once', [kept(x, 'Mlhy. Zvon zní dál'), x.open().length], [true, 2]);
+  }
+  {
     // (A step back of the user brought the word in again: it is theirs.)
     const x = setup('Ranní mlha je. Rybář čeká.');
     x.type('Ranní mlha. Rybář čeká.');

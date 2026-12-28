@@ -428,14 +428,13 @@ export class SamePlace {
   private missed(t: Text | undefined, v: string): void {
     if (!t?.words) return;
     const [had, has] = [wordsOf(t.last), wordsOf(v)];
-    const there = (x: string) => !!t.at?.endsWith(x) && (t.at.length - x.length < BEFORE ? v.startsWith(t.at) : v.includes(t.at));
-    for (const [x, n] of t.words) if (n > 0 && has.has(x) && has.get(x)! < (had.get(x) ?? 0) && !there(x)) t.words.set(x, Infinity);
+    for (const [x, n] of t.words) if (n > 0 && has.has(x) && has.get(x)! < (had.get(x) ?? 0)) t.words.set(x, Infinity);
   }
   /**
    * Whether `v` has all the user wrote in `t`: what is missing there of the rest of that text – somebody's slip put right
    * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: an old
    * word nothing came instead of may be a third one's, and one with the user's in it („ženax“, „ženka“ of „žena“) is theirs too.
-   * `now` = the user's latest text: a word at 0 there they took out again themselves (a longer one that is still in it: maybe not).
+   * `now` = the user's latest text: a word at 0 there they took out again themselves (one that is still in it: maybe not).
    */
   private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, now?: Text): boolean {
     if (this.inside(w, t.last, v)) return true;
@@ -448,10 +447,10 @@ export class SamePlace {
     const [there, got, old, mine] = [t.last, v, w.base, now?.last ?? ''].map(wordsOf);
     // (A time or a number is changed by its parts, „12:30“ to „12:45“.)
     if ([...words].some(([x, n]) => n > 0 && /\d[.,:]\d/.test(x) && (there.get(x) ?? 0) > (got.get(x) ?? 0))) return false;
-    const grown = [...(t.words ?? [])].filter(([x, n]) => x.length > 2 ? n > (there.get(x) ?? 0) - (old.get(x) ?? 0) : n < Infinity && n > (there.get(x) ?? 0)).map(([x]) => x);
+    const grown = [...(t.words ?? [])].filter(([x, n]) => (x.length > 2 || n < Infinity) && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
-      return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && (x.length < 3 || !mine.has(x))) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
+      return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && !mine.has(x)) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
     });
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
