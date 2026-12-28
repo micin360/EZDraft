@@ -46,7 +46,7 @@ import { openSettings, registerProjectSettings, registerSettingsSection, setting
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
-import { hasDriveAccess, wasSignedIn } from './cloud/auth';
+import { hasDriveAccess, RefreshTimeout, wasSignedIn } from './cloud/auth';
 import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveBaseKey, driveCacheKey, getDoc, onAccountChange } from './local/db';
@@ -2552,7 +2552,7 @@ const store: ProjectStore = new ProjectStore({
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
     // What was shown before the merged changes: kept as a version (at most every 10 min, #176).
-    keepMergeVersion(() => cur);
+    if (!store.readOnly) keepMergeVersion(() => cur); // (a window that only reads writes nothing)
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     // The script's Zpět / Znovu stay (#248): `cur` is what was shown, the merge only adds the other side.
@@ -2640,10 +2640,13 @@ newsBar = new NewsBar({
   news: () => {
     const id = openDriveFile();
     // (In the trash it can't be loaded – its own bar says so.)
-    return id && !state.project.share && !trashState(id) ? store.driveNews : null;
+    // (Under Projekty nobody sees which project it is about: said once that is left.)
+    return id && !state.project.share && !trashState(id) && !document.body.classList.contains('hub-open') ? store.driveNews : null;
   },
   load: async () => {
-    if ((await store.loadNewer()) === 'reopen' && store.loc.kind === 'drive') await opener.openDrive({ id: store.loc.fileId, name: `${store.name}.aidraft.json` });
+    const r = await store.loadNewer();
+    if (r === 'reopen' && store.loc.kind === 'drive') await opener.openDrive({ id: store.loc.fileId, name: `${store.name}.aidraft.json` });
+    return r === 'loaded';
   },
   errText: (e) => errMsg(e),
   left: leftBar,
@@ -2655,7 +2658,7 @@ const backCheck = new BackCheck({
     if (!connectivity.up('drive')) return 'offline';
     return (await store.checkNewer()) ? 'asked' : 'skipped';
   },
-  lost: (e) => isNetworkError(e),
+  lost: (e) => isNetworkError(e) || e instanceof DriveTimeout || e instanceof RefreshTimeout,
   whenOnline: (fn) => connectivity.onChange('drive', (up) => up && fn()),
   inFront: () => document.visibilityState === 'visible' && document.hasFocus(),
 });
@@ -3197,6 +3200,7 @@ const hub = new ProjectsHub({
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
     sprintSayPending();
+    newsBar?.render();
     // The open project shown again, however the Projects page was left (#566). A name told now comes in the place of
     // the older one (#678).
     void cloud.projectShown().finally(() => {

@@ -185,12 +185,15 @@ export interface DriveNews {
   unsent: boolean;
 }
 /** Where the content shown is on Drive; what isn't known is left out. */
-type ShownPlace = { version?: string; rev?: string; h?: string };
+type ShownPlace = { version?: string; rev?: string; h?: string; /** What this window saved after that (the window that took editing over sends it). */ saved?: string };
 /** Told as the save does it (`unchanged` in deliverDriveRound): by the revision, else the version, else what its writer marked on it. */
 function newerThan(pos: DrivePos, shown: ShownPlace): boolean {
-  if (pos.rev && shown.rev) return pos.rev !== shown.rev;
+  const head = pos.marks?.head?.h;
+  if (pos.rev && shown.rev && pos.rev === shown.rev) return false;
+  if (head && shown.saved === head && shown.h !== head) return false;
+  if (pos.rev && shown.rev) return true;
   if (pos.version && shown.version && pos.version === shown.version) return false;
-  if (pos.marks?.head && shown.h) return pos.marks.head.h !== shown.h;
+  if (head && (shown.h || shown.saved)) return head !== shown.h && head !== shown.saved;
   return !!pos.version && !!shown.version;
 }
 /** Tries of „Načíst“ while the project keeps being saved here meanwhile. */
@@ -3154,11 +3157,11 @@ export class ProjectStore {
    * stamp apart from one (or unreadable, nothing to merge): known. Not shown, or more conflicts than
    * records: detached as unsaved (D-096) – the version on the device stays and is delivered.
    */
-  private takeMissed(fileId: string, uid: string, now: string) {
+  private takeMissed(fileId: string, uid: string, now: string, base: Project | null = null) {
     const rec = this.syncs.get(`${uid}:${fileId}`)!;
     const to = tryParse(now);
-    let from: Project | null = null;
-    if (to) {
+    let from = base; // known for certain, else looked for
+    if (to && !from) {
       const all = [...new Set([...rec.bases, rec.opened ?? rec.last])].map(tryParse).filter((p): p is Project => !!p);
       // A version is only ever followed by higher revision numbers (saves and merges count up): a known one
       // with a higher number is not what it came from.
@@ -3925,12 +3928,8 @@ export class ProjectStore {
     const turn = () => void (this.locKey === `drive:${fileId}` && this.driveTurn++);
     turn();
     await this.deliverDriveMerged(fileId, content, shown, a).finally(turn).then(
-      () => {
-        // What Drive had is merged in what is shown now (#828).
-        if (shown && this.news && this.locKey === `drive:${fileId}`) {
-          this.news = null;
-          this.host.changed();
-        }
+      async () => {
+        if (shown) await this.sentFrom(fileId, a).catch(() => undefined);
         refusalTold.delete(`${a.uid}:full`);
         for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
         largeSeen.delete(`${a.uid}:${fileId}`);
@@ -4017,8 +4016,8 @@ export class ProjectStore {
   // ------------------------------------------------------------------ a newer version on Drive (#828, D-272)
 
   private news: (DriveNews & { loc: Location }) | null = null;
-  /** A read-only window: where the content it shows is on Drive (one that edits knows by its base). */
-  private shownPlace: ShownPlace | null = null;
+  /** Which version on Drive is in what this window shows (opened, loaded or sent here last). */
+  private shownPlace: (ShownPlace & { loc: Location }) | null = null;
   /** Grows with every delivery (its beginning and end) and loading: an answer asked for before says nothing any more. */
   private driveTurn = 0;
 
@@ -4026,7 +4025,7 @@ export class ProjectStore {
   get driveNews(): DriveNews | null {
     const n = this.news;
     if (!n || n.loc !== this.loc || this.accountLocked || this.newer === 'found') return null;
-    if (this.pending) n.unsent = true;
+    if (this.pending && !this.readOnly) n.unsent = true;
     return n;
   }
 
@@ -4042,25 +4041,48 @@ export class ProjectStore {
     const pos: DrivePos = { version: s.version, ...(s.rev ? { rev: s.rev } : {}), marks: parseMarks(s.props) };
     const a = await driveAcc(fileId, uid, false);
     const write = !this.readOnly;
-    const shown = await this.placeShown(fileId, a, write);
-    const unsent = write && (await newestOnDevice(fileId, a, false)).unsent;
+    const { newer, unsent } = await this.compare(loc, a, write, pos);
     // Sent, loaded or opened meanwhile: that has looked at Drive itself.
     if (this.loc !== loc || this.driveTurn !== turn || this.accountLocked) return true;
-    this.news = shown && newerThan(pos, shown) ? { loc, place: drivePlace(pos), at: Date.parse(s.modified ?? '') || 0, unsent: unsent || this.pending } : null;
+    this.news = newer ? { loc, place: drivePlace(pos), at: Date.parse(s.modified ?? '') || 0, unsent: unsent || this.pending } : null;
     this.host.changed();
     return true;
   }
 
-  /** Where the version shown (its last one from Drive) is there; null = not known. */
-  private async placeShown(fileId: string, a: DriveAcc, write: boolean): Promise<ShownPlace | null> {
+  /** Is what Drive has newer than what is shown? The window that edits knows by its base, another one by what it opened. */
+  private async compare(loc: Location & { kind: 'drive' }, a: DriveAcc, write: boolean, pos: DrivePos): Promise<{ newer: boolean; unsent: boolean }> {
+    const own = this.shownPlace?.loc === loc ? this.shownPlace : null;
+    const { unsent } = await newestOnDevice(loc.fileId, a, false);
+    // (The base may be behind it: a full device storage.)
+    if (pos.rev && pos.rev === own?.rev) return { newer: false, unsent };
     if (!write) {
+      // Another window's work waits to be sent: what the device has is newer, and that window merges it.
+      if (unsent) return { newer: false, unsent: false };
       const content = this.currentFile()?.content;
-      return { ...this.shownPlace, ...(content ? { h: await contentId(content) } : {}) };
+      return { newer: newerThan(pos, { version: own?.version, rev: own?.rev, h: own?.h, ...(content ? { saved: await contentId(content) } : {}) }), unsent: false };
     }
+    const row = await readDriveRow('base', loc.fileId, a);
+    const base = await versionOf(row);
+    if (!base) return { newer: false, unsent };
+    // A version this window never showed (another window without locks loaded it): newer than what is here.
+    return { newer: !this.knows(loc.fileId, a.uid, base.content) || newerThan(pos, { version: row?.version, rev: base.rev, h: base.h }), unsent };
+  }
+
+  /** Sent by this window: what Drive has now is what it shows – when the merge was really shown. */
+  private async sentFrom(fileId: string, a: DriveAcc): Promise<void> {
+    const { loc } = this;
+    if (loc.kind !== 'drive' || loc.fileId !== fileId) return;
     const row = await readDriveRow('base', fileId, a);
     const base = await versionOf(row);
-    return base ? { version: row?.version, rev: base.rev, h: base.h } : null;
+    if (this.loc !== loc || !base || !this.knows(fileId, a.uid, base.content)) return;
+    this.shownPlace = { loc, version: row?.version, rev: base.rev, h: base.h };
+    if (!this.news) return;
+    this.news = null;
+    this.newsGone?.();
+    this.host.changed();
   }
+  /** „Načíst“ waiting for the unsent work to be merged. */
+  private newsGone: (() => void) | null = null;
 
   /**
    * „Načíst“: Drive's version into the project shown. With nothing unsent here it only takes the place of the one it was
@@ -4078,6 +4100,13 @@ export class ProjectStore {
     for (let round = 0; round < LOAD_ROUNDS; round++) {
       if (!here()) return 'left';
       const write = !this.readOnly;
+      const { name } = this;
+      // Editing was taken away before this work was saved (#53): kept as a copy first, never replaced.
+      if (!write && this.pending) {
+        const why = await this.keepLostWork();
+        if (why || (this.pending && here())) throw new Error(why ?? 'vaše neuložené změny by se nahradily. Uložte je nejdřív přes Soubor → Uložit jako.');
+        if (!here()) return 'left';
+      }
       if (write && !(await this.flush(here))) {
         if (!here()) return 'left';
         throw new Error(this.error ?? 'vaše změny se nepodařilo uložit');
@@ -4087,8 +4116,11 @@ export class ProjectStore {
       if (own.unsent && !write) return 'reopen';
       if (own.unsent) {
         await newestOnDevice(fileId, a); // (a save that never reached the outbox is queued)
-        await this.queue.flush();
-        if (!here()) return 'left';
+        // (The whole outbox goes: the merge of this project is all that is waited for.)
+        const merged = new Promise<void>((r) => (this.newsGone = r));
+        await Promise.race([this.queue.flush(), merged]).finally(() => (this.newsGone = null));
+        // (A newer app's version there: nothing merged, its own bar says so.)
+        if (!here() || this.newer) return 'left';
         if (!this.driveNews) return 'loaded';
         if ((await newestOnDevice(fileId, a, false)).unsent) throw new Error('vaše změny se teď nepodařilo odeslat. Zůstávají v zařízení a sloučí se, jakmile to půjde.');
         continue;
@@ -4104,16 +4136,21 @@ export class ProjectStore {
         this.host.applyMerged(this.host.project(), p);
         this.know(fileId, uid, content);
       } else {
+        // Bound to a backup, nothing opened here: this window has no record of what it shows (#117).
+        if (!this.syncs.has(`${uid}:${fileId}`)) return 'reopen';
         const r = await this.takeDrive(loc, a, own.content, base, got, p);
         if (r === 'again') continue;
         if (r !== 'taken') return r;
       }
       this.driveTurn++;
       this.news = null;
-      this.shownPlace = { version: got.r.file.version, rev: got.r.file.headRevisionId };
+      this.shownPlace = { loc, version: got.r.file.version, rev: got.r.file.headRevisionId, h: await contentId(content) };
       this.fileOpened(content);
-      this.name = projectNameFromFile(got.r.file.name);
-      nameDrive(fileId, this.name);
+      // (Renamed here while it was downloaded: that name stays.)
+      if (this.name === name) {
+        this.name = projectNameFromFile(got.r.file.name);
+        nameDrive(fileId, this.name);
+      }
       if (!this.pending) this.savedAt = Date.parse(got.r.file.modifiedTime) || Date.now();
       this.host.changed();
       void this.announceCopies(p);
@@ -4135,7 +4172,7 @@ export class ProjectStore {
     if (!from || !copy || !this.knows(fileId, a.uid, was.content)) return 'reopen';
     // This device's last save was overwritten there (D-230): sent again, the delivery merges the two.
     if (got.line && was.content !== content && !contains(got.line, was, ownWriter(a.uid))) {
-      await this.queueAgain(fileId, copy, a.uid);
+      await this.queueAgain(fileId, copy, a, was.content);
       return 'again';
     }
     const row = { content, version: got.pos?.version ?? got.r.file.version ?? '', ...(got.line ? { info: lineInfo(got.line, got.pos?.rev) } : {}) };
@@ -4172,8 +4209,8 @@ export class ProjectStore {
       this.know(fileId, a.uid, content);
     } else {
       // Typed while it was being stored: merged as a version this window has not shown (#117), then saved.
-      this.know(fileId, a.uid, was.content, { keepLast: true });
-      this.takeMissed(fileId, a.uid, content);
+      // Against the very version it was made from, never a guessed one.
+      this.takeMissed(fileId, a.uid, content, from);
       if (this.loc !== loc) return 'again';
       if (this.again && !this.saving) {
         this.again = false;
@@ -4182,7 +4219,7 @@ export class ProjectStore {
     }
     // Another device's save was overwritten and nobody has brought it back yet (D-230): the delivery does.
     if (got.line && got.pos?.marks && (await openOverwritten(a.uid, fileId, got.pos.marks, got.line.seen, [got.line.h, ...got.line.anc])).length) {
-      await this.queueAgain(fileId, content, a.uid);
+      await this.queueAgain(fileId, content, a, content);
       this.queue.flushSoon('drive');
     }
     return this.loc === loc ? 'taken' : 'again';
@@ -4288,12 +4325,13 @@ export class ProjectStore {
     if (currentAccount() !== uid) return 'skipped';
     const content = (await readDriveRow('cache', fileId, a))?.content || base.content;
     if (this.openingKeys.has(`drive:${fileId}`)) return 'skipped';
-    return (await this.queueAgain(fileId, content, uid)) ? 'queued' : 'skipped';
+    return (await this.queueAgain(fileId, content, a, base.content)) ? 'queued' : 'skipped';
   }
 
-  /** The device copy queued for another delivery – unless something is queued already. */
-  private queueAgain(fileId: string, content: string, uid: string): Promise<boolean> {
-    return this.queue.enqueue('drive-save', fileId, content, false, uid, async () => !(await db.sync_queue.where('key').equals(fileId).toArray()).some((i) => i.kind === 'drive-save' && (!i.uid || i.uid === uid)));
+  /** The device copy queued for another delivery – unless something is queued already, or `base` it was read with is not the base any more (it would go over what was sent or loaded meanwhile). */
+  private queueAgain(fileId: string, content: string, a: DriveAcc, base?: string): Promise<boolean> {
+    const { uid } = a;
+    return this.queue.enqueue('drive-save', fileId, content, false, uid, async () => (base === undefined || (await readDriveRow('base', fileId, a))?.content === base) && !(await db.sync_queue.where('key').equals(fileId).toArray()).some((i) => i.kind === 'drive-save' && (!i.uid || i.uid === uid)));
   }
 
   // ------------------------------------------------------------------ unsent changes of a damaged Drive file (#78)
@@ -5115,7 +5153,7 @@ export class ProjectStore {
     // Shown now: what is on the device then is this window's to replace (D-096, #117).
     this.know(r.fileId, r.uid, r.content, { fresh: true, also: [r.head] });
     this.fileOpened(r.content);
-    this.shownPlace = r.place ?? null;
+    this.shownPlace = r.place ? { ...r.place, loc: this.loc } : null;
     load?.(r.content);
     // Editable only once its content is shown: not loaded = never edited (or saved) as this project –
     // the lock is given up by the failed opening (D-040, D-071).
@@ -5197,7 +5235,7 @@ export class ProjectStore {
         content = now.content;
         ownOverNewer = newer;
         if (write) {
-          await this.queueAgain(fileId, content, uid);
+          await this.queueAgain(fileId, content, a);
           head = content;
           this.queue.flushSoon('drive');
         }
@@ -5211,12 +5249,12 @@ export class ProjectStore {
           if (await putBase(fileId, a, row, got.line && old && old.h !== got.line.h ? [old] : [], { key: driveCacheKey(uid, fileId), content })) head = content;
           // Another device's save was overwritten and nobody has brought it back yet (D-230): queued, the delivery does.
           if (got.line && got.pos?.marks && (await openOverwritten(uid, fileId, got.pos.marks, got.line.seen, [got.line.h, ...got.line.anc])).length) {
-            await this.queueAgain(fileId, content, uid);
+            await this.queueAgain(fileId, content, a);
             this.queue.flushSoon('drive');
           }
         }
       }
-      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, older, ...(content === r.content ? { place: { version: r.file.version, rev: r.file.headRevisionId } } : {}), ...(ownOverNewer ? { newer: writeLevelOf(stampOf(r.content)) } : {}) };
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, older, ...(content === r.content ? { place: { version: r.file.version, rev: r.file.headRevisionId, h: await contentId(content) } } : {}), ...(ownOverNewer ? { newer: writeLevelOf(stampOf(r.content)) } : {}) };
     } catch (e) {
       // Damaged on Drive (#78): not opened from the device copy as if offline.
       if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;

@@ -1587,8 +1587,19 @@ export class ScriptEditor {
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
     const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
     const top = el?.getBoundingClientRect().top ?? 0;
+    // A merge may remove that very paragraph: another one in view is held on to then, the nearest first.
+    const others: [HTMLElement, number][] = [];
+    for (let i = 0, a = el?.nextElementSibling, b = el?.previousElementSibling; i < 60 && (a || b); i++) {
+      a = a instanceof HTMLElement && seen(a) ? (others.push([a, a.getBoundingClientRect().top]), a.nextElementSibling) : null;
+      b = b instanceof HTMLElement && seen(b) ? (others.push([b, b.getBoundingClientRect().top]), b.previousElementSibling) : null;
+    }
     f();
-    if (!view || !el?.isConnected) return; // (removed by a merge: nothing to hold on to)
+    if (!view || !el) return;
+    if (!el.isConnected) {
+      const [x, was] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
+      if (x && was !== undefined) view.scrollTop += x.getBoundingClientRect().top - was;
+      return;
+    }
     if (!el.getBoundingClientRect().height) {
       if (caret) this.showCaret(caret);
       return;

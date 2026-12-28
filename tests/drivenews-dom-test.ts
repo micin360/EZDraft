@@ -85,6 +85,7 @@ function windowOf(locks?: InstanceType<typeof ProjectLocks>) {
     merges: 0,
     notices: [] as string[],
     copies: 0,
+    copyOk: true,
     queue: new SyncQueue({ locks: null, busyMs: () => 5 }),
     changed: () => undefined as void,
   };
@@ -100,7 +101,7 @@ function windowOf(locks?: InstanceType<typeof ProjectLocks>) {
         return res?.report;
       },
       mergeNotice: (t) => void w.notices.push(t),
-      saveConflictCopy: async () => (w.copies++, true),
+      saveConflictCopy: async () => (w.copies++, w.copyOk),
     },
     undefined,
     { queue: w.queue, verifyMs: 1_000_000, ...(locks ? { locks } : {}) },
@@ -172,8 +173,9 @@ const A = windowOf();
   await A.store.checkNewer();
   eq('unsaved work here: said', news(A)?.[1], true);
   eq('„Načíst“', await A.store.loadNewer(), 'loaded');
-  await A.send(f.id);
   const both = ['Jedna. Odjinud.', 'Dva. Moje.', 'Tři.'];
+  eq('… merged by it, nothing newer any more', [texts(A.shown), news(A)], [both, null]);
+  await A.send(f.id);
   eq('… both merged, here and on Drive', [texts(A.shown), texts(f.content!), news(A)], [both, both, null]);
 }
 {
@@ -270,6 +272,80 @@ for (const saved of [false, true]) {
   eq('saved without „Načíst“: merged as before, the news are gone', [before, news(A), texts(f.content!)], [true, null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři. Další.']]);
 }
 
+/** Something done while the content is downloaded. */
+const meanwhile = (f: () => unknown) => {
+  let once = true;
+  drive.intercept = async (_m, url) => {
+    if (once && url.searchParams.get('alt') === 'media') {
+      once = false;
+      await f();
+    }
+    return undefined;
+  };
+};
+for (const low of [false, true]) {
+  // The other device took back what was written here (its content is as an older version this window knows, #117); `low`: an older file put there by hand.
+  const f = file();
+  await A.open(f.id);
+  const old = JSON.parse(f.content!) as Project;
+  A.type(0, 'Přidáno.');
+  await A.send(f.id);
+  await other(f, (p) => void (p.blocks[0].text = 'Jedna.'));
+  if (low) f.content = JSON.stringify({ ...old, rev: { updatedAt: 1, version: 0 } });
+  await A.store.checkNewer();
+  meanwhile(() => A.type(1, 'Moje.'));
+  await A.store.loadNewer();
+  drive.intercept = null;
+  await A.send(f.id);
+  eq(`taken back there${low ? ' (an older file)' : ''}, written here meanwhile: both hold`, [texts(A.shown), texts(f.content!)], [['Jedna.', 'Dva. Moje.', 'Tři.'], ['Jedna.', 'Dva. Moje.', 'Tři.']]);
+}
+{
+  // This device's last save was overwritten there; while that is read, a newer one is saved, merged and sent.
+  const f = file();
+  await A.open(f.id);
+  const [old, marks] = [f.content!, { ...f.appProperties }];
+  A.type(0, 'Moje první.');
+  await A.send(f.id);
+  const mine = { ...f.appProperties };
+  // (The other one read it before that save: its marks don't name it, the mark of this device stays.)
+  f.content = old;
+  f.appProperties = marks;
+  await other(f, add(2, 'Odjinud.'));
+  f.appProperties = { ...mine, ...f.appProperties };
+  await A.store.checkNewer();
+  meanwhile(async () => {
+    drive.intercept = null;
+    A.type(1, 'Moje druhá.');
+    await A.send(f.id);
+  });
+  await A.store.loadNewer();
+  drive.intercept = null;
+  await A.send(f.id);
+  eq('an own save overwritten there and newer work sent meanwhile: an older content never goes over it', texts(f.content!), ['Jedna. Moje první.', 'Dva. Moje druhá.', 'Tři. Odjinud.']);
+}
+{
+  // The device couldn't store what it opened: it is shown all the same, so it is not newer.
+  const f = file();
+  await A.open(f.id);
+  await other(f, add(0, 'Odjinud.'));
+  await A.store.checkNewer();
+  await A.store.loadNewer();
+  const key = (await db.docs.toArray()).find((r) => r.key === `base:drive:u1:${f.id}`)!;
+  await db.docs.put({ ...key, version: '0', info: undefined, content: JSON.stringify(newProject()) });
+  await A.store.checkNewer();
+  eq('the base behind what is shown: nothing newer', [!!key, news(A)], [true, null]);
+}
+{
+  // A newer app's version there: nothing is loaded, not said as if it was.
+  const f = file();
+  await A.open(f.id);
+  await other(f, (p) => void (p.rev = { ...p.rev!, lv: 9999, rw: 9999 }));
+  f.content = f.content!.replace(/"rev":\{[^}]*\}/, '"rev":{"updatedAt":1800000000000,"version":9,"lv":9999,"rw":9999}');
+  A.type(0, 'Moje.');
+  await A.store.checkNewer();
+  eq('a newer app’s version and unsent work: not loaded', [await A.store.loadNewer(), A.store.newer, texts(A.shown)[0]], ['left', 'found', 'Jedna. Moje.']);
+}
+
 // ------------------------------------------------------------------ 4. no network, no access, the trash, another project
 {
   const f = file();
@@ -333,6 +409,38 @@ for (const saved of [false, true]) {
   eq('… which the reading window gets too', texts(R.shown), ['Jedna. Odjinud.', 'Dva. Z prvního okna.', 'Tři.']);
 }
 
+{
+  // Editing handed over: what the window saved itself is not newer
+  const [tabs, bus] = [new FakeLockHub(), new FakeBusHub()];
+  const [E, R] = ['edit2', 'read2'].map((w) => windowOf(new ProjectLocks(tabs.client(w), bus.client(w))));
+  const f = file();
+  await E.open(f.id);
+  E.type(0, 'Moje.');
+  await E.send(f.id);
+  await R.open(f.id);
+  const took = await R.store.takeOver();
+  await R.open(f.id);
+  await E.store.checkNewer();
+  eq('handed over: its own last save is not news', [took.ok, E.store.readOnly, R.store.readOnly, news(E)], [true, true, false, null]);
+  await other(f, add(1, 'Odjinud.'));
+  await E.store.checkNewer();
+  eq('… another device’s is', !!news(E), true);
+  // The other window's work waits in the device: that window merges it, no offer here that never ends
+  R.type(2, 'Čeká.');
+  await R.store.save();
+  await E.store.checkNewer();
+  eq('… not while the window that edits has something to send', news(E), null);
+  await R.send(f.id);
+  // Work this window lost editing with and that couldn't be kept: never replaced
+  await E.store.checkNewer();
+  E.shown.blocks[0].text += ' Neuloženo.';
+  E.store.pending = true;
+  E.store.lockNote = 'lost';
+  E.copyOk = false;
+  const e = await E.store.loadNewer().catch((x: Error) => x.message);
+  eq('unsaved work that can’t be kept as a copy: not replaced', [typeof e === 'string' && e.includes('kopii'), texts(E.shown)[0].endsWith('Neuloženo.')], [true, true]);
+}
+
 // ------------------------------------------------------------------ 6. the bar
 {
   const said: string[] = [];
@@ -344,7 +452,7 @@ for (const saved of [false, true]) {
     return said.splice(0);
   };
   let left = 0;
-  const bar = new NewsBar({ news: () => A.store.driveNews, load: async () => void (await A.store.loadNewer()), errText: (e) => (e as Error).message, left: () => void left++ });
+  const bar = new NewsBar({ news: () => A.store.driveNews, load: async () => (await A.store.loadNewer()) === 'loaded', errText: (e) => (e as Error).message, left: () => void left++ });
   A.changed = () => bar.render();
   const f = file();
   await A.open(f.id);
@@ -434,7 +542,7 @@ for (const saved of [false, true]) {
 {
   const m = readProjectFile('src/main.ts').replace(/\r\n/g, '\n');
   eq('main.ts: not without access to Drive, not for a live shared project', m.includes("if (!openDriveFile() || state.project.share || !hasDriveAccess()) return 'skipped';"), true);
-  eq('main.ts: a project in the trash or shared: no bar', m.includes('return id && !state.project.share && !trashState(id) ? store.driveNews : null;'), true);
+  eq('main.ts: a project in the trash or shared: no bar', m.includes('return id && !state.project.share && !trashState(id) && !document.body.classList.contains(\'hub-open\') ? store.driveNews : null;'), true);
   eq('main.ts: only a return asks', [(m.match(/backCheck\.back\(\)/g) ?? []).length, (m.match(/checkNewer\(/g) ?? []).length], [2, 1]);
   eq('main.ts: a merge keeps the place on the page', m.includes('editor.keepPlace(() => applyRemoteProject(result, true));'), true);
 }

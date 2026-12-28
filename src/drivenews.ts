@@ -88,7 +88,8 @@ export const LOADED_MSG = 'Novější verze projektu je načtená.';
 export interface NewsBarHost {
   /** What is newer about the open project; null = nothing (or nothing to be said about it). */
   news(): DriveNews | null;
-  load(): Promise<void>;
+  /** True = it is shown (false: opened anew, another project meanwhile, another bar says why not). */
+  load(): Promise<boolean>;
   errText(e: unknown): string;
   /** The bar went away while it had the focus. */
   left(): void;
@@ -144,10 +145,11 @@ export class NewsBar {
     this.render();
     announce('Načítám…');
     let why = '';
+    let done = false;
     try {
-      await this.host.load();
+      done = await this.host.load();
     } catch (e) {
-      why = `Načíst se nepodařilo: ${this.host.errText(e)}`;
+      why = `Načíst se nepodařilo: ${this.host.errText(e)}`.replace(/([^.!?])$/, '$1.');
     }
     this.busy = false;
     const now = this.host.news();
@@ -155,7 +157,7 @@ export class NewsBar {
     if (why && now) {
       this.why = { place: now.place, text: why };
       announce(why, { urgent: true });
-    } else if (!why && !now) announce(LOADED_MSG);
+    } else if (done) announce(LOADED_MSG);
     this.render();
   }
 }
