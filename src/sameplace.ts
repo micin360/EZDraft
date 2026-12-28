@@ -403,9 +403,7 @@ export class SamePlace {
     if (!words || ![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string) => x.match(/\p{P}/gu)?.length ?? 0;
-    return lostIn(t.last, v).every(({ gone, put }) => {
-      return signs(gone) <= signs(put) && fewer(gone, put).every((x) => (words.get(x) ?? 0) === 0);
-    });
+    return lostIn(t.last, v).every(({ gone, put }) => signs(gone) <= signs(put) && fewer(gone, put).every((x) => (words.get(x) ?? 0) === 0));
   }
   private open(w: { ids: Set<string> }): MergeConflict[] {
     return (this.host.project().mergeConflicts ?? []).filter((c) => w.ids.has(c.id) && c.state === 'open' && c.kept !== undefined && c.other !== undefined);
