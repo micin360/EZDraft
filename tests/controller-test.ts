@@ -3260,6 +3260,49 @@ async function colleagueChange(edit: (cp: Project) => void) {
       const at0 = place();
       await new Promise((r) => setTimeout(r, 20));
       eq('#790 what goes with the text just sent is sent right after the edit', [at0 === title0, place()], [true, 'Přesunuto']);
+      // The place of a mark whose text was edited before it (#805): after a pause in writing, not with every letter.
+      {
+        let open = false;
+        let sent = 0;
+        let doubt = false;
+        const told: boolean[] = [];
+        const h = host as unknown as { places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void } };
+        h.places = { hold: () => !open, release: (all) => (told.push(all), (open = all || !doubt)), sent: () => ((open = false), sent++) };
+        const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        const note = { id: 'n805', blockId: local.blocks[1].id, start: 12, end: 20, quote: 'souborem', tag: 't805', text: 'Ověřit', author: 'Eva', created: '', draft: '', resolved: false, replies: [] };
+        const put = (start: number) => (local.notes = [...local.notes.filter((n) => n.id !== 'n805'), { ...note, start, end: start + 8 }]);
+        const there = () => priv742.session.peek(local).notes.find((n) => n.id === 'n805')?.start;
+        put(12);
+        ctrl.changed();
+        ctrl.sendSoon();
+        await pause(20);
+        eq('#805 a new note is sent at once', there(), 12);
+        for (let i = 1; i <= 4; i++) {
+          put(12 + i);
+          ctrl.changed();
+          ctrl.placesMoved();
+          await pause(400);
+        }
+        eq('#805 writing on: the place of the note waits', [there(), sent], [12, 0]);
+        // Saved meanwhile: the file is the shared project all the same.
+        ctrl.noteFile(fileLoc!, JSON.stringify(local));
+        await ctrl.synced();
+        eq('#805 … saved meanwhile: the file is known as synchronised', (await getDoc(`synced:${pid}`))?.content === wp(normalizeProject(clone(local))), true);
+        await pause(1500);
+        eq('#805 … written once after a pause', [there(), sent, told], [16, 1, [false]]);
+        // One that waits for a collaborator: asked about again, written at the latest on closing.
+        doubt = true;
+        put(17);
+        ctrl.changed();
+        ctrl.placesMoved();
+        await pause(1700);
+        eq('#805 a place a collaborator may write: not written yet', [there(), sent], [16, 2]);
+        ctrl.sendNow();
+        eq('#805 … written when the window closes', [there(), sent, told], [17, 3, [false, false, true]]);
+        await pause(1700);
+        eq('#805 … and nothing more after that', sent, 3);
+        delete h.places;
+      }
       // Closing: written in that very step.
       const left = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter((k) => k.startsWith(`aidraft.ytail:u1:${pid}:`)).length;
       const none = left();
