@@ -72,9 +72,10 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
     let [a, b] = movedRange(before, after, x, y);
-    // Its paragraph gone, and what is left of it only looks so: the same words („.“) were above it already.
+    // Selected in paragraphs that are gone, and what is left of it only looks so: a „.“, or words that were above it already.
     const left = after.slice(a);
-    if (!there(i) && i >= from && i < m && a < b && after.split(left).length <= before.slice(0, x).split(left).length) a = b = after.length;
+    const gone = m - from > 1 && i >= from && i < m && x >= (h < 0 ? 0 : texts[h].length);
+    if (gone && a < b && (!/[\p{L}\p{N}]/u.test(left) || after.split(left).length <= before.slice(0, x).split(left).length)) a = b = after.length;
     const find = (o: number): Place<T> => {
       let n = 0;
       for (; n < els.length - 1 && o > textNow(els[n]).length; n++) o -= textNow(els[n]).length + 1;
@@ -83,7 +84,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     return { h, m, next, same, a, b, end: after.length, find };
   };
 
-  const part = whole ? ([i, j] as const) : largest(was, texts, now, place!, s.offset, e.offset, i, j);
+  const part = whole ? was.slice(i, j + 1).map((_, k) => i + k) : largest(was, texts, now, place!, s.offset, e.offset, i, j);
   if (!part) {
     // None of the selected paragraphs is there: maybe their words, in the one above or in new ones.
     const x = caret ? null : stretch(i);
@@ -95,7 +96,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     return { s: at, e: at };
   }
 
-  const [a, b] = part;
+  const [a, b] = [part[0], part[part.length - 1]];
   const z = stretch(b);
   let from: Place<T> = { el: was[a], offset: 0 };
   // (An end whose paragraph is there, but was moved away: only what is left.)
@@ -105,18 +106,20 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const by = a === i || (x.h < i && x.next === place!.get(was[a]));
     if (by && x.same && a === i) from = s;
     else if (by && (x.a < x.end || (j < x.m && x.h === z.h))) from = x.find(x.a);
-    else if (by && x.m <= b && there(x.m)) from = { el: was[x.m], offset: 0 };
-    else if (by && a === i) from = x.find(x.a);
+    else if (by) {
+      const next = part.find((k) => k >= x.m);
+      from = next === undefined ? x.find(x.a) : { el: was[next], offset: 0 };
+    }
   }
   const to = z.same && b === j ? e : z.find(z.b);
   return from.el === to.el && to.offset < from.offset ? { s: from, e: from } : { s: from, e: to };
 }
 
 /**
- * The selected paragraphs still there and still together (`was[a]`–`was[b]`); of more such parts one that was not moved,
+ * The selected paragraphs still there and still together (their places in `was`); of more such parts one that was not moved,
  * then the longest. New paragraphs may be between them, one that was there and not selected never: cutting would take it.
  */
-function largest<T>(was: readonly T[], texts: readonly string[], now: readonly T[], place: ReadonlyMap<T, number>, so: number, eo: number, i: number, j: number): [number, number] | null {
+function largest<T>(was: readonly T[], texts: readonly string[], now: readonly T[], place: ReadonlyMap<T, number>, so: number, eo: number, i: number, j: number): number[] | null {
   const here = was.flatMap((x, k) => (place.has(x) ? [k] : []));
   const at = (k: number) => place.get(was[k])!;
   const stays = new Set([...lis(here.map(at))].map((n) => here[n]));
@@ -126,14 +129,14 @@ function largest<T>(was: readonly T[], texts: readonly string[], now: readonly T
     for (let n = at(x) + 1; n < at(y); n++) if (old.has(now[n])) return false;
     return true;
   };
-  let best: [number, number] | null = null;
+  let best: number[] | null = null;
   let score = [-1, -1];
   let run: number[] = [];
   const done = () => {
     if (!run.length) return;
     const size = run.reduce((n, k) => n + (k === j ? eo : texts[k].length) - (k === i ? so : 0), 0);
     const s = [size && run.some((k) => stays.has(k)) ? 1 : 0, size];
-    if (s[0] > score[0] || (s[0] === score[0] && s[1] > score[1])) [best, score] = [[run[0], run[run.length - 1]], s];
+    if (s[0] > score[0] || (s[0] === score[0] && s[1] > score[1])) [best, score] = [run, s];
   };
   for (const k of here) {
     if (k < i || k > j) continue;

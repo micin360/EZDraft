@@ -64,7 +64,7 @@ for (let seed = 1; seed <= 6000 && bad < 5; seed++) {
     const out = new Set<string>();
     for (let k = x; k <= y; k++) {
       const t = text(list[k]);
-      for (const m of t.matchAll(/[wn]\d+;/g)) if ((k > x || (part ? m.index + m[0].length > a.offset : m.index >= a.offset)) && (k < y || (part ? m.index < b.offset : m.index + m[0].length <= b.offset))) out.add(m[0]);
+      for (const m of t.matchAll(/[wn]\d+;/g)) if ((k > x || (part ? m.index + m[0].length > a.offset : m.index >= a.offset)) && (k < y || (part ? m.index + 1 < b.offset : m.index + m[0].length <= b.offset))) out.add(m[0]);
     }
     return out;
   };
