@@ -2158,15 +2158,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (end - at > WRITING_AGE_MS) return [...out.values()];
         if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
         const [there, now] = [over === null ? undefined : rawAt(over), rawAt(v)];
-        ((globalThis as any).DBG ??= []).push(`${v} over ${over} ${there === undefined ? 'UNDEF' : ''} now ${now === undefined ? 'UNDEF' : String(now).slice(-60)} merged ${merged(v).map((h) => `${h}:${mv().get(`${v}>${h}`)}`)} overmerged ${over ? merged(over) : ''}`);
         // (Written over a version not read yet: made of the one the window had, and merged with that one.)
         const seen = merged(v).filter((h) => mv().get(`${v}>${h}`) === '1' && rawAt(h) !== undefined).sort((x, y) => Number(anc.isMine(x)) - Number(anc.isMine(y)) || Number(x.split(':')[1]) - Number(y.split(':')[1])).pop();
         const was = seen === undefined ? there : rawAt(seen);
         if (now === undefined || (was === undefined && (where.json || over !== null))) continue;
+        // (That one and what the window had merged: what the user's edit made of it is their part.)
+        const base = seen === undefined ? null : baseOf({ type: s.parent as Y.Map<unknown>, key: s.parentSub, where }, [over!], seen);
+        const both = seen === undefined ? undefined : (base && mergeVersions(where, base.value, there, was)?.value) ?? there;
         for (const { place } of fieldsOf(where, now, was ?? '')) {
           const texts = [was ?? '', now].map((x) => fieldOf(where, x, fieldAt(place)));
           if (texts[0] === undefined || texts[1] === undefined) continue;
-          const before = seen === undefined ? undefined : fieldOf(where, there, fieldAt(place));
+          const before = seen === undefined ? undefined : fieldOf(where, both, fieldAt(place));
           if (before !== undefined) texts[1] = mergeTyped(before, texts[1], texts[0]).text;
           if (texts[0] === texts[1]) continue;
           const k = placeId(place);

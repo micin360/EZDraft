@@ -114,9 +114,7 @@ export class Device {
       say: (text) => void this.told.push(text),
       knew: (id, place, text) => this.watch.knew(id, place, text),
       left: () => {
-        (globalThis as any).DBG = [];
         const x = this.watch.left();
-        if (trace) trace.push(`LEFT DBG ${(globalThis as any).DBG.join('\n')}`);
         if (trace) for (const l of x.at) trace.push(`LEFT ${this.e.doc.clientID} base ${l.base} records ${l.records.map((i) => i.slice(-6))}${l.edits.map((e) => `\n${e.v} ${e.was} -> ${e.now}`).join('')}`);
         return x;
       },
