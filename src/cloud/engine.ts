@@ -96,7 +96,7 @@ export interface ConcurrentHooks {
   /** Paragraphs of the script deleted, moved or written over by one who had not seen an edit of them (#577, D-200). */
   paras: ReturnType<typeof watchParagraphs>;
   /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
-  silentEdit(col: string, was: string, now: string): boolean;
+  silentEdit(col: string, key: string, was: string, now: string): boolean;
   /** Whether a collaborator moved the part deleted here to another whole (a strip to another day) that is there. */
   moved(col: string, seen: string, there: string): boolean;
   /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
@@ -2138,7 +2138,7 @@ export class SyncEngine {
         const had = this.shadowKV.get(k);
         const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key) && !this.concurrent.awaited(col, key);
         // A silent change alone (a position) brings nothing back: the next read takes the item away here too.
-        if (back && this.concurrent!.silentEdit(col, had, v)) {
+        if (back && this.concurrent!.silentEdit(col, key, had, v)) {
           this.shadowKV.set(k, v);
           continue;
         }
