@@ -417,16 +417,23 @@ for (const low of [false, true]) {
   // The base behind what is shown; the other device took a paragraph's words back: they don't return by loading
   const f = file();
   await A.open(f.id);
-  // (Base and copy are written together: neither fitted into the device's storage.)
-  const old = (await db.docs.toArray()).filter((r) => r.key === `base:drive:u1:${f.id}` || r.key === `cache:drive:u1:${f.id}`);
   await other(f, add(0, 'Dočasně.'));
+  // Neither the base nor the copy fits into the device's storage (they are written together).
+  let refused = 0;
+  const refuse = (_mods: unknown, key: unknown) => {
+    if (!/^(base|cache):drive:/.test(String(key))) return;
+    refused++;
+    throw new Error('QuotaExceededError');
+  };
+  db.docs.hook('updating', refuse as never);
   await A.open(f.id);
-  await db.docs.bulkPut(old);
+  db.docs.hook('updating').unsubscribe(refuse as never);
+  const base = (await db.docs.get(`base:drive:u1:${f.id}`))?.content as string;
   await other(f, (p) => void (p.blocks[0].text = 'Jedna.'));
   await A.store.checkNewer();
-  const log = await asked(() => A.store.loadNewer());
+  const log = await asked(async () => eq('a base behind what is shown: loaded', [texts(A.shown)[0], await A.store.loadNewer()], ['Jedna. Dočasně.', 'loaded']));
   await wait(20);
-  eq('what is shown decides, not a base behind it', [old.length, texts(A.shown)[0], uploads(log), A.store.pending], [2, 'Jedna.', 0, false]);
+  eq('what is shown decides, not a base behind it', [refused > 0, texts(base)[0], texts(A.shown)[0], uploads(log), A.store.pending], [true, 'Jedna.', 'Jedna.', 0, false]);
 }
 
 // ------------------------------------------------------------------ 5. a window that only reads

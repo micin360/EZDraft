@@ -3200,12 +3200,12 @@ const hub = new ProjectsHub({
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
     sprintSayPending();
-    newsBar?.render();
     // The open project shown again, however the Projects page was left (#566). A name told now comes in the place of
     // the older one (#678).
     void cloud.projectShown().finally(() => {
       if (!hub.visible && notices.uncover()) hideNotice();
     });
+    newsBar?.render(); // kept back under Projekty (#828)
   },
   continueCurrent: () => {
     // The start is still opening the window's project (D-242): it goes on, the project is shown once it is open.
