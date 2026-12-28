@@ -3050,6 +3050,8 @@ export class ProjectStore {
     const copy = await db.docs.get(key);
     const ours = copy?.content === content && marked(copy);
     if (this.mayGo(loc, head, content, known)) {
+      // (Big: read in one task, written in the next – #825.)
+      if (content.length > BIG_TEXT) await db.docs.get('');
       if (ours) await db.docs.put({ key, content, updatedAt: copy.updatedAt });
       // An older save's copy still marked (its own copy write failed this time, G4 Z1): this newer
       // content replaces it – never queued later over this one.
@@ -3104,6 +3106,7 @@ export class ProjectStore {
           this.seenNewest = head.now;
           return 'refused' as const;
         }
+        if (content.length > BIG_TEXT) await db.docs.get('');
         await db.docs.put({ key: driveCacheKey(uid, fileId), content, info: { unq: contentHash(content) }, updatedAt: Date.now() });
         return 'ok' as const;
       });

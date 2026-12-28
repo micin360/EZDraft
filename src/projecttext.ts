@@ -32,7 +32,7 @@ function textOf(v: unknown, was: Text | undefined): Text {
   }
   if (Array.isArray(v)) {
     const old = was?.kids && !was.keys ? was.kids : undefined;
-    let same = old?.length === v.length;
+    let same = old?.length === v.length && was!.json !== undefined; // (parts only gathered by `moved` have no text yet)
     const kids = new Array<Text>(v.length);
     for (let i = 0; i < v.length; i++) {
       kids[i] = textOf(v[i], old?.[i]);
