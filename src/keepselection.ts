@@ -158,11 +158,15 @@ function largest<T>(was: readonly T[], texts: readonly string[], now: readonly T
 function leftFrom(before: string, after: string, x: number): number {
   const by = before.length - after.length;
   let f = before.length - sameEnd(before, after);
-  const start = sameStart(before, after);
+  let start = sameStart(before, after);
   // Only deleted from one place to another: all up to there is what was before it.
   const deleted = by >= 0 && start >= f - by;
-  if (deleted) f = by + start;
-  else {
+  if (deleted) {
+    // (A word that only starts the same is another one.)
+    const same = /[\p{L}\p{N}]*$/u.exec(after.slice(0, start))![0].length;
+    if (WORD.test((before[start] ?? '') + (after[start] ?? '')) && by + start - same >= f) start -= same;
+    f = by + start;
+  } else {
     const [a, b] = [before.slice(0, x), after].map((t) => [...t.matchAll(WORDS)]);
     const [p, q] = [a, b].map((l) => l.map((w) => w[0].toLowerCase()));
     // The last word here that may be one of them, whichever of the same words they are matched to.

@@ -61,6 +61,7 @@ for (const [what, above, gone, off, exp, was0 = 'Vítr fouká.'] of [
   ['the end of a new word is the same', 'Vítr ji najde.', 'Ano, jde.', 0, null],
   ['its last words are left', 'Vítr jde domů.', 'Petr dnes jde domů.', 0, 5],
   ['its last words are left, another one written above', 'Studený vítr jde domů.', 'Petr dnes jde domů.', 0, 13],
+  ['a word that starts as the deleted one is left', 'Vítr fúrie.', 'Petr fúrie.', 0, 5],
   ['joined to it', 'Vítr fouká.Petr jde.', 'Petr jde.', 0, 11],
   ['the one above had the same words, a full stop added', 'Vítr jde.', 'Petr jde.', 0, null, 'Vítr jde'],
   ['the one above had the same words, more of them added', 'On jde. Vítr jde.', 'Petr jde.', 0, null, 'Vítr jde.'],
