@@ -497,8 +497,8 @@ const takenOut = () => {
 }
 {
   // Of two others, taken out by this device, which writes elsewhere.
-  const x = setup('Rybář stojí. Vchází žena');
-  x.type('Rybář stojí tu. Vchází žena');
+  const x = setup('Rybář stojí. Vchází');
+  x.type('Rybář stojí tu. Vchází');
   x.remote('Rybář stojí tu. Vchází žena', ['Rybář stojí. Vchází žena', 'Rybář stojí. Vchází žen ']);
   x.rest();
   eq('a record of two others, all of it in the place: taken out', [x.open(), x.t.said], [[], []]);
