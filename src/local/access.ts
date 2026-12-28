@@ -214,8 +214,9 @@ function wideOf(picked: PickedFolder, refs: WideRefs): WideKind | null {
 /**
  * A folder picked and granted (#123, D-126): a wide one only after the warning and the user's explicit
  * "allow anyway"; "pick a narrower one" opens the dialog again inside it. null = cancelled (nothing granted).
+ * `chosen`: true once the user confirmed a folder in the dialog, false when the dialog opens again (#822).
  */
-export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: string; title: string; lasting?: boolean }): Promise<string | null> {
+export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: string; title: string; lasting?: boolean; chosen?: (on: boolean) => void }): Promise<string | null> {
   let defaultPath = o.defaultPath;
   let refs: WideRefs | null = null;
   for (;;) {
@@ -225,12 +226,14 @@ export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: str
       return null;
     }
     if (!picked) return null;
+    o.chosen?.(true);
     refs ??= await io.refs();
     const kind = wideOf(picked, refs);
     if (kind) {
       const answer = await io.warn(wideWarning(picked.path, kind, o.lasting));
       if (answer === 'narrower') {
         defaultPath = picked.path;
+        o.chosen?.(false);
         continue;
       }
       if (answer !== 'allow') {
@@ -279,7 +282,7 @@ export interface AccessIO {
   /** Explains why access is asked for; false = cancelled. */
   explain(text: string, pickLabel: string): Promise<boolean>;
   /** The open dialog (a file, or a folder – recursively); null = cancelled. */
-  pick(o: { defaultPath: string; directory: boolean }): Promise<string | null>;
+  pick(o: { defaultPath: string; directory: boolean; chosen?: (on: boolean) => void }): Promise<string | null>;
   /** Runs the whole question when it is its turn (windows starting together ask one after another – #629); missing = at once. */
   turn?<T>(ask: () => Promise<T>): Promise<T>;
 }
@@ -335,8 +338,8 @@ export class AccessGate {
     });
   }
 
-  /** A folder (renaming a project, a network folder): true = reachable now (the folder or one above it picked). */
-  async folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
+  /** A folder (renaming a project, a network folder): true = reachable now (the folder or one above it picked). `chosen`: see `pickFolderChecked`. */
+  async folder(dir: string, o: { auto: boolean; why: string; chosen?: (on: boolean) => void }): Promise<boolean> {
     if (await this.io.can(dir)) return true;
     return this.serial(async () => {
       if (await this.io.can(dir)) return true;
@@ -348,7 +351,7 @@ export class AccessGate {
           `Složka „${nameOf(dir)}“ je mimo Dokumenty, Plochu a Stažené soubory. Aby ${o.why}, potvrďte k ní po spuštění jednou přístup: v dalším okně ji vyberte.\n\n${shownPath(dir)}`,
           'Vybrat složku…',
         );
-        if (ok) await this.io.pick({ defaultPath: dir, directory: true });
+        if (ok) await this.io.pick({ defaultPath: dir, directory: true, chosen: o.chosen });
         if (ok && (await this.io.can(dir))) {
           this.declined.delete(key);
           return true;

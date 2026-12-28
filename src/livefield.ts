@@ -1,7 +1,7 @@
 import { typingTarget } from './focusreturn';
 import { matchMap, mergeTyped, tokens } from './local/mergetext';
 import { arrange, itemKey, takeAttributes } from './sameparts';
-import { inPair, textDiff } from './textdiff';
+import { inPair, sameEnd, textDiff } from './textdiff';
 import type { ConflictPlace } from './types';
 import { parseAmount } from './budget';
 import { wrote } from './writingplace';
@@ -43,6 +43,59 @@ export function movedCaret(was: string, is: string, at: number, right = false): 
     break;
   }
   return inPair(is, to) ? to - 1 : to; // never inside an emoji (#614)
+}
+
+/**
+ * Where a selection is after `was` became `is` (#823): at the words of it that stayed, with what was written among them. It
+ * never takes in a word that was there and not selected; all of it gone = a caret there.
+ */
+export function movedRange(was: string, is: string, s: number, e: number): [number, number] {
+  if (was === is) return [s, e];
+  if (s === e) return [movedCaret(was, is, s), movedCaret(was, is, s)];
+  const by = is.length - was.length;
+  const [a, b] = [tokens(was), tokens(is)];
+  const map = matchMap(a, b);
+  const startsOf = (list: string[]) => list.reduce<number[]>((l, x) => (l.push(l[l.length - 1] + x.length), l), [0]);
+  const [as, bs] = [startsOf(a), startsOf(b)];
+  let { p, oldEnd, newEnd } = textDiff(was, is);
+  // The start of a word is the same only by chance („most“ deleted before „mezi“): that word came from elsewhere.
+  const word = map.findIndex((n, k) => n >= 0 && bs[n] < p && bs[n + 1] > p && as[k] !== bs[n]);
+  if (word >= 0) {
+    p = bs[map[word]];
+    const same = sameEnd(was, is, Math.min(was.length, is.length) - p);
+    [oldEnd, newEnd] = [was.length - same, is.length - same];
+  }
+  let from = s < p ? s : s >= oldEnd ? s + by : -1;
+  let to = e <= p ? e : e >= oldEnd ? e + by : -1;
+  // An end inside the changed part: by the words that stayed. What was written right before it is not in it.
+  let [first, last, before] = [-1, -1, p];
+  for (let i = 0; i < a.length && as[i] < e; i++) {
+    if (map[i] < 0) continue;
+    const at = bs[map[i]];
+    if (as[i + 1] <= s) before = Math.max(before, at + a[i].length);
+    else {
+      if (first < 0) first = at + Math.max(0, s - as[i]);
+      last = at + Math.min(as[i + 1], e) - as[i];
+    }
+  }
+  if (from < 0) {
+    if (s === p && !(map[as.indexOf(s)] >= 0)) from = s;
+    else if (to >= 0) from = first < 0 ? newEnd : Math.min(first, newEnd);
+    else from = first;
+  }
+  // (The same at the start of both texts stayed too, also a part of a word.)
+  if (to < 0) to = s <= p ? Math.max(p, last) : last;
+  if (from < 0 || to < 0) from = to = Math.min(before, newEnd);
+  if (inPair(is, from)) from--;
+  if (inPair(is, to)) to--;
+  to = Math.max(from, to);
+  // Where the texts alone don't tell which of the repeated letters is the new one („aa“ → „aaa“): the same words selected.
+  const words = was.slice(s, e);
+  if (is.slice(from, to) === words) return [from, to];
+  if (by > 0 && is.endsWith(was.slice(s))) return [s + by, e + by];
+  const at = is.indexOf(words);
+  const once = at >= 0 && is.indexOf(words, at + 1) < 0 && was.indexOf(words) === s && was.indexOf(words, s + 1) < 0;
+  return once ? [at, at + words.length] : [from, to];
 }
 
 /** Where the text of a field is in the project (as in a conflict's record); unknown = the user is told the other version. */
@@ -156,8 +209,7 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
     // Entered by Tab: the whole text is selected – it stays so (a number field doesn't say: selected too).
     if (el.type === 'number' || (entering && was && s === 0 && e === was.length)) el.select();
     else if (s !== null && e !== null) {
-      const from = movedCaret(was, v, s, s !== e);
-      el.setSelectionRange(from, Math.max(from, movedCaret(was, v, e)), dir ?? undefined);
+      el.setSelectionRange(...movedRange(was, v, s, e), dir ?? undefined);
     }
     el.scrollTop = top;
   };

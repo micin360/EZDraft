@@ -19,7 +19,7 @@ import { aroundField, openModal, typingTarget } from './focusreturn';
 import { afterClick } from './leftbehind';
 import { redrawKeeping } from './redraw';
 import { showText } from './domwrite';
-import { clashed, composingIn, fieldPlace, followProject, movedCaret, syncActive } from './livefield';
+import { clashed, composingIn, fieldPlace, followProject, movedRange, syncActive } from './livefield';
 import { mergeTyped } from './local/mergetext';
 import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
@@ -301,6 +301,7 @@ export class ScriptNotes {
     const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.listEl.contains(a) ? a : null;
     const id = field?.closest<HTMLElement>('[data-id]')?.dataset.id;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : [0, 0];
+    const dir = field?.selectionDirection ?? undefined;
     // A button of a note: the focus goes to the same one again (its note deleted: nowhere, as before – #696).
     const acts = a instanceof HTMLButtonElement && this.listEl.contains(a) ? a.closest('.sn-actions') : null;
     const of = acts?.closest<HTMLElement>('[data-id]')?.dataset.id;
@@ -311,7 +312,7 @@ export class ScriptNotes {
     const again = this.listEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-id="${CSS.escape(id)}"] .${field.classList[0]}`);
     if (!again) return;
     again.focus({ preventScroll: true });
-    again.setSelectionRange(sel[0], sel[1]);
+    again.setSelectionRange(sel[0], sel[1], dir);
   }
 
   /** `writing` = the note a reply is being written to: it stays in the list, whatever the filter says (#572). */
@@ -515,8 +516,7 @@ export class ScriptNotes {
       if (m.other !== undefined && !others.includes(m.other)) others.push(m.other);
       const [old, s, e, dir] = [text.value, text.selectionStart, text.selectionEnd, text.selectionDirection];
       text.value = m.text;
-      const from = movedCaret(old, m.text, s, s !== e);
-      text.setSelectionRange(from, Math.max(from, movedCaret(old, m.text, e)), dir);
+      text.setSelectionRange(...movedRange(old, m.text, s, e), dir);
       was.text = now.text;
     };
 

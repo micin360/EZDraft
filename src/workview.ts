@@ -273,7 +273,7 @@ export class WorkView {
     // A day or a colour just being picked: drawn again, its picker would close (#636).
     const picks = arrived && (field?.type === 'date' || field?.type === 'color');
     const stays = !force && field && (this.writing(field) || composingIn(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
-    const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
+    const caret = field?.type === 'text' ? ([field.selectionStart ?? 0, field.selectionEnd ?? 0, field.selectionDirection ?? undefined] as const) : null;
     this.shown = sig;
     const why = this.host.locked();
     showNote(this.lock, why);
@@ -357,7 +357,7 @@ export class WorkView {
     if (!focusKey) return;
     this.focus(focusKey);
     const again = document.activeElement;
-    if (caret && again instanceof HTMLInputElement && again.dataset.key === focusKey) again.setSelectionRange(caret[0], caret[1]);
+    if (caret && again instanceof HTMLInputElement && again.dataset.key === focusKey) again.setSelectionRange(...caret);
   }
 
   private renderTasks(panel: HTMLElement, w: ProjectWork, ro: boolean) {

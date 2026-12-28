@@ -6,7 +6,7 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
-import { composingIn, fieldPlace, followProject, movedCaret } from './livefield';
+import { composingIn, fieldPlace, followProject, movedRange } from './livefield';
 import { arrange } from './sameparts';
 
 /** Board layout: 5 cards + 6 "+" slots per row. */
@@ -353,8 +353,7 @@ export class Board {
     if (!again) return;
     again.focus({ preventScroll: true });
     // A colleague's change of the same text: the caret between the same words (#679).
-    const from = movedCaret(was, again.value, sel[0], sel[0] !== sel[1]);
-    again.setSelectionRange(from, Math.max(from, movedCaret(was, again.value, sel[1])), dir);
+    again.setSelectionRange(...movedRange(was, again.value, sel[0], sel[1]), dir);
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
