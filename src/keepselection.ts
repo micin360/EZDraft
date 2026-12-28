@@ -114,7 +114,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // Its paragraph joined to one above that is still right above the rest.
     const by = a === i || (x.h < i && x.next === place!.get(was[a]));
     if (by && x.same && a === i) from = s;
-    else if (by && (a === i || x.a < x.end)) from = x.find(x.a);
+    else if (by && (a === i || x.a < x.end || (x.same && x.end))) from = x.find(x.a);
   }
   const to = z.same && b === j ? e : z.find(z.b);
   return from.el === to.el && to.offset < from.offset ? { s: from, e: from } : { s: from, e: to };

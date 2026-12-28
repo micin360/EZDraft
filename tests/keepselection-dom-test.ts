@@ -126,6 +126,7 @@ const CASES: Case[] = [
   ['its paragraph replaced by a new one with the same text', [['a3', 6], ['s3', 4]], (l) => l.map((b) => (b.id === 'a3' ? { ...b, id: 'new' } : b)), ['new', 6], ['s3', 4]],
   ['the first paragraphs replaced by new ones with the same texts', [['s1', 0], ['c1', 2]], (l) => l.map((b) => (b.id === 's1' || b.id === 'a1' ? { ...b, id: `new-${b.id}` } : b)), ['new-s1', 0], ['c1', 2], 'INT. DŮM - NOC|Hodiny tikají na stěně.|PE'],
   ['… only them selected', [['s1', 5], ['a1', 6]], (l) => l.map((b) => (b.id === 's1' || b.id === 'a1' ? { ...b, id: `new-${b.id}` } : b)), ['new-s1', 5], ['new-a1', 6], 'DŮM - NOC|Hodiny'],
+  ['selected from the end of a line, its paragraph replaced by a new one with the same text', [['a1', 23], ['c1', 2]], (l) => l.map((b) => (b.id === 'a1' ? { ...b, id: 'new' } : b)), ['new', 23], ['c1', 2]],
   ['a paragraph in the middle written into', MANY, write('c1', () => 'PETR (V.O.)'), ...MANY],
   ['whole lines up to the next paragraph, which is written into', [['s1', 0], ['s2', 0]], write('s2', (t) => 'X' + t), ['s1', 0], ['s2', 0]],
 ];
