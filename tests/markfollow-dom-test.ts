@@ -918,8 +918,7 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
   const wrong: string[] = [];
   let [most, written] = [0, 0];
   for (let seed = 1; seed <= 60; seed++) {
-    const rnd = rndFrom(seed);
-    const int = (n: number) => Math.floor(rnd() * n);
+    const int = rndFrom(seed);
     await both(LINE, MID, 'slovo', seed % 2 ? [1, 2] : [2, 1]);
     await opens(e);
     f.now += 600_000;

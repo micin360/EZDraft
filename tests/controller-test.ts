@@ -3308,7 +3308,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           const now = Date.now;
           let ahead = 0;
           Date.now = () => now() + ahead;
-          window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === PLACES_LOOK_MS ? looks.push(f) + 1e9 : (real as (...a: unknown[]) => number)(f, ms, ...rest))) as typeof window.setTimeout;
+          window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === PLACES_LOOK_MS && String(f).includes('lateTimer') ? looks.push(f) + 1e9 : (real as (...a: unknown[]) => number)(f, ms, ...rest))) as typeof window.setTimeout;
           let waits = false;
           let take = false;
           const asked: unknown[] = [];
@@ -3316,7 +3316,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
           doubt = false;
           put(18);
           h.places.hold = (k) => !open && k === 'notes/n805';
-          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine> };
+          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; heard: boolean };
           const colleague = new Y.Doc();
           const write = async (from?: string) => {
             Y.applyUpdate(colleague, Y.encodeStateAsUpdate(s.engine.doc));
@@ -3338,10 +3338,10 @@ async function colleagueChange(edit: (cp: Project) => void) {
           look();
           eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
           take = true;
-          ftH.get(pid)!.status('offline');
+          s.heard = false;
           look();
           eq('#817 … not while the server does not answer', [asked.length, sent - before], [1, 0]);
-          ftH.get(pid)!.status('online');
+          s.heard = true;
           ahead = 60_000;
           look();
           const slept = asked.length;
