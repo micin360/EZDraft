@@ -89,6 +89,12 @@ const CASES: Case[] = [
   ['the paragraph with the start moved away', MANY, moveAfter('a3', 'a1'), ['c1', 0], ['d1', 3]],
   ['the paragraph with the end moved away', MANY, moveAfter('a3', 'd1'), ['a1', 7], ['c1', 4]],
   ['the paragraph with the end moved above', MANY, moveAfter('s1', 'd1'), ['a1', 7], ['c1', 4]],
+  ['a paragraph from the middle moved under it', MANY, moveAfter('a3', 'c1'), ...MANY],
+  ['a paragraph from the middle moved above it', MANY, moveAfter('s1', 'c1'), ...MANY],
+  ['one not selected moved into it: the longer part', MANY, moveAfter('a1', 'a2'), ['a1', 7], ['a1', 23], 'tikají na stěně.'],
+  ['all selected, a scene moved', [['s1', 0], ['a4', 4]], moveAfter('a4', 's2', 'a2', 'a3'), ['s1', 0], ['a3', 18]],
+  ['all selected, the first scene moved to the end', [['s1', 0], ['a4', 4]], moveAfter('a4', 's1', 'a1', 'c1', 'd1'), ['s2', 0], ['d1', 11]],
+  ['only a mark at the end of it, joined to the one above', [['d1', 10], ['d1', 11]], join('d1'), ['c1', 14], ['c1', 15], '?'],
   ['its whole scene moved', MANY, moveAfter('a3', 's1', 'a1', 'c1', 'd1'), ...MANY],
   ['the type of the paragraph with the start changed', MANY, (l) => l.map((b) => (b.id === 'a1' ? { ...b, type: 'transition' as const } : b)), ...MANY],
   ['the paragraph with the end made a parenthetical', MANY, (l) => l.map((b) => (b.id === 'd1' ? { ...b, type: 'parenthetical' as const, text: `(${b.text})` } : b)), ['a1', 7], ['d1', 4]],
@@ -273,10 +279,10 @@ eq('… moved with a paragraph to go to: the caret there', sel(), ['a4', 0, 'a4'
   await load();
   select(['s2', 0]);
   ed.setWriteLock(true);
-  select(['s2', 0], ['a3', 5]);
+  select(['s2', 0], ['a4', 2]);
   theirs(without('s2'));
   document.dispatchEvent(new Event('selectionchange'));
-  eq('the lock stays, what is selected too', [ed.writeLocked, sel()], [true, ['a2', 0, 'a3', 5]]);
+  eq('the lock stays, what is selected too', [ed.writeLocked, sel()], [true, ['a2', 0, 'a4', 2]]);
   ed.setWriteLock(false);
 }
 

@@ -23,6 +23,7 @@ for (const [was, is, words, exp] of [
   ['Petr jde domů.', 'Dnes Petr jde domů.', 'jde', 'jde'],
   ['Petr jde domů.', 'Petr jjde domů.', 'jde', 'jde'],
   ['Petr jde domů.', 'Petr jdee domů.', 'jde', 'jde'],
+  ['Ano, jde. ano', 'Ano, jde. aano', 'ano', 'ano'],
   ['jde', '(jde)', 'jde', 'jde'],
   ['Petr jde domů.', 'Pan Petr jde pomalu domů.', 'jde', 'jde'],
   ['Petr jde domů.', 'Petr rychle běží domů.', 'jde', 'rychle běží'],
@@ -35,6 +36,7 @@ for (const [was, is, words, exp] of [
 eq('a caret stays between its words', movedRange('Petr jde.', 'Pan Petr jde.', 5, 5), [9, 9]);
 
 eq('deleted up to a word that starts the same', movedRange('mosty; mezi stromy', 'mezi stromy', 0, 7), [0, 0]);
+eq('the same word twice, a letter before the second one doubled', movedRange('jde jde', 'jde jjde', 4, 7), [5, 8]);
 eq('a word deleted, the same one elsewhere is not selected instead', movedRange('Petr jde. Pavel jde.', 'Petr jde.', 16, 20), [9, 9]);
 
 {
@@ -42,6 +44,13 @@ eq('a word deleted, the same one elsewhere is not selected instead', movedRange(
   const was = ['Vítr fouká mezi stromy.', 'Petr jde mezi stromy.', 'Prší.'].map((t) => ({ t }));
   const to = movedSelection(was, was.map((p) => p.t), [was[0], was[2]], (p) => (p === was[0] ? 'Vítr silně fouká mezi stromy.' : p.t), { el: was[1], offset: 9 }, { el: was[2], offset: 4 });
   eq('deleted, the one above ends the same: only what is left', [to?.s.el === was[2], to?.s.offset, to?.e.offset], [true, 0, 4]);
+}
+
+{
+  // Only the full stop selected in a paragraph deleted, one more written above it at once.
+  const was = ['Vítr fouká.', 'Petr jde.', 'Prší.'].map((t) => ({ t }));
+  const to = movedSelection(was, was.map((p) => p.t), [was[0], was[2]], (p) => (p === was[0] ? 'Je noc. Vítr. Fouká.' : p.t), { el: was[1], offset: 8 }, { el: was[2], offset: 4 });
+  eq('a full stop is no word that stayed', [to?.s.el === was[2], to?.s.offset, to?.e.offset], [true, 0, 4]);
 }
 
 // ---- random changes
