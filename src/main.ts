@@ -2552,7 +2552,7 @@ const store: ProjectStore = new ProjectStore({
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
     // What was shown before the merged changes: kept as a version (at most every 10 min, #176).
-    if (!store.readOnly) keepMergeVersion(() => cur); // (a window that only reads writes nothing)
+    if (!store.readOnly || store.lockState === 'handing') keepMergeVersion(() => cur); // (a window that only reads writes nothing)
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     // The script's Zpět / Znovu stay (#248): `cur` is what was shown, the merge only adds the other side.

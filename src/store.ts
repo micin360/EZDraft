@@ -299,7 +299,7 @@ export interface DriveIO {
   /** A new project next to the others (the conflict copy); `tag` makes a retry find an earlier attempt's copy (D-082). */
   copy?(name: string, content: string, tag?: string, reuse?: CreateReuse): Promise<unknown>;
   /** A new Drive project (createDrive); `reuse` takes over what an unfinished earlier attempt made (D-082). */
-  create?(name: string, content: string, tag?: string, reuse?: CreateReuse): Promise<{ file: { id: string; version?: string }; folderId: string; name: string }>;
+  create?(name: string, content: string, tag?: string, reuse?: CreateReuse): Promise<{ file: { id: string; version?: string; headRevisionId?: string }; folderId: string; name: string }>;
 }
 const DRIVE_IO: DriveIO = {
   version: driveFileVersion,
@@ -3936,6 +3936,7 @@ export class ProjectStore {
         if (shown) this.verifySoon(fileId, a.uid);
       },
       (e) => {
+        if (shown && this.locKey === `drive:${fileId}`) this.newsGone?.(); // „Načíst“ waits for it no more
         // Drive keeps refusing (#185: full, the file gone, no permission, a limit on items): a lasting
         // refusal – waits on the device, the open project told once (the status bar keeps saying it);
         // never retried every few seconds.
@@ -4052,7 +4053,7 @@ export class ProjectStore {
   /** Is what Drive has newer than what is shown? The window that edits knows by its base, another one by what it opened. */
   private async compare(loc: Location & { kind: 'drive' }, a: DriveAcc, write: boolean, pos: DrivePos): Promise<{ newer: boolean; unsent: boolean }> {
     const own = this.shownPlace?.loc === loc ? this.shownPlace : null;
-    const { unsent } = await newestOnDevice(loc.fileId, a, false);
+    const { unsent, head } = await newestOnDevice(loc.fileId, a, false);
     // (The base may be behind it: a full device storage.)
     if (pos.rev && pos.rev === own?.rev) return { newer: false, unsent };
     if (!write) {
@@ -4064,8 +4065,9 @@ export class ProjectStore {
     const row = await readDriveRow('base', loc.fileId, a);
     const base = await versionOf(row);
     if (!base) return { newer: false, unsent };
-    // A version this window never showed (another window without locks loaded it): newer than what is here.
-    return { newer: !this.knows(loc.fileId, a.uid, base.content) || newerThan(pos, { version: row?.version, rev: base.rev, h: base.h }), unsent };
+    // A version this window never showed (another window without locks loaded it): newer than what is here. (The newest on the
+    // device is asked about: under this window's own unsent work the base may be one it never showed by itself.)
+    return { newer: (typeof head === 'string' && !this.knows(loc.fileId, a.uid, head)) || newerThan(pos, { version: row?.version, rev: base.rev, h: base.h }), unsent };
   }
 
   /** Sent by this window: what Drive has now is what it shows – when the merge was really shown. */
@@ -4081,7 +4083,7 @@ export class ProjectStore {
     this.newsGone?.();
     this.host.changed();
   }
-  /** „Načíst“ waiting for the unsent work to be merged. */
+  /** „Načíst“ waiting for the unsent work: merged, or it couldn't be sent. */
   private newsGone: (() => void) | null = null;
 
   /**
@@ -4167,7 +4169,10 @@ export class ProjectStore {
     const { fileId } = loc;
     const { content } = got.r;
     const was = await versionOf(base);
-    const from = was && tryParse(was.content);
+    // (The base may be behind what is shown – it didn't fit into the device's storage: then what was read from Drive last.)
+    const last = this.syncs.get(`${a.uid}:${fileId}`)?.last;
+    const ahead = last !== undefined && this.shownPlace?.loc === loc && this.shownPlace.h === (await contentId(last));
+    const from = was && tryParse(ahead ? last : was.content);
     // Nothing to merge against, or a version this window never showed: decided by opening it.
     if (!from || !copy || !this.knows(fileId, a.uid, was.content)) return 'reopen';
     // This device's last save was overwritten there (D-230): sent again, the delivery merges the two.
@@ -4976,6 +4981,7 @@ export class ProjectStore {
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
     this.host.setRev(p.rev);
     nameDrive(r.file.id, r.name);
+    this.shownPlace = { loc: this.loc, version: r.file.version, rev: r.file.headRevisionId };
     this.know(r.file.id, uid, content, { fresh: true });
     this.loadedFor(r.file.id, true);
     if (this.shownBare() !== taken) this.changed();

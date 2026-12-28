@@ -381,6 +381,54 @@ for (const low of [false, true]) {
   eq('damaged on Drive: not loaded', [d, texts(A.shown)[0]], ['DriveDamaged', 'Jedna.']);
 }
 
+// ------------------------------------------------------------------ own work Drive doesn't take: nothing there is newer for that
+{
+  const f = file();
+  await A.open(f.id);
+  const full = (m: string) => (m === 'PATCH' ? new Response(JSON.stringify({ error: { code: 403, message: 'full', errors: [{ reason: 'storageQuotaExceeded' }] } }), { status: 403 }) : undefined);
+  drive.intercept = full;
+  A.type(0, 'Moje.');
+  await A.store.save();
+  await A.queue.flush();
+  const B = windowOf(); // started again
+  await B.open(f.id);
+  await B.store.checkNewer();
+  eq('unsent work opened again, Drive as it was: nothing newer', [news(B), texts(B.shown)[0], (await B.queue.pendingFor('drive-save', f.id, 'u1')).length], [null, 'Jedna. Moje.', 1]);
+  await other(f, add(1, 'Odjinud.'));
+  await B.store.checkNewer();
+  eq('… really newer: said', news(B)?.[1], true);
+  const e = await B.store.loadNewer().catch((x: Error) => x.message);
+  await B.store.checkNewer();
+  eq('… merged here, only the sending is refused: not newer any more', [String(e).includes('nepodařilo odeslat') || e === 'loaded', news(B), texts(B.shown)], [true, null, ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']]);
+  drive.intercept = null;
+  B.queue.retryRefused(0);
+  await B.send(f.id);
+  eq('… room again: both on Drive', texts(f.content!), ['Jedna. Moje.', 'Dva. Odjinud.', 'Tři.']);
+}
+{
+  // A project just made there and renamed: its version grows, the content is the same
+  await A.store.createDrive('Nový film');
+  const id = A.store.loc.kind === 'drive' ? A.store.loc.fileId : '';
+  drive.files.get(id)!.version += 2;
+  await A.store.checkNewer();
+  eq('a new project renamed: nothing newer', [!!id, news(A)], [true, null]);
+}
+{
+  // The base behind what is shown; the other device took a paragraph's words back: they don't return by loading
+  const f = file();
+  await A.open(f.id);
+  const key = `base:drive:u1:${f.id}`;
+  const old = (await db.docs.get(key))!;
+  await other(f, add(0, 'Dočasně.'));
+  await A.open(f.id);
+  await db.docs.put(old);
+  await other(f, (p) => void (p.blocks[0].text = 'Jedna.'));
+  await A.store.checkNewer();
+  const log = await asked(() => A.store.loadNewer());
+  await wait(20);
+  eq('what is shown decides, not a base behind it', [texts(A.shown)[0], uploads(log), A.store.pending], ['Jedna.', 0, false]);
+}
+
 // ------------------------------------------------------------------ 5. a window that only reads
 {
   const [tabs, bus] = [new FakeLockHub(), new FakeBusHub()];
