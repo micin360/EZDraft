@@ -241,6 +241,44 @@ for (const ids of [[1, 2], [2, 1], [1, 2, 3], [3, 1, 2], [2, 3, 1]] as const) {
     eq(`${name}: … deleted on purpose: gone`, shown(all), everywhere(all, [OTHER]));
   }
   {
+    // … its entity deleted by the other one before it reads that the mark is back, then taken back.
+    const all = start(ids);
+    const [a, b] = [all[deletes], all[moves]];
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(Y.encodeStateAsUpdate(a.e.doc));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    const entities = b.p.bible.entities;
+    b.p.bible.entities = entities.filter((x) => x.id !== 'e1');
+    b.push();
+    sync(all);
+    b.p.bible.entities = entities;
+    b.push();
+    sync(all);
+    eq(`${name}: taken back while its entity is deleted, the entity taken back too: there`, [all.map((d) => d.marks.length), new Set(all.map((d) => d.marks.join())).size], [all.map(() => 2), 1]);
+  }
+  if (ids.length > 2) {
+    // Taken back by one, given another entity by the second, moved and deleted by the third: everything read at once.
+    const all = start(ids);
+    const [a, b, c] = [all[deletes], all[moves], all[2]];
+    const from = (d: Device) => Y.encodeStateAsUpdate(d.e.doc);
+    a.mark(null);
+    b.mark(MOVED);
+    b.take(from(a));
+    a.p.bible.marks = [{ ...MARK }, ...(a.p.bible.marks ?? [])];
+    a.push();
+    c.mark({ entityId: 'e2' });
+    const states = all.map(from);
+    for (const d of all) {
+      for (const [n, u] of states.entries()) if (all[n] !== d) Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
+      d.push();
+      d.read();
+    }
+    sync(all);
+    eq(`${name}: taken back, given another entity by one and moved by another, read at once: both edits are there`, [all.map((d) => [d.marks.length, d.marks[0]?.split(' ')[2]]), new Set(all.map((d) => d.marks.join())).size], [all.map(() => [2, 'e2']), 1]);
+  }
+  {
     // Any order: one deletes the mark and takes it back, the others move its text, each state comes to anybody any time.
     const bad: string[] = [];
     for (let seed = 1; seed <= 200; seed++) {

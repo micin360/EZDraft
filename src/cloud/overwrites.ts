@@ -1418,10 +1418,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (where.col === 'bmark') {
             // The deletion taken back on one device while the other one deleted its moved mark for it: it stays taken back.
             const back = others.find((id) => goesOnFrom(where, id).back);
-            const has = (x: string) => doc.getMap(x.slice(0, x.indexOf('/'))).has(x.slice(x.indexOf('/') + 1));
-            if (back && itemsOf(where.col, key, String(r.others.get(back))).every(has)) {
-              out.writes.push({ map, key, value: r.others.get(back), holds: [back], renew: placeKey(where) });
-              continue;
+            // (Also with its entity gone: it is not shown, and it is back with it.)
+            if (back) {
+              value = r.others.get(back);
+              got.push(back);
+              // An edit of it by somebody else is merged with it as into a mark that is there.
+              for (const id of others) {
+                if (id === back || closure([back]).set.has(id) || isCleared(where, id) || onlyMoved(where, id, r.others.get(id))) continue;
+                const other = r.others.get(id);
+                const base = baseOf(r, got, id);
+                const m = base ? mergeVersions(where, base.value, value, other) : null;
+                for (const c of m ? m.found : fieldsOf(where, value, other)) found.push({ c, of: [holder(c, c.kept), id] });
+                if (m) value = m.value;
+                got.push(id);
+              }
+              out.writes.push({ map, key, value, holds: got.slice(1), renew: placeKey(where) });
+              others.length = 0;
             }
             // (Only moved: nobody's edit of it.)
             for (const id of [...others]) if (isCleared(where, id) || onlyMoved(where, id, r.others.get(id))) others.splice(others.indexOf(id), 1);
