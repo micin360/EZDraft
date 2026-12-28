@@ -203,6 +203,7 @@ export class SamePlace {
     this.writing.clear();
     this.said.clear();
     this.taken = [];
+    this.closed = [];
     this.known = new Set(this.host.project().mergeConflicts?.map((c) => c.id));
   }
 
@@ -454,7 +455,7 @@ export class SamePlace {
         const has = (v: string) => this.has(t, x, v, mine);
         // (Decided by somebody, or taken out by one who had it before them.)
         // (Or an earlier form of what they wrote later.)
-        return x.last !== t.base && !t.texts.slice(i + 1).some((y) => this.has(t, x, y.last, mine)) && !list.some((c) => c.state === 'resolved' && [c.kept, c.other].some((y) => y !== undefined && has(y))) && !this.host.ordinary?.(w.place, last[i], has);
+        return x.last !== t.base && !t.texts.slice(i + 1).some((y) => this.has(t, x, y.last, mine)) && !list.some((c) => c.state === 'resolved' && [c.kept, c.other].some((y) => y !== undefined && has(y))) && (has(value) || !this.host.ordinary?.(w.place, last[i], has));
       });
       if (!texts.length) continue;
       // (Nothing written there since: that writing itself goes on.)

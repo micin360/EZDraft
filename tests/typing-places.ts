@@ -89,6 +89,8 @@ export class Device {
   told: string[] = [];
   markers = 0;
   field = FIELDS[0];
+  /** What it wrote to the database beside the text. */
+  stored: string[] = [];
   private writing: { place: ConflictPlace; at: number; since: number; value?: string } | null = null;
   private readonly watch: ReturnType<typeof watchOverwrites>;
   private readonly together: InstanceType<typeof SamePlace>;
@@ -106,7 +108,7 @@ export class Device {
 
   constructor(private clock: Clock, client: number, private delay: () => number, private joins: boolean, private any: (n: number) => number, private disk = new Map<string, AncestorRow>()) {
     this.e.doc.clientID = client;
-    const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || disk.set(r.id, r)), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
+    const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || (this.stored.push(r.id), disk.set(r.id, r))), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN, COPY], store, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
@@ -176,6 +178,12 @@ export class Device {
     }
     this.closed = this.dead = true;
     this.cancel();
+  }
+  /** The user took the records of the place out themselves. */
+  decides() {
+    for (const c of this.p.mergeConflicts ?? []) c.state = 'resolved';
+    this.together.decided(this.field.place);
+    this.changed();
   }
   /** The project opened again on this device: its copy and queue first, then what the server has. */
   reopen(client: number): Device {
@@ -639,7 +647,7 @@ const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana',
  * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
  * two pieces that are its own (both wrote into one word), in the text or in a record.
  */
-export const following = (n: number, alone = false, from = 0) => {
+export const following = (n: number, alone = false, from = 0, reopened = false) => {
   const bad: string[] = [];
   let [lost, records] = [0, 0];
   for (let k = from; k < from + n; k++) {
@@ -681,6 +689,12 @@ export const following = (n: number, alone = false, from = 0) => {
     let error = '';
     try {
       clock.run();
+      // (The windows did nothing about the records and are gone: done when the project is open again, #809.)
+      if (reopened) {
+        for (const d of all) d.close(true);
+        for (const [i, d] of all.entries()) all[i] = d.reopen(d.e.doc.clientID + 10);
+        clock.run();
+      }
     } catch (e) {
       error = (e as Error).message;
     }
@@ -712,12 +726,12 @@ export const following = (n: number, alone = false, from = 0) => {
       return ([[first, second, saw[0]], [second, first, saw[1]]] as const).flatMap(([x, y, own]) =>
         has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w, own)));
     });
-    records += a.open.length;
-    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
+    records += all[0].open.length;
+    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === all[0].text && d.records().join() === all[0].records().join())) continue;
     lost++;
-    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
+    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), all[0].open.map((x) => [x.kept, x.other])])}`);
   }
-  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
+  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}${reopened ? ', then the project opened again' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
   eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {

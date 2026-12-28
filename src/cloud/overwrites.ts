@@ -211,6 +211,8 @@ const BACK_MAX = 3;
 const OTHERS_MAX = 500;
 /** What a window wrote so long before its last edit it had looked at itself (`QUIET_MS` of sameplace.ts and more). */
 const LEFT_MS = 60_000;
+/** … and so many of its last versions are gone through at most. */
+const LEFT_VERSIONS = 5_000;
 /** A record older than this is about another writing: a new one never takes its place. */
 const WRITING_AGE_MS = 10 * 60_000;
 
@@ -575,8 +577,8 @@ export interface Watch {
   replaced(): string[];
   /** Whether both who wrote the two texts of a record wrote over this device's `text` there knowing it (#800). */
   knew(record: string, place: ConflictPlace, text: string): boolean;
-  /** What this device's windows closed since wrote last, and their clients: is all of it there? (#809) */
-  left(): { clients: string[]; at: LeftAt[] };
+  /** What this device's windows closed since wrote last, and their clients: is all of it there? (#809) `running`: clients of those still open. */
+  left(running?: ReadonlySet<string>): { clients: string[]; at: LeftAt[] };
   looked(clients: readonly string[]): void;
   /**
    * Whether what is missing of the version `v` was taken out by an edit of somebody who had it before them – nothing
@@ -2145,12 +2147,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const madeAt = (item: string) => made.get(item) ?? made.set(item, new Set(marksOf('a', item).map((m) => m.v[0]))).get(item)!;
     const out = new Map<string, LeftAt & { first: string; at: number }>();
     let end = 0;
+    let more = LEFT_VERSIONS;
     for (let i = structs.length - 1; i >= 0; i--) {
       const s = structs[i];
       if (!(s instanceof Y.Item) || s.parentSub === null || !(s.parent instanceof Y.AbstractType)) continue;
       const where = placeOf(engine.blocks, names, s.parent, s.parentSub);
       if (!where) continue;
       for (let clock = s.id.clock + s.length - 1; clock >= s.id.clock; clock--) {
+        if (!more--) return [...out.values()];
         const v = `${client}:${clock}`;
         const over = writtenOver(v);
         const at = anc.timeOf(over) ?? anc.timeOf(v) ?? end;
@@ -2163,7 +2167,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const was = seen === undefined ? there : rawAt(seen);
         if (now === undefined || (was === undefined && (where.json || over !== null))) continue;
         // (That one and what the window had merged: what the user's edit made of it is their part.)
-        const base = seen === undefined ? null : baseOf({ type: s.parent as Y.Map<unknown>, key: s.parentSub, where }, [over!], seen);
+        const base = seen === undefined ? null : baseOf({ type: s.parent as unknown as Replaced['type'], key: s.parentSub, where }, [over!], seen);
         const both = seen === undefined ? undefined : (base && mergeVersions(where, base.value, there, was)?.value) ?? there;
         for (const { place } of fieldsOf(where, now, was ?? '')) {
           const texts = [was ?? '', now].map((x) => fieldOf(where, x, fieldAt(place)));
@@ -2181,8 +2185,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
     return [...out.values()];
   };
-  const left: Watch['left'] = () => {
-    const clients = anc.notLooked().filter((c) => c !== String(doc.clientID));
+  const left: Watch['left'] = (running) => {
+    const clients = anc.notLooked().filter((c) => c !== String(doc.clientID) && !running?.has(c));
     const at = clients.flatMap(leftBy) as (LeftAt & { first: string })[];
     if (at.length) for (const [id, raw] of mergeRecords(doc)) {
       const rec = recordOf(raw) ?? noteRecordOf(raw);
