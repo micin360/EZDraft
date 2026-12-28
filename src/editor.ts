@@ -3306,7 +3306,8 @@ export class ScriptEditor {
         this.setText(stays, b.text);
       }
       // The rest of the cut keeps what it has now (a synopsis a collaborator wrote there meanwhile); a new text has no ties.
-      const m: BlockMeta = is && b.id === c.left ? { ...this.meta.get(key) } : (metaOfBlock(is ? b : { ...b, synopsis: undefined, color: undefined }) ?? {});
+      const now = is && b.id === c.left ? (this.meta.get(key) ?? (left ? {} : null)) : null;
+      const m: BlockMeta = now ? { ...now } : (metaOfBlock(is ? b : { ...b, synopsis: undefined, color: undefined }) ?? {});
       if (i === 0 && reuse) Object.assign(m, this.meta.get(key));
       // Side by side (#350) with the speech it was cut with, or back in its place.
       if (b.dual === 1 && (pairs.has(i) || to === el)) m.dual = 1;

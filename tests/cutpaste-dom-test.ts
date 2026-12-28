@@ -243,6 +243,50 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   other.remove();
 }
 
+// Pasted once; what was moved so and deleted again does not come back by another paste as itself.
+{
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  select('a3', 4);
+  fire('paste');
+  ed.replaceBlocks(ed.getBlocks().filter((b) => b.id !== 's1' && b.id !== 'a1'));
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('pasted, deleted, pasted again: a copy', rows().slice(4), ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']);
+
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  undo();
+  ed.replaceBlocks(ed.getBlocks().filter((b) => b.id !== 's1' && b.id !== 'a1'));
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('the cut taken back, the scene then deleted: the paste is a copy', rows().slice(4), ['*|scene|INT. BYT - DEN', '*|action|Petr vaří a Petr zpívá.']);
+
+  // The same words copied from another place after the cut.
+  await load([...TWO(), B('s4', 'EXT. LES - NOC', 'scene'), B('a4', 'Vítr.')]);
+  select('s2', 0, 'a2', 5);
+  fire('cut');
+  select('s4', 0, 'a4', 5);
+  fire('copy');
+  select('a4', 5);
+  fire('paste');
+  eq('cut, then the same words copied elsewhere: a copy', [rows()[2], rows().slice(-2)], ['s2|scene||=Les', ['*|scene|EXT. LES - NOC', '*|action|Vítr.']]);
+
+  // The empty heading deleted by hand before the paste: the scene comes back with what it was cut with.
+  await load(TWO());
+  select('s1', 0, 'a1', 23);
+  fire('cut');
+  ed.replaceBlocks(ed.getBlocks().filter((b) => b.id !== 's1'), undefined, true);
+  refresh();
+  select('a3', 4);
+  fire('paste');
+  eq('the empty heading deleted meanwhile: the scene has its synopsis', rows().slice(4), MOVED.slice(2, 4));
+}
+
 // ---- the empty heading written into meanwhile (a collaborator): it stays, the pasted heading is new, the rest is moved
 {
   await load(TWO());
@@ -376,8 +420,9 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('… Zpět twice: as at the start', all(), start);
 }
 
-// ---- „Jen piš dál“: the text between the cut and the paste stays writable
+// ---- „Jen piš dál“: what was locked stays locked, what is pasted is writable
 {
+  const lockFrom = () => (ed as unknown as { lockFrom: string }).lockFrom;
   await load(TWO());
   select('s1', 0);
   ed.setWriteLock(true);
@@ -385,7 +430,7 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   fire('cut');
   select('a3', 4);
   fire('paste');
-  eq('cut and pasted below: moved, what is pasted is writable', [rows(), ed.writeLocked, ['s1', 'a1', null].includes(root.querySelector<HTMLElement>('.kw-from ~ .el:last-child')?.dataset.id ?? null)], [[...MOVED.slice(4), ...MOVED.slice(0, 4)], true, true]);
+  eq('cut and pasted below: moved, what is pasted is writable', [rows(), lockFrom()], [[...MOVED.slice(4), ...MOVED.slice(0, 4)], 'a3']);
   ed.setWriteLock(false);
 
   await load(TWO());
@@ -394,7 +439,7 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('a3', 4);
   ed.setWriteLock(true);
   fire('paste');
-  eq('locked after the cut: moved as well, the empty heading above goes', rows(), [...MOVED.slice(4), ...MOVED.slice(0, 4)]);
+  eq('locked after the cut: moved as well, the empty heading above goes', [rows(), lockFrom()], [[...MOVED.slice(4), ...MOVED.slice(0, 4)], 'a3']);
   ed.setWriteLock(false);
 
   // Pasted at the very start of the writable part: what is pasted is writable, what is above stays locked.
@@ -404,8 +449,7 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   select('s3', 0);
   ed.setWriteLock(true);
   fire('paste');
-  const from = (ed as unknown as { lockFrom: string }).lockFrom;
-  eq('… at the start of the writable part', [rows().slice(0, 4), ['s1', 'a1'].includes(from)], [[...MOVED.slice(4), ...MOVED.slice(2, 4)], true]);
+  eq('… at the start of the writable part', [rows().slice(0, 4), lockFrom()], [[...MOVED.slice(4), ...MOVED.slice(2, 4)], 's1']);
   ed.setWriteLock(false);
 }
 
