@@ -19,9 +19,12 @@ export interface Ran {
   words: number;
   /** Records made only once it was opened again. */
   more: number;
+  /** Those of them that say nothing new. */
+  needless: string[];
   say: string;
 }
 
+const wordsIn = (t: string) => t.split(/[^\p{L}]+/u);
 /** One random run: two or three people, one to three writings, slips put right, a connection lost. */
 export const one = (k: number, how: How): Ran => {
   let seed = 101 + k * 7727;
@@ -38,6 +41,7 @@ export const one = (k: number, how: How): Ran => {
   const typed: string[][] = all.map(() => []);
   const seen = all.map(() => new Set<string>());
   const log: string[] = [];
+  const takenOut = new Set<string>();
   const shared = base[2 + rnd(base.length - 3)];
   const ends = all.map(() => 0);
   const rounds = 1 + rnd(3);
@@ -80,9 +84,12 @@ export const one = (k: number, how: How): Ran => {
         at += 90 + rnd(140);
         if (rnd(25) === 0) at += 400 + rnd(900);
         clock.at(at, () => d.does(() => {
+          const was = wordsIn(d.text);
           d.key(c);
+          // (Somebody else's word, whole before their eyes, taken out by their own Backspace: an ordinary edit, D-283.)
+          if (c === '<') for (const x of was) if (!typed[i].includes(x) && !d.text.includes(x)) takenOut.add(x);
           const w = wordEnds.get(q);
-          if (w && d.text.split(/[^\p{L}]+/u).includes(w)) seen[i].add(w);
+          if (w && wordsIn(d.text).includes(w)) seen[i].add(w);
         }));
       }
       ends[i] = Math.max(ends[i], at);
@@ -96,18 +103,20 @@ export const one = (k: number, how: How): Ran => {
     all[rnd(people)].off = [o, o + 500 + rnd(rnd(3) ? 6_000 : 60_000)];
   }
   const texts = (from: Device[]) => from.flatMap((d) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])]);
-  const missing = (from: Device[]) => {
-    const t = texts(from);
+  const missing = (from: Device[]) => missingIn(texts(from));
+  const missingIn = (t: string[]) => {
     // (Somebody's word inside another's: both are there.)
     const has = (w: string) => t.some((x) => x.includes(w)) || [...w].some((_, i) => i > 0 && t.some((x) => new RegExp(`${w.slice(0, i)}.{1,40}${w.slice(i)}`, 'u').test(x)));
-    return typed.flatMap((ws, i) => ws.filter((w) => w.length > 2 && seen[i].has(w) && !has(w)).map((w) => `${ids[i]}:${w}`));
+    return typed.flatMap((ws, i) => ws.filter((w) => w.length > 2 && seen[i].has(w) && !takenOut.has(w) && !has(w)).map((w) => `${ids[i]}:${w}`));
   };
   let more = 0;
+  let old = new Set<string>();
   if (how === 'leaves' || how === 'back') {
     const gone = rnd(3) ? rnd(people) : -1;
     if (gone >= 0) clock.at(ends[gone] + PUSH_MS + 20 + [0, 100, 800, 3_000, 8_000][rnd(5)], () => void (all[gone].closed = true));
     clock.run();
     const had = Math.max(...all.map((d) => d.open.length));
+    old = new Set(all.flatMap((d) => d.open.map((c) => c.id)));
     if (how === 'leaves') all = all.filter((_, i) => i !== gone);
     else if (gone >= 0) {
       all[gone].close();
@@ -121,10 +130,14 @@ export const one = (k: number, how: How): Ran => {
     all.forEach((d, i) => (all[i] = d.reopen(d.e.doc.clientID + 10)));
     // (Nothing but what was left when they closed: the first look at it.)
     const had = Math.max(...all.map((d) => d.open.length));
+    old = new Set(all.flatMap((d) => d.open.map((c) => c.id)));
     clock.run();
     more = Math.max(...all.map((d) => d.open.length)) - had;
   }
   const lost = missing(all);
+  // Records made when it was opened again that have no word of anybody's that is nowhere else.
+  const parts = (x: Device, but?: string) => [x.text, ...x.open.flatMap((c) => (c.id === but ? [] : [c.kept ?? '', c.other ?? '']))];
+  const needless = old.size || how !== 'leaves' ? all[0].open.filter((c) => !old.has(c.id) && missingIn(parts(all[0], c.id)).length <= missingIn(parts(all[0])).length) : [];
   const open = all[0].open;
   return {
     k,
@@ -135,15 +148,16 @@ export const one = (k: number, how: How): Ran => {
     told: Math.max(...all.map((d) => d.told.length)),
     words: seen.reduce((s, x) => s + x.size, 0),
     more,
-    say: `${k} ${ids.join('/')} ${most} ${log.join(' ¦ ')} => ${JSON.stringify(all[0].text)}${open.map((c) => ` [${c.kept} | ${c.other}]`).join('')}`,
+    needless: needless.map((c) => c.id),
+    say: `${k} ${ids.join('/')} ${most} ${log.join(' ¦ ')} => ${JSON.stringify(all[0].text)}${open.map((c) => ` ${c.id.slice(-6)}${old.has(c.id) ? '' : '*'}[${c.kept} | ${c.other}]`).join('')}`,
   };
 };
 
 /** Looks through random runs for so long; what is lost is printed (`NOTE`). */
 export const search = (how: How, from: number, ms: number, most = Infinity) => {
   const t0 = performance.now();
-  const sum = { runs: 0, lost: 0, records: 0, told: 0, slips: 0, differ: 0, errors: 0, more: 0 };
-  let shown = 0;
+  const sum = { runs: 0, lost: 0, records: 0, told: 0, slips: 0, differ: 0, errors: 0, more: 0, needless: 0 };
+  let [shown, needy] = [0, 0];
   for (let k = from; performance.now() - t0 < ms && k < from + most; k++) {
     sum.runs++;
     try {
@@ -153,7 +167,9 @@ export const search = (how: How, from: number, ms: number, most = Infinity) => {
       sum.told += r.told;
       sum.slips += Number(r.slips);
       sum.differ += Number(r.differ);
-      sum.more += Number(r.more > 0);
+      sum.more += r.more;
+      sum.needless += r.needless.length;
+      if (r.needless.length && r.more > 0 && needy++ < 4) console.log(`NOTE ${how} needless ${r.needless.map((x) => x.slice(-6)).join()} ${r.say}`);
       if ((r.lost.length || r.differ) && shown++ < 40) console.log(`NOTE ${how} ${r.lost.length ? `lost ${r.lost.join()}` : 'differ'} ${r.say}`);
     } catch (e) {
       sum.errors++;
