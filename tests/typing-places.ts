@@ -553,10 +553,12 @@ export const following = (n: number, from = 0) => {
     } catch (e) {
       error = (e as Error).message;
     }
-    const words = `${first}${second}`.split(' ').filter((w) => w.length > 1);
+    // (Both wrote into one word: the text has all of the one's in the middle of all of the other's, not a letter less.)
+    const within = (t: string, x: string, y: string) => t.includes(x) || [...x].some((_, i) => t.includes(x.slice(0, i) + y + x.slice(i)));
     const gone = all.map((d) => {
-      const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])].map((x) => x.split(/[^\p{L}]+/u));
-      return words.filter((w) => !has.some((x) => x.includes(w)));
+      const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])];
+      return ([[first, second], [second, first]] as const).flatMap(([x, y]) =>
+        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !has.some((t) => t.split(/[^\p{L}]+/u).includes(w))));
     });
     records += a.open.length;
     if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
