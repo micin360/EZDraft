@@ -400,6 +400,7 @@ for (const [base, own, there, rec] of [
   ['Stojí u řeky.', 'Stojí u řeky. b41iy', 'Stojí u řeky. b4 c51iy', 'Stojí u řeky. b41i'],
   ['Vchází', 'Vchází žena', 'Dnes Vchází žen a Jana', 'Vchází žen'],
   ['Vchází', 'Vchází žena', 'Vchází žen, Jana', 'Vchází žen'],
+  ['Zní', 'Zní ozvěna', 'Zní ozvěnhrana', 'Zní ozvěn'],
 ]) {
   const x = setup(base);
   x.type(rec);

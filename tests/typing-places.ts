@@ -556,10 +556,19 @@ export const following = (n: number, from = 0) => {
     }
     // (Both wrote into one word: the text has all of the one's in the middle of all of the other's, not a letter less.)
     const within = (t: string, x: string, y: string) => t.includes(x) || [...x].some((_, i) => t.includes(x.slice(0, i) + y + x.slice(i)));
+    const known = [...BASE.split(/[^\p{L}]+/u), 'Praha'];
+    const typed = `${first}${second}`.split(' ').filter((w) => w.length > 1);
+    /** The word whole, or in two pieces, none of them a part of another word written. */
+    const there = (has: readonly string[], w: string) => {
+      const list = has.flatMap((t) => t.split(/[^\p{L}]+/u)).filter((x) => x && !known.includes(x));
+      if (list.includes(w)) return true;
+      const pieces = list.flatMap((x) => typed.filter((y) => y !== w).reduce((l, y) => l.flatMap((z) => z.split(y)), [x])).filter(Boolean);
+      return pieces.some((x) => x.includes(w)) || [...w].some((_, i) => i > 0 && pieces.some((x) => x.startsWith(w.slice(0, i))) && pieces.some((x) => x.endsWith(w.slice(i))));
+    };
     const gone = all.map((d) => {
       const has = [d.text, ...d.open.flatMap((x) => [x.kept ?? '', x.other ?? ''])];
       return ([[first, second], [second, first]] as const).flatMap(([x, y]) =>
-        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !has.some((t) => t.split(/[^\p{L}]+/u).includes(w))));
+        has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w)));
     });
     records += a.open.length;
     if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
