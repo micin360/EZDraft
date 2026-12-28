@@ -50,9 +50,12 @@ function restWith(shown: string, rest: string, v: string): string {
   const m = mergeTyped(shown, rest, v);
   const d = textDiff(shown, v);
   if (m.other === undefined || d.oldEnd > d.p) return m.text;
-  // (Put in right beside the user's words: there.)
-  const at = textDiff(shown, rest).p;
-  return rest.slice(0, at) + v.slice(d.p, d.newEnd) + rest.slice(at);
+  // (Put in right beside the user's words, before them or after them: there.)
+  const u = textDiff(shown, rest);
+  let [s, e] = [d.p, d.newEnd];
+  if (s < u.oldEnd) while (s > u.p && v[s - 1] === v[e - 1]) s--, e--;
+  const at = s <= u.p ? s : s >= u.oldEnd ? s - u.oldEnd + u.newEnd : u.newEnd;
+  return rest.slice(0, at) + v.slice(s, e) + rest.slice(at);
 }
 
 /** What the user wrote in one go: its last text and the hashes of all it was before (`open`: the place still has it). */

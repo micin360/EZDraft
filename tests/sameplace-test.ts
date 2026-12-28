@@ -532,6 +532,20 @@ const takenOut = () => {
   x.rest();
   eq('… the other one corrects that word: nothing', [x.open(), x.t.said], [[], []]);
 }
+for (const [name, seen, other, end, now] of [
+  ['before them', ['Vchází Jana že'], 'Vchází Jana', 'Vchází Jana žena', 'Vchází Jany žena'],
+  ['after them, letter by letter', ['Vchází že m', 'Vchází že mu', 'Vchází že muz'], 'Vchází muz', 'Vchází žena muz', 'Vchází žena muž'],
+] as const) {
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  seen.forEach((v, i) => (i < seen.length - 1 ? x.remote(v) : x.remote(v, ['Vchází že', other])));
+  x.type(end);
+  x.rest();
+  eq(`… beside the user's words, ${name}: taken out`, x.open(), []);
+  x.remote(now);
+  x.rest();
+  eq(`… beside the user's words, ${name}, corrected: nothing`, [x.open(), x.t.said], [[], []]);
+}
 {
   // … after a step back.
   const x = after();
