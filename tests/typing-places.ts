@@ -98,6 +98,7 @@ class Device {
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
+      knew: (id, place, text) => this.watch.knew(id, place, text),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });

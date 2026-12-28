@@ -106,6 +106,7 @@ class Device {
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push([text, this.writing ? placeValue(this.p, this.writing.place) : undefined]),
+      knew: (id, place, text) => this.watch.knew(id, place, text),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, f),
     });
@@ -690,6 +691,40 @@ for (const ids of [[1, 2], [2, 1]] as const) {
     write(clock, b, ' vzadu', 200, 1_100);
     clock.run();
     eq(`one's own word parted, klienti ${ids.join('/')}, zpoždění ${delay} ms: no record, nothing said`, [a.text, b.text, a.open.length, b.open.length, a.told.length + b.told.length], [...Array(2).fill('Kavárna má dva vchody vzadu. Do sálu se chodí dvorem. spolu práce'), 0, 0, 0]);
+  }
+}
+
+// ---- A sentence two others have seen and both rewrite without a connection (#800): theirs is the conflict, not the sentence
+for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
+  for (const seen of [true, false]) {
+    const TEXT = 'Rybář stojí u řeky.';
+    const { clock, a, b, more } = pair([ids[0], ids[1]], 100, NOTES, TEXT);
+    const c = more(ids[2]);
+    a.caret = TEXT.length;
+    write(clock, a, ' Vzadu štěká pes', 170);
+    // (Not seen: the last word came to one of them only after their edit.)
+    const off = seen ? 6_000 : 2_500;
+    clock.at(off, () => void (c.waiting = []));
+    clock.at(6_000, () => void (b.waiting = []));
+    const rewrite = (d: Device, was: string, now: string) => {
+      const t = d.text;
+      d.field.set(d.p, t.replace(was, now));
+      d.together.typed(NOTE_PLACE, d.text, t);
+      d.changed();
+    };
+    const was: string[] = [];
+    clock.at(9_000, () => (was.push(b.text), rewrite(b, 'štěká', 'vrčí')));
+    clock.at(10_000, () => (was.push(c.text), rewrite(c, 'štěká', 'kňučí')));
+    clock.at(20_000, () => b.online());
+    clock.at(21_000, () => c.online());
+    clock.run();
+    const name = `a sentence ${seen ? 'both others had seen' : 'one of the others had only a part of'}, rewritten by both, klienti ${ids.join('/')}`;
+    const all = [a, b, c];
+    eq(`${name}: the same everywhere, both texts of the others there`, [new Set(all.map((d) => d.text)).size, all.map((d) => ['vrčí', 'kňučí'].filter((w) => !texts(d).some((t) => t.includes(w))))], [1, [[], [], []]]);
+    if (seen) {
+      eq(`${name}: one record, none with the sentence`, [was, all.map((d) => d.open.length), texts(a).some((t) => t.includes('štěká'))], [Array(2).fill(`${TEXT} Vzadu štěká pes`), [1, 1, 1], false]);
+      eq(`${name}: who wrote it is told nothing, the others once`, all.map((d) => d.told.length), [0, 1, 1]);
+    } else eq(`${name}: the whole sentence is there`, all.map((d) => texts(d).some((t) => t.includes('pes'))), [true, true, true]);
   }
 }
 

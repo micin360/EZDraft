@@ -22,6 +22,8 @@ export interface SamePlaceHost {
   value?(place: ConflictPlace): string | undefined;
   /** Nothing may be changed: nothing is put right nor said. */
   readOnly?(): boolean;
+  /** Whether both who wrote the two texts of a record wrote over the user's `text` there knowing it (#800). */
+  knew?(record: string, place: ConflictPlace, text: string): boolean;
   /** The project's records changed here. */
   changed(): void;
   say(text: string): void;
@@ -284,7 +286,8 @@ export class SamePlace {
       const had = this.writing.get(key);
       // (Also one that comes only after the writing is over: it may have an earlier form of the user's text.)
       const writer = had && now - had.typed < RECENT_MS ? this.last(had) : undefined;
-      const own = !!writer;
+      // (Nor is it about the user's writing when both of the others wrote over it knowing it: an ordinary edit of it, #800.)
+      const own = !!writer && !writer.texts.every((t) => this.host.knew?.(c.id, c.place!, t.last));
       if (!own && !samePlace(here, c.place)) continue;
       const w = this.at(c.place);
       w.ids.add(c.id);

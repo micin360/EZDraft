@@ -533,12 +533,19 @@ export interface WatchOptions {
   over?: (record: string) => boolean;
 }
 
+export interface Watch {
+  ancestors: Ancestors;
+  replaced(): string[];
+  /** Whether both who wrote the two texts of a record wrote over this device's `text` there knowing it (#800). */
+  knew(record: string, place: ConflictPlace, text: string): boolean;
+}
+
 /**
  * Watches the document's transactions: keeps the versions this device's edits write over, and in those of `origins`
  * (the other devices' edits, the local copy loaded) looks for versions replaced concurrently. Sets the engine's hooks
  * (`SyncEngine.concurrent`). `store`: where the kept versions are stored on the device.
  */
-export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[], store?: AncestorStore, opts: WatchOptions = {}): ConcurrentHooks & { ancestors: Ancestors; replaced(): string[] } {
+export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[], store?: AncestorStore, opts: WatchOptions = {}): ConcurrentHooks & Watch {
   const doc = engine.doc;
   const anc = new Ancestors(store);
   /** Paragraphs of the script deleted or moved over an edit (#577, D-200). */
@@ -2010,12 +2017,21 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     }
   };
 
-  const hooks: ConcurrentHooks & { ancestors: Ancestors; replaced(): string[] } = {
+  const hooks: ConcurrentHooks & Watch = {
     ancestors: anc,
     replaced: () => {
       const out = replaced;
       replaced = [];
       return out;
+    },
+    knew: (record, place, text) => {
+      const where = whereOf(place);
+      const v = versionsOf(record);
+      if (v.length !== 2) return false;
+      const [a, b] = v.map((x) => closureOf(x).set);
+      const own = [...a].find((x) => b.has(x) && !v.includes(x) && anc.isMine(x) && fieldOf(where, rawAt(x), place.field) === text);
+      // (Not where a merge came after it: that one may have dropped the text, not its reader.)
+      return own !== undefined && !mergedSince(where, a, own) && !mergedSince(where, b, own);
     },
     paras,
     peek: () => {
