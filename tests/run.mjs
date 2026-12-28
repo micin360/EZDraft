@@ -15,6 +15,8 @@
  *                                        (story-test.ts) picks just it, any other part of a name every suite
  *                                        whose file name contains it ("fire" = all firestore-* suites)
  *   node tests/run.mjs --typecheck [filters]   also run `tsc -p tests` alongside (what npm test does)
+ *   node tests/run.mjs --shard 2/4 [filters]   only part 2 of 4 of the suites (tests/shard.mjs, #815): every suite is in
+ *                                        exactly one part; prints the slowest suites and which part it was
  *
  * Speed (#363): all suites are bundled by one esbuild call (the shared modules are parsed once), and
  * the suites run in several processes at once – EZDRAFT_TEST_JOBS of them (default: half the logical
@@ -24,6 +26,8 @@
  * The longest suites start first (durations of earlier runs are kept in the system's temporary
  * folder, ezdraft-test-times.json – only the order depends on it, never a result).
  * EZDRAFT_TEST_TIMEOUT: seconds one suite (and the type check) may take before it counts as hung (default 300).
+ * EZDRAFT_TEST_REPORT: file for the report of a part (JSON: part, parts and the suites that ran with their ms), which
+ * `node tests/shard.mjs` checks once all parts are done.
  * A suite that printed its closing line has 10 s to exit; one that does not (or times out) is asked what keeps it
  * running (tests/held.mjs, loaded with --import: kinds of active resources such as "Timeout" or "MessagePort", or
  * "not responding" when its event loop is blocked) and stopped – the report names it at once.
@@ -37,13 +41,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cost, parseShard, split, suiteSize } from './shard.mjs';
 
 const started = Date.now();
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
+let shard = null;
+if (args.includes('--shard')) {
+  const [, value] = args.splice(args.indexOf('--shard'), 2);
+  shard = parseShard(value);
+  if (!shard) {
+    console.error(`--shard ${value ?? ''}: expected i/n, whole numbers with 1 ≤ i ≤ n.`);
+    process.exit(1);
+  }
+}
 const unknown = args.filter((a) => a.startsWith('-') && a !== '--typecheck');
 if (unknown.length) {
-  console.error(`Unknown option: ${unknown.join(', ')} (only --typecheck).`);
+  console.error(`Unknown option: ${unknown.join(', ')} (only --typecheck and one --shard i/n).`);
   process.exit(1);
 }
 const typecheck = args.includes('--typecheck');
@@ -51,12 +65,18 @@ const filters = args.filter((a) => !a.startsWith('-'));
 const all = readdirSync(here).filter((f) => f.endsWith('-test.ts'));
 // A whole suite's name picks just that suite ("store" is not also firestore-*); another part of a name every match.
 const picked = (x) => (all.includes(`${x}-test.ts`) ? [`${x}-test.ts`] : all.filter((f) => f.includes(x)));
-const suites = [...new Set(filters.length ? filters.flatMap(picked) : all)].sort();
+const selected = [...new Set(filters.length ? filters.flatMap(picked) : all)].sort();
 
-if (!suites.length) {
+if (!selected.length) {
   console.error(`No test suites found${filters.length ? ` for: ${filters.join(', ')}` : ''}.`);
   process.exit(1);
 }
+if (shard && shard.parts > selected.length) {
+  console.error(`--shard ${shard.part}/${shard.parts}: only ${selected.length} suites to split.`);
+  process.exit(1);
+}
+const sized = shard ? selected.map((name) => ({ name, size: suiteSize(join(here, name)) })) : [];
+const suites = shard ? split(sized, shard.parts)[shard.part - 1] : selected;
 
 /** A whole number from 1 from the environment; unset = the default, anything else stops the run. */
 const positive = (name, fallback) => {
@@ -228,7 +248,8 @@ try {
 } catch {
   /* first run: by file size */
 }
-const estimate = (s) => (typeof times[s] === 'number' ? times[s] : statSync(join(here, s)).size / 10);
+const expected = new Map(sized.map((s) => [s.name, cost(s) * 1000]));
+const estimate = (s) => (typeof times[s] === 'number' ? times[s] : (expected.get(s) ?? statSync(join(here, s)).size / 10));
 
 let passed = 0;
 let failed = 0;
@@ -308,6 +329,13 @@ try {
   }
   const sec = (ms) => `${(ms / 1000).toFixed(0)} s`;
   console.log(`\n${JOBS} at once · bundled in ${sec(built - started)} · ${sec(Date.now() - started)} in all`);
+  if (shard) {
+    const ran = Object.fromEntries([...results].map(([s, x]) => [s, x.ms ?? 0]));
+    const slowest = Object.entries(ran).sort((a, b) => b[1] - a[1]).slice(0, 15);
+    console.log(`Slowest: ${slowest.map(([s, ms]) => `${s.replace(/-test\.ts$/, '')} ${sec(ms)}`).join(' · ')}`);
+    const file = process.env.EZDRAFT_TEST_REPORT;
+    if (file) writeFileSync(file, JSON.stringify({ ...shard, ms: Date.now() - started, suites: ran }));
+  }
 } finally {
   rmSync(out, { recursive: true, force: true });
 }
@@ -320,6 +348,7 @@ if (tsc) {
   } else console.log('✓ tsc -p tests');
 }
 
+if (shard) console.log(`\nPart ${shard.part}/${shard.parts}: ${suites.length} of ${selected.length} suites`);
 console.log(`\n${suites.length} suites · ${passed} passed · ${failed} failed`);
 if (problems.length) console.log(`Problems:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
 process.exit(failed || problems.length ? 1 : 0);
