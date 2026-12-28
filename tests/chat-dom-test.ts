@@ -105,6 +105,7 @@ await settle();
   sized?.();
   const writing = at();
   input.blur();
+  eq('… a tap on a button takes the focus: nothing moves under it', at(), writing);
   await settle();
   eq('… next to no room: the field written in stays seen, left it is over the page only', [writing, at()], [['134px', `${H - 230}px`], ['200px', `${H - 230}px`]]);
   input.focus();
@@ -112,7 +113,7 @@ await settle();
   sized?.();
   eq('… nothing can be written (another window edits): never over the bar', at()[0], '200px');
   input.disabled = false;
-  // Room for no name: none offered, Enter doesn't pick one unseen.
+  // Room for no name: none offered (Enter has nothing to pick).
   const form = panel.querySelector<HTMLElement>('.chat-form')!;
   const rect = (top: number) => () => ({ top, bottom: top + 90, height: 90, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect;
   panel.getBoundingClientRect = rect(100);
@@ -122,9 +123,9 @@ await settle();
     input.setSelectionRange(3, 3);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     const list = panel.querySelector<HTMLElement>('.chat-sugg')!;
-    return [list.hidden, list.style.maxHeight];
+    return [list.hidden, list.style.maxHeight, input.hasAttribute('aria-activedescendant')];
   };
-  eq('… the names fit the panel; no room for one: none offered', [names(180), names(110)[0]], [[false, '80px'], true]);
+  eq('… the names fit the panel; no room for one: none offered', [names(180), names(110).filter((_, i) => i !== 1)], [[false, '80px', true], [true, false]]);
   input.value = '';
   delete (form as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   delete (panel as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect;

@@ -2619,6 +2619,7 @@ export class ProjectStore {
     this.timer = 0;
     this.pending = false;
     this.takenOver = false;
+    if (this.openingKeys.has(k)) return; // opened again meanwhile, counting on the lock: decided when that ends (`notOpened`)
     this.locks.release(k);
     this.watchLock();
     this.lockChanged();
@@ -4788,45 +4789,43 @@ export class ProjectStore {
     try {
       const had = L.holds(key);
       if (!had && !(await L.acquire(key, 250))) return await bind(await this.readDrive(fileId, nameHint, false));
-      try {
-        // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
-        // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
-        const busy = () => new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
-        const read = (ms: number) =>
-          L.withIo(key, () => (start?.reading?.(), this.readDrive(fileId, nameHint, true)), ms, start?.left);
-        for (const until = Date.now() + this.driveIoWaitMs; start; ) {
-          const got = await read(this.startIoWaitMs).catch((e) => {
-            if (e instanceof IoBusy) return null;
-            throw e;
-          });
-          if (got) return await bind(got);
-          if (start.left.aborted) throw new StaleOpen();
-          const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
-          if (own) {
-            const content = await bind(own);
-            void this.catchUp(fileId, own.uid).catch(() => undefined); // (failed: the next save finds it, D-096)
-            return content;
-          }
-          // Not yet: looked for again (its upload may begin meanwhile).
-          if (Date.now() >= until) throw busy();
-          start.sending();
-        }
-        const got = await read(this.driveIoWaitMs).catch((e) => {
-          throw e instanceof IoBusy ? busy() : e;
+      // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
+      // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
+      const busy = () => new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
+      const read = (ms: number) =>
+        L.withIo(key, () => (start?.reading?.(), this.readDrive(fileId, nameHint, true)), ms, start?.left);
+      for (const until = Date.now() + this.driveIoWaitMs; start; ) {
+        const got = await read(this.startIoWaitMs).catch((e) => {
+          if (e instanceof IoBusy) return null;
+          throw e;
         });
-        // Bound only after the io lock (#36): between its release and here the previous project is
-        // still shown – the store must not be bound to this one yet (a backup or a delivery would
-        // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
-        return await bind(got);
-      } catch (e) {
-        // Not bound to it and no other opening of it running here: the lock is given up.
-        if ((this.openingKeys.get(key) ?? 0) <= 1) this.notOpened(key);
-        throw e;
+        if (got) return await bind(got);
+        if (start.left.aborted) throw new StaleOpen();
+        const own = await this.unsentHere(fileId, nameHint, start.folderId ?? null);
+        if (own) {
+          const content = await bind(own);
+          void this.catchUp(fileId, own.uid).catch(() => undefined); // (failed: the next save finds it, D-096)
+          return content;
+        }
+        // Not yet: looked for again (its upload may begin meanwhile).
+        if (Date.now() >= until) throw busy();
+        start.sending();
       }
+      const got = await read(this.driveIoWaitMs).catch((e) => {
+        throw e instanceof IoBusy ? busy() : e;
+      });
+      // Bound only after the io lock (#36): between its release and here the previous project is
+      // still shown – the store must not be bound to this one yet (a backup or a delivery would
+      // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
+      return await bind(got);
     } finally {
       const n = (this.openingKeys.get(key) ?? 1) - 1;
       if (n > 0) this.openingKeys.set(key, n);
-      else this.openingKeys.delete(key);
+      else {
+        this.openingKeys.delete(key);
+        // Not bound to it and no other opening of it running here: the lock is given up (also one an overtaken opening got, #819).
+        this.notOpened(key);
+      }
     }
   }
 

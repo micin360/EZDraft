@@ -1194,6 +1194,51 @@ onDrive('dA', proj('Začátek.'));
   bus.mute('SWu');
   await unanswered(V, () => V.store.takeOver());
   eq('SW6: forced over, not loaded yet – said', [(await V.store.forceTakeOver()).ok, V.store.lockSaid], [true, 'taking']);
+  // Two openings of one project at once
+  onDrive('dSW4', proj('SW4.'));
+  const [X, Y] = [win('SWx'), win('SWy')];
+  const mine = () => hub.holder(lockName.edit('drive:dSW4')) === 'SWy';
+  type Read = (...a: unknown[]) => Promise<unknown>;
+  const reads = Y.store as unknown as { readDrive: Read };
+  const read = reads.readDrive.bind(reads);
+  /** The next reading of the project waits for the returned function. */
+  const holdRead = () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    let reading = false;
+    reads.readDrive = async (...a) => {
+      reads.readDrive = read;
+      reading = true;
+      await gate;
+      return read(...a);
+    };
+    return { go, reading: () => reading };
+  };
+  const failed = (e: unknown) => e instanceof StaleOpen;
+  await openIn(X, 'dSW4');
+  let hold = holdRead();
+  let first = Y.store.openDrive('dSW4', '', () => false).catch(failed);
+  await until('Y reads it (edited in X)', hold.reading);
+  await X.store.openDrive('dSW2');
+  const second = await Y.store.openDrive('dSW4', '', () => false).catch(failed);
+  const kept = mine();
+  hold.go();
+  eq('SW7: the later opening got the lock, both failed – not kept', [second, kept, await first, mine()], [true, true, true, false]);
+  // Taken over, opened again before that is loaded, and the first loading ends
+  for (const ok of [true, false]) {
+    await openIn(X, 'dSW4');
+    await openIn(Y, 'dSW4');
+    const over = (await Y.store.takeOver()).ok;
+    hold = holdRead();
+    first = Y.store.openDrive('dSW4', '', () => ok).then(() => false, failed);
+    await until('Y reads it again', hold.reading);
+    Y.store.releaseLock('drive:dSW4');
+    const still = mine();
+    hold.go();
+    const err = await first;
+    eq(`SW8: opened again meanwhile (${ok ? 'loaded' : 'failed'}) – the lock is decided by that opening`, [over, still, err, mine(), Y.store.readOnly], [true, true, !ok, ok, !ok]);
+    await Y.store.openDrive('dSW2');
+  }
 }
 
 // ==================================================================== NL: no Web Locks (as before)
