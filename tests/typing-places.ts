@@ -135,6 +135,10 @@ class Device {
     this.out.push(u);
     if (!this.sending) this.send(delay);
   }
+  /** What the window does about the records is left out. */
+  alone() {
+    Object.assign(this.together, { typed: () => {}, before: () => {}, look: () => {}, isOver: () => false });
+  }
   /** Closed: nothing comes here any more. */
   closed = false;
   /** `f` in this window – later when it does nothing just now. */
@@ -513,10 +517,10 @@ const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana',
  * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
  * two pieces that are its own (both wrote into one word), in the text or in a record.
  */
-export const following = (n: number, from = 0) => {
+export const following = (n: number, alone = false) => {
   const bad: string[] = [];
   let [lost, records] = [0, 0];
-  for (let k = from; k < from + n; k++) {
+  for (let k = 0; k < n; k++) {
     let seed = 29 + k * 7877;
     const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
     for (let i = 0; i < 5; i++) rnd(2);
@@ -524,6 +528,8 @@ export const following = (n: number, from = 0) => {
     const most = [60, 200, 600, 2_000][rnd(4)];
     const ids = [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1], [1, 3, 2], [2, 1, 3]][rnd(6)];
     const all = opened(ids.map((id) => new Device(clock, id, () => 20 + rnd(most), rnd(2) > 0, () => 0)), FIELDS[rnd(FIELDS.length)]);
+    // (No window puts the records right: the shared document alone.)
+    if (alone) for (const d of all) d.alone();
     const [a, b, c] = all;
     const list = [...ALIKE];
     const word = () => list.splice(rnd(list.length), 1)[0];
@@ -575,7 +581,7 @@ export const following = (n: number, from = 0) => {
     lost++;
     if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
   }
-  eq(`one goes on right after a word half written, words that end alike, ${n} random runs: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
+  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random runs: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
   eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {

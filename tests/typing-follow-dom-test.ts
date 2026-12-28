@@ -2,4 +2,5 @@
 import { end, following } from './typing-places';
 
 following(300);
+following(600, true);
 end();
