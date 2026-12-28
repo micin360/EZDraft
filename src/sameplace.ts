@@ -445,7 +445,9 @@ export class SamePlace {
     if ([w.base, t.last, v].some((x) => x.length > CONFLICT_LIMITS.value)) return false;
     if (cameBack(w.base, t.last, v)) return false;
     const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
-    const [there, old, mine] = [wordsOf(t.last), wordsOf(w.base), wordsOf(now?.last ?? '')];
+    const [there, got, old, mine] = [t.last, v, w.base, now?.last ?? ''].map(wordsOf);
+    // (A time or a number is changed by its parts, „12:30“ to „12:45“.)
+    if ([...words].some(([x, n]) => n > 0 && /\d[.,:]\d/.test(x) && (there.get(x) ?? 0) > (got.get(x) ?? 0))) return false;
     const grown = [...(t.words ?? [])].filter(([x, n]) => x.length > 2 ? n > (there.get(x) ?? 0) - (old.get(x) ?? 0) : n < Infinity && n > (there.get(x) ?? 0)).map(([x]) => x);
     return lostIn(t.last, v).every(({ gone, put }) => {
       const right = fewer(put, gone).length > 0;
@@ -493,8 +495,8 @@ export class SamePlace {
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
     const mine = this.last(w)?.texts.slice(-1)[0];
-    // (All the user's own words of it are there, or in a later text of theirs: that one is looked at itself.)
-    const known = (x: Text, i: number) => this.has(w, x, now, mine) || w.texts.slice(i + 1).some((y) => this.has(w, x, y.last, mine));
+    // (All the user's own words of it are there, or in one of the last texts of theirs: that one is looked at itself.)
+    const known = (x: Text, i: number) => this.has(w, x, now, mine) || w.texts.slice(Math.max(i + 1, w.texts.length - 5)).some((y) => this.has(w, x, y.last, mine));
     for (const t of new Set(w.texts.filter((x, i) => !known(x, i)).map((x) => whole(x.last)))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
     const told = [...pairs, ...(p.mergeConflicts ?? []).flatMap((c) => (c.state === 'open' && !w.ids.has(c.id) && samePlace(c.place, w.place) && c.kept !== undefined && c.other !== undefined ? [{ kept: c.kept, other: c.other }] : []))];
     // (The latest first: it has the earlier ones in it.)
