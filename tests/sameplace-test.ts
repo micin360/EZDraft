@@ -413,6 +413,7 @@ for (const [base, own, there, rec] of [
 }
 {
   const x = setup('Vchází');
+  x.type('Vchází žen');
   x.type('Vchází žena');
   x.remote('Vchází žen a Jana', ['Vchází žen a Jana', 'Vchází žen']);
   x.type('Vchází žen a Jana.');
@@ -586,6 +587,14 @@ for (const wait of [0, 200_000]) {
   x.remote('Rybář stojí. Vchází muž');
   x.rest();
   eq('… the user took it out: nothing to tell', [x.open(), x.t.said], [[], []]);
+}
+{
+  const x = takenOut();
+  x.remote('Rybář sedí. Vchází žena');
+  x.type('Rybář sedí. Vchází');
+  x.remote('Rybář sedí. Vchází muž');
+  x.rest();
+  eq('… also after a change of the other one elsewhere', [x.open(), x.t.said], [[], []]);
 }
 {
   const x = takenOut();

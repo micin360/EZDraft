@@ -646,7 +646,8 @@ for (const f of FIELDS) {
   /** A word on its own in one of the texts. */
   const whole = (all: readonly string[], w: string) => all.some((t) => new RegExp(`(?<![\\p{L}\\p{N}])${w}(?![\\p{L}\\p{N}])`, 'u').test(t));
   const TEXT = 'Rybář stojí u řeky.';
-  for (const [first, second] of [[' žena', ' a Jana'], [' běžela', ' a křičela'], [' b41iy', ' c51iy'], [' spí', ' a bdí']] as const) {
+  // (`alone`: nobody's window puts the records right – the shared document alone.)
+  for (const [first, second, alone] of [[' žena', ' a Jana'], [' běžela', ' a křičela'], [' b41iy', ' c51iy'], [' spí', ' a bdí'], [' žena', ' a Jana', true], [' b41iy', ' c51iy', true]] as const) {
     const lost: string[] = [];
     let runs = 0;
     let records = 0;
@@ -657,6 +658,7 @@ for (const f of FIELDS) {
             const { clock, a, b, more } = pair([ids[0], ids[1]], delay, NOTES, TEXT);
             const c = more(ids[2]);
             for (const d of [a, b, c]) d.caret = TEXT.length;
+            if (alone) for (const d of [a, b, c]) Object.assign(d.together, { typed: () => {}, before: () => {}, look: () => {}, isOver: () => false });
             write(clock, b, first, 170);
             // (The other one has just been shown so many letters of it.)
             const at = (seen - 1) * 170 + PUSH_MS + delay + 20;
@@ -675,7 +677,7 @@ for (const f of FIELDS) {
         }
       }
     }
-    eq(`„${first.trim()}“ and „${second.trim()}“ right after its beginning, ${runs} runs: both words whole in the field or in the list, the same text everywhere`, [lost.length, lost.slice(0, 3)], [0, []]);
+    eq(`„${first.trim()}“ and „${second.trim()}“ right after its beginning${alone ? ', the document alone' : ''}, ${runs} runs: both words whole in the field or in the list, the same text everywhere`, [lost.length, lost.slice(0, 3)], [0, []]);
     eq('… and few records', records <= 3 || records, true);
   }
 }
@@ -724,7 +726,7 @@ for (const ids of [[1, 2, 3], [3, 1, 2], [2, 3, 1], [3, 2, 1]] as const) {
     if (seen) {
       eq(`${name}: one record, none with the sentence`, [was, all.map((d) => d.open.length), texts(a).some((t) => t.includes('štěká'))], [Array(2).fill(`${TEXT} Vzadu štěká pes`), [1, 1, 1], false]);
       eq(`${name}: who wrote it is told nothing, the others once`, all.map((d) => d.told.length), [0, 1, 1]);
-    } else eq(`${name}: the whole sentence is there`, all.map((d) => texts(d).some((t) => t.includes('pes'))), [true, true, true]);
+    } else eq(`${name}: the whole sentence is there`, all.map((d) => texts(d).some((t) => t.includes('štěká pes'))), [true, true, true]);
   }
 }
 
