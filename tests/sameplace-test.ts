@@ -518,6 +518,34 @@ const takenOut = () => {
   x.rest();
   eq('the other one corrects a word elsewhere: nothing', [x.open(), x.t.said], [[], []]);
 }
+{
+  // … or right beside the user's words, who writes on after it.
+  const x = setup('Vchází');
+  x.type('Vchází že');
+  x.type('Vchází žena');
+  x.remote('Vchází žena a Jana', ['Vchází že', 'Vchází a Jana']);
+  x.type('Vchází žena a Jana.');
+  x.rest();
+  eq('… right beside it: taken out', x.open(), []);
+  x.remote('Vchází žena a Jany.');
+  x.rest();
+  eq('… the other one corrects that word: nothing', [x.open(), x.t.said], [[], []]);
+}
+{
+  // … after a step back.
+  const x = after();
+  const was = x.p.research!.notes[0].text;
+  x.p.research!.notes[0].text = `${was} Teď`;
+  x.remote(`Venku pršy. ${was} Teď`);
+  x.type(`Venku pršy. ${was} Teď že`);
+  x.type(`Venku pršy. ${was} Teď žena`);
+  x.remote(`Venku pršy. ${was} Teď žena`, [`Venku pršy. ${was} Teď že`, `Venku pršy. ${was} Teď ž `]);
+  x.rest();
+  const said = x.t.said.length;
+  x.remote(`Venku prší. ${was} Teď žena`);
+  x.rest();
+  eq('… after a change by a button: nothing', [x.open(), x.t.said.length], [[FIRST], said]);
+}
 for (const wait of [0, 200_000]) {
   // Of two others, taken out by this device, which writes elsewhere.
   const x = setup('Rybář stojí. Vchází');

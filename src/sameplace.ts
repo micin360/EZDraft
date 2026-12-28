@@ -3,6 +3,7 @@ import { isBesides } from './cloud/overwrites';
 import { isTextPlace } from './local/merge';
 import { addedIn, allIn, mergeTyped, writtenOn } from './local/mergetext';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from './types';
+import { textDiff } from './textdiff';
 import { samePlace, WRITING_MS } from './writingplace';
 
 /**
@@ -43,6 +44,16 @@ const LATE_MS = 5_000;
 
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
+
+/** The text `rest` (`shown` without the user's words) with what a collaborator changed in `shown` to get `v`. */
+function restWith(shown: string, rest: string, v: string): string {
+  const m = mergeTyped(shown, rest, v);
+  const d = textDiff(shown, v);
+  if (m.other === undefined || d.oldEnd > d.p) return m.text;
+  // (Put in right beside the user's words: there.)
+  const at = textDiff(shown, rest).p;
+  return rest.slice(0, at) + v.slice(d.p, d.newEnd) + rest.slice(at);
+}
 
 /** What the user wrote in one go: its last text and the hashes of all it was before (`open`: the place still has it). */
 interface Text {
@@ -156,7 +167,7 @@ export class SamePlace {
     if (w.done !== undefined) {
       const was = w.shown;
       this.next(w);
-      w.base = was;
+      [w.base, w.rest] = [was, was];
     }
     this.mine(w, value);
   }
@@ -283,7 +294,7 @@ export class SamePlace {
       // (Taken out elsewhere, and no other one instead: the same as taken out here.)
       if (gone.length && !list.some((c) => c.state === 'open' && samePlace(c.place, w.place))) this.take(w, w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, base: r.base, rest: r.rest, theirs: r.theirs }))), v);
       if (v === w.shown && !gone.length) continue;
-      if (v !== w.shown && w.shown !== undefined && w.rest !== undefined) w.rest = mergeTyped(w.shown, w.rest, v).text;
+      if (v !== w.shown && w.shown !== undefined && w.rest !== undefined) w.rest = restWith(w.shown, w.rest, v);
       const last = w.texts[w.texts.length - 1];
       if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
       w.shown = v;
