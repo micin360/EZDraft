@@ -103,6 +103,7 @@ const fresh = (pid: string) => {
 const copy = (pid: string) => putDoc({ key: `y:u1:${fresh(pid)}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
 const said = new Map<Session, number>();
 async function opened(pid: string, server: Server, role: Role = 'editor') {
+  if (!used.has(pid)) throw new Error(`The project ${pid} is no part's own (\`copy\`, \`fresh\`).`);
   const s: Session = new CollabSession(server.transport(), role, me, { remote() {}, peers() {}, status() {}, waits: () => void said.set(s, (said.get(s) ?? 0) + 1) } as never, pid);
   await s.loadPersisted();
   s.markReady();
@@ -349,6 +350,39 @@ for (const how of ['said', 'came back'] as const) {
   l.noAccess = '';
   eq('… given back: taken over by itself', await until(() => text(l) === 'Cizí text.'), true);
   await l.stop();
+}
+
+{
+  // Left while it is taking it over: it stays beside the copy, and the next window has it once.
+  const pid = 'p803';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  await b.start();
+  busy(() => {
+    write(a, more(' Konec.'));
+    a.storeNow();
+    cut(a);
+  });
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  let stored: Promise<boolean> | undefined;
+  syncQueue.enqueueAll = function (this: typeof syncQueue, ...x: Parameters<typeof real>) {
+    return (stored = gate.then(() => real.apply(this, x)));
+  } as typeof real;
+  news(pid);
+  await until(() => text(b) === 'Petr jde. Konec.' && !!stored);
+  const stopping = b.stop();
+  go();
+  await Promise.all([stopping, stored]);
+  syncQueue.enqueueAll = real;
+  await wait(50);
+  eq('left while taking it over: stays beside the copy, not sent', [left(pid).length, server.sent.length], [1, 0]);
+  const c = await opened(pid, server);
+  eq('… opened again: once', text(c), 'Petr jde. Konec.');
+  await c.start();
+  eq('… sent, nothing stays', [await until(async () => (await queued(pid)) === 0 && server.sent.length > 0), server.shows.blocks[1].text, await until(() => !left(pid).length)], [true, 'Petr jde. Konec.', true]);
+  await c.stop();
 }
 
 // ------------------------------------------------------------------ what can't be shown yet, unreadable, no room
@@ -747,7 +781,7 @@ for (const client of [3, 4294967290]) {
   const b = await opened(pid, server);
   write(b, more(' Dál.'));
   await until(() => b.stored);
-  await db.sync_queue.clear();
+  await db.sync_queue.where('key').equals(pid).delete();
   const one = syncQueue.enqueue;
   syncQueue.enqueue = () => Promise.resolve(false);
   await b.start();
