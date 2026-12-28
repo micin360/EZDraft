@@ -25,7 +25,9 @@ import { setValue } from '../src/beattags';
 const { readRemoteChanges, REMOTE_READ_FAILED } = await import('../src/cloud/controller');
 
 let fails = 0;
+setTimeout(() => { console.log('FAIL HANG after ' + (globalThis as { lastEq?: string }).lastEq); process.exit(1); }, 150_000).unref();
 const eq = (name: string, a: unknown, b: unknown) => {
+  (globalThis as { lastEq?: string }).lastEq = name;
   const ok = JSON.stringify(a) === JSON.stringify(b);
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
