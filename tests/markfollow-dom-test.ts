@@ -38,13 +38,16 @@ class Device {
   /** Edits after which places wait to be written. */
   moved = 0;
   now = 0;
-  places = new MarkFollower({ project: () => this.p, text: (id) => this.ed.getBlock(id)?.text, caret: (id) => this.caret(id), history: () => ({ at: this.ed.historyAt, from: this.ed.historyFrom }) }, () => this.now);
+  places = new MarkFollower({ project: () => this.p, text: (id) => this.ed.getBlock(id)?.text, caret: (id) => this.caret(id), history: () => ({ at: this.ed.historyAt, from: this.ed.historyFrom }), senders: () => this.from }, () => this.now);
   ed: InstanceType<typeof ScriptEditor>;
   notes: InstanceType<typeof ScriptNotes>;
   /** The shared document (`share`). */
   engine: InstanceType<typeof SyncEngine> | null = null;
   records = 0;
   updates = 0;
+  /** Its connection, and whose changes it has just got. */
+  id = '';
+  from: ReadonlySet<string> = new Set();
   constructor() {
     this.root.contentEditable = 'true';
     this.ed = new ScriptEditor(this.root, {
@@ -172,6 +175,7 @@ class Device {
   /** Takes in what `o` has sent (controller.ts `remote`, main.ts `applyRemoteProject`; `live` false = opened just now). True = places to be written again. */
   receive(o: Device, live = true) {
     if (live) this.push();
+    this.from = new Set([o.id]);
     Y.applyUpdate(this.engine!.doc, Y.encodeStateAsUpdate(o.engine!.doc, Y.encodeStateVector(this.engine!.doc)), REMOTE_ORIGIN);
     const p = this.engine!.read(this.p);
     this.places.look();
@@ -550,6 +554,8 @@ const both = async (text = LINE, at = MID, quote = 'slovo', ids = [1, 2]) => {
   await e.load(newProject([]));
   e.share(ids[1], d);
   await e.load(e.engine!.read(newProject([])));
+  [d.id, e.id] = ['d', 'e'];
+  for (const x of [d, e]) x.now += 600_000; // (open for a while)
   for (const x of [d, e]) x.records = x.updates = x.moved = 0;
 };
 for (const ids of [[1, 2], [2, 1]]) {
@@ -772,6 +778,31 @@ d.type(0, 'Tma. ');
 e.p.notes[0].text = 'Kolega: jinak.';
 exchange(d, e);
 eq('a note written into while its text moves: both kept, no conflict', [d.p.notes[0].text, e.p.notes[0].text, d.where(), e.where(), (d.engine!.read(d.p).mergeConflicts ?? []).length], ['Kolega: jinak.', 'Kolega: jinak.', MID + 5, MID + 5, 0]);
+
+// ---- the app of the one who writes ends after the text was sent, before the places are written (#817)
+/** Each of `xs` looks, every 10 s for `ms`, whether to write the places of one who is gone; `peers` = who is connected. */
+const watch = (xs: Device[], peers: string[], ms = 120_000) => {
+  for (let t = 0; t < ms; t += 10_000)
+    for (const x of xs) {
+      x.now += 10_000;
+      if (x.places.takeOver?.(peers.filter((id) => id !== x.id), x.id)) x.push(true);
+      for (const y of xs) if (y !== x) y.receive(x);
+    }
+};
+/** What a device that opens the project now has. */
+const openedNow = (from: Device) => {
+  const p = from.engine!.read(newProject([]));
+  return [p.notes[0].start, p.research!.cites[0].start, p.bible.marks![0].start];
+};
+for (const n of [1, 13, 40]) {
+  await both();
+  d.type(0, FILL.slice(0, n));
+  d.push();
+  e.receive(d);
+  // (`d` is gone; only `e` has the project open.)
+  watch([e], ['e']);
+  eq(`#817 the one who wrote ${n} characters is gone: a device opened then has the marks on their words`, [openedNow(e), e.where(), e.records], [[MID + n, MID + n, MID + n], MID + n, 3]);
+}
 
 // ---- how much is written
 {
