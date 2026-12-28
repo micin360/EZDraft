@@ -3341,7 +3341,7 @@ export class ScriptEditor {
       const before = (top.previousElementSibling as HTMLElement | null)?.dataset.id;
       // The right one of two speeches (#350) back under the left one.
       if (first.block.dual === 1 && first.prev && before === first.prev) this.meta.set(top.dataset.id!, { ...this.meta.get(top.dataset.id!), dual: 1 });
-      if (empty && !selected && !el.isConnected) c.ties?.place(id, top.dataset.id!, true);
+      if (empty && !el.isConnected) c.ties?.place(id, top.dataset.id!, true);
     }
     if (c.ties) {
       const under = (last.nextElementSibling as HTMLElement | null)?.dataset.id;

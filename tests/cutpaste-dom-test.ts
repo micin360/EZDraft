@@ -546,6 +546,33 @@ for (const ids of [['i1', 'a1'], ['a1', 'i2']]) {
   select('s3', 0);
   fire('paste');
   eq('… pasted above another page', p.pageLock!.pages.map((x) => x.b), ['s1', 's2', 's3']);
+  // Two pages that begin in one paragraph; the pages locked anew after the cut; pasted over the paragraph the page was given to.
+  const pages = () => p.pageLock!.pages.slice(1).map((x) => `${x.b} ${x.o}`);
+  const cutLine = async (...at: [string, number][]) => {
+    await load(TWO(), (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, ...at.map(([b, o], i) => ({ b, o, p: i + 2 }))] }));
+    select('a1', 0, 's2', 0);
+    fire('cut');
+  };
+  await cutLine(['a1', 0], ['a1', 5]);
+  fire('paste');
+  eq('two pages that began in the line: both again', pages(), ['a1 0', 'a1 5']);
+  await cutLine(['a1', 0], ['s2', 5]);
+  eq('a page inside the next paragraph: the one before begins at its start', pages(), ['s2 0', 's2 5']);
+  fire('paste');
+  eq('… and back', pages(), ['a1 0', 's2 5']);
+  await cutLine(['a1', 0]);
+  p.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 's2', o: 4, p: 2 }] };
+  fire('paste');
+  eq('the pages locked anew after the cut stay', pages(), ['s2 4']);
+  await load(TWO(), (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 0, p: 2 }] }));
+  select('a1', 0, 'a2', 0);
+  fire('cut');
+  select('a2', 0, 'a2', 5);
+  fire('paste');
+  eq('pasted over the paragraph the page begins with', [pages(), rows().map((r) => r.slice(0, 2))], [['a1 0'], ['s1', 'a1', 's2', 's3', 'a3']]);
+  undo();
+  undo();
+  eq('… Zpět twice', [pages(), rows().length], [['a1 0'], 6]);
   // To an empty line above its place: the line goes, the page begins with what was cut.
   await load([B('s1', 'INT. BYT', 'scene'), B('e', ''), B('a1', 'Petr.'), B('s2', 'EXT. LES', 'scene')], (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 0, p: 2 }] }));
   select('a1', 0, 's2', 0);

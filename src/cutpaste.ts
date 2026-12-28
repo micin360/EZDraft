@@ -141,7 +141,8 @@ export function cutTies(h: CutHost, paras: readonly { id: string; text: string }
       moved(done);
     },
     home: (under, back) => {
-      if (handed?.to === under && back.has(handed.from)) moved(h.revisions.handAnchor(under, handed.from, false, handed.at));
+      // (Still as it was given: the pages were not locked anew meanwhile.)
+      if (handed?.to === under && back.has(handed.from) && h.project().pageLock?.pages.find((x) => x.b === under)?.o === 0) moved(h.revisions.handAnchor(under, handed.from, false, handed.at));
     },
   };
 }

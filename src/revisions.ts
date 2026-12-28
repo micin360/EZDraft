@@ -517,13 +517,13 @@ export class Revisions {
 
   /**
    * The locked page (#345) that begins with the paragraph `from` begins with `to` in its place (#804), in the same step of Zpět.
-   * A page that begins with `to` already keeps it – with `over` (it came from elsewhere) not. `at`: where in `to` it begins.
+   * A page that begins there already keeps it – with `over` (it came from elsewhere) not. `at`: where in `to` it begins.
    * True = done.
    */
   handAnchor(from: string, to: string, over = false, at = 0): boolean {
     const p = this.host.project();
     const page = p.pageLock?.pages.find((x) => x.b === from);
-    const its = p.pageLock?.pages.find((x) => x.b === to);
+    const its = p.pageLock?.pages.find((x) => x.b === to && x.o === at);
     if (!page || (its && !over)) return false;
     const before = JSON.stringify(p.pageLock);
     if (its) its.b = from;
