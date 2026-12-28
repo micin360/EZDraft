@@ -417,6 +417,13 @@ await fresh();
   // A choice in Konflikty changes the text only.
   merge(`Ne. ${d.text()}`, 29);
   eq('only the text of the other version: the place goes with it', d.where(), 33);
+  // The branch wrote the same word right before the marked one: Zpět knows where it was.
+  await fresh('jedna slovo dva', 6);
+  d.pause();
+  merge('jedna slovo slovo dva', 12);
+  const merged = d.where();
+  d.undo();
+  eq('the same word written in the branch right before it, Zpět', [merged, d.text(), d.where()], [12, 'jedna slovo dva', 6]);
 }
 
 // ---- the same text twice in the history, the words at another place
@@ -634,6 +641,30 @@ e.type(0, FILL.slice(0, 13));
 e.push();
 d.receive(e);
 eq('an old place and a collaborator writing: with the nearest word', d.where(), MID + 13);
+await both();
+d.type(0, 'Tma. ');
+d.push();
+e.receive(d);
+eq('places moved with a collaborator’s text are nothing unsent', [e.where(), e.engine!.differsFromRead({ ...e.p, blocks: e.ed.getBlocks() })], [MID + 5, false]);
+await both();
+// Each writes without the other's text; the place of the other one is on another „slovo“ of the joined text.
+d.type(0, 'Tma a potom. ');
+e.type(0, 'Ano ');
+e.push(true);
+d.receive(e);
+eq('a place written without knowing what was written here: not taken', [d.text().slice(MID + 4, MID + 9), d.where()], ['slovo', MID + 17]);
+await both();
+{
+  // Two versions merged on this device: there is nobody else to write the places.
+  const merged = clone(d.ed.getBlocks());
+  merged[0].text = `Tma. ${merged[0].text}`;
+  d.places.look();
+  d.ed.applyExternal(merged, false, []);
+  const writes = d.places.remote(null, false);
+  d.refresh();
+  d.push('all');
+  eq('versions merged on this device: it writes the places', [writes, d.where(), d.engine!.read(newProject([])).notes[0].start], [true, MID + 5, MID + 5]);
+}
 {
   // The owner's file opened on a device without the shared copy: `at` in the file.
   const opened = async (at: number) => {
@@ -694,6 +725,9 @@ e.receive(d);
   eq('… typed on in the file: goes to the shared project', decideOwnerOf(typed, there, none, { loc, synced, wrote: { print: workPrint(typed), loc } }), 'replay');
   // Opened and typed on at once, not saved yet.
   const asLoaded = (l: Project, wroteIt: Project, sync: typeof synced | null) => decideOpened(typed, l, none, { loc, synced: sync, wrote: { print: workPrint(wroteIt), loc } }, workPrint(file), placelessPrint(file));
+  const more = clone(typed);
+  more.blocks[1].text = 'Konec. A dál. Ještě.';
+  eq('… with something not sent yet in the file: the same', decideOpened(more, there, none, { loc, synced, wrote: { print: workPrint(typed), loc } }, workPrint(typed), placelessPrint(typed)), 'replay');
   eq('… typed on right after it was opened: the same', [asLoaded(there, file, synced), asLoaded(there, file, null)], ['replay', 'replay']);
   const other = clone(there);
   other.blocks[1].text = 'Jinak.';
