@@ -568,7 +568,7 @@ export class CollabSession {
     const seen = locks ? await locks.query().catch(() => null) : { held: [] };
     if (!seen || this.stopped) return; // (not known now: the next opening looks)
     this.running = new Set((seen.held ?? []).flatMap((x) => (x.name?.startsWith(all) ? [x.name.slice(all.length)] : [])));
-    this.ev.leftOver?.();
+    if (this.ancestors.notLooked().some((c) => c !== String(this.engine.doc.clientID) && !this.running.has(c))) this.ev.leftOver?.();
   }
   /** What those windows wrote last (`Watch.left`). */
   leftWritings(): { clients: string[]; at: LeftAt[] } {

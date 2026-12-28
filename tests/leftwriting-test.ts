@@ -136,8 +136,8 @@ function windowOf(s: Session) {
   };
 }
 
-for (const how of ['conflict', 'alone', 'decided', 'running'] as const) {
-  const pid = `p809${how}`;
+for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alone', 1], ['decided', 1], ['decided', 4_000_000_000], ['running', 1]] as const) {
+  const pid = `p809${how}${theirs}`;
   await putDoc({ key: `y:u1:${pid}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
   const server = new Server();
   const a = await opened(pid, server);
@@ -145,6 +145,7 @@ for (const how of ['conflict', 'alone', 'decided', 'running'] as const) {
   // A collaborator writes at the same place meanwhile.
   if (how !== 'alone') {
     const e = new SyncEngine();
+    e.doc.clientID = theirs; // (whose version is the later one in the document)
     Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(server.doc));
     const p = e.read(p0);
     for (const t of ['ma', 'malý']) {
@@ -171,12 +172,14 @@ for (const how of ['conflict', 'alone', 'decided', 'running'] as const) {
   const last = b.leftWritings().at;
   eq(`${how}: what the closed window wrote last`, last.map((x) => [x.place, x.base, x.edits[x.edits.length - 1].now.includes('starý')]), [[place, BASE, true]]);
   const w = windowOf(b);
+  console.log(`NOTE ${how} ${theirs} ${JSON.stringify(w.texts)} ${JSON.stringify(last.map((x) => x.edits))}`);
   if (how === 'decided') {
     w.together.decided(place);
     eq('the user decided about it: nothing to look at any more', b.leftWritings().at, []);
   }
   w.settle();
   const all = w.texts.join(' ');
+  console.log(`NOTE then ${JSON.stringify(w.texts)}`);
   eq(`${how}: every word is there or in a record`, [all.includes('starý'), how === 'alone' || all.includes('malý')], [true, true]);
   if (how === 'alone') eq('alone: no record, nothing said', [w.texts, w.told], [['U cesty stojí starý dům.'], []]);
   eq(`${how}: looked at`, await until(async () => (await rows(pid)).filter((r) => r.id === kept[0].id).every((r) => r.v === 1)), true);
