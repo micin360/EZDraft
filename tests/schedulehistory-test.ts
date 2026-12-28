@@ -87,7 +87,7 @@ const drop = (id: string) => (s: S) => s.days.forEach((d) => (d.items = d.items.
 const KINDS: Kind[] = [
   { name: 'přidání dne', f: (s) => (addDay(s).id = 'dN'), other: note('d1'), stays: noteOf('d1'), clash: (s) => moveStrip(s, 's5', 'dN', 0), why: WHY.added },
   { name: 'smazání dne', f: (s) => removeDay(s, 'd1'), other: note('d2'), stays: noteOf('d2'), clash: () => {}, why: '' },
-  { name: 'pořadí dnů', f: (s) => s.days.splice(0, 0, ...s.days.splice(2, 1)), other: note('d3'), stays: noteOf('d3'), clash: (s) => s.days.reverse(), why: WHY.order },
+  { name: 'pořadí dnů', f: (s) => s.days.splice(0, 0, ...s.days.splice(2, 1)), other: note('d3'), stays: noteOf('d3'), clash: (s) => s.days.push(s.days.shift()!), why: WHY.order },
   { name: 'datum', f: (s) => (day(s, 'd1')!.date = '2027-02-02'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.date = '2027-03-03'), why: WHY.changed },
   { name: 'název dne', f: (s) => (day(s, 'd1')!.title = 'Nový'), other: note('d1'), stays: noteOf('d1'), clash: (s) => removeDay(s, 'd1'), why: WHY.dayGone },
   { name: 'sraz', f: (s) => (day(s, 'd1')!.callTime = '05:00'), other: note('d1'), stays: noteOf('d1'), clash: (s) => (day(s, 'd1')!.callTime = '06:00'), why: WHY.changed },
@@ -145,6 +145,21 @@ for (const k of KINDS) {
   eq(`${k.name} × kolega: odmítnuto s důvodem`, e.step('undo'), `Nejde vrátit: ${k.name} – ${k.why}.`);
   eq(`${k.name} × kolega: nic se nezměnilo`, cloud(e.p) === before, true);
   eq(`${k.name} × kolega: krok je pryč`, [e.step('undo'), e.step('redo')], [null, null]);
+}
+
+// The same for Znovu, and the step before a refused one is still there.
+for (const [name, why] of Object.entries({ 'datum': WHY.changed, 'název dne': WHY.dayGone, 'sraz': WHY.changed, 'poznámky': WHY.changed, 'scéna z banky do dne': WHY.elsewhere, 'scéna mezi dny': WHY.changed, 'pořadí ve dni': WHY.order, 'pořadí dnů': WHY.order, 'text oddělovače': WHY.changed, 'přesun oddělovače': WHY.stripGone, 'smazání oddělovače': WHY.stripGone, 'ruční délka': WHY.changed, 'délka podle scénáře': WHY.changed })) {
+  const k = KINDS.find((x) => x.name === name)!;
+  const [a, b] = pair();
+  a.do('dřív', (s) => (day(s, 'd2')!.title = 'dřív'));
+  a.do(name, k.f);
+  a.step('undo');
+  sync(a, b);
+  b.do('kolega', k.clash);
+  sync(a, b);
+  const before = cloud(a.p);
+  eq(`Znovu ${name} × kolega: odmítnuto, nic se nezměnilo`, [a.step('redo'), cloud(a.p) === before], [`Nejde zopakovat: ${name} – ${why}.`, true]);
+  eq(`Znovu ${name} × kolega: krok před ním zůstal`, a.step('undo'), 'Zpět: dřív');
 }
 
 // A deleted day: everything it had; what was planned elsewhere or deleted from the script meanwhile is never doubled.
@@ -249,15 +264,105 @@ for (const [name, f, why] of [
   const a = new App();
   a.p = base();
   for (const d of a.p.schedule.days) for (const x of d.items) delete x.rank;
-  const was = cloud(a.p);
   a.do('mezi dny', (s) => moveStrip(s, 's1', 'd2', 1));
   a.do('ve dni', (s) => moveStrip(s, 's3', 'd1', 0));
   a.do('smazání', (s) => removeDay(s, 'd1'));
   for (let i = 0; i < 3; i++) a.step('undo');
-  eq('without ranks: exactly back', cloud(a.p) === was, true);
+  const order = () => a.p.schedule.days.map((d) => d.items.map((x) => x.id));
+  const grow = () => a.p.schedule.days.every((d) => d.items.every((x, i) => !i || x.rank! > d.items[i - 1].rank!));
+  const first = base().schedule.days.map((d) => d.items.map((x) => x.id));
+  eq('without ranks: the same order, ranks that grow', [order(), grow()], [first, true]);
   for (let i = 0; i < 3; i++) a.step('redo');
   for (let i = 0; i < 3; i++) a.step('undo');
-  eq('… also after Znovu', cloud(a.p) === was, true);
+  eq('… also after Znovu', [order(), grow()], [first, true]);
+}
+// What a collaborator did meanwhile beside the step (G4): their strips keep their day, place and rank.
+{
+  /** The strips of the shared document `f` writes. */
+  const wrote = (a: App, f: () => unknown): string[] => {
+    const [was, m] = [new Map(projectEntries(a.p)), a];
+    f();
+    const now = projectEntries(m.p);
+    return [...new Set([...was.keys(), ...now.keys()])].filter((k) => k.startsWith('strips/') && was.get(k) !== now.get(k)).map((k) => k.slice(7)).sort();
+  };
+  const meet = (mine: (s: S) => unknown, theirs: (s: S) => unknown): [App, App] => {
+    const [a, b] = pair();
+    a.do('krok', mine);
+    sync(a, b);
+    b.do('kolega', theirs);
+    sync(a, b);
+    return [a, b];
+  };
+  // Reordered in the day, then moved to another day by them – with the very same rank (0).
+  {
+    const [a] = meet((s) => moveStrip(s, 's3', 'd1', 0), (s) => moveStrip(s, 's3', 'd2', 0));
+    const was = cloud(a.p);
+    eq('a reordered scene they moved to another day', [a.step('undo'), cloud(a.p) === was], [`Nejde vrátit: krok – ${WHY.moved}.`, true]);
+  }
+  {
+    const [a] = meet((s) => moveStrip(s, 's3', 'd1', 0), (s) => moveStrip(s, 's3', BANK, 0));
+    eq('… or back to the bank', a.step('undo'), `Nejde vrátit: krok – ${WHY.stripGone}.`);
+  }
+  {
+    const [a] = meet((s) => s.days.push(s.days.shift()!), (s) => removeDay(s, 'd1'));
+    eq('a moved day they deleted', a.step('undo'), `Nejde vrátit: krok – ${WHY.dayGone}.`);
+  }
+  // A strip they put between two others stays between them.
+  {
+    const [a, b] = meet((s) => moveStrip(s, 's1', 'd1', 3), (s) => moveStrip(s, 's5', 'd1', 1));
+    const w = wrote(a, () => a.step('undo'));
+    eq('theirs stays behind its neighbour, only the moved strip is written', [at(a.p.schedule, 'd1'), w], [['s1', 's2', 's5', 'b1', 's3'], ['x1']]);
+    sync(a, b);
+    eq('… at both', at(b.p.schedule, 'd1'), at(a.p.schedule, 'd1'));
+  }
+  {
+    const [a] = meet((s) => s.days.push(s.days.shift()!), (s) => (s.days.splice(1, 0, { ...clone(s.days[0]), id: 'dK', items: [] })));
+    a.step('undo');
+    eq('a day they put between two others', a.p.schedule.days.map((d) => d.id), ['d1', 'd2', 'dK', 'd3']);
+  }
+  {
+    const [a] = meet((s) => moveStrip(s, 's1', 'd1', 3), (s) => moveStrip(s, 's3', 'd1', 0));
+    eq('another strip they moved: undone, theirs stays', [a.step('undo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['s3', 's1', 's2', 'b1']]);
+  }
+  // Their strip at the place (and rank) of the one that comes back.
+  {
+    const [a] = meet((s) => moveStrip(s, 's2', BANK, 0), (s) => moveStrip(s, 's5', 'd1', 1));
+    const w = wrote(a, () => a.step('undo'));
+    eq('the same rank: theirs is not written', [at(a.p.schedule, 'd1'), w], [['s1', 's2', 's5', 'b1', 's3'], ['x2']]);
+  }
+  // Only taken out of a day whose ranks are not valid: nothing else there is written.
+  {
+    const a = new App();
+    a.p = base();
+    a.do('krok', (s) => moveStrip(s, 's5', 'd1', 4));
+    item(a.p.schedule, 'x2')!.rank = 1;
+    const id = day(a.p.schedule, 'd1')!.items[4].id;
+    eq('a strip taken out: only it is written', wrote(a, () => a.step('undo')), [id]);
+  }
+  // Put at the same rank (2) as in the day before, then placed elsewhere in the day by them.
+  {
+    const [a] = meet((s) => moveStrip(s, 's2', 'd2', 1), (s) => moveStrip(s, 's2', 'd2', 0));
+    eq('the same rank in both days: their place is known', [a.step('undo'), at(a.p.schedule, 'd2')], [`Nejde vrátit: krok – ${WHY.order}.`, ['s2', 's4']]);
+  }
+  // A separator of a deleted day that lives on in another one; a scene elsewhere that is no more in the script.
+  {
+    const a = new App();
+    a.p = base();
+    a.do('krok', (s) => removeDay(s, 'd1'));
+    day(a.p.schedule, 'd3')!.items.push({ id: 'b1', isBanner: true, bannerKind: 'lunch', label: '12:30', rank: 1 }, { id: 'zz', sceneId: 's3', rank: 2 });
+    a.p.blocks = a.p.blocks.filter((x) => x.id !== 's3');
+    eq('a separator moved elsewhere is not doubled', [a.step('undo'), at(a.p.schedule, 'd1'), at(a.p.schedule, 'd3')], ['Zpět: krok. Scény, které už ve scénáři nejsou, se nevrátily: 1. Oddělovače přesunuté mezitím jinam zůstaly tam: 1.', ['s1', 's2'], ['b1', 's3']]);
+  }
+  // They did the same: nothing done, nothing said as done.
+  {
+    const [a] = meet((s) => moveStrip(s, 's1', 'd2', 0), (s) => moveStrip(s, 's1', 'd1', 0));
+    eq('they moved it back already', a.step('undo'), `Nejde vrátit: krok – ${WHY.changed}.`);
+  }
+  // Undone into a day they reordered: Znovu goes as well.
+  {
+    const [a] = meet((s) => moveStrip(s, 's2', 'd2', 0), (s) => moveStrip(s, 's1', 'd1', 2));
+    eq('Zpět and Znovu over their order', [a.step('undo'), at(a.p.schedule, 'd1'), a.step('redo'), at(a.p.schedule, 'd1')], ['Zpět: krok', ['b1', 's3', 's1', 's2'], 'Znovu: krok', ['b1', 's3', 's1']]);
+  }
 }
 // Two strips with no room between their ranks: the order holds, the ranks grow.
 {

@@ -78,8 +78,14 @@ const EDITS: [string, () => unknown][] = [
     f.value = '2 3/8';
     f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   }],
+  ['délka scény 1', async () => {
+    p.schedule.days[0].items[0].pageCountEighths = 9;
+    sb.refresh();
+    await settle();
+    await stripMenu('x1', 'Délka podle scénáře');
+  }],
 ];
-for (const [label, f] of EDITS) {
+for (const [label, f] of EDITS.slice(0, -1)) {
   const was = plan();
   await f();
   await settle();
@@ -95,6 +101,59 @@ for (const [label, f] of EDITS) {
   await settle();
 }
 eq('the view shows the plan as it is', [...root.querySelectorAll<HTMLElement>('.sched-day .strip')].map((x) => x.dataset.id), ['x1', 'b1', 'xx']);
+
+{
+  await EDITS[EDITS.length - 1][1]();
+  const none = p.schedule.days[0].items[0].pageCountEighths;
+  sb.undo();
+  eq('the length by the script, back to the one by hand', [none, p.schedule.days[0].items[0].pageCountEighths, last()], [undefined, 9, 'Zpět: délka scény 1']);
+  delete p.schedule.days[0].items[0].pageCountEighths;
+  sb.refresh();
+  await settle();
+}
+
+// The focus: on the button pressed, on the view when its day is gone, on the bar's button.
+{
+  const at = () => (document.activeElement as HTMLElement).getAttribute('aria-label') ?? document.activeElement?.textContent;
+  byLabel('Posunout den později').focus();
+  byLabel('Posunout den později').click();
+  byLabel('Smazat den').focus();
+  sb.undo();
+  eq('the focus stays on the button of the day', [at(), !!document.activeElement?.closest(D1)], ['Smazat den 1', true]);
+  [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '+ Natáčecí den')!.click();
+  await settle();
+  q<HTMLElement>('.sched-day:last-of-type .sched-date').focus();
+  sb.undo();
+  eq('its day is gone: the view', document.activeElement === root, true);
+  const [bar, view] = [document.createElement('div'), document.createElement('div')];
+  document.body.append(bar, view);
+  const two = new Stripboard(view, { project: () => p, scenes: () => getScenes(p.blocks), change: () => {}, openScene: () => {}, readOnly: () => false, exportPdf: () => {} }, bar);
+  two.setVisible(true);
+  bar.querySelectorAll('button')[1].click();
+  bar.querySelectorAll('button')[0].focus();
+  two.undo();
+  eq('a button of the bar', document.activeElement === bar.querySelectorAll('button')[0], true);
+  bar.remove();
+  view.remove();
+  sb.setVisible(true);
+}
+
+// A scene put into the Odkladiště meanwhile keeps its strip (D-173).
+{
+  const keep = p;
+  p = clone(p);
+  sb.load();
+  sb.setVisible(true);
+  await stripMenu('x1', 'Vrátit do banky');
+  const heading = p.blocks.find((b) => b.id === 's1')!;
+  p.blocks = p.blocks.filter((b) => b.id !== 's1');
+  p.stash = { items: [], paras: [{ id: 's1', s: 'i', type: 'scene', text: heading.text, o: 1 }] };
+  sb.undo();
+  eq('a scene in the Odkladiště gets its strip back', p.schedule.days[0].items.map((x) => x.id), ['x1', 'b1', 'xx']);
+  p = keep;
+  sb.load();
+  sb.setVisible(true);
+}
 
 // A dropped strip (multisort calls onDrop): the order within a day says so.
 {
@@ -207,6 +266,7 @@ eq('the view shows the plan as it is', [...root.querySelectorAll<HTMLElement>('.
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   eq('↶ ↷ of the Natáčení', ['undo', 'redo'].map((d) => main.includes(`else if (owner === 'schedule') stripboard.${d}();`)), [true, true]);
   eq('another project', /\n  stripboard\.load\(\);\n/.test(main), true);
+  eq('a conflict decided in the panel', /\n    stripboard\.history\.seal\(\);\n    pr\.schedule = p\.schedule;/.test(main), true);
   eq('a collaborator’s change', /if \(keepHistory\) stripboard\.history\.seal\(\);\n  else stripboard\.history\.clear\(\);\n  pr\.schedule = p\.schedule;/.test(main), true);
 }
 

@@ -183,14 +183,15 @@ export class Stripboard {
   /** Puts the focus back to the same control of the same day / strip after the view is drawn; gone = the view. */
   private focusBack(): () => void {
     const a = document.activeElement;
-    if (!(a instanceof HTMLElement) || !this.root.contains(a)) return () => {};
+    const over = !(a instanceof HTMLElement) ? undefined : [this.root, this.bar].find((x) => x?.contains(a));
+    if (!(a instanceof HTMLElement) || !over) return () => {};
     const item = a.closest<HTMLElement>('.strip, .sched-day');
     const key = (x: HTMLElement) => x.dataset.id ?? x.dataset.day;
     const all = (x: Element) => [...x.querySelectorAll<HTMLElement>('input, button')];
-    const nth = all(item ?? this.root).indexOf(a);
+    const nth = all(item ?? over).indexOf(a);
     return () => {
       if (a.isConnected && a !== this.root) return a.focus({ preventScroll: true });
-      const now = item ? [...this.root.querySelectorAll<HTMLElement>('.strip, .sched-day')].find((x) => key(x) === key(item) && x.classList.contains('strip') === item.classList.contains('strip')) : this.root;
+      const now = item ? [...this.root.querySelectorAll<HTMLElement>('.strip, .sched-day')].find((x) => key(x) === key(item) && x.classList.contains('strip') === item.classList.contains('strip')) : over;
       const to = now && all(now)[nth];
       if (to && to.classList[0] === a.classList[0] && !(to as HTMLInputElement).disabled) to.focus({ preventScroll: true });
       else focusView(this.root, 'Natáčení');
@@ -258,15 +259,19 @@ export class Stripboard {
   }
 
   /** A change of the plan made here: a step of Zpět (`label` = what it does, `group`: see `HistStep`), saved. */
-  private edit(label: string, f: (s: ShootingSchedule) => unknown, group?: string) {
+  private edit(label: string, f: (s: ShootingSchedule) => unknown, group?: string): boolean {
     const s = this.schedule;
     const before = scheduleEntries(s);
     f(s);
-    if (this.history.record(before, s, label, this.sceneIds(), group)) this.host.change();
+    const changed = this.history.record(before, s, label, this.sceneIds(), group);
+    if (changed) this.host.change();
+    return changed;
   }
 
+  /** The scenes there are: in the script, and in the Odkladiště (they keep their strips, D-173). */
   private sceneIds(): Set<string> {
-    return new Set(this.host.scenes().map((s) => s.id));
+    const put = this.host.project().stash?.paras.filter((x) => x.type === 'scene') ?? [];
+    return new Set([...this.host.scenes(), ...put].map((s) => s.id));
   }
 
   // --- what a step says („Zpět: přesun scény 12 na 2. den“)
@@ -289,13 +294,13 @@ export class Stripboard {
    * Moves a strip. One a collaborator sent back to the bank meanwhile (#575) is its scene again; a banner they
    * deleted stays deleted – the id of a strip that is gone is never taken for a scene.
    */
-  private place(id: string, sceneId: string | undefined, to: string, index: number) {
+  private place(id: string, sceneId: string | undefined, to: string, index: number): boolean {
     const it = this.stripNow(id);
     const what = it ? id : sceneId;
-    if (!what) return;
+    if (!what) return false;
     const name = this.stripName(it, it ? it.sceneId : sceneId);
     const same = this.schedule.days.some((d) => d.id === to && d.items.some((x) => x.id === what || x.sceneId === what));
-    this.edit(to === BANK ? `vrácení ${name} do banky` : same ? `pořadí ${name} (den ${this.dayNum(to)})` : `přesun ${name} na ${this.dayNum(to)}. den`, (s) => moveStrip(s, what, to, index));
+    return this.edit(to === BANK ? `vrácení ${name} do banky` : same ? `pořadí ${name} (den ${this.dayNum(to)})` : `přesun ${name} na ${this.dayNum(to)}. den`, (s) => moveStrip(s, what, to, index));
   }
 
   private stripNow(id: string): StripItem | undefined {
