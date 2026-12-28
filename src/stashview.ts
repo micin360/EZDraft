@@ -322,7 +322,7 @@ export class StashView {
             const p = this.host.project();
             return !p.blocks.some((b) => b.id === x) && !stashOf(p).paras.some((b) => b.id === x && b.s !== this.doc?.id);
           };
-          return { free, cut: none, back: () => none, place: () => {} };
+          return { free, cut: none, back: () => none, place: () => {}, home: () => {} };
         },
       });
       this.docEditor = { editor, root };

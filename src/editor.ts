@@ -209,6 +209,8 @@ export interface CutTies {
   back(ids: ReadonlySet<string>): StepSide;
   /** The paragraph `from` goes from its place, `to` stands there now: a locked page (#345) begins with it. `over`: even if one began with `to` elsewhere. */
   place(from: string, to: string, over?: boolean): void;
+  /** The paragraphs `back` are above the paragraph `under`: when it is the one their page was given to, the page is theirs again. */
+  home(under: string, back: ReadonlySet<string>): void;
 }
 /** What was cut last here (#804): pasted into the same script it is moved – its whole paragraphs have their ids again. */
 interface CutText {
@@ -3342,6 +3344,8 @@ export class ScriptEditor {
       if (empty && !selected && !el.isConnected) c.ties?.place(id, top.dataset.id!, true);
     }
     if (c.ties) {
+      const under = (last.nextElementSibling as HTMLElement | null)?.dataset.id;
+      if (under) c.ties.home(under, back);
       const side = c.ties.back(back);
       side.redo();
       this.addSide(side);

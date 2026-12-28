@@ -98,6 +98,8 @@ export function cutTies(h: CutHost, paras: readonly { id: string; text: string }
   const places = markPlaces(h.project(), ids);
   h.shots.forget(ids);
   const moved = (...changed: boolean[]) => changed.includes(true) && h.marked();
+  /** The locked page that began with the paragraph `from`, now with `to`. */
+  let handed: { from: string; to: string; at?: number } | null = null;
   /** The scenes the step takes away: the option deletes their shots. */
   const gone = (of: Iterable<string>, on?: StepScripts) => new Set(on && orphanMode(h.project()) === 'delete' ? [...of].filter((id) => !on.next.some((b) => b.id === id)) : []);
   return {
@@ -132,7 +134,15 @@ export function cutTies(h: CutHost, paras: readonly { id: string; text: string }
         },
       };
     },
-    place: (from, to, over) => void moved(h.revisions.handAnchor(from, to, over)),
+    place: (from, to, over) => {
+      const at = h.project().pageLock?.pages.find((x) => x.b === from)?.o;
+      const done = h.revisions.handAnchor(from, to, over);
+      if (!over) handed = done ? { from, to, at } : null;
+      moved(done);
+    },
+    home: (under, back) => {
+      if (handed?.to === under && back.has(handed.from)) moved(h.revisions.handAnchor(under, handed.from, false, handed.at));
+    },
   };
 }
 

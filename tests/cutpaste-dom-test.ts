@@ -428,6 +428,23 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('… Zpět twice: as at the start', all(), start);
 }
 
+// ---- a picture as the first and as the last one of what is cut
+for (const ids of [['i1', 'a1'], ['a1', 'i2']]) {
+  const pic = (id: string) => B(id, 'Mapa', 'image', { img: { src: id, w: 100, h: 50 } as unknown as Block['img'] });
+  await load([B('s1', 'INT. BYT', 'scene'), pic('i1'), B('a1', 'Petr.'), pic('i2'), B('z', 'Konec.'), B('e', '')]);
+  const start = all();
+  const next = ids.includes('i1') ? 'i2' : 'z';
+  select(ids[0], 0, next, 0);
+  fire('cut');
+  select('e', 0);
+  fire('paste');
+  const out = ed.getBlocks();
+  eq(`a picture ${ids[0] === 'i1' ? 'first' : 'last'}: moved with its image`, [out.slice(-2).map((b) => [b.id, b.img?.src]), out.length], [ids.map((id) => [id, id === 'a1' ? undefined : id]), 5]);
+  undo();
+  undo();
+  eq('… Zpět twice', all(), start);
+}
+
 // ---- up to the middle of a paragraph; from the middle to the next one
 {
   await load(TWO(), (q) => (q.notes = [{ id: 'n', blockId: 'a3', start: 0, end: 3, quote: 'Tma' }] as unknown as Project['notes']));
@@ -441,6 +458,16 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   undo();
   undo();
   eq('… Zpět twice', all(), start);
+
+  // Which of the same words went is known from the selection, not from the texts.
+  const same = TWO().map((b) => (b.id === 'a2' ? { ...b, text: 'ha ha ha' } : b));
+  await load(same, (q) => {
+    q.revisions = { active: false, current: 'r1', list: [{ id: 'r1', name: 'r1', date: '' }] as unknown as Project['revisions']['list'], marks: { a2: { m: [[6, 8, 'r1']] } } };
+    q.textMarks = flatMarks(new Map([['a2', [{ s: 6, e: 8, k: 'bold' as const }]]]), same);
+  });
+  select('s2', 0, 'a2', 6);
+  fire('cut');
+  eq('the end that stays keeps its formatting and revision marks', [rows()[3], p.revisions.marks.a2, groupMarks(ed.getTextMarks()).get('a2')?.map((m) => [m.s, m.e])], ['a2|action|ha', { m: [[0, 2, 'r1']] }, [[0, 2]]]);
 
   await load(TWO());
   select('a1', 5, 's2', 0);
@@ -498,6 +525,38 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('… Zpět', page(), 'a1');
   redo();
   eq('… Znovu', page(), 's2');
+  fire('paste');
+  eq('… pasted right back: with the line again', [page(), rows().length], ['a1', 7]);
+  undo();
+  eq('… Zpět of the paste', page(), 's2');
+  select('a3', 0);
+  fire('paste');
+  eq('… pasted elsewhere: with the next one', page(), 's2');
+  // Where it began inside the line, too.
+  await lock('a1')();
+  p.pageLock!.pages[1].o = 5;
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  fire('paste');
+  eq('a page that began inside the line', p.pageLock!.pages[1], { b: 'a1', o: 5, p: 2 });
+  // A page that begins with the next scene stays its own.
+  await load(TWO(), (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 's3', o: 0, p: 2 }] }));
+  select('s2', 0, 's3', 0);
+  fire('cut');
+  select('s3', 0);
+  fire('paste');
+  eq('… of the next scene: stays', [page(), rows()[2].slice(0, 2)], ['s3', 's2']);
+  for (const [name, to] of [['above the next scene', ['s3', 0]], ['after the paragraph before', ['a1', 23]]] as [string, [string, number]][]) {
+    await lock('s2')();
+    select('s2', 0, 's3', 0);
+    fire('cut');
+    select(...to);
+    fire('paste');
+    eq(`a scene pasted back where it was (${name}): its page begins with it`, [page(), rows()[2].slice(0, 2), rows()[4].slice(0, 2)], ['s2', 's2', 's3']);
+    undo();
+    undo();
+    eq('… Zpět twice', page(), 's2');
+  }
   await lock('s2')();
   select('s2', 0, 'a2', 5);
   fire('cut');
@@ -595,6 +654,16 @@ for (const [what, toId, to] of [['up to their end', 'a2', 5], ['up to the start 
   eq('the first writable line cut: the next one is the first', lockFrom(), 's2');
   later(undo);
   eq('… Zpět: it is writable again', lockFrom(), 'a1');
+  ed.setWriteLock(false);
+
+  await load(TWO());
+  select('a1', 0);
+  ed.setWriteLock(true);
+  select('a1', 0, 'a2', 2);
+  later(() => fire('cut'));
+  eq('cut into the middle of another one: what is left of it is the first', [lockFrom(), rows()[1]], ['a2', 'a2|action|tr.']);
+  later(undo);
+  eq('… Zpět', [lockFrom(), rows()], ['a1', [...MOVED.slice(2), ...MOVED.slice(0, 2)]]);
   ed.setWriteLock(false);
 
   await load(TWO());
