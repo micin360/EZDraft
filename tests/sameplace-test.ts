@@ -538,8 +538,9 @@ for (const [name, seen, other, end, now] of [
 ] as const) {
   const x = setup('Vchází');
   x.type('Vchází že');
-  seen.forEach((v, i) => (i < seen.length - 1 ? x.remote(v) : x.remote(v, ['Vchází že', other])));
+  for (const v of seen) x.remote(v);
   x.type(end);
+  x.remote(end, ['Vchází žena', other]);
   x.rest();
   eq(`… beside the user's words, ${name}: taken out`, x.open(), []);
   x.remote(now);
