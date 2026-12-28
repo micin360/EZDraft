@@ -32,7 +32,7 @@ let seen = 0;
 const h = new ChatHistory();
 const said: string[] = [];
 // (before the panel is made)
-let sized: (() => void) | null = null;
+let sized = null as (() => void) | null;
 const watched: string[] = [];
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
   constructor(f: () => void) {
