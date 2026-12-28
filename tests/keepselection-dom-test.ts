@@ -215,5 +215,17 @@ button.focus();
 theirs(write('a1', (t) => 'Staré ' + t));
 eq('the focus on a button: the same words selected, the focus stays', [words(), document.activeElement === button], ['tikají', true]);
 
+// ---- a menu or a panel comes back to a range kept meanwhile
+for (const back of [false, true]) {
+  await load();
+  select(...((back ? [['d1', 3], ['a1', 7]] : MANY) as [At, At]));
+  const range = ed.keepRange()!;
+  button.focus();
+  theirs(write('a1', (t) => 'Staré ' + t));
+  theirs(write('d1', (t) => 'No ' + t));
+  getSelection()!.removeAllRanges();
+  eq(`the range kept for a menu${back ? ', backwards' : ''}`, [ed.restoreSelection(range), sel(), document.activeElement === root], [true, back ? ['d1', 6, 'a1', 13] : ['a1', 13, 'd1', 6], true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
