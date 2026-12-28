@@ -34,12 +34,23 @@ function host(room: string, bytes: number[], delay: number) {
 /** Starts a LocalTransport; resolves with the time start took, the updates it was given and its statuses. */
 async function join(room: string, answerWaitMs: number) {
   const updates: number[][] = [];
+  const from: (string | undefined)[] = [];
   const statuses: string[] = [];
-  const h: TransportHandlers = { update: (u) => void updates.push([...u]), peers: () => undefined, status: (s) => void statuses.push(s) };
+  const h: TransportHandlers = { update: (u, by) => (updates.push([...u]), void from.push(by)), peers: () => undefined, status: (s) => void statuses.push(s) };
   const t = new LocalTransport(room, { answerWaitMs });
   const t0 = Date.now();
   await t.start(h, () => new Uint8Array());
-  return { t, ms: Date.now() - t0, updates, statuses };
+  return { t, ms: Date.now() - t0, updates, statuses, from };
+}
+
+{
+  const other = host('odkoho', [1, 2, 3], 0);
+  const r = await join('odkoho', 5_000);
+  other.postMessage({ t: 'update', from: 'okno-2', u: b64([4]) });
+  for (let i = 0; i < 100 && r.updates.length < 2; i++) await wait(10);
+  eq('#817 a change says whose it is', [r.updates, r.from.at(-1)], [[[1, 2, 3], [4]], 'okno-2']);
+  await r.t.stop();
+  other.close();
 }
 
 eq('limits: a joining window waits up to 3 s, the host up to 400 ms', [LOCAL_ANSWER_WAIT_MS, LOCAL_HOST_ANSWER_WAIT_MS], [3000, 400]);

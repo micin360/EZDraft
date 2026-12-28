@@ -267,6 +267,7 @@ const markPlaces: MarkFollower = new MarkFollower({
   project: () => state.project,
   text: (id) => editor.getBlock(id)?.text,
   history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
+  senders: () => cloud.senders,
   caret: (id) => {
     const at = editor.selectionInfo();
     return at?.blockId === id && at.start === at.end ? at.start : undefined;
@@ -978,6 +979,8 @@ const stripboard = new Stripboard($('#schedule-view'), {
     showNotice(t, 0);
     conflictPanel.refresh(); // (the text went into the list of conflicts)
   },
+  // (One of a kind: the next Zpět replaces it.)
+  stepped: (t) => showNotice(t, 0, 0, undefined, undefined, false, false, 'schedule-step'),
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -2339,6 +2342,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     beatBoard.beforeExternal();
     applySharedBoard(pr.beatBoard, p.beatBoard);
     pr.bible = p.bible;
+    stripboard.history.seal();
     pr.schedule = p.schedule;
     pr.budget = p.budget;
     // The shot list too (a conflict of a shot's description / image, f/shotOpts – D-144); typing in
@@ -2852,7 +2856,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent(), waits: () => markPlaces.waits(), takeOver: (...x) => markPlaces.takeOver(...x) },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
@@ -3523,6 +3527,9 @@ function applyRemoteProject(p: Project, keepHistory = false, shared = false) {
   beatBoard.beforeExternal();
   applySharedBoard(pr.beatBoard, p.beatBoard);
   pr.bible = p.bible;
+  // Its history as the shot list's below (D-273).
+  if (keepHistory) stripboard.history.seal();
+  else stripboard.history.clear();
   pr.schedule = p.schedule;
   pr.budget = p.budget;
   // The shot list (D-144): the shared one – the local list is no longer partial (its pushes may delete).
@@ -4020,6 +4027,7 @@ function loadProject(p: Project, same = false) {
   deletedShots.clear();
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard, same);
+  stripboard.load();
   shotView.load();
   researchView.load();
   translationView.load();
@@ -5977,6 +5985,7 @@ const actions: Record<string, () => void> = {
   undo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
+    else if (owner === 'schedule') stripboard.undo();
     else if (owner === 'shots') shotView.undo();
     else if (owner === 'research') researchView.undo();
     else if (owner === 'translation') translationView.undo();
@@ -5985,6 +5994,7 @@ const actions: Record<string, () => void> = {
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
+    else if (owner === 'schedule') stripboard.redo();
     else if (owner === 'shots') shotView.redo();
     else if (owner === 'research') researchView.redo();
     else if (owner === 'translation') translationView.redo();

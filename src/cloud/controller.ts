@@ -89,8 +89,9 @@ export interface CloudHost {
   /**
    * Places of notes, citations and breakdown marks moved by edits of their text (#805): `hold` = not written now, `release` =
    * those moved here may be written (false = some have to wait yet for a collaborator; `all` = they don't), `sent` = they were.
+   * Of a collaborator who did not write theirs (#817): `waits` = there are some, `takeOver` = true: some are written from here now.
    */
-  places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void };
+  places?: { hold(k: string): boolean; release(all: boolean): boolean; sent(): void; waits?(): boolean; takeOver?(peers: readonly string[], me: string, hidden: boolean): boolean };
   /** A colleague's shared project was opened (it has no location of its own yet). `same` = it is the one shown already. */
   loadShared(p: Project, title: string, same: boolean): void;
   /** The user opens a shared project by its link: the open one is left first, as from the Projects page (#761). */
@@ -244,6 +245,8 @@ export const TITLE_SEEN_MS = 1000;
 /** New places of marks are written after such a pause in writing, at the latest after so long (#805). */
 export const PLACES_QUIET_MS = 1500;
 export const PLACES_MAX_MS = 10_000;
+/** How often it is looked whether places are to be written for a collaborator who is gone (#817; nothing is sent by that). */
+export const PLACES_LOOK_MS = 10_000;
 /** Not sent though the device is online (the server doesn't answer): tried again after this. */
 const TITLE_RETRY_MS = 60_000;
 /** … then less and less often, at least this often (a spent daily limit: hours). */
@@ -1536,6 +1539,28 @@ export class CloudController {
     }, Math.max(0, Math.min(PLACES_QUIET_MS, this.placesFrom + PLACES_MAX_MS - now)));
   }
 
+  /** Whose changes are shown now (#817). */
+  senders: ReadonlySet<string> = new Set();
+  private lateTimer = 0;
+  /**
+   * The app of the one who wrote may have ended before it wrote the places of the marks (#817): as long as some are waited
+   * for, it is looked from time to time whether they are to be written from here (`MarkFollower.takeOver`).
+   */
+  private watchPlaces() {
+    if (this.lateTimer || !this.canSend || !this.host.places?.waits?.()) return;
+    this.lateTimer = window.setTimeout(() => {
+      this.lateTimer = 0;
+      const s = this.session;
+      if (!s || !this.canSend || !this.belongs()) return;
+      const ready = s.hearing && this.remoteReadError === null;
+      if (ready && this.host.places?.takeOver?.(s.peers.map((p) => p.id), clientId, document.hidden) && !this.placesTimer) {
+        this.pushScript(s);
+        this.pushProject(s, true);
+      }
+      this.watchPlaces();
+    }, PLACES_LOOK_MS);
+  }
+
   /** The shared document's version of a mark (engine.ts `placeRecord`); null = no session. */
   placeRecord(k: string, block: string) {
     return this.session?.engine.placeRecord(k, block) ?? null;
@@ -1712,9 +1737,11 @@ export class CloudController {
           this.setStatus('error', REMOTE_READ_FAILED, r.error.message);
           return;
         }
+        this.senders = s.takeSenders();
         // Live (#248): what was shown was just sent, so the script's history stays – unless nothing could be
         // sent yet (the session is still being opened: another history of the document).
         this.applyRemote(r.project, this.canSend);
+        this.watchPlaces();
         // Images the shared document lacked were taken from this project: written back (D-084).
         if (s.needsPush()) this.changed();
         this.cursors.render();
@@ -2257,6 +2284,7 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      this.watchPlaces();
       if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (role === 'owner' && this.session === s && !this.remoteApplyFailed && this.belongs()) {
