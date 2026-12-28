@@ -213,6 +213,8 @@ const OTHERS_MAX = 500;
 const LEFT_MS = 60_000;
 /** … and so many of its last versions are gone through at most. */
 const LEFT_VERSIONS = 5_000;
+/** … and so many of them back for one whose value is known. */
+const LEFT_STEPS = 50;
 /** A record older than this is about another writing: a new one never takes its place. */
 const WRITING_AGE_MS = 10 * 60_000;
 
@@ -2168,13 +2170,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (end - by > WRITING_AGE_MS) return [...out.values()];
         if (onlyMerge(v) || madeAt(`${where.col}/${where.item}`).has(v)) continue;
         const now = rawAt(v);
+        if (now === undefined) continue;
         let there = over === null ? undefined : rawAt(over);
         // (Not kept – the window was gone in that very moment: the last one known that only this window wrote on from.)
-        for (let x = over; there === undefined && x !== null && x.startsWith(`${client}:`) && !merged(x).length; ) there = (x = writtenOver(x)) === null ? undefined : rawAt(x);
+        for (let x = over, n = 0; n < LEFT_STEPS && there === undefined && x !== null && x.startsWith(`${client}:`) && !merged(x).length; n++) there = (x = writtenOver(x)) === null ? undefined : rawAt(x);
         // (Written over a version not read yet: made of the one the window had, and merged with that one.)
         const seen = merged(v).filter((h) => mv().get(`${v}>${h}`) === '1' && rawAt(h) !== undefined).sort((x, y) => Number(anc.isMine(x)) - Number(anc.isMine(y)) || Number(x.split(':')[1]) - Number(y.split(':')[1])).pop();
         const was = seen === undefined ? there : rawAt(seen);
-        if (now === undefined || (was === undefined && (where.json || over !== null))) continue;
+        if (was === undefined && (where.json || over !== null)) continue;
         // (That one and what the window had merged: what the user's edit made of it is their part.)
         const base = seen === undefined ? null : baseOf({ type: s.parent as unknown as Replaced['type'], key: s.parentSub, where }, [over!], seen);
         const both = seen === undefined ? undefined : (base && mergeVersions(where, base.value, there, was)?.value) ?? there;
