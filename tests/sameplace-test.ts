@@ -841,6 +841,7 @@ for (const wait of [0, 200_000]) {
   told('… the same word is there elsewhere', NOTE, ['Ranní mlha. Rybář čeká. Ranní mlha.'], 'Ranní mlha hustá. Rybář čeká. Ranní.');
   told('… the user had written another one there first', NOTE, ['Ranní mlha. Rybář čeká. Zvx', 'Ranní mlha. Rybář čeká. Zvoní zvon.'], 'Ranní mlha hustá. Rybář čeká. Zvoní.');
   told('a sign of the user taken out by the other one', NOTE, ['Ranní mlha. Rybář čeká. Zvoní zvon?!'], 'Ranní mlha hustá. Rybář čeká. Zvoní zvon');
+  told('… another sign instead', NOTE, ['Ranní mlha. Rybář čeká. Zvoní zvon?'], 'Ranní mlha. Rybář čeká. Zvoní zvon.');
   told('a word the user took out is back', 'Ranní mlha je. Rybář čeká.', ['Ranní mlha. Rybář čeká.', 'Ranní mlha. Rybář čeká tu.'], 'Ranní mlha je. Rybář čeká tu.');
   told('… the user wrote the whole text anew', 'Stará věta tu byla.', [NOTE], `Stará věta tu byla. ${NOTE}`);
   told('a sign the user took out is back', 'Ranní mlha! Rybář čeká.', ['Ranní mlha. Rybář čeká.', 'Ranní mlha. Rybář čeká tu.'], 'Ranní mlha! Rybář čeká tu.');
@@ -858,6 +859,41 @@ for (const wait of [0, 200_000]) {
     x.remote('stojí. Vchází tam', ['stojí. Vchází tam', 'stojí. Vchází tu']);
     x.rest();
     eq('a moved word of the user gone, then written on: told', kept(x, 'stojí. Vchází žena'), true);
+  }
+  {
+    // (The other one's word of long ago, in no window any more: a record has it, and the user writes on.)
+    const x = setup('Rybář čeká u loďky. Konec.');
+    x.type('Rybář čeká u loďky. Konec. Z');
+    x.type('Rybář čeká u loďky. Konec. Zv');
+    x.remote('Rybář čeká na člunu. Konec. Zv', ['Rybář čeká na člunu. Konec. Zv', 'Rybář čeká u loďky. Konec. Zv']);
+    x.type('Rybář čeká na člunu. Konec. Zvo');
+    x.rest();
+    eq('a record with the text there was, then written on: it stays', x.open().some((c) => c.some((t) => t?.includes('u loďky'))), true);
+  }
+  {
+    const x = setup(NOTE);
+    x.type('Ranní mlha. Rybář čeká. Zvoní zvon.');
+    x.remote('Ranní mlha. Rybář čeká. Zvoní zvon.', ['Ranní mlha. Rybář čeká. Zvoní zvon.', 'Ranní mlha. Rybář čeká. Zvoní Jan.']);
+    x.rest(4_000);
+    x.p.mergeConflicts = [];
+    x.s.look();
+    x.rest(4_000);
+    x.type('Ranní mlha. Rybář čeká. Zvoní zvon. Tiše');
+    x.remote('Ranní mlha. Rybář čeká. Zvoní. Tiše', ['Ranní mlha. Rybář čeká. Zvoní. Tiše', 'Ranní mlha. Rybář stojí. Zvoní. Tiše']);
+    x.rest();
+    eq('a word of the user written before the notice, taken out after it: told', x.open().some((c) => c.some((t) => t?.includes('zvon'))), true);
+  }
+  told('… the word added at the end first', NOTE, ['Ranní mlha. Rybář čeká. Hustá mlha.', 'Ranní. Rybář čeká. Hustá mlha.'], 'Ranní. Rybář čeká. Hustá.');
+  told('a word written once more after another one was grown from it', 'Stojí les. Konec.', ['Stojí lesní. Konec.', 'Stojí lesní. Konec. Za ním les.'], 'Stojí lesní. Konec. Za ním.');
+  {
+    // (The other one took out the user's, the user then the other same one.)
+    const x = setup(NOTE);
+    x.type('Ranní mlha. Rybář čeká. Hustá mlha.');
+    x.remote('Ranní mlha. Rybář čeká. Hustá.');
+    x.type('Ranní. Rybář čeká. Hustá.');
+    x.remote('Ranní. Rybář čeká. Hustá.', ['Ranní. Rybář čeká. Hustá.', 'Ranní. Rybář stojí. Hustá.']);
+    x.rest();
+    eq('a word of the user taken out, then the same one elsewhere by them: told', kept(x, 'Ranní mlha. Rybář čeká. Hustá mlha.'), true);
   }
   for (const v of ['Vchází Jana stojí', 'Vchází stojí']) {
     const x = setup('Vchází');
