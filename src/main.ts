@@ -31,7 +31,7 @@ import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, devic
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { ConflictPlace, MergeConflict } from './types';
-import { ScriptEditor, type StepSide } from './editor';
+import { ScriptEditor, type CutTies, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
@@ -295,7 +295,7 @@ const editor = new ScriptEditor($('#script'), {
     };
   },
   // Paragraphs cut whole and pasted back are moved (#804, D-286): what is on them comes back with them.
-  cutOut: (paras) =>
+  cutOut: (paras): CutTies =>
     cutTies(
       {
         project: () => state.project,

@@ -2,6 +2,7 @@
 // citations, shots, revisions … go with them; a copy, a second paste, another text or another script is new text as before.
 // The real ScriptEditor and Revisions with the wiring of main.ts.
 import { settle } from './dom-setup';
+import type { CutTies } from '../src/editor';
 import type { Block, Project } from '../src/types';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
@@ -48,7 +49,7 @@ const ed = new ScriptEditor(root, {
     const rev = revisions.moveText(move);
     return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };
   },
-  cutOut: (paras) =>
+  cutOut: (paras): CutTies =>
     cutTies(
       {
         project: () => p,
