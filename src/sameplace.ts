@@ -1,7 +1,7 @@
 import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten, placeValue, valueHash } from './conflicts';
 import { isBesides } from './cloud/overwrites';
 import { isTextPlace } from './local/merge';
-import { addedIn, allIn, writtenOn } from './local/mergetext';
+import { addedIn, allIn, lostIn, writtenOn } from './local/mergetext';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from './types';
 import { textDiff } from './textdiff';
 import { samePlace, WRITING_MS } from './writingplace';
@@ -45,27 +45,76 @@ const LATE_MS = 5_000;
 const keyOf = (p: ConflictPlace) => JSON.stringify([p.col, p.item, p.field]);
 const isNumber = (t: string) => /^-?[\d.,\s]*$/.test(t);
 
-/** The words of a text (a time or a number is one, a sign for itself, no punctuation), each with how many times it is there. */
+/** A word of a text (a time or a number is one, a sign for itself, no punctuation). */
+const WORD = /(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu;
+/** The words of a text, each with how many times it is there. */
 function wordsOf(t: string): Map<string, number> {
   const out = new Map<string, number>();
-  for (const [w] of t.matchAll(/(?:\d[.,:](?=\d)|[\p{L}\p{M}\p{N}])+|[^\s\p{P}]/gu)) out.set(w, (out.get(w) ?? 0) + 1);
+  for (const [w] of t.matchAll(WORD)) out.set(w, (out.get(w) ?? 0) + 1);
   return out;
 }
-/** `words` with those the user put in and took out when they made `now` of `was`. */
-function wroteWords(words: ReadonlyMap<string, number> | undefined, was: string, now: string): Map<string, number> {
-  const out = new Map(words);
+/** The words of `t` by twos, as they stand beside one another (also its beginning and its end), with how many times. */
+function pairsOf(t: string): Map<string, number> {
+  const out = new Map<string, number>();
+  const words = ['', ...[...t.matchAll(WORD)].map(([w]) => w), ''];
+  for (let i = 1; i < words.length; i++) out.set(`${words[i - 1]} ${words[i]}`, (out.get(`${words[i - 1]} ${words[i]}`) ?? 0) + 1);
+  return out;
+}
+/**
+ * Whether `v` may have again something the user took out when they made `last` of `base`: words stand there beside one
+ * another as they did before (the same word alone, „a“, may be anybody's new one). Only a sign taken out: it cannot be told.
+ */
+function cameBack(base: string, last: string, v: string): boolean {
+  const [had, has, now] = [pairsOf(base), pairsOf(last), pairsOf(v)];
+  if ([...now].some(([x, n]) => n > (has.get(x) ?? 0) && (had.get(x) ?? 0) > (has.get(x) ?? 0))) return true;
+  return lostIn(base, last).some(({ gone, put }) => fewer(gone, put).length === 0);
+}
+/** Whether all the letters of `a` are in `b`, one after another. */
+const lettersIn = (a: string, b: string) => {
+  let i = 0;
+  for (const c of b) if (a.startsWith(c, i)) i += c.length;
+  return i === a.length;
+};
+/** The words of `gone` that are not in `put`. */
+function fewer(gone: string, put: string): string[] {
+  const has = wordsOf(put);
+  return [...wordsOf(gone)].filter(([w, n]) => (has.get(w) ?? 0) < n).map(([w]) => w);
+}
+/** So many letters before a word say which one of the same words it is. */
+const BEFORE = 20;
+/** What the user wrote: the words they put in and how many times (0 = taken out again), and the last one with what is before it. */
+interface Wrote {
+  words: Map<string, number>;
+  at?: string;
+}
+/** `had` with the words the user put in and took out when they made `now` of `was`. */
+function wroteWords(had: Partial<Wrote> | undefined, was: string, now: string): Wrote {
+  const out = new Map(had?.words);
   // (Only the words that were changed: this is done with every letter, in a long text too.)
   let { p, oldEnd, newEnd } = textDiff(was, now);
   while (p > 0 && /\S/.test(was[p - 1])) p--;
   while (oldEnd < was.length && /\S/.test(was[oldEnd])) oldEnd++, newEnd++;
   const [a, b] = [wordsOf(was.slice(p, oldEnd)), wordsOf(now.slice(p, newEnd))];
+  const before = was.slice(Math.max(0, p - BEFORE), p);
+  let at = had?.at;
+  let all: Map<string, number> | undefined;
   for (const w of new Set([...a.keys(), ...b.keys()])) {
     const more = (b.get(w) ?? 0) - (a.get(w) ?? 0);
-    // (Written right before somebody's word, „žJana“, and then parted from it: that one is not the user's.)
-    const least = more < 0 && [...b.keys()].some((x) => x !== w && x.includes(w)) ? -Infinity : 0;
-    if (more > 0 || (more < 0 && (out.has(w) || least < 0))) out.set(w, Math.max(least, (out.get(w) ?? 0) + more));
+    let n = out.get(w) ?? 0;
+    const within = (x: Map<string, number>) => [...x.keys()].some((y) => y !== w && y.includes(w));
+    if (more > 0) {
+      // (Written right before somebody's word, „žJana“, and then parted from it: that one is not the user's.)
+      if (n < 0 && !within(a)) n = 0;
+      if (n + more) out.set(w, n + more);
+      else out.delete(w);
+      at = before + w;
+    } else if (more < 0) {
+      if (n <= 0 && within(b)) out.set(w, n + more);
+      // (Is it there more times than the user put it in, the one taken out may be theirs – but for the one just written, #810.)
+      else if (n > 0 && (before + w === had?.at || (all ??= wordsOf(was)).get(w)! <= n)) out.set(w, Math.max(0, n + more));
+    }
   }
-  return out;
+  return { words: out, at };
 }
 
 /** What the user wrote in one go: its last text and the hashes of all it was before (`open`: the place still has it). */
@@ -75,6 +124,8 @@ interface Text {
   open: boolean;
   /** The words the user put in there and how many times (0 = taken out again); undefined = a collaborator's text. */
   words?: Map<string, number>;
+  /** The word the user put in last, with what is before it. */
+  at?: string;
 }
 /** A writing that is over, its records put right and told: they are about nothing that is written there later (#782). */
 interface Round {
@@ -85,6 +136,8 @@ interface Round {
   texts: (Text & { told: boolean })[];
   /** They are not the user's (`Taken`). */
   theirs?: boolean;
+  /** Of a record taken out here (`Taken`): followed since, what the user wrote there later says nothing about their words. */
+  taken?: boolean;
 }
 /**
  * A text (the user's or a collaborator's) whose record was taken out here, all of it being in the place (#800). Who writes on from the other
@@ -194,14 +247,15 @@ export class SamePlace {
   }
   private mine(w: Writing, value: string): void {
     const last = w.texts[w.texts.length - 1];
-    const words = wroteWords(last?.words, (last ? w.shown : w.base) ?? value, value);
+    // (Written a moment ago, before the notice: theirs too.)
+    const { words, at } = wroteWords(last ?? this.last(w)?.texts.slice(-1)[0], (last ? w.shown : w.base) ?? value, value);
     // (A number is rewritten as a whole: what it was before is no text to keep.)
     if (last && (last.open || (isNumber(value) && isNumber(last.last)) || allIn(last.last, value))) {
       last.forms.add(valueHash(value));
       last.last = value;
       last.open = true;
-      last.words = words;
-    } else w.texts.push({ forms: new Set([valueHash(value)]), last: value, open: true, words });
+      [last.words, last.at] = [words, at];
+    } else w.texts.push({ forms: new Set([valueHash(value)]), last: value, open: true, words, at });
     w.shown = value;
   }
 
@@ -230,7 +284,7 @@ export class SamePlace {
   /** The user's own change: what they take out themselves is not to be told. */
   private own(place: ConflictPlace, value: string): void {
     // (Written on, or a word of it changed: that is their last one now.)
-    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, words: wroteWords(t.text.words, t.seen, value) };
+    for (const t of this.taken) if (!t.theirs && samePlace(t.place, place) && writtenOn(t.seen, value) !== null) t.text = { forms: new Set([...t.text.forms, valueHash(value)]), last: value, open: false, ...wroteWords(t.text, t.seen, value) };
     this.taken = this.taken.filter((t) => !samePlace(t.place, place) || (t.text.last !== t.base && this.still(t, value)));
     for (const t of this.taken) if (samePlace(t.place, place)) t.seen = value;
   }
@@ -256,7 +310,7 @@ export class SamePlace {
         if (this.still(t, v)) continue;
         const w = this.at(t.place);
         if (w.done !== undefined) this.next(w);
-        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }], theirs: t.theirs });
+        w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: [{ ...t.text, open: false, told: true }], theirs: t.theirs, taken: true });
         [w.shown, w.had, w.fresh, w.at] = [v, true, true, now];
         this.wait(keyOf(t.place));
       }
@@ -314,6 +368,7 @@ export class SamePlace {
       if (v === w.shown && !gone.length) continue;
       const last = w.texts[w.texts.length - 1];
       if (last && v !== w.shown) last.open = this.inside(w, last.last, v); // (theirs beside it is no form of the user's text)
+      if (v !== w.shown) this.missed(this.last(w)?.texts.slice(-1)[0], v);
       w.shown = v;
       if (ids.length || gone.length) {
         w.at = now;
@@ -370,6 +425,35 @@ export class SamePlace {
     if (w.base === undefined || !isTextPlace(w.place, !(isNumber(part) && isNumber(text)))) return false;
     return writtenOn(w.base, part) === 'whole' && allIn(part, text);
   }
+  /** A word of the user's (`t`) is gone in `v`, the same one is there elsewhere: that one taken out by them later is not theirs. */
+  private missed(t: Text | undefined, v: string): void {
+    if (!t?.words) return;
+    const [had, has] = [wordsOf(t.last), wordsOf(v)];
+    for (const [x, n] of t.words) if (n > 0 && has.has(x) && has.get(x)! < (had.get(x) ?? 0)) t.words.set(x, Infinity);
+  }
+  /**
+   * Whether `v` has all the user wrote in `t`: what is missing there of the rest of that text – somebody's slip put right
+   * by them (#810) – is for its writer to tell. By every word at its place, and only where it is known who wrote it: an old
+   * word nothing came instead of may be a third one's, and one with the user's in it („ženax“, „ženka“ of „žena“) is theirs too.
+   * `now` = the user's latest text: a word at 0 there they took out again themselves (a longer one that is still in it: maybe not).
+   */
+  private has(w: { place: ConflictPlace; base?: string }, t: Text, v: string, now?: Text): boolean {
+    if (this.inside(w, t.last, v)) return true;
+    // (The latest one may be of another writing, more than a minute later: it knows nothing of these words.)
+    const words = new Map([...(t.words ?? []), ...(now?.words ?? [])]);
+    if (![...words.values()].some((n) => n > 0) || w.base === undefined || !isTextPlace(w.place, !(isNumber(t.last) && isNumber(v)))) return false;
+    if ([w.base, t.last, v].some((x) => x.length > CONFLICT_LIMITS.value)) return false;
+    if (cameBack(w.base, t.last, v)) return false;
+    const signs = (x: string, y: string) => [...(x.match(/\p{P}/gu) ?? [])].every((c) => x.split(c).length <= y.split(c).length);
+    const [there, got, old, mine] = [t.last, v, w.base, now?.last ?? ''].map(wordsOf);
+    // (A time or a number is changed by its parts, „12:30“ to „12:45“.)
+    if ([...words].some(([x, n]) => n > 0 && /\d[.,:]\d/.test(x) && (there.get(x) ?? 0) > (got.get(x) ?? 0))) return false;
+    const grown = [...(t.words ?? [])].filter(([x, n]) => (x.length > 2 || n < Infinity) && n > (there.get(x) ?? 0)).map(([x]) => x);
+    return lostIn(t.last, v).every(({ gone, put }) => {
+      const right = fewer(put, gone).length > 0;
+      return signs(gone, put) && fewer(gone, put).every((x) => (words.get(x) === 0 && (x.length < 3 || !mine.has(x))) || ((right || !old.has(x)) && !words.has(x) && !grown.some((y) => lettersIn(y, x))));
+    });
+  }
   private open(w: { ids: Set<string> }): MergeConflict[] {
     return (this.host.project().mergeConflicts ?? []).filter((c) => w.ids.has(c.id) && c.state === 'open' && c.kept !== undefined && c.other !== undefined);
   }
@@ -379,7 +463,7 @@ export class SamePlace {
     const p = this.host.project();
     const lasts = w.texts.map((t) => t.last);
     /** Those of the writings before, each with what was there when it began. */
-    const past = w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, place: w.place, base: r.base, theirs: r.theirs })));
+    const past = w.rounds.flatMap((r) => r.texts.map((t) => ({ ...t, place: w.place, base: r.base, theirs: r.theirs, taken: r.taken })));
     if (!(w.texts.length || past.length) || w.tidied >= TIDY_MAX || [now, ...lasts].some((t) => t.length > CONFLICT_LIMITS.value)) return;
     /** The text that has all of the user's `t` now. */
     const whole = (t: string) => (this.inside(w, t, now) ? now : ([...lasts].reverse().find((x) => x !== t && this.inside(w, t, x)) ?? t));
@@ -410,10 +494,13 @@ export class SamePlace {
       const same = k === c.kept && o === c.other;
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
-    for (const t of new Set(lasts.map(whole))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
+    const mine = this.last(w)?.texts.slice(-1)[0];
+    // (All the user's own words of it are there, or in one of the last texts of theirs: that one is looked at itself.)
+    const known = (x: Text, i: number) => this.has(w, x, now, mine) || w.texts.slice(Math.max(i + 1, w.texts.length - 5)).some((y) => this.has(w, x, y.last, mine));
+    for (const t of new Set(w.texts.filter((x, i) => !known(x, i)).map((x) => whole(x.last)))) if (t !== now && !pairs.some((x) => this.inside(w, t, x.kept) || this.inside(w, t, x.other))) pairs.push({ same: false, kept: now, other: t });
     const told = [...pairs, ...(p.mergeConflicts ?? []).flatMap((c) => (c.state === 'open' && !w.ids.has(c.id) && samePlace(c.place, w.place) && c.kept !== undefined && c.other !== undefined ? [{ kept: c.kept, other: c.other }] : []))];
     // (The latest first: it has the earlier ones in it.)
-    for (const t of [...past].reverse()) if (t.told && t.last !== now && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => this.inside(t, t.last, x))) {
+    for (const t of [...past].reverse()) if (t.told && t.last !== now && ![now, ...told.flatMap((x) => [x.kept, x.other])].some((x) => (t.theirs ? this.inside(t, t.last, x) : this.has(t, t, x, t.taken ? t : mine)))) {
       pairs.push({ same: false, kept: now, other: t.last });
       told.push(pairs[pairs.length - 1]);
     }

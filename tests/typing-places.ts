@@ -483,6 +483,68 @@ export const steps = () => {
     }
   }
 };
+/**
+ * Two people write at places of their own and put their slips right, then both write at one place within a minute (#810): one
+ * record of that, no text with a slip long put right, whoever made it. Every word is there or in the record.
+ */
+export const typos = (n: number, slips: 'none' | 'one' | 'more', first: boolean) => {
+  const NOTE = 'Ranní mlha leží nad řekou a rybář čeká u starého mostu.';
+  const [A, B] = [' Zvoní v dálce zvon a loďka pluje pomalu dolů.', ' hustá a studená jako mléko z ranního trhu'];
+  const [C, D] = [' kamenného', ' dřevěného'];
+  const bad: string[] = [];
+  let [more, lost, mixed] = [0, 0, 0];
+  for (let k = 0; k < n; k++) {
+    let seed = 41 + k * 7853 + slips.length * 104_711;
+    const rnd = (m: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * m);
+    for (let i = 0; i < 5; i++) rnd(2);
+    const clock = new Clock();
+    const most = [60, 200, 500, 1_200][rnd(4)];
+    const all = opened((rnd(2) ? [1, 2] : [2, 1]).map((id) => new Device(clock, id, () => 20 + rnd(most), rnd(2) > 0, () => 0)), FIELDS[0]);
+    const [x, y] = all;
+    x.put(NOTE);
+    clock.run();
+    if (first) {
+      meetIn(clock, all, 'rybář', ['xá', 'yé'], () => 130 + rnd(80));
+      anew(clock, x, NOTE);
+      clock.run();
+    }
+    const before = x.records();
+    // (A letter of each: the same one alone, of both at once, may be anybody's – a record more.)
+    const slip = (t: string, wrong: string) => {
+      const at = 2 + rnd(t.length - 3);
+      return [...t].map((c, i) => c + ((slips === 'one' ? i === at : slips === 'more' && rnd(6) === 0) ? `${wrong}<` : '')).join('');
+    };
+    x.caret = x.text.length;
+    y.caret = 'Ranní mlha'.length;
+    for (const [d, t] of [[x, slip(A, 'x')], [y, slips === 'one' ? B : slip(B, 'q')]] as const) {
+      let at = rnd(400);
+      for (const c of t) clock.at((at += 110 + rnd(120)), () => d.key(c));
+    }
+    clock.run();
+    const between = all.flatMap((d) => d.records()).filter((r) => !before.includes(r));
+    for (const [d, t] of [[x, C], [y, D]] as const) {
+      d.caret = d.text.indexOf(' mostu') + 6;
+      // (Both at once: who begins later writes into the other's word, and that one is mixed – not what is looked at here.)
+      let at = 3_000;
+      for (const c of t) clock.at((at += 130 + (c === ' ' ? 0 : rnd(60))), () => d.key(c));
+    }
+    clock.run();
+    const added = (d: Device) => d.records().filter((r) => !before.includes(r));
+    // (Both within one another's letters: one word of the two, „křevěného“. It is so without any slip too: a second record may be there.)
+    const texts = [...all.map((d) => d.text), ...all.flatMap(added).map((r) => r.slice(r.indexOf(' ')))];
+    const last = texts.flatMap((t) => [...t.matchAll(/ mostu (\p{L}+)/gu)].map((m) => m[1]));
+    const both = last.some((w) => ![C, D].some((t) => t.trim().startsWith(w)));
+    mixed += Number(both);
+    const words = (both ? [A, B] : [A, B, C, D]).flatMap((t) => t.trim().split(' '));
+    const wrong = between.length > 0 || texts.some((t) => /[xq]/.test(t)) || all.some((d) => added(d).length < 1 || added(d).length > (both ? 2 : 1));
+    const gone = all.flatMap((d) => words.filter((w) => ![d.text, ...added(d)].join(' ').includes(w)));
+    lost += Number(gone.length > 0 || x.text !== y.text);
+    more += Number(wrong);
+    if ((gone.length || x.text !== y.text || wrong) && bad.length < 3) bad.push(`${k} (${most} ms): ${JSON.stringify(x.text)}${gone.length ? ` lost ${gone.join()}` : ''} between ${between.length}, ${added(x).join(' ¶ ')}`);
+  }
+  eq(`two people elsewhere, slips put right: ${slips}${first ? ', a conflict before' : ''}, then at one place, ${n} random runs: with a word lost or two texts, with other records than the one, with a slip in them`, [lost, more, bad], [0, 0, []]);
+  eq(`… and few with one word of the two (${mixed} in ${n} runs)`, mixed <= n / 12 || mixed, true);
+};
 const oldSeed = (people: number, kind: Kind, old: Old, k: number) => 5 + k * 7907 + people * 104_723 + old.length * 15_487_469 + kind.length * 1_299_721 + kind.charCodeAt(0) * 15_473;
 /** Two at one place, the third one elsewhere: the third one's text is as they left it, no word of the two is lost. */
 export const meeting = (n: number, old?: Old) => {

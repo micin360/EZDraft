@@ -1395,6 +1395,14 @@ export function allIn(was: string, now: string): boolean {
   });
 }
 
+/** What of `was` is not in `now` (as `allIn` sees it), by the whole words changed: `gone` was there, `put` is there instead (#810). */
+export function lostIn(was: string, now: string): { gone: string; put: string }[] {
+  return wordEdits(was, now).filter(({ gone, put }) => {
+    const d = textDiff(gone, put);
+    return !!gone.slice(d.p, d.oldEnd).trim() || partsWord(gone, put, d);
+  });
+}
+
 /** Whether the words put into `base` in `was` are all in `now`, whatever became of the rest of the text (#800). */
 export function addedIn(base: string, was: string, now: string): boolean {
   const count = (t: string, part: string) => {
