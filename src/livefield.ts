@@ -92,7 +92,6 @@ export function movedRange(was: string, is: string, s: number, e: number): [numb
   // Where the texts alone don't tell which of the repeated letters is the new one („aa“ → „aaa“): the same words selected.
   const words = was.slice(s, e);
   if (is.slice(from, to) === words) return [from, to];
-  if (is.startsWith(was.slice(0, e))) return [s, e];
   if (by > 0 && is.endsWith(was.slice(s))) return [s + by, e + by];
   const at = is.indexOf(words);
   const once = at >= 0 && is.indexOf(words, at + 1) < 0 && was.indexOf(words) === s && was.indexOf(words, s + 1) < 0;

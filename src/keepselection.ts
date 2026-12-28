@@ -6,6 +6,9 @@ import { lis } from './lis';
 import { movedRange } from './livefield';
 import { inPair, textDiff } from './textdiff';
 
+/** The most text (in characters, before and after) looked through for the words of paragraphs that are gone. */
+const LONG = 40000;
+
 export interface Place<T> {
   el: T;
   offset: number;
@@ -57,16 +60,27 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const from = Math.max(h, 0);
     const before = texts.slice(from, m).join('\n');
     const after = els.map(textNow).join('\n');
+    const same = before === after;
+    // (Most of the script is another one: nothing of it is looked for.)
+    if (!same && before.length + after.length > LONG && (m - from > 1 || els.length > 1)) {
+      const mine = h >= 0 && i <= h && textNow(was[h]) === texts[h];
+      const to = h < 0 ? 0 : textNow(was[h]).length;
+      const [a, b] = mine ? [i === h ? s.offset : 0, j === h ? e.offset : to] : [to, to];
+      return { h, m, next, same, a, b, end: to, find: (offset: number): Place<T> => ({ el: h < 0 ? now[0] : was[h], offset }) };
+    }
     const at = (n: number, o: number) => texts.slice(from, n).reduce((x, t) => x + t.length + 1, 0) + o;
     // The part of the selection in it.
     const [x, y] = [i >= from && i < m ? at(i, s.offset) : 0, j >= from && j < m ? at(j, e.offset) : before.length];
-    const [a, b] = movedRange(before, after, Math.min(x, y), y);
+    let [a, b] = movedRange(before, after, x, y);
+    // Its paragraph gone, and what is left of it only looks so: the one above ended the same („.“).
+    const left = after.slice(a);
+    if (!there(i) && i >= from && i < m && a < b && h >= 0 && after.split(left).length <= texts[h].split(left).length) a = b = after.length;
     const find = (o: number): Place<T> => {
       let n = 0;
       for (; n < els.length - 1 && o > textNow(els[n]).length; n++) o -= textNow(els[n]).length + 1;
       return { el: els[n], offset: o };
     };
-    return { h, m, next, same: before === after, a, b, end: after.length, find };
+    return { h, m, next, same, a, b, end: after.length, find };
   };
 
   const part = whole ? ([i, j] as const) : largest(was, texts, now, place!, s.offset, e.offset, i, j);
@@ -89,7 +103,7 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const x = stretch(i);
     // Its paragraph joined to one above that is still right above the rest.
     const by = a === i || (x.h < i && x.next === place!.get(was[a]));
-    if (by && x.same) from = a === i ? s : from;
+    if (by && x.same && a === i) from = s;
     else if (by && (x.a < x.end || (j < x.m && x.h === z.h))) from = x.find(x.a);
     else if (by && x.m <= b && there(x.m)) from = { el: was[x.m], offset: 0 };
     else if (by && a === i) from = x.find(x.a);
