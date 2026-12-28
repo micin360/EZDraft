@@ -371,9 +371,9 @@ export class MarkFollower {
       return m;
     }
     // (Written by this device, or by one that did not know what was written here: this one puts it right – unless the one
-    // who writes now does it first. Opened now: only a place its writer did not get to write, or one
-    // not on the words; else the shared one is left.)
-    if (live ? by === 'mine' || (by === 'apart' && !k.unsure) : by === 'stale' || (!shared && told)) {
+    // who writes now does it first. Opened now: only a shared place that is not on
+    // the words; any other one is left.)
+    if (live ? by === 'mine' || (by === 'apart' && !k.unsure) : !shared && told) {
       this.owed.add(key);
       this.awaited.delete(key);
       k.since = this.clock();
