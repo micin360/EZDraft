@@ -90,7 +90,17 @@ class Server {
   }
 }
 const queued = async (pid: string) => (await db.sync_queue.where('key').equals(pid).toArray()).length;
-const copy = (pid: string) => putDoc({ key: `y:u1:${pid}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
+/**
+ * A project of one part of the test only (#803): what a session leaves on the device when it is stopped – beside the copy,
+ * in the queue – depends on the moment, and the next one to open the project rightly takes it over.
+ */
+const used = new Set<string>();
+const fresh = (pid: string) => {
+  if (used.has(pid)) throw new Error(`The project ${pid} is used by another part of the test.`);
+  used.add(pid);
+  return pid;
+};
+const copy = (pid: string) => putDoc({ key: `y:u1:${fresh(pid)}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
 const said = new Map<Session, number>();
 async function opened(pid: string, server: Server, role: Role = 'editor') {
   const s: Session = new CollabSession(server.transport(), role, me, { remote() {}, peers() {}, status() {}, waits: () => void said.set(s, (said.get(s) ?? 0) + 1) } as never, pid);
@@ -715,7 +725,7 @@ for (const client of [3, 4294967290]) {
 }
 {
   // The queue refuses an edit of a connected window: said, tried again, and nothing waits any more.
-  const pid = 'p788r';
+  const pid = 'p788r2';
   await copy(pid);
   const server = new Server();
   const a = await opened(pid, server);
@@ -749,7 +759,7 @@ for (const client of [3, 4294967290]) {
 }
 {
   // It goes on from an edit that is only in the queue; the closing window says so to the others itself.
-  const pid = 'p788q';
+  const pid = 'p788q2';
   await copy(pid);
   const server = new Server();
   const [a, b] = [await opened(pid, server), await opened(pid, server)];
@@ -782,7 +792,7 @@ for (const client of [3, 4294967290]) {
 }
 {
   // Loaded, not connected, hidden twice: the copy took what lay there, it is left again.
-  const pid = 'p788h';
+  const pid = 'p788h2';
   await copy(pid);
   const server = new Server();
   const a = await opened(pid, server);
@@ -805,13 +815,13 @@ for (const client of [3, 4294967290]) {
 }
 {
   // In the copy from who knows which window; refused while connecting: tried again with it, too.
-  const pid = 'p788u';
+  const pid = 'p788u2';
   const e = new SyncEngine();
   Y.applyUpdate(e.doc, seed);
   const p = e.read(p0);
   p.blocks[1].text += ' Dávno.';
   e.pushBlocks(p.blocks);
-  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(e.doc), version: 'x', updatedAt: Date.now() } as never);
+  await putDoc({ key: `y:u1:${fresh(pid)}`, state: Y.encodeStateAsUpdate(e.doc), version: 'x', updatedAt: Date.now() } as never);
   const server = new Server();
   const b = await opened(pid, server);
   const { setTimeout: slow } = window;
