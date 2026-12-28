@@ -417,16 +417,16 @@ for (const low of [false, true]) {
   // The base behind what is shown; the other device took a paragraph's words back: they don't return by loading
   const f = file();
   await A.open(f.id);
-  const key = `base:drive:u1:${f.id}`;
-  const old = (await db.docs.get(key))!;
+  // (Base and copy are written together: neither fitted into the device's storage.)
+  const old = (await db.docs.toArray()).filter((r) => r.key === `base:drive:u1:${f.id}` || r.key === `cache:drive:u1:${f.id}`);
   await other(f, add(0, 'Dočasně.'));
   await A.open(f.id);
-  await db.docs.put(old);
+  await db.docs.bulkPut(old);
   await other(f, (p) => void (p.blocks[0].text = 'Jedna.'));
   await A.store.checkNewer();
   const log = await asked(() => A.store.loadNewer());
   await wait(20);
-  eq('what is shown decides, not a base behind it', [texts(A.shown)[0], uploads(log), A.store.pending], ['Jedna.', 0, false]);
+  eq('what is shown decides, not a base behind it', [old.length, texts(A.shown)[0], uploads(log), A.store.pending], [2, 'Jedna.', 0, false]);
 }
 
 // ------------------------------------------------------------------ 5. a window that only reads
