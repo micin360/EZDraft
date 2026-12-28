@@ -263,6 +263,8 @@ export interface SessionInfo {
   member?: PersonRole | null;
   /** The server knows that the own project has a file (#831). */
   filed?: boolean;
+  /** … it has one as far as it is known: maybe on another device, so it has no card. */
+  hasFile?: boolean;
 }
 
 /** A place of a project that is a file – not the window's backup. */
@@ -853,6 +855,11 @@ export class CloudController {
    * or its sharing ended; null = not one (an own project, a file, another project loaded since).
    */
   private guestOwner: string | null = null;
+  /** … it is that account's own project, opened from its live copy (#831). */
+  private guestOwn = false;
+  get ownCopy(): boolean {
+    return this.guestOwn && !!this.copyOwner;
+  }
   /** The colleague's project whose content is shown now – `info` names the next one while it is still being opened. */
   private shownGuest: string | null = null;
   /** The colleague's project the shown content belongs to (its backup joins it again); null = the content is another project's. */
@@ -878,8 +885,9 @@ export class CloudController {
   }
 
   /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
-  setCopyOwner(uid: string | null) {
+  setCopyOwner(uid: string | null, own = false) {
     this.guestOwner = uid;
+    this.guestOwn = own;
     if (uid) return;
     // An own file now: never joined to the colleague's sharing any more, nor by an attempt that runs (#767).
     const was = this.rejoin;
@@ -924,7 +932,7 @@ export class CloudController {
     // Only what is sent into the shared copy counts as joined: anything else is kept as a copy of its own –
     // joining the project again would replace it.
     const joined = this.canSend ? this.shownGuestPid : null;
-    const own = !!this.host.project().share; // the account's own, without a file (#831)
+    const own = this.ownCopy;
     const stored = this.storeShown();
     const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
     const left = this.endSession();
@@ -993,7 +1001,7 @@ export class CloudController {
   }
 
   /** A kept version as a project (shown as an unsaved one by the caller); null = gone or unreadable. */
-  async rescuedProject(pid: string): Promise<{ project: Project; title: string } | null> {
+  async rescuedProject(pid: string): Promise<{ project: Project; title: string; own?: boolean } | null> {
     const uid = this.user?.uid;
     if (!uid) return null;
     const row = await getDoc(goneKey(uid, pid));
@@ -1005,7 +1013,7 @@ export class CloudController {
       const project = eng.read(newProject());
       const title = (row.info as { title?: string } | undefined)?.title || 'Sdílený projekt';
       if (!project.meta.title.trim()) project.meta.title = title;
-      return { project, title };
+      return { project, title, own: !!(row.info as { own?: boolean } | undefined)?.own };
     } catch {
       return null;
     } finally {
@@ -1279,7 +1287,8 @@ export class CloudController {
     let out = [...kept, ...own.only];
     const told = (list: CloudProjectInfo[], why: ListWhy | null) => {
       const theirs = list.filter((p) => p.owner !== uid);
-      const mine = list.filter((p) => p.owner === uid && !p.filed && !own.here.has(p.id));
+      if (!why) void this.noteServer(uid, list).catch(() => undefined);
+      const mine = list.filter((p) => p.owner === uid && (!p.filed || own.gone.has(p.id)) && !own.here.has(p.id));
       // Not among the server's: its sharing ended elsewhere, and maybe only this device has it.
       const only = own.only.filter((k) => !list.some((p) => p.id === k.id)).map((k) => (why ? k : { ...k, ended: true }));
       out = [...theirs, ...(why ? kept.filter((k) => !theirs.some((p) => p.id === k.id)) : []), ...mine, ...only];
@@ -1297,22 +1306,44 @@ export class CloudController {
   }
 
   /** The account's own shared projects this device knows: those it wrote into a file, and those it has a copy of and no file is known of (#831). */
-  private async keptOwn(uid: string): Promise<{ here: Set<string>; only: CloudProjectInfo[] }> {
+  private async keptOwn(uid: string): Promise<{ here: Set<string>; gone: Set<string>; only: CloudProjectInfo[] }> {
     const here = new Set<string>();
+    const gone = new Set<string>();
     const only: CloudProjectInfo[] = [];
     try {
       const rows = await db.docs.where('key').startsWith(shareKey(uid, '')).toArray();
       for (const r of rows) {
         const { info, role } = (r.info ?? {}) as { info?: CloudProjectInfo; role?: Role };
         if (!info || role !== 'owner' || info.owner !== uid) continue;
+        if (info.untold && !info.filed) gone.add(info.id);
         // (Also before the server was told; `false` = the file is gone since.)
-        if (info.filed !== false && isFile((await getDoc(`synced:${info.id}`))?.version)) here.add(info.id);
+        if ((info.untold && info.filed) || (info.filed !== false && isFile((await getDoc(`synced:${info.id}`))?.version))) here.add(info.id);
         else if (!info.filed && (await db.docs.where('key').equals(copyKey(uid, info.id)).count())) only.push(info);
       }
     } catch {
       /* the server's list alone */
     }
-    return { here, only };
+    return { here, gone, only };
+  }
+
+  /** What the server says of the own projects' files stays known without it – and what it wasn't told goes again (#831). */
+  private async noteServer(uid: string, list: CloudProjectInfo[]): Promise<void> {
+    for (const p of list) {
+      if (p.owner !== uid) continue;
+      const known = (await this.cachedShare(uid, p.id))?.info;
+      if (p.filed === undefined && !known?.untold) continue;
+      if (known?.untold && !!known.filed !== p.filed) await this.sayFiled(uid, p.id, !!known.filed);
+      else if (known && (known.filed !== p.filed || known.untold)) await this.keepFiled(uid, p.id, p.filed);
+    }
+  }
+
+  /** Known here at once; the server told now, or with the next list when that fails. */
+  private async sayFiled(uid: string, pid: string, filed: boolean): Promise<void> {
+    await this.keepFiled(uid, pid, filed, true);
+    if (this.info?.pid === pid && !isFile(this.host.locKey())) this.info.hasFile = filed;
+    if (this.user?.uid !== uid || !connectivity.up('firebase')) return;
+    await markFiled(uid, pid, filed);
+    await this.keepFiled(uid, pid, filed);
   }
 
   /** The open own shared project is in a file: the owner's other devices don't offer it as one without (#831). Told once. */
@@ -1320,31 +1351,32 @@ export class CloudController {
     const { info, user } = this;
     if (!info?.pid || info.local || info.role !== 'owner' || info.filed || !user || !this.loaded || !this.belongs()) return;
     if (this.host.project().share?.pid !== info.pid || !isFile(this.host.locKey())) return;
-    void this.keepFiled(user.uid, info.pid, true);
-    if (!connectivity.up('firebase')) return; // (once connected)
-    info.filed = true;
-    void markFiled(user.uid, info.pid, true).catch(() => (info.filed = false));
+    info.filed = connectivity.up('firebase'); // (otherwise once connected)
+    void this.sayFiled(user.uid, info.pid, true).catch(() => (info.filed = false));
   }
 
-  private keepFiled(uid: string, pid: string, filed: boolean): Promise<unknown> {
+  private keepFiled(uid: string, pid: string, filed: boolean, untold = false): Promise<unknown> {
     const key = shareKey(uid, pid);
     return getDoc(key).then((row) => row && updateDoc(key, (old) => {
       const was = (old ?? row).info as { info: CloudProjectInfo; role: Role };
-      return { ...(old ?? row), info: { ...was, info: { ...was.info, filed } } };
+      return { ...(old ?? row), info: { ...was, info: { ...was.info, filed, untold } } };
     }));
   }
 
-  /** The file at `loc` was put into the trash: the own project shared from it has none now (#831). */
-  async fileGone(loc: string): Promise<void> {
+  /**
+   * The file at `loc` is gone (the trash, deleted): the own project shared from it has none now (#831). `sharing`: the
+   * sharing its content carries – read only when this device doesn't know the file.
+   */
+  async fileGone(loc: string, sharing?: () => Promise<Project['share']>): Promise<void> {
     const uid = this.user?.uid;
     if (!uid) return;
     const rows = await db.docs.where('key').startsWith(shareKey(uid, '')).toArray().catch(() => []);
     for (const r of rows) {
       const { info, role } = (r.info ?? {}) as { info?: CloudProjectInfo; role?: Role };
-      if (!info || role !== 'owner' || (await getDoc(`synced:${info.id}`))?.version !== loc) continue;
-      await this.keepFiled(uid, info.id, false);
-      if (this.user?.uid === uid) await markFiled(uid, info.id, false).catch(() => undefined);
+      if (info && role === 'owner' && (await getDoc(`synced:${info.id}`))?.version === loc) return this.sayFiled(uid, info.id, false);
     }
+    const share = await sharing?.();
+    if (share?.owner === uid && SHARED_PID.test(share.pid)) await this.sayFiled(uid, share.pid, false);
   }
 
   /** Colleagues' projects opened on this device. */
@@ -1471,7 +1503,21 @@ export class CloudController {
 
   /** Another project may be opened over the colleague's shown without asking: joined, or unchanged since it was (#767). `typed` as above. */
   guestKept(typed: boolean): boolean {
-    return !!this.guestPidShown || (this.ownUnfiled && this.canSend) || (!!this.rejoinPid && !typed && !this.changedApart(this.rejoinPid));
+    return !!this.guestPidShown || (!!this.rejoinPid && !typed && !this.changedApart(this.rejoinPid));
+  }
+
+  /** The own shared project shown has no file: all that is written in it is on the device, and it has its card on the Projects page (#831). */
+  async ownKept(typed: boolean): Promise<boolean> {
+    if (!this.ownUnfiled || !this.canSend || this.info?.hasFile) return false;
+    const s = this.session!;
+    if (typed) this.host.refresh?.();
+    this.sendData('all');
+    return (await s.onDevice().catch(() => false)) && this.session === s;
+  }
+
+  /** What is shown stopped following the shared project: only opening it again helps. */
+  get applyFailed(): boolean {
+    return this.remoteApplyFailed;
   }
 
   /**
@@ -1484,12 +1530,7 @@ export class CloudController {
   async guestAtClose(typed: boolean): Promise<SharedAtClose | null> {
     await this.stopping; // (just left: its last edits are being stored)
     // The own one without a file (#831): offered on the Projects page again, with all that is in the device's queue.
-    if (this.ownUnfiled && this.canSend) {
-      const s = this.session!;
-      if (typed) this.host.refresh?.();
-      this.sendData('all');
-      if ((await s.onDevice()) && this.session === s) return 'stored';
-    }
+    if (await this.ownKept(typed)) return 'stored';
     if (this.guestJoined && this.loaded) {
       const s = this.session!;
       if (typed) this.host.refresh?.();
@@ -1518,7 +1559,7 @@ export class CloudController {
 
   /** What the user changed in the colleague's project shown is all in the device's queue (#720). */
   get guestStored(): boolean {
-    return (this.isGuest || this.ownUnfiled) && this.canSend && !this.dataTimer && !this.placesTimer && !!this.session?.stored;
+    return (this.isGuest || (this.ownUnfiled && !this.info?.hasFile)) && this.canSend && !this.dataTimer && !this.placesTimer && !!this.session?.stored;
   }
 
   /**
@@ -2002,6 +2043,15 @@ export class CloudController {
           return yes;
         };
         ({ info, role } = await joinCloudProject(user, pid, confirm, cached ? CACHED_WAIT_MS : undefined));
+        if (role === 'owner') {
+          const known = (await this.cachedShare(user.uid, pid).catch(() => null))?.info;
+          if (known?.untold) info = { ...info, filed: known.filed, untold: true };
+          // (Shared by an earlier version, its file known here: it is told before that is forgotten.)
+          else if (!isFile(this.host.locKey()) && info.filed === undefined && isFile((await getDoc(`synced:${pid}`))?.version)) {
+            info = { ...info, filed: true };
+            void markFiled(user.uid, pid, true).catch(() => undefined);
+          }
+        }
         await putDoc({ key: shareKey(user.uid, pid), info: { info, role } });
       } catch (e) {
         // Gone / no access / not confirmed: decided by the server or the user. Anything else (offline, a lost
@@ -2030,7 +2080,7 @@ export class CloudController {
       s.setView(this.view);
       this.sessionLoads = loads;
       this.loaded = false;
-      this.info = { pid, title: info.title, role, local: false, ownerName: info.ownerName, member: info.member ?? null, filed: asked && info.filed };
+      this.info = { pid, title: info.title, role, local: false, ownerName: info.ownerName, member: info.member ?? null, filed: asked && info.filed && !info.untold, hasFile: !!info.filed };
       // The own project opened from its card or link (#831): it is the owner's as when opened from a file.
       const shown = (from: CollabSession): Project => {
         const p = from.read(newProject());
@@ -2263,7 +2313,8 @@ export class CloudController {
     // A colleague's project belongs to the account that opened it (D-204).
     const guest = this.ownLoad && this.isGuest;
     // (So does the own one loaded from its live copy, without a file: closed when the account signs out, #831.)
-    this.guestOwner = guest || (this.ownLoad && !!this.info?.pid) ? (this.user?.uid ?? null) : null;
+    this.guestOwn = !guest && this.ownLoad && !!this.info?.pid;
+    this.guestOwner = guest || this.guestOwn ? (this.user?.uid ?? null) : null;
     this.leftPrint = this.apart = null;
     this.shownGuest = this.shownPid = this.rejoin = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
@@ -2536,11 +2587,21 @@ export class CloudController {
    */
   private async sharedGone(pid: string, uid: string, own: boolean, title = '', showing = false, still: () => boolean = () => false) {
     if (own) {
+      // Without a file (an older backup restored, #831) this device's copy may have more than what is shown: kept first.
+      let more = false;
+      if (!(this.host.project().share?.pid === pid && isFile(this.host.locKey()))) {
+        try {
+          more = await this.keepRest(pid, uid, title);
+        } catch {
+          if (this.user?.uid === uid) void notify('Sdílení projektu skončilo. Jeho kopii v tomto zařízení se nepodařilo uschovat, proto zůstává beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
+          return;
+        }
+      }
       await CollabSession.forget(pid, uid);
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) {
         this.host.setShare(null);
-        if (!isFile(this.host.locKey()) && this.user?.uid === uid) void notify('Sdílení projektu skončilo a projekt nemá žádný soubor. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.');
+        if (!isFile(this.host.locKey()) && this.user?.uid === uid) void notify('Sdílení projektu skončilo a projekt nemá žádný soubor. Zůstává otevřený – uložte si ho přes Soubor → Uložit jako.' + (more ? ' Jeho novější kopii z tohoto zařízení najdete v Projektech v části Zachráněné ze sdílení.' : ''));
       }
       this.canvasUnshared(pid);
       return;
@@ -2555,7 +2616,7 @@ export class CloudController {
     const by = cached?.role === 'owner' ? '' : ' (vlastník ho ukončil)';
     let state: Uint8Array | null;
     try {
-      state = await CollabSession.rescue(pid, uid, name);
+      state = await CollabSession.rescue(pid, uid, name, cached?.role === 'owner');
     } catch {
       if (this.user?.uid !== uid) return;
       void notify(`Sdílení tohoto projektu skončilo${by}. Případné neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.`);
@@ -2584,6 +2645,7 @@ export class CloudController {
       try {
         this.host.keepUnsaved(kept, name, showing, this.shows(pid));
         this.guestOwner = uid; // still the account's only (D-204), its own too (#831)
+        this.guestOwn = cached?.role === 'owner';
         shown = true;
       } catch {
         /* stays stored in gone:<pid> */
@@ -2603,6 +2665,26 @@ export class CloudController {
             : ended,
     );
     if (!shown) back();
+  }
+
+  /** The device's copy of the own project whose sharing ended, kept unless it is what is shown (#831). True = kept. */
+  private async keepRest(pid: string, uid: string, title: string): Promise<boolean> {
+    const name = title || (await this.cachedShare(uid, pid))?.info?.title || 'Sdílený projekt';
+    const state = await CollabSession.rescue(pid, uid, name, true);
+    if (!state) return false;
+    const eng = new SyncEngine();
+    try {
+      Y.applyUpdate(eng.doc, state);
+      this.host.refresh?.();
+      const shown = this.host.project();
+      if (eng.isEmpty() || placelessPrint(eng.read(shown)) !== placelessPrint(shown)) return !eng.isEmpty();
+    } catch {
+      return true; // unreadable: it stays
+    } finally {
+      eng.doc.destroy();
+    }
+    await deleteDocs(goneKey(uid, pid));
+    return false;
   }
 
   /** The lost access of the open project, said while the Projects page was over it: waits for „Pokračovat“. */

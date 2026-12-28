@@ -187,6 +187,8 @@ export interface BackupData {
    * opened only under it, never to another account or signed out. Missing / null = everybody's on this device.
    */
   owner?: string | null;
+  /** … it is that account's own, opened from its live copy (#831) – not a colleague's. */
+  own?: boolean;
   /** A Drive project: the account it was opened under (D-080; older versions leave it out). */
   uid?: string | null;
   backupId?: unknown;

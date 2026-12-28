@@ -2,6 +2,7 @@
 // opened as the owner's, gone once there is a file (on any device) – over the real CloudController and the in-memory Firestore.
 import { settle } from './dom-setup';
 import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
 import * as Y from 'yjs';
 import { asked, auth, bytes, firebase, reads, rules, store } from './fakes/firebase';
 import type { Project } from '../src/types';
@@ -123,7 +124,7 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
 {
   eq('opened from the card', [await ctrl.openCloud('pBez', false, false, true), alerts.splice(0)], [true, []]);
   eq('… as the owner’s: its sharing is in the project, no guest, the account’s only', [open.share, ctrl.isGuest, ctrl.info?.role, ctrl.copyOwner, open.blocks[0].text], [{ pid: 'pBez', owner: 'uA' }, false, 'owner', 'uA', 'INT. Bez souboru']);
-  eq('… the canvas isn’t locked, another project may be opened over it, closing asks nothing', [ctrl.canvasLock(), ctrl.guestKept(false), await ctrl.guestAtClose(false)], [null, true, 'stored']);
+  eq('… the canvas isn’t locked, another project may be opened over it, closing asks nothing', [ctrl.canvasLock(), await ctrl.ownKept(false), await ctrl.guestAtClose(false)], [null, true, 'stored']);
   await settle(20);
   eq('… it still has no file', [doc('pBez')?.filed, (await list()).some(([id]) => id === 'pBez')], [false, true]);
 }
@@ -193,6 +194,57 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   eq('its file into the trash: the card is back', [doc('pBez')?.filed, (await list()).some(([id]) => id === 'pBez')], [false, true]);
 }
 
+// ---- the file of another device: known here from the list, then without the network and after the end
+{
+  onServer('pPC', 'Na PC', { filed: false });
+  await ctrl.openCloud('pPC', false, false, true);
+  await settle(20);
+  await another();
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: true });
+  const seen = async () => (await list()).some(([id]) => id === 'pPC');
+  const online = await seen();
+  await settle(20);
+  network(false);
+  const offline = await seen();
+  network(true);
+  const was = store.get('projects/pPC')!;
+  store.delete('projects/pPC');
+  const ended = await seen();
+  store.set('projects/pPC', was);
+  eq('saved on another device: no card here, offline neither, nor once its sharing ended', [online, offline, ended], [false, false, false]);
+  // Opened without the file (a link, a backup whose file is gone): no card would lead back to it – asked as before
+  await ctrl.openCloud('pPC', false, false, true);
+  eq('… opened here without it: never closed as if it had its card', [await ctrl.ownKept(false), await ctrl.guestAtClose(false)], [false, 'apart']);
+  await another();
+  // Put into the trash on a device that never opened it
+  await ctrl.fileGone('drive:nezname', async () => ({ pid: 'pPC', owner: 'uA' }));
+  eq('… its file into the trash, not known here: by what it carries', [doc('pPC')?.filed, await seen()], [false, true]);
+  // The server not told (its limit): the card is there at once, told with the next list
+  await ctrl.openCloud('pPC', false, false, true);
+  await another();
+  store.set('projects/pPC', { ...store.get('projects/pPC'), filed: true });
+  const row = (await getDoc(shareKey('uA', 'pPC')))!;
+  const info = row.info as { info: object; role: string };
+  await putDoc({ ...row, info: { ...info, info: { ...info.info, filed: false, untold: true } } });
+  const card = await seen();
+  await settle(30);
+  eq('… not told then: the card at once, the server told again', [card, doc('pPC')?.filed], [true, false]);
+  // Saved without the network and closed: no card, the server told once the list is read with it
+  network(false);
+  await ctrl.openCloud('pPC', false, false, true);
+  loc = 'local:C:/P/PC/PC.aidraft.json';
+  ctrl.setCopyOwner(null);
+  ctrl.noteFile(loc, JSON.stringify(open));
+  await ctrl.synced();
+  await settle(20);
+  await another();
+  const off = [await seen(), doc('pPC')?.filed];
+  network(true);
+  const on = await seen();
+  await settle(30);
+  eq('saved offline: no card at once nor later, the server told when connected', [off, on, doc('pPC')?.filed, await seen()], [[false, false], false, true, false]);
+}
+
 // ---- shared by an earlier version: nothing says whether it has a file
 {
   onServer('pStary', 'Starší');
@@ -254,10 +306,41 @@ onServer('pCizi', 'Cizí', { visitors: [ME.uid] }, OTHER.uid);
   onServer('pOtevreny', 'Otevřený', { filed: false });
   await ctrl.openCloud('pOtevreny', false, false, true);
   await settle(20);
-  const { put } = await import('./fakes/firebase');
-  put('projects/pOtevreny', null);
+  store.delete('projects/pOtevreny');
+  (ctrl as unknown as { session: { ev: { gone(): void } } }).session.ev.gone(); // (a refused write says so)
   await settle(50);
   eq('ended while open: it stays, saving is offered', [open.share, open.blocks[0].text, alerts.some((a) => a.includes('nemá žádný soubor'))], [undefined, 'INT. Otevřený', true]);
+}
+
+// ---- an older backup of it restored after the sharing ended: the newer copy of this device is never lost
+{
+  alerts.length = 0;
+  onServer('pZaloha', 'Záloha', { filed: false });
+  await ctrl.openCloud('pZaloha', false, false, true);
+  await settle(20);
+  const old = JSON.parse(JSON.stringify(open)) as Project;
+  open.blocks[0].text = 'INT. NOVĚJŠÍ';
+  ctrl.localEdit();
+  await settle(300);
+  await another();
+  store.delete('projects/pZaloha');
+  open = old;
+  loc = 'backup:pZaloha:w0';
+  ctrl.noteLoaded(open);
+  ctrl.setCopyOwner('uA', true);
+  await ctrl.openCloud('pZaloha', true);
+  await settle(50);
+  const r = await ctrl.rescuedProject('pZaloha');
+  eq('the newer copy is among the rescued, and it is said', [open.blocks[0].text, r?.project.blocks[0].text, r?.own, alerts.some((a) => a.includes('Zachráněné ze sdílení'))], ['INT. Záloha', 'INT. NOVĚJŠÍ', true, true]);
+  eq('still the own one after its sharing', [open.share, ctrl.copyOwner, ctrl.ownCopy], [undefined, 'uA', true]);
+}
+
+// ---- the application's side (main.ts can't be loaded here)
+{
+  const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('the open own project isn’t opened again over itself – except when its merging failed', /state\.project\.share\.owner === uid && !\(cloud\.applyFailed && store\.loc\.kind === 'memory'\)\) return hub\.goOn\(\);/.test(main), true);
+  eq('„Uložit jako…“ of the card saves only the project of the card', /if \(state\.project\.share\?\.pid === pid && store\.loc\.kind === 'memory'\) await saveSomewhere\(/.test(main), true);
+  eq('saved only when the saving says so', /await cmdSaveAs\(to as 'local' \| 'drive', \(\) => \(saved = true\)\);\n  return saved \|\| null;/.test(main), true);
 }
 
 await db.docs.clear();

@@ -51,7 +51,9 @@ export interface CloudProjectInfo {
   member: PersonRole | null;
   /** The owner has it in a file, on any device or on Drive (#831); missing = not known (shared by an earlier version). */
   filed?: boolean;
-  /** Own, its sharing is over: only this device still has it (#831; never in the cloud). */
+  /** `filed` as this device knows it; the server doesn't yet (#831; on this device only). */
+  untold?: boolean;
+  /** Own, its sharing is over: this device still has a copy (#831; never in the cloud). */
   ended?: boolean;
 }
 

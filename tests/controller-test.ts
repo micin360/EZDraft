@@ -4550,7 +4550,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   flags.remoteApplyFailed = true;
   eq('#584: not following the shared project – not joined by its backup', [ctrl.isGuest, ctrl.shownGuestPid], [true, null]);
   await ctrl.leave();
-  // Sharing ended: the version kept of a colleague's project is the account's, of an own one (opened by its link) everybody's
+  // Sharing ended: the version kept of a colleague's project is the account's, of an own one (opened by its card or link) too (#831)
   const owners: (string | null)[] = [];
   for (const role of ['editor', 'owner'] as const) {
     const pid = `pG584gone${role}`;
@@ -4559,7 +4559,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await flags.sharedGone(pid, 'u1', false, '', false, () => true);
     owners.push(ctrl.copyOwner);
   }
-  eq('#584: sharing ended – whose the kept version is', owners, ['u1', null]);
+  eq('#584: sharing ended – whose the kept version is', owners, ['u1', 'u1']);
   // An own project (also shared) stays as it is
   cu.setUser(A);
   local = sharedProject();

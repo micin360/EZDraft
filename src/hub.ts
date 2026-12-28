@@ -2228,7 +2228,7 @@ export class ProjectsHub {
 
   /** An own shared project without a file (#831): opened as the owner's, or saved somewhere. */
   private ownCard(p: CloudProjectInfo): HTMLElement {
-    const what = p.ended ? 'Sdílení skončilo – projekt je jen v tomto zařízení. Otevřete ho a uložte.' : p.filed === false ? 'Sdílený, zatím bez souboru' : 'Sdílený, soubor odsud není vidět';
+    const what = p.ended ? 'Sdílení skončilo. V tomto zařízení zůstala kopie – otevřete ji a uložte.' : p.filed === false ? 'Sdílený, zatím bez souboru' : 'Sdílený. Pokud má soubor, otevřete radši ten a tato karta zmizí.';
     // Still here after it (the opening failed or was cancelled): the lists are read again.
     const uid = this.account;
     const run = (go: (pid: string) => Promise<void>) => {

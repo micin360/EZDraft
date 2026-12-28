@@ -1121,7 +1121,7 @@ export class CollabSession {
    * transaction, before forget() removes the copy and the queue. Returns that state (null = there is
    * nothing); throws when it could not be read or stored – then nothing may be forgotten.
    */
-  static async rescue(pid: string, uid: string, title: string): Promise<Uint8Array | null> {
+  static async rescue(pid: string, uid: string, title: string, own = false): Promise<Uint8Array | null> {
     let state: Uint8Array | null = null;
     const legacy = ownsLegacy(uid);
     const tails = (await readTails(uid, pid)).map((t) => t.state);
@@ -1153,7 +1153,7 @@ export class CollabSession {
         merged = Y.encodeStateAsUpdate(d);
         d.destroy();
       }
-      await db.docs.put({ key: goneKey(uid, pid), state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
+      await db.docs.put({ key: goneKey(uid, pid), state: merged, info: { title, at: Date.now(), ...(own ? { own } : {}) }, updatedAt: Date.now() });
       state = merged;
     });
     // Kept only in this device now: the browser asked not to evict it (#115).

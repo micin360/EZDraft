@@ -1276,8 +1276,8 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const own = () => [...document.querySelectorAll<HTMLElement>('.hub-own')];
   eq('#831 the own ones: what is known of each', own().map((c) => [c.querySelector('.hub-title')?.textContent, c.querySelector('.hub-path')?.textContent, c.querySelector('.hub-save')?.getAttribute('aria-label') ?? null]), [
     ['Film o1', 'Sdílený, zatím bez souboru', 'Uložit jako – Film o1'],
-    ['Film o2', 'Sdílený, soubor odsud není vidět', 'Uložit jako – Film o2'],
-    ['Film o3', 'Sdílení skončilo – projekt je jen v tomto zařízení. Otevřete ho a uložte.', null],
+    ['Film o2', 'Sdílený. Pokud má soubor, otevřete radši ten a tato karta zmizí.', 'Uložit jako – Film o2'],
+    ['Film o3', 'Sdílení skončilo. V tomto zařízení zůstala kopie – otevřete ji a uložte.', null],
   ]);
   const colleagues = [...document.querySelectorAll('.hub-section')].find((s) => s.querySelector('h2')?.textContent === 'Sdíleno se mnou');
   eq('#831 … never among the colleagues’', texts(colleagues ?? null, '.hub-title'), ['Film k1']);
