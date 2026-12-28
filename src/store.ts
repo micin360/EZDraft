@@ -4397,6 +4397,29 @@ export class ProjectStore {
       this.placings.delete(p);
     }
   }
+  /**
+   * `run` asks for a folder and writes a project there: under way from the moment the folder is confirmed (`chosen`,
+   * given to the picker), not while the dialog is open – then the window closes as ever, and so it does after a cancel (#822).
+   */
+  async afterPick<T>(run: (chosen: (on: boolean) => void) => Promise<T>): Promise<T> {
+    let end: (() => void) | null = null;
+    const chosen = (on: boolean) => {
+      if (on && !end) void this.place(() => new Promise<void>((r) => (end = r)));
+      else if (!on) {
+        end?.();
+        end = null;
+      }
+    };
+    try {
+      return await run(chosen);
+    } catch (e) {
+      // (As in `place`; also what fails before anything is written, e.g. the access to the folder.)
+      if (end && !(e instanceof StaleOpen || e instanceof FileForbidden)) this.placeFailed = true;
+      throw e;
+    } finally {
+      chosen(false);
+    }
+  }
   /** The project (or a new one made from it) is on its way to a new place. */
   get placing(): boolean {
     return this.placings.size > 0;
@@ -5041,15 +5064,15 @@ export class ProjectStore {
 
   /**
    * Asks for a parent folder (Uložit jako, a new network project). null = cancelled / no dialog here.
-   * The dialog starts in Documents/AIDraft; a network share is reached by navigating there.
+   * The dialog starts in Documents/AIDraft; a network share is reached by navigating there. `chosen`: from `afterPick`.
    */
-  async pickFolder(title: string): Promise<string | null> {
+  async pickFolder(title: string, chosen: (on: boolean) => void): Promise<string | null> {
     if (!isTauri()) return null;
     const base = await this.localBase();
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
     if (!(await exists(base))) await mkdir(base, { recursive: true });
     // Granted only after the check for a disk's root or the home folder (#123).
-    return pickFolderChecked(tauriFolderIO, { defaultPath: base, title });
+    return pickFolderChecked(tauriFolderIO, { defaultPath: base, title, chosen });
   }
 
   /** The name Save as gives: a newer app's project is copied under another name, never mistaken for it (#128). */
@@ -5081,13 +5104,15 @@ export class ProjectStore {
       downloadText(name + PROJECT_EXT, JSON.stringify(p, null, 2));
       return true;
     }
-    const parent = await this.pickFolder('Kam uložit složku projektu');
-    if (!parent) return false;
-    await this.place(async () => {
-      await before?.();
-      await this.createLocal(this.saveAsName, parent, still);
+    return this.afterPick(async (chosen) => {
+      const parent = await this.pickFolder('Kam uložit složku projektu', chosen);
+      if (!parent) return false;
+      await this.place(async () => {
+        await before?.();
+        await this.createLocal(this.saveAsName, parent, still);
+      });
+      return true;
     });
-    return true;
   }
 
   /** Uložit jako → Google Disk (`before` as for saveAsLocal). */

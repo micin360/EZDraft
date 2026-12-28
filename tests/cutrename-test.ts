@@ -25,6 +25,11 @@ let ends = false;
 let hung = false;
 /** Folders that can't be read. */
 const closed = new Set<string>();
+/** The folder dialog, the access to what it picked, the warning about a wide folder (#123). */
+let dialog = async (): Promise<unknown> => null;
+let access = async (): Promise<void> => undefined;
+let warned = async (): Promise<unknown> => null;
+const granted: (string | null)[] = [];
 let calls = 0;
 /** The most answers of the disk waited for at once. */
 let atOnce = 0;
@@ -66,6 +71,13 @@ let latency = 0;
         fs.renameSync(norm(String(args.oldPath)), norm(String(args.newPath)));
         if (ends) [ends, hung] = [false, true];
         return;
+      case 'pick_folder':
+        return dialog();
+      case 'grant_folder':
+        granted.push(args.path as string | null);
+        return access();
+      case 'plugin:dialog|message':
+        return warned();
       case 'local_write':
         return { kind: 'unsupported' };
       case 'local_rename': {
@@ -453,6 +465,106 @@ native = true;
   free();
   await wait(10);
   eq('… the next opening finishes it', [await finish(c), Object.keys(tree('Zamek novy'))], ['Zamek novy', [`Zamek novy${EXT}`]]);
+}
+
+// ---- a folder picked for a project: closing the window waits from the moment it is confirmed, not over the dialog
+{
+  const gate = <T>() => {
+    let go!: (v: T) => void;
+    let fail!: (e: unknown) => void;
+    const p = new Promise<T>((r, x) => ([go, fail] = [r, x]));
+    return { p, go, fail };
+  };
+  const { ProjectOpener } = await import('../src/opening');
+  const { NARROWER_LABEL, ALLOW_WIDE_LABEL } = await import('../src/local/access');
+  const { OpenAttempts } = await import('../src/opening');
+  /** Uložit jako; a new project in a network folder. */
+  const ways: [string, (w: W, name: string) => Promise<unknown>][] = [
+    ['Uložit jako', (w, name) => (w.store.set({ kind: 'memory' }, name), w.store.saveAsLocal())],
+    ['a new network project', (w, name) => {
+      const host = { store: w.store, attempts: new OpenAttempts(() => w.shown), load: (p: Project) => void (w.shown = p), beforeSwitch: async () => (await wait(5), true), afterOpen() {}, notify() {}, errMsg: String, rejoin() {} };
+      return new ProjectOpener(host as never).newProject(project('Nový.'), name, 'network');
+    }],
+  ];
+  for (const [i, [how, run]] of ways.entries()) {
+    const folder = `${TMP}/Vyber${i}`;
+    fs.mkdirSync(folder);
+    const file = `${folder}/Kniha/Kniha${EXT}`;
+    const w = win();
+    w.shown = project('Text.');
+    let pick = gate<unknown>();
+    let allow = gate<void>();
+    dialog = () => pick.p;
+    access = () => allow.p;
+    let done = run(w, 'Kniha');
+    await wait(20);
+    const over = [w.store.placing, await w.store.placed()];
+    pick.go({ path: folder, real: null });
+    await wait(20);
+    const slow = w.store.placing;
+    const closed = w.store.placed().then((ok) => [ok, fs.existsSync(file), w.store.locKey]);
+    await wait(20);
+    const early = fs.existsSync(file);
+    allow.go();
+    eq(`#822 ${how}: nothing waits over the dialog; from the confirmed folder the window waits until the file is there`, [over, slow, early, await closed, !!(await done), w.store.placing], [[false, true], true, false, [true, true, `local:${file}`], true, false]);
+
+    // Cancelled: nothing waits, nothing is granted
+    const v = win();
+    pick = gate();
+    granted.length = 0;
+    done = run(v, 'Zrusena');
+    await wait(20);
+    pick.go(null);
+    eq(`#822 ${how}: cancelled: nothing waits`, [await done, v.store.placing, await v.store.placed(), granted], [false, false, true, []]);
+
+    // The access to the folder fails: closing is told
+    pick = gate();
+    allow = gate();
+    done = run(v, 'Nepovolena').catch(() => 'failed');
+    pick.go({ path: folder, real: null });
+    await wait(20);
+    const told = v.store.placed();
+    allow.fail(new Error('nejde'));
+    eq(`#822 ${how}: the access fails: told as a save that failed`, [await told, await done, fs.existsSync(`${folder}/Nepovolena`)], [false, 'failed', false]);
+
+    // A wide folder (#123): the warning first, the access after it; „vybrat užší“ opens the dialog again
+    let warn = gate<unknown>();
+    warned = () => warn.p;
+    access = async () => undefined;
+    pick = gate();
+    granted.length = 0;
+    done = run(v, 'Siroka');
+    pick.go({ path: TMP, real: null });
+    await wait(20);
+    const asked = [v.store.placing, [...granted]];
+    pick = gate();
+    warn.go(NARROWER_LABEL);
+    await wait(20);
+    const again = [v.store.placing, [...granted]];
+    pick.go(null);
+    eq(`#822 ${how}: a wide folder: waited for at the warning, not over the dialog opened again; nothing granted`, [asked, again, await done, v.store.placing, granted], [[true, []], [false, []], false, false, []]);
+    warn = gate();
+    pick = gate();
+    done = run(v, 'Siroka');
+    pick.go({ path: TMP, real: null });
+    await wait(20);
+    const before = [...granted];
+    warn.go(ALLOW_WIDE_LABEL);
+    eq(`#822 ${how}: … allowed: granted after the warning, saved there`, [before, !!(await done), granted, fs.existsSync(`${TMP}/Siroka/Siroka${EXT}`)], [[], true, [TMP], true]);
+    fs.rmSync(`${TMP}/Siroka`, { recursive: true });
+    warn = gate();
+    pick = gate();
+    granted.length = 0;
+    done = run(v, 'Siroka');
+    pick.go({ path: TMP, real: null });
+    await wait(20);
+    warn.go('Zrušit');
+    eq(`#822 ${how}: … the warning cancelled: nothing waits, nothing granted`, [await done, v.store.placing, await v.store.placed(), granted], [false, false, true, [null]]);
+  }
+  dialog = async () => null;
+  access = async () => undefined;
+  const main = fs.readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('main.ts: a branch beside its project: the same after the access to the folder', /await store\.afterPick\(async \(chosen\) => \{[^\n]*\n[^\n]*uložit větev', chosen \}\)\)\) throw e;\n\s*await store\.createLocal\(title, parent, still\);/.test(main) && main.includes("title: 'Potvrďte přístup ke složce', chosen })"), true);
 }
 
 // ---- a network folder, how long the reading takes

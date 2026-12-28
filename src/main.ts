@@ -2514,9 +2514,9 @@ const access: AccessGate | null =
           );
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
-        pick: async ({ defaultPath, directory }) => {
+        pick: async ({ defaultPath, directory, chosen }) => {
           // A folder: granted only after the check for a disk's root or the home folder (#123).
-          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce', chosen });
           const { open } = await import('@tauri-apps/plugin-dialog');
           // The type filter named in Czech on Windows: without one, its dialog shows „All Files (*.*)“ (#485).
           const filters = /Windows/.test(navigator.userAgent) ? [ALL_FILES] : undefined;
@@ -4411,8 +4411,11 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
         await store.createLocal(title, parent, still);
       } catch (e) {
         // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-        if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev' }))) throw e;
-        await store.createLocal(title, parent, still);
+        // (Closing the window waits from the moment the folder is confirmed, #822.)
+        await store.afterPick(async (chosen) => {
+          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev', chosen }))) throw e;
+          await store.createLocal(title, parent, still);
+        });
       }
     }
   } catch (e) {
