@@ -539,6 +539,20 @@ for (const ids of [['i1', 'a1'], ['a1', 'i2']]) {
   fire('cut');
   fire('paste');
   eq('a page that began inside the line', p.pageLock!.pages[1], { b: 'a1', o: 5, p: 2 });
+  // Above a paragraph that begins another page: that page stays its own, the line's one with the next paragraph.
+  await load(TWO(), (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 0, p: 2 }, { b: 's3', o: 0, p: 3 }] }));
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  select('s3', 0);
+  fire('paste');
+  eq('… pasted above another page', p.pageLock!.pages.map((x) => x.b), ['s1', 's2', 's3']);
+  // To an empty line above its place: the line goes, the page begins with what was cut.
+  await load([B('s1', 'INT. BYT', 'scene'), B('e', ''), B('a1', 'Petr.'), B('s2', 'EXT. LES', 'scene')], (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 0, p: 2 }] }));
+  select('a1', 0, 's2', 0);
+  fire('cut');
+  select('e', 0);
+  fire('paste');
+  eq('… to an empty line above its place', [page(), rows()], ['a1', ['s1|scene|INT. BYT', 'a1|action|Petr.', 's2|scene|EXT. LES']]);
   // A page that begins with the next scene stays its own.
   await load(TWO(), (q) => (q.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 's3', o: 0, p: 2 }] }));
   select('s2', 0, 's3', 0);
