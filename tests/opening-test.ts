@@ -25,7 +25,7 @@ const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
-const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
+const { BackupWriter, detachedMessage, neverJoined, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { merge3 } = await import('../src/local/merge');
 const { bigBackups } = await import('../src/local/bigbackup');
@@ -1394,6 +1394,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   L.w.shown = proj('Odpojený', 'Bez zámků');
   L.store.set({ kind: 'memory' }, 'Odpojený');
   const ok = await L.writer.keepForAccount('uT', null);
+  eq('#831 a backup of the own project opened from its live copy is not „nepřipojený“, a colleague’s is', [true, undefined].map((own) => neverJoined({ used: true, data: { project: newProject(), loc: { kind: 'memory' }, guestPid: null, owner: 'uT', own } as never })), [false, true]);
   const { listDeviceCopies } = await import('../src/local/devicecopies');
   const names = async (who: string | null) => (await listDeviceCopies(who)).filter((c) => c.title === 'Odpojený').length;
   eq('#584: no room in the backup – a copy only its account sees', [ok, await names('uT'), await names('uJiny'), await names(null)], [true, 1, 0, 0]);

@@ -137,6 +137,8 @@ export interface BackupWriterHost {
   guestPid(): string | null | undefined;
   /** The account the open project belongs to as a colleague's (D-204); null / missing = not one. */
   copyOwner?(): string | null;
+  /** … and it is that account's own (#831). */
+  ownCopy?(): boolean;
   /** The shared project without a file now holds this content (F6b). */
   noteFile(key: string, content: string): void;
   /**
@@ -403,7 +405,7 @@ export class BackupWriter {
       dirty: h.dirty(),
       guestPid: h.guestPid() ?? null,
       // A colleague's project (also after its session or sharing ended) is its account's only (D-204).
-      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner() } : {}),
+      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner(), ...(h.ownCopy?.() ? { own: true } : {}) } : {}),
       ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
       backupId: this.id,
       at: Date.now(),
@@ -454,7 +456,7 @@ export class BackupWriter {
     if (h.store.newer === 'opened') return null;
     // Taken at once: another project is loaded right after.
     const project = JSON.parse(JSON.stringify(h.project())) as Project;
-    return { project, loc: { kind: 'memory' }, name: h.store.name, dirty: h.dirty(), guestPid, owner, backupId: this.id, at: Date.now(), pending: false };
+    return { project, loc: { kind: 'memory' }, name: h.store.name, dirty: h.dirty(), guestPid, owner, ...(h.ownCopy?.() ? { own: true } : {}), backupId: this.id, at: Date.now(), pending: false };
   }
 
   /**
@@ -523,7 +525,10 @@ export class BackupWriter {
       // A newer app's version (nothing written here): the backup it came from stays as it is, the window leaves it.
       // Joined, but not stored in the shared copy: a copy of its own – joining the project would replace it.
       const joined = guestPid ? stored.catch(() => false) : Promise.resolve(false);
-      const kept = await this.h.backups.keepAndLeave?.(data && joined.then((ok) => (ok ? data : { ...data, guestPid: null })));
+      const ownPid = data?.own && data.project.share?.pid;
+      const kept = await this.h.backups.keepAndLeave?.(
+        data && (ownPid ? stored.catch(() => false).then((ok) => (ok ? { ...data, ownPid } : data)) : joined.then((ok) => (ok ? data : { ...data, guestPid: null }))),
+      );
       if (!data || kept === 'ok' || (await joined)) return true;
       return (await this.keepCopy(data, owner, guestPid)) || (agreed && 'file');
     })();
@@ -663,10 +668,10 @@ export function copiedNote(title: string, kept = true): string {
 }
 
 /** Of a colleague's project loaded again that is not joined to any sharing (#767). */
-export const UNJOINED = 'Projekt pochází od kolegy a není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
+export const UNJOINED = 'Projekt není připojený ke sdílení – co do něj napíšete, se kolegům neodešle. Uložte si ho přes Soubor → Uložit jako.';
 
 /** A backup opened with its content: of a colleague's project without a sharing to join, not a file (#767). */
-export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && (o.data.loc?.kind ?? 'memory') === 'memory';
+export const neverJoined = (o: { used: boolean; data: BackupData }): boolean => o.used && !!o.data.owner && !o.data.guestPid && !o.data.own && (o.data.loc?.kind ?? 'memory') === 'memory';
 
 /** Written into a colleague's project shown before it was joined to its sharing: the shared version took its place (#767). */
 export const unjoinedCopyNote = (title: string): string =>
@@ -916,7 +921,9 @@ export interface OpenerHost {
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
   /** The project just loaded from a backup is a colleague's, opened under this account (D-204; null = not one). */
-  setCopyOwner?(uid: string | null): void;
+  setCopyOwner?(uid: string | null, own?: boolean): void;
+  /** The project's file on Drive is gone (`drive:<id>`, #831). */
+  fileGone?(loc: string): void;
   notify(msg: string): void;
   /** A project is open, this is to be said about the backup of it that waited (#739). */
   opened?(note: OpenedNote): void;
@@ -1522,7 +1529,8 @@ export class ProjectOpener {
         if (!o.still()) return res('stale');
       }
       this.h.load(p);
-      this.h.setCopyOwner?.(owner);
+      this.h.setCopyOwner?.(owner, !!data.own);
+      if (detached === 'gone') this.h.fileGone?.(locKeyOf(loc)!);
       if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
         // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
         store.set({ kind: 'memory' }, name);

@@ -499,6 +499,9 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const d = (x: object) => ({ project: newProject(), loc: { kind: 'memory' }, guestPid: 'pG', owner: 'uT', ...x }) as BackupData;
   const list = [d({ at: 1 }), d({ at: 1, unsent: true }), d({ at: 1, next: ['wbak:a-b-c'] }), d({ at: 9 })].map((data, i) => ({ data, info: describe(`s${i}`, data) }));
   eq('a colleague’s: the older backup goes, never one closed before its edits were stored', list.map((e) => supersededGuest(e.data, e.info.at, list)), [true, false, false, false]);
+  const o = (x: object) => ({ project: newProject(), loc: { kind: 'memory' }, guestPid: null, owner: 'uT', own: true, ...x }) as BackupData;
+  const mine = [o({ at: 1, ownPid: 'pO' }), o({ at: 1 }), o({ at: 1, ownPid: 'pO', owner: 'uX' }), o({ at: 9, ownPid: 'pO' })].map((data, i) => ({ data, info: describe(`o${i}`, data) }));
+  eq('#831 the own one without a file: the older of two closed by signing out goes, never one not stored or of another account', mine.map((e) => supersededGuest(e.data, e.info.at, mine)), [true, false, false, false]);
 }
 
 // ==================================================================== hiding it

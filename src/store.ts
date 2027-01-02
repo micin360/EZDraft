@@ -4522,6 +4522,9 @@ export class ProjectStore {
     }
     this.set({ kind: 'local', dir: u.dir, file }, u.name, key);
     this.loadedOwn = own && this.locks!.holds(key!);
+    const at = locKeyOf(this.loc)!;
+    const wrote = this.bases.get(at)?.content;
+    if (wrote !== undefined) this.fileAt = { loc: at, content: wrote }; // (written before it was bound, #831)
     this.newerAt.delete(`local:${u.dir}/${file}`);
     this.host.setRev(p.rev);
     this.lockChanged();
@@ -4801,6 +4804,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
+    this.fileAt = { loc: `drive:${r.file.id}`, content };
     this.host.setRev(p.rev);
     nameDrive(r.file.id, r.name);
     this.know(r.file.id, uid, content, { fresh: true });
