@@ -708,7 +708,7 @@ native = true;
     return { w, r: r.r, path };
   };
   let asks = 0;
-  const leave = (w: W) => saveAndLeave({ store: w.store, leave: async () => undefined, reconnect() {}, ask: async () => (asks++, false) });
+  const leave = (w: W) => saveAndLeave({ store: w.store, kept: async () => true, leave: async () => undefined, reconnect() {}, ask: async () => (asks++, false) });
   const a = await restored('Zmizely', false);
   eq('#841 the file gone, nothing unsaved: left without a question, nothing made at the old place', [a.r, a.w.store.loc.kind, await leave(a.w), asks, a.w.store.pending, fs.existsSync(a.path)], [true, 'local', true, 0, false, false]);
   // Something written in it: asked
@@ -719,6 +719,170 @@ native = true;
   const b = await restored('Zmizely2', true);
   eq('#841 … its backup had unsaved changes: asked', [await leave(b.w), asks, b.w.store.pending], [false, 1, true]);
   for (const x of [a, b]) x.w.store.set({ kind: 'memory' }, 'konec');
+}
+
+// ---- #841: … and what it holds is never lost by that: the window's backup stays and is offered
+{
+  const { BackupWriter, OpenAttempts, ProjectOpener, saveAndLeave, savedOrKept } = await import('../src/opening');
+  const { WindowBackups } = await import('../src/local/backup');
+  const { bigBackups } = await import('../src/local/bigbackup');
+  const { FakeStorage } = await import('./fakes/storage');
+  let disk = new FakeStorage();
+  let asks = 0;
+  /** A window of the desktop app, put together as main.ts does it. */
+  const app = (big = bigBackups()) => {
+    const w = win();
+    const backups = new WindowBackups({ storage: disk, session: new FakeStorage(), locks: lh.client(w.id), big, track: true, sudden: true });
+    const attempts = new OpenAttempts({ project: () => w.shown, store: w.store });
+    const writer: InstanceType<typeof BackupWriter> = new BackupWriter({ backups, store: w.store, project: () => ({ ...w.shown }), shown: () => w.shown, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts });
+    (w.store as unknown as { host: { changed(): void } }).host.changed = () => writer.storeChanged();
+    const ask = async () => (asks++, false);
+    const told: string[] = [];
+    const opener = new ProjectOpener({
+      store: w.store, backups, attempts, writer, errMsg: String, afterOpen() {}, setDirty() {}, setPendingShared() {}, addRecent() {},
+      notify: (m: string) => void told.push(m),
+      load: (p: Project, same = false) => (writer.projectLoaded(same), (w.shown = p), writer.schedule()),
+      beforeSwitch: () => saveAndLeave({ store: w.store, kept: () => writer.keepsGone(true), leave: async () => undefined, reconnect() {}, ask }),
+    } as never);
+    /** The window closes (main.ts: `WindowClosing`); false = it asked. */
+    const close = async () => {
+      if (!(await savedOrKept(w.store, () => writer.keepsGone()))) return ask();
+      await writer.settle();
+      await backups.closing();
+      end();
+      return true;
+    };
+    const end = () => {
+      writer.cancel();
+      w.store.set({ kind: 'memory' }, 'konec');
+      writer.cancel();
+      lh.crash(w.id);
+      lb.crash(w.id);
+    };
+    const offered = async () => Promise.all((await backups.list()).map(async (b) => [b.title, !!b.gone, ((await backups.readFull(b.id))?.project as Project | undefined)?.blocks[0].text.slice(0, 20)]));
+    return { w, backups, writer, opener, close, end, offered, told, text: () => w.shown.blocks[0].text.slice(0, 20) };
+  };
+  const named = (title: string, text: string) => {
+    const p = project(text);
+    p.meta.title = title;
+    return normalizeProject(JSON.parse(JSON.stringify(p)));
+  };
+  /** The project was open in the last run; then `outside` the app something happened to its folder. */
+  const lastRun = async (name: string, text: string, outside: (dir: string) => void) => {
+    disk = new FakeStorage();
+    asks = 0;
+    const path = put(`${name}/${name}${EXT}`, named(name, text));
+    const a = app();
+    await a.backups.start();
+    await a.opener.openPath(path);
+    await a.writer.write();
+    await a.close();
+    outside(`${BASE}/${name}`);
+    return path;
+  };
+  const gone = (dir: string) => fs.rmSync(dir, { recursive: true });
+  const until = async (c: () => Promise<boolean>) => {
+    for (let i = 0; i < 100 && !(await c()); i++) await wait(20);
+  };
+  const other = put(`Jiny841/Jiny841${EXT}`, named('Jiny841', 'Jiný text.'));
+
+  await lastRun('Smazana', 'Jen v záloze.', gone);
+  let b = app();
+  let r = await b.opener.restoreLast();
+  const shown = [r.r, b.text()];
+  await b.opener.openPath(other);
+  await b.writer.write();
+  eq('#841 the folder deleted, another project opened: not asked, the content offered', [shown, asks, b.text(), await b.offered()], [[true, 'Jen v záloze.'], 0, 'Jiný text.', [['Smazana', true, 'Jen v záloze.']]]);
+  await b.close();
+  let c = app();
+  r = await c.opener.restoreLast();
+  eq('#841 … after the next start too, beside the project open last', [r.r, c.text(), await c.offered()], [true, 'Jiný text.', [['Smazana', true, 'Jen v záloze.']]]);
+  const [{ id }] = await c.backups.list();
+  await c.opener.restoreBackup(id);
+  const back = [c.text(), await c.offered(), c.w.store.locKey];
+  await c.opener.openPath(other);
+  eq('#841 … restored from there and left again: not asked, offered again once', [back, asks, await c.offered()], [['Jen v záloze.', [], `local:${BASE}/Smazana/Smazana${EXT}`], 0, [['Smazana', true, 'Jen v záloze.']]]);
+  c.end();
+
+  await lastRun('Zavrena', 'Zavřené okno.', gone);
+  b = app();
+  await b.opener.restoreLast();
+  const closedNow = await b.close();
+  const beside = app();
+  await beside.backups.start({ abandoned: false });
+  const listed = await beside.offered();
+  beside.end();
+  c = app();
+  r = await c.opener.restoreLast();
+  eq('#841 the folder deleted, the window closed: not asked; a window there offers it, the next start shows it', [closedNow, asks, listed, r.r, c.text()], [true, 0, [['Zavrena', true, 'Zavřené okno.']], true, 'Zavřené okno.']);
+  await c.opener.openPath(other);
+  eq('#841 … then another project opened: still not asked, offered', [asks, c.text(), await c.offered()], [0, 'Jiný text.', [['Zavrena', true, 'Zavřené okno.']]]);
+  c.end();
+
+  // The folder only renamed: nothing is left to offer once the project is opened from there
+  const moved = (to: string, then?: (path: string) => void) => (dir: string) => {
+    fs.renameSync(dir, `${BASE}/${to}`);
+    then?.(`${BASE}/${to}/${dir.split('/').pop()}${EXT}`);
+  };
+  await lastRun('Slozka', 'Přejmenovaná.', moved('Slozka jinak'));
+  b = app();
+  await b.opener.restoreLast();
+  await b.opener.openPath(other);
+  await b.writer.write();
+  const meanwhile = await b.offered();
+  await b.opener.openPath(`${BASE}/Slozka jinak/Slozka${EXT}`);
+  await until(async () => !(await b.backups.list()).length);
+  eq('#841 the folder renamed: offered until the project is opened from there, then gone by itself', [meanwhile, asks, b.text(), await b.offered(), read(`Slozka jinak/Slozka${EXT}`).includes('Přejmenovaná.')], [[['Slozka', true, 'Přejmenovaná.']], 0, 'Přejmenovaná.', [], true]);
+  b.end();
+  await lastRun('Rovnou', 'Rovnou odtud.', moved('Rovnou jinak'));
+  b = app();
+  await b.opener.restoreLast();
+  await b.opener.openPath(`${BASE}/Rovnou jinak/Rovnou${EXT}`);
+  await until(async () => !(await b.backups.list()).length);
+  eq('#841 … opened from there right away: nothing left', [asks, b.w.store.locKey, await b.offered()], [0, `local:${BASE}/Rovnou jinak/Rovnou${EXT}`, []]);
+  b.end();
+  await lastRun('Zmenena', 'Původní.', moved('Zmenena jinak', (p) => fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('Původní.', 'Přepsané.'))));
+  b = app();
+  await b.opener.restoreLast();
+  await b.opener.openPath(`${BASE}/Zmenena jinak/Zmenena${EXT}`);
+  await wait(300);
+  eq('#841 … its file there says something else: the backup stays', [asks, b.text(), await b.offered()], [0, 'Přepsané.', [['Zmenena', true, 'Původní.']]]);
+  b.end();
+
+  // No room for it in localStorage: its content is in the database
+  const LONG = `Velký obsah. ${'x'.repeat(300_000)}`;
+  const crowded = async (name: string, outside: (dir: string) => void, big?: ReturnType<typeof bigBackups>) => {
+    await lastRun(name, LONG, outside);
+    const x = app(big);
+    await x.opener.restoreLast();
+    disk.limit = 200_000;
+    await x.opener.openPath(other);
+    return x;
+  };
+  const rows = () => [...Object.values(disk.snapshot())].filter((v) => v.startsWith('{"big":"wbak:')).length;
+  b = await crowded('Velka', gone);
+  eq('#841 a big project, its folder deleted: not asked, offered from the database', [asks, b.text(), rows(), await b.offered()], [0, 'Jiný text.', 1, [['Velka', true, LONG.slice(0, 20)]]]);
+  const [{ id: bigId }] = await b.backups.list();
+  await b.opener.restoreBackup(bigId);
+  await b.close();
+  c = app();
+  r = await c.opener.restoreLast();
+  eq('#841 … restored, the window closed: the next start has it', [asks, r.r, c.text(), c.w.shown.blocks[0].text.length], [0, true, LONG.slice(0, 20), LONG.length]);
+  c.end();
+  b = await crowded('Velka2', moved('Velka2 jinak'));
+  const kept = (await b.offered()).length;
+  await b.opener.openPath(`${BASE}/Velka2 jinak/Velka2${EXT}`);
+  await until(async () => !(await b.backups.list()).length);
+  eq('#841 … its folder renamed and opened from there: nothing left', [asks, kept, b.w.shown.blocks[0].text.length, await b.offered()], [0, 1, LONG.length, []]);
+  b.end();
+  // Kept nowhere: asked, as before
+  b = await crowded('Plno', gone, { ...bigBackups(), put: async () => null, putNow: () => null });
+  eq('#841 no room for it anywhere: asked, the project stays', [asks, b.text()], [1, LONG.slice(0, 20)]);
+  b.end();
+  const single = new BackupWriter({ backups: { write: async () => 'ok', supported: false }, store: { loc: { kind: 'local', dir: 'x', file: 'y' }, goneUnchanged: true }, project: () => newProject(), shown: () => newProject(), dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts: { midSwitch: () => false, generation: 0 } } as never);
+  eq('#841 one backup for all windows (no Web Locks): kept on closing, never when another project takes its place', [await single.keepsGone(), await single.keepsGone(true)], [true, false]);
+  const main = fs.readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
+  eq('#841 main.ts: wired', [main.includes('saveAndLeave({ store, kept: () => writer.keepsGone(true), leave:'), main.includes('writer.projectLoaded(same);')], [true, true]);
 }
 
 // ---- a folder picked for a project: closing the window waits for the answer of the dialog too (#840)

@@ -534,7 +534,7 @@ const title = () => {
   const src = (await import('node:fs')).readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const has = (s: string) => src.includes(s);
   eq('main.ts: the dialog is saved when the project closes, without a question; the language only when chosen', [/function finishEditing\(\) \{[^}]*titleView\.finish\(\);[^}]*d\.close\(\)/.test(src), has("if (closing) return titleStep(next, state.project.pageSize);"), has('ok === true && chosen && setProjectLang(lang)'), has("titleStepNow(s) || 'changed'")], [true, true, true, true]);
-  eq('main.ts: … and when the window closes', [/footnotes\.close\(true\);\n\s*titleView\.finish\(\);\n\s*if \(state\.localEdit\) refresh\(\);\n\s*cloud\.sendNow\(\);[^\n]*\n\s*\},\n\s*save: async \(\) => !store\.pending \|\| \(await store\.saveCurrent\(\)\) \|\| store\.goneUnchanged,/.test(src), has('|| titleView.isDirty() ||')], [true, true]);
+  eq('main.ts: … and when the window closes', [/footnotes\.close\(true\);\n\s*titleView\.finish\(\);\n\s*if \(state\.localEdit\) refresh\(\);\n\s*cloud\.sendNow\(\);[^\n]*\n\s*\},\n\s*save: \(\) => savedOrKept\(store, \(\) => writer\.keepsGone\(\)\),/.test(src), has('|| titleView.isDirty() ||')], [true, true]);
   eq('main.ts: another version of a footnote goes into the script', [has("const marksToo = JSON.stringify(p.textMarks ?? []) !== JSON.stringify(before.textMarks ?? []);"), has('const marksDiffer = marksToo ||'), has('side || marksToo ? (p.textMarks ?? []) : undefined')], [true, true, true]);
 }
 {

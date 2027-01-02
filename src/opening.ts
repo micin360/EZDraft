@@ -126,8 +126,8 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon' | 'id' | 'log'>>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave' | 'writeNow' | 'soon' | 'id' | 'log' | 'supported'>>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error' | 'goneUnchanged'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -197,6 +197,8 @@ export class BackupWriter {
   private quotaWarned = false;
   /** The last backup could not hold the content of the project shown (#652). */
   private unkept = false;
+  /** The backup holds the project shown whole because its file is gone (#841): never replaced by the next project's. */
+  private gone = false;
   /** `pending` as written into the backup last. */
   private writtenPending = false;
   /** What the last backup was made of (`mark`). */
@@ -340,6 +342,7 @@ export class BackupWriter {
       this.unkept = false;
       this.quotaWarned = false;
       this.writtenPending = pending;
+      this.gone = !!data.gone;
       this.noteHeld(key, data.project as Project);
     };
     // Changed again before its row got there: the journal is told from it at once.
@@ -375,7 +378,7 @@ export class BackupWriter {
 
   private mark(): string {
     const { store, backups } = this.h;
-    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.(), this.h.guestPid() ?? null]);
+    return JSON.stringify([this.id, backups.id, this.changes, store.pending, this.h.dirty(), store.loc, !!this.h.unsent?.(), this.h.guestPid() ?? null, !!store.goneUnchanged]);
   }
 
   /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). True = it holds what is shown now. */
@@ -391,11 +394,24 @@ export class BackupWriter {
     return this.written === this.mark();
   }
 
+  /**
+   * The project's file is gone and nothing else is unsaved (#841): is all of it in the backup, which stays when the window
+   * closes – or goes on with another project (`leaving`; without Web Locks the next project takes its place)?
+   */
+  async keepsGone(leaving = false): Promise<boolean> {
+    return !(leaving && this.h.backups.supported === false) && (await this.settle());
+  }
+
+  /** In the backup it is told as work that is in no file. */
+  private get unsaved(): boolean {
+    return this.h.store.pending || !!this.h.store.goneUnchanged;
+  }
+
   /** What the backup is to hold now. */
   private content() {
     const h = this.h;
     const project = h.project();
-    const pending = h.store.pending;
+    const pending = this.unsaved;
     // Taken with the content: the version of the local file it was made from (#490).
     const base = h.store.loc.kind === 'local' ? h.store.baseMark?.() : undefined;
     const held = project.share || h.guestPid() ? heldNow.of?.() : null; // (#742)
@@ -411,6 +427,7 @@ export class BackupWriter {
       backupId: this.id,
       at: Date.now(),
       pending,
+      ...(h.store.goneUnchanged ? { gone: true as const } : {}),
       ...(base ? { base } : {}),
       ...(held ? { held } : {}),
       ...(this.changes !== this.loadedAt && h.unsent?.() ? { unsent: true } : {}),
@@ -430,8 +447,8 @@ export class BackupWriter {
 
   /** Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073). */
   storeChanged() {
-    if (this.h.store.pending !== this.writtenPending) this.schedule();
-    if (this.h.store.pending !== this.loggedPending) this.logSoon(); // (saved: the changes from now on are made from another version of the file)
+    if (this.unsaved !== this.writtenPending) this.schedule();
+    if (this.unsaved !== this.loggedPending) this.logSoon(); // (saved: the changes from now on are made from another version of the file)
     this.tellUnkept();
   }
 
@@ -535,8 +552,11 @@ export class BackupWriter {
     })();
   }
 
-  /** Another project loaded: another backup (and never the sample's). */
-  projectLoaded() {
+  /** Another project loaded (`same`: this one again): another backup (and never the sample's). */
+  projectLoaded(same = false) {
+    // All there is of the one before (#841): its backup stays as it is, offered on the Projects page.
+    if (this.gone && !same) void this.h.backups.keepAndLeave?.(null);
+    this.gone = false;
     this.held = null;
     this.unkept = false;
     this.quotaWarned = false;
@@ -630,6 +650,7 @@ export class BackupWriter {
     }
     if (r !== 'ok') return false;
     this.written = mark;
+    if (id === this.id) this.gone = !!data.gone;
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -711,6 +732,15 @@ export function weigh(data: BackupData, file: Project, content: string): Weighed
     return { kept, lost: false, ahead: kept && goesOn(file, own) && (data.loc?.kind === 'drive' || (data.loc?.kind === 'local' && data.base === contentMark(content))) ? own : null };
   } catch {
     return { kept: true, lost: false, damaged: true, ahead: null };
+  }
+}
+
+/** Everything in the backup is in the file (`content`) too. */
+function holdsAll(content: string, data: BackupData): boolean {
+  try {
+    return sameContent(normalizeProject(JSON.parse(content)), normalizeProject(data.project));
+  } catch {
+    return false;
   }
 }
 
@@ -867,6 +897,8 @@ export async function saveAsStep(h: { save(): Promise<boolean>; still(): boolean
 /** What leaving the open project (before another one is opened) needs. */
 export interface LeaveHost {
   store: Pick<ProjectStore, 'pending' | 'error' | 'readOnly' | 'saveCurrent'> & Partial<Pick<ProjectStore, 'goneUnchanged'>>;
+  /** The project whose file is gone stays whole in its backup (`keepsGone`); missing = it doesn't. */
+  kept?(): Promise<boolean>;
   /** Leaves the live session of a shared project (nothing when none is open). */
   leave(): Promise<void>;
   /** Back to the live session (the switch was cancelled after leaving it). */
@@ -878,6 +910,15 @@ export const unsavedSwitchQuestion = (error: string | null) =>
   `Poslední změny se nepodařilo uložit${error ? ` (${inBrackets(error)})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
 
 /**
+ * Nothing of the project is lost by leaving it or closing its window: saved – or its file is gone, nothing else is unsaved,
+ * and its backup holds all of it and stays (#841). False = the user is asked.
+ */
+export async function savedOrKept(store: LeaveHost['store'], kept: () => Promise<boolean>): Promise<boolean> {
+  if (store.pending && !(await store.saveCurrent()) && !store.goneUnchanged) return false;
+  return !store.goneUnchanged || kept();
+}
+
+/**
  * Saves the open project and leaves its live session before another project is opened. False = stay
  * (a failed save, the user cancelled). Saved again after leaving: collaborators' changes shown while
  * saving are otherwise only in the device's shared copy, not in the owner's file (D-034, #33). Asked at
@@ -887,7 +928,7 @@ export const unsavedSwitchQuestion = (error: string | null) =>
 export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
   let accepted = false;
   const saved = async () => {
-    if (!h.store.pending || (await h.store.saveCurrent()) || h.store.goneUnchanged) return true;
+    if (await savedOrKept(h.store, async () => !!(await h.kept?.()))) return true;
     // Accepted already: tried once more quietly (it may work now), never asked again.
     return accepted || (accepted = await h.ask(unsavedSwitchQuestion(h.store.error)));
   };
@@ -900,7 +941,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'recoverAll' | 'waiting' | 'isTold' | 'untold' | 'stillUntold'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'recoverAll' | 'waiting' | 'dropGone' | 'isTold' | 'untold' | 'stillUntold'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). `same` = the open one again: what is written and not sent stays (#761). */
@@ -1025,6 +1066,7 @@ export class ProjectOpener {
   private async bringBack(content: string, still: () => boolean): Promise<OpenedNote | null> {
     const { store, backups, writer, attempts } = this.h;
     const key = store.locKey;
+    if (key?.startsWith('local:')) void backups.dropGone?.(key, (d) => holdsAll(content, d)).catch(() => undefined); // (not waited for)
     if (!key || !backups.waiting || !backups.speaks) return null;
     const shown = attempts.shown();
     // (A merge changes the project shown in place: its stamp tells.)
@@ -1565,7 +1607,7 @@ export class ProjectOpener {
         const mine = await store.claimLock();
         // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
         if (!o.still()) return res('stale', true);
-        if (mine) store.restoredFromBackup(!!(data.pending || data.dirty));
+        if (mine) store.restoredFromBackup(!!((data.pending && !data.gone) || data.dirty));
         else if (loc.kind === 'local' && (data.pending || data.dirty)) {
           // A shared local file edited in another window (D-203), not readable now: unsaved work never stays bound
           // to it read-only (taking editing over would replace it) – opened unsaved, as a copy.

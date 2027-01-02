@@ -584,6 +584,15 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await hub.show();
   await settle();
   eq('#656 another project open: among the backups', [again(), texts(document.querySelector('.hub-continue'), '.hub-title'), sec()?.querySelector('h2')?.textContent, texts(sec(), '.hub-title')], [null, ['Otevřený'], 'Projekty k obnovení', ['Odesílaný']]);
+  // A project whose file was gone when it was left (#841)
+  {
+    const before = list;
+    list = [info('u3', { title: 'Zmizelý', kind: 'local', locKey: 'local:C:/x/Z.aidraft.json', fileName: 'Z.aidraft.json', unopened: undefined, unsaved: true, gone: true })];
+    await hub['refreshBackups']();
+    eq('#841 its file gone: among the unsaved backups, said why', [sec()?.querySelector('h2')?.textContent, texts(sec(), '.hub-badge'), /^Soubor projektu nebyl na svém místě/.test(texts(sec(), '.hub-elsewhere')[0] ?? ''), texts(sec(), '.hub-backup-actions .btn')], ['Neuložené zálohy z jiných oken', ['Soubor chybí'], true, ['Obnovit', 'Stáhnout', 'Zahodit']]);
+    list = before;
+    await hub['refreshBackups']();
+  }
   // The sample shown at start: never „Pokračovat“ instead of it; back once there is nothing to open again
   host.sampleShown = () => true;
   hub.hide();

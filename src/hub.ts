@@ -1368,7 +1368,7 @@ export class ProjectsHub {
     // Outlined (information); amber only while its window may still run.
     if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
     // A file's backup with changes not yet in it (#66) – not „unsaved“ like a project without a file.
-    if (b.unsaved) badges.append(h('span', 'hub-badge', b.locKey ? 'Změny mimo soubor' : 'Neuloženo'));
+    if (b.unsaved) badges.append(h('span', 'hub-badge', b.gone ? 'Soubor chybí' : b.locKey ? 'Změny mimo soubor' : 'Neuloženo'));
     if (b.unopened) badges.append(h('span', 'hub-badge', b.left ? 'Otevírání přerušeno' : 'Nepodařilo se otevřít'));
     if (badges.childElementCount) body.append(badges);
     // The old single key: written without a lock, whether its window still runs can't be told (#103).
@@ -1395,6 +1395,7 @@ export class ProjectsHub {
         b.elsewhere ? `Zavřete to okno, pak půjde záloha obnovit nebo zahodit.${b.place ? '' : ' Stáhnout ji můžete hned.'}`
         : b.here && outside ? 'Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny. Stáhnout nebo zahodit ji můžete hned.'
         : b.here ? `Obnovit půjde, až tu otevřete jiný projekt. ${b.place ? 'Zahodit' : 'Stáhnout nebo zahodit'} ji můžete hned.`
+        : b.gone ? 'Soubor projektu nebyl na svém místě (přejmenovaný, přesunutý nebo smazaný). Máte-li ho jinde, otevřete ho odtamtud. Jinak zálohu obnovte a uložte přes Soubor → Uložit jako.'
         : 'Změny v ní nemusí být v souboru. Pokud se liší, Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny.',
       );
       hint.id = `${tid}-elsewhere`;

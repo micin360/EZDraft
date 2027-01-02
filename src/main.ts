@@ -164,7 +164,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { localLockKey, lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, savedOrKept, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
 import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsavedQuestion, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
@@ -4137,7 +4137,7 @@ function loadProject(p: Project, same = false) {
   }, 3000);
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
-  writer.projectLoaded();
+  writer.projectLoaded(same);
   restoredNote = null;
   copiedTell = null;
   unjoined = null;
@@ -4282,7 +4282,7 @@ const beforeSwitch = (same = false): Promise<boolean> => {
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
     // storage full): asked, as when closing the app.
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-    () => saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
+    () => saveAndLeave({ store, kept: () => writer.keepsGone(true), leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
   ]);
 };
 
@@ -6675,7 +6675,7 @@ if (isTauri()) {
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
-    save: async () => !store.pending || (await store.saveCurrent()) || store.goneUnchanged,
+    save: () => savedOrKept(store, () => writer.keepsGone()),
     placed: () => store.placed(),
     unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),
     busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),
