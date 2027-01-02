@@ -10,10 +10,11 @@
  * (null) – never half of a split / joined element (duplicated text) or a merged scene without its links.
  * Pure (no DOM), never changes its inputs.
  */
-import type { Block } from './types';
+import { hasOwn, type Block } from './types';
 import { textDiff } from './revisions';
 import { imageFromKey, imageKey } from './scriptimages';
-import { keepNotes, noteIds, shiftMany, sameSpans, tidy, type Span } from './textmarks';
+import { changedPlaces, keepNotes, noteIds, shiftMany, sameSpans, tidy, type Span } from './textmarks';
+import { stableStringify } from './cloud/engine';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
@@ -63,6 +64,136 @@ export function mergeText(base: string, mine: string, theirs: string): string | 
   if (L.p <= R.oldEnd && R.p <= L.oldEnd) return null;
   const [first, second] = L.p < R.p ? [L, R] : [R, L];
   return base.slice(0, first.p) + first.ins + base.slice(first.oldEnd, second.p) + second.ins + base.slice(second.oldEnd);
+}
+
+interface Place {
+  at: number;
+  end: number;
+  ins: string;
+}
+
+/** The places `base` and `text` differ in. */
+function placesOf(base: string, text: string): Place[] {
+  const many = changedPlaces(base, text);
+  if (many) return many.map((h) => ({ at: h.a, end: h.ae, ins: text.slice(h.b, h.be) }));
+  const { p, oldEnd, ins } = region(base, text);
+  return [{ at: p, end: oldEnd, ins }];
+}
+
+/**
+ * Everywhere the change may have been made with the same result (one of two same lines deleted: either of them). A
+ * difference is always found at the last such place.
+ */
+function reach(base: string, { at, end, ins }: Place): [number, number] {
+  if (ins && at < end) return [at, end];
+  const x = ins || base.slice(at, end);
+  let l = 0;
+  while (l < at && base[at - 1 - l] === x[x.length - 1 - (l % x.length)]) l++;
+  return [at - l, end];
+}
+
+const blank = (c: string | undefined) => c !== undefined && /\s/.test(c);
+/** Start of the word `i` is in or right after. */
+function wordStart(s: string, i: number): number {
+  while (i > 0 && !blank(s[i - 1])) i--;
+  return i;
+}
+/** End of the word `i` is in or right before. */
+function wordEnd(s: string, i: number): number {
+  while (i < s.length && !blank(s[i])) i++;
+  return i;
+}
+
+/** Whether two changes can't be put together for certain: one may be where the other is, or both are in one number. */
+function meet(base: string, a: Place, b: Place): boolean {
+  const [[a1, a2], [b1, b2]] = [reach(base, a), reach(base, b)];
+  if (a1 <= b2 && b1 <= a2) return true;
+  const [l, r] = a.at < b.at ? [a, b] : [b, a];
+  const number = (x: Place) => /\d/.test(base.slice(wordStart(base, x.at), wordEnd(base, x.end)) + x.ins);
+  // („10 000“, „1 3/8“, „1h 30m“: one number with spaces – no word of letters only stands between.)
+  const words = base.slice(l.end, r.at).split(/\s+/).slice(1, -1);
+  return number(l) && number(r) && words.every((w) => /\d/.test(w) || !/\p{L}/u.test(w));
+}
+
+/**
+ * `mergeText` also where a side changed several places (a collaborator wrote before and after the step's one). Then the
+ * nearest word on each side of the step's places (or the rest of the word it is in) must be there too, else it isn't
+ * certain where the step belongs. Two changes of one number (a time, a shot's number, a sum) are never put together
+ * into a third one.
+ */
+function mergePlaces(base: string, mine: string, theirs: string): string | null {
+  if (mine === base) return theirs;
+  if (theirs === base || theirs === mine) return mine;
+  const one = mergeText(base, mine, theirs);
+  const places = (t: string): Place[] => {
+    if (one === null) return placesOf(base, t);
+    const { p, oldEnd, ins } = region(base, t);
+    return [{ at: p, end: oldEnd, ins }];
+  };
+  const [L, R] = [places(mine), places(theirs)];
+  for (const l of L) {
+    if (R.some((r) => meet(base, l, r))) return null;
+    if (one !== null) continue;
+    let [from, to] = [l.at, l.end];
+    while (from > 0 && blank(base[from - 1])) from--;
+    while (to < base.length && blank(base[to])) to++;
+    [from, to] = [wordStart(base, from), wordEnd(base, to)];
+    if (R.some((r) => from <= r.end && r.at <= to)) return null;
+  }
+  return one ?? [...L, ...R].sort((a, b) => b.at - a.at).reduce((s, x) => s.slice(0, x.at) + x.ins + s.slice(x.end), base);
+}
+
+/** An item (a card, a shot, a translation, a day …) as its fields. */
+export type Fields = Record<string, unknown>;
+
+/**
+ * Zpět / Znovu of one item of the workspaces' histories (D-278): the step's change `from` -> `to` put onto the item as it
+ * is now, field by field. `texts` = the written texts with their longest length, put together by the places changed; any
+ * other field is one value. Fields of `skip` stay as they are now. null = it can't be (the same field or the same place
+ * of a text changed meanwhile, or together they are too long).
+ */
+export function rebaseFields(from: Fields, to: Fields, cur: Fields, texts: Readonly<Record<string, number>>, skip: readonly string[] = []): Fields | null {
+  const same = (a: unknown, b: unknown) => stableStringify(a ?? null) === stableStringify(b ?? null);
+  const out: Fields = { ...cur };
+  for (const k of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    const [f, t, c] = [from[k], to[k], cur[k]];
+    if (skip.includes(k) || same(f, t) || same(c, t)) continue;
+    let v = t;
+    if (!same(c, f)) {
+      const [a, b, now] = [f ?? '', t ?? '', c ?? ''];
+      if (!hasOwn(texts, k) || typeof a !== 'string' || typeof b !== 'string' || typeof now !== 'string') return null;
+      // (Spaces at the ends are tidied away by loading and sharing: no change of theirs.)
+      const text = now.trim() === a.trim() ? b : mergePlaces(a, b, now);
+      if (text === null || text.length > texts[k]) return null;
+      v = text || typeof t === 'string' ? text : undefined;
+    }
+    if (v === undefined) delete out[k];
+    else out[k] = v;
+  }
+  return out;
+}
+
+/** `rebaseFields` of entries kept as JSON; also null when the item was added or deleted, by the step or meanwhile. */
+export function rebaseJson(from: string | undefined, to: string | undefined, cur: string | undefined, texts: Readonly<Record<string, number>>): string | null {
+  if (from === undefined || to === undefined || cur === undefined) return null;
+  const [f, t, c] = [from, to, cur].map((x) => JSON.parse(x) as Fields);
+  const out = rebaseFields(f, t, c, texts);
+  return out && stableStringify(out);
+}
+
+/** Whether somebody did the same already: nothing to do. */
+export const isDone = (cur: ReadonlyMap<string, string>, set: ReadonlyMap<string, string | undefined>): boolean => [...set].every(([k, v]) => cur.get(k) === v);
+
+/**
+ * The step remembers what was really done to the entries a collaborator had changed too: `was` (the entries before) ->
+ * `set`. The opposite direction then takes back just that, never a field or an item left to them.
+ */
+export function noteDone(from: Map<string, string | undefined>, to: Map<string, string | undefined>, was: ReadonlyMap<string, string>, set: ReadonlyMap<string, string | undefined>, only: RegExp): void {
+  for (const [k, v] of set) {
+    if (!only.test(k) || (was.get(k) === from.get(k) && v === to.get(k))) continue;
+    from.set(k, was.get(k));
+    to.set(k, v);
+  }
 }
 
 /** One element in all three: the step's change of each field put onto theirs; null = they meet. */

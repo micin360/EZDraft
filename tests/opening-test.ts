@@ -101,6 +101,11 @@ const queued = async (fileId: string) => (await db.sync_queue.where('key').equal
 const hub = new FakeLockHub();
 const bus = new FakeBusHub();
 const ls = new FakeStorage();
+// What a test takes out of localStorage is gone for good: its journal in the database too (#826).
+{
+  const remove = ls.removeItem.bind(ls);
+  ls.removeItem = (k) => (remove(k), k.startsWith(`${LEGACY_KEY}:`) ? bigBackups().unlog!(k.slice(LEGACY_KEY.length + 1)) : undefined);
+}
 /** Runs right after an io lock is released, before the opening continues (a browser: another task – #36). */
 let gapHook: (() => Promise<void> | void) | null = null;
 /** Holds a backup lock request until opened (test-only: a write waits for a new backup's lock). */

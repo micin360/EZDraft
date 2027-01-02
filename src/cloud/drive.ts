@@ -11,6 +11,7 @@
  */
 import { DriveAuthError, driveToken, RefreshFailed, RefreshTimeout } from './auth';
 import { sha256 as sha256Hex } from './sha256';
+import { BIG_TEXT, utf8Of } from '../bigtext';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 import { fromDrive } from '../neterror';
@@ -36,6 +37,8 @@ export const RESUMABLE_FROM = 1024 * 1024;
 /** Upload deadline by size: 60 s + 1 s per 25 kB (≥ 25 kB/s), at most 5 min (a resumable one goes on after it). */
 export const uploadMs = (bytes: number, max = 300_000) => Math.min(max, 60_000 + Math.ceil(bytes / 25_000) * 1000);
 const encode = (s: string) => new TextEncoder().encode(s);
+/** A big project's bytes are made in steps (#825); the count of a small one without making them. */
+const bytesIn = async (s: string) => (s.length > BIG_TEXT ? (await utf8Of(s)).length : utf8Bytes(s));
 
 let timeScale = 1;
 /** Test-only: every deadline multiplied by `f` (tests never wait 30 s). */
@@ -59,6 +62,8 @@ export interface DriveFile {
 export interface DriveState {
   version: string;
   rev?: string;
+  /** When the file was changed last (ISO). */
+  modified?: string;
   props: Record<string, string>;
 }
 /** A request about a project's file: what its answer says about the trash is noted (#731) – never a request more. */
@@ -81,13 +86,13 @@ async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise
 export async function driveFileState(id: string): Promise<DriveState> {
   const r = await notingTrash(id, () =>
     gfetch(
-      `${API}/files/${id}?fields=version,size,headRevisionId,appProperties,${TRASH_FIELDS}`,
+      `${API}/files/${id}?fields=version,size,modifiedTime,headRevisionId,appProperties,${TRASH_FIELDS}`,
       {},
-      json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> } & TrashFields>,
+      json<{ version?: string; size?: string; modifiedTime?: string; headRevisionId?: string; appProperties?: Record<string, string> } & TrashFields>,
     ),
   );
   if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
-  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), props: r.appProperties ?? {} };
+  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), ...(r.modifiedTime ? { modified: r.modifiedTime } : {}), props: r.appProperties ?? {} };
 }
 
 /** Where a file's content is: its revision (a version alone also grows without a write). */
@@ -519,7 +524,7 @@ const endsSession = (e: unknown): e is DriveError => e instanceof DriveError && 
 async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>, resume?: Resume): Promise<DriveFile> {
   const same = sameAccount();
   const uid = currentAccount();
-  const bytes = encode(content);
+  const bytes = await utf8Of(content);
   const n = bytes.length;
   // No SHA-256 here (an insecure page) = only within this call.
   const sum = resume ? await sha256(content).catch(() => '') : '';
@@ -730,7 +735,7 @@ class NotOurs extends Error {}
 
 /** SHA-256 (hex) of the UTF-8 content, as Drive's `sha256Checksum`. */
 async function sha256(s: string): Promise<string> {
-  const d = await crypto.subtle.digest('SHA-256', encode(s) as Uint8Array<ArrayBuffer>);
+  const d = await crypto.subtle.digest('SHA-256', s.length > BIG_TEXT ? await utf8Of(s) : (encode(s) as Uint8Array<ArrayBuffer>));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const CREATE_TRIES = 3;
@@ -824,7 +829,7 @@ async function createOnce(name: string, content: string, tag: string | undefined
  * while the file is still there.
  */
 export async function updateDriveProject(id: string, content: string, props?: Record<string, string | null>, pos?: string): Promise<DriveFile> {
-  const n = utf8Bytes(content);
+  const n = await bytesIn(content);
   // Above the cap nothing is sent (#192): the file on Drive stays as it was, readable by every device.
   if (n > DRIVE_READ_MAX) throw new DriveTooLarge(true);
   const meta = props ? { appProperties: props } : {};

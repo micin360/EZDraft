@@ -9,22 +9,41 @@ import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from
 import { Block, cleanPageLayout, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project, STANDARD_GEOMETRY } from './types';
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
+import { stashTextChanged } from './stash';
 import { inPair, textDiff } from './textdiff';
 import { resizeAct } from './story';
 import { catInfo, setCategory } from './breakdowntags';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
+  return new Hash53(seed).add(str).value();
+}
+
+/** `hash53` of a text that comes in pieces. */
+export class Hash53 {
+  private h1: number;
+  private h2: number;
+  constructor(seed = 0) {
+    this.h1 = 0xdeadbeef ^ seed;
+    this.h2 = 0x41c6ce57 ^ seed;
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  add(str: string): this {
+    let { h1, h2 } = this;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    this.h1 = h1;
+    this.h2 = h2;
+    return this;
+  }
+  value(): number {
+    let { h1, h2 } = this;
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  }
 }
 
 /** Short hash of a value (e.g. the version chosen when resolving). */
@@ -901,7 +920,17 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
   cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
   followText(cur.at, text);
+  followMarks(p, c, cur);
   return true;
+}
+
+/** A text in the stash changed here (`by`: first to this one): its revision marks follow the change (#835). */
+function followMarks(p: Project, c: MergeConflict, { at, raw }: { at: { obj: Record<string, unknown>; key: string }; raw: unknown }, by?: string) {
+  const now = at.obj[at.key];
+  if (at.key !== (c.place?.col === 'sblk' ? 'text' : c.place?.col === 'stash' ? 'heading' : '')) return;
+  const was = typeof raw === 'string' ? raw : '';
+  if (by !== undefined) stashTextChanged(p, c.place!.item, was, by);
+  stashTextChanged(p, c.place!.item, by ?? was, typeof now === 'string' ? now : '');
 }
 
 /** A research note's text changed here (#352 part B): its formatting (`fm`) follows the change. */
@@ -1061,10 +1090,13 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
   let chosen = v.mine;
   if (how !== 'done' && (v.status === 'marker' || v.status === 'value')) {
     const cur = current(p, c)!;
+    /** The text without the marker only. */
+    let plain: string | undefined;
     if (v.status === 'marker') {
       const text = cur.raw as string;
       const m = markerOf(text, c)!;
       const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
+      plain = text.slice(0, before) + text.slice(m.end);
       if (how === 'kept') {
         cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
       } else {
@@ -1107,6 +1139,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       chosen = v.other;
     }
     if (c.place?.col === 'rnote') followText(cur.at, cur.raw);
+    followMarks(p, c, cur, plain);
   }
   c.state = 'resolved';
   c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };
