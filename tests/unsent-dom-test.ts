@@ -567,7 +567,11 @@ crash();
 place = 'drive:F';
 file = null;
 await start();
-eq('two texts, shared here, ended elsewhere: both found', records().map((r) => r.d.chat.t).sort(), ['K souboru', 'Čekající'].sort());
+const first = message().value;
+write(message(), '');
+await open();
+await wait(5);
+eq('two texts, shared here, ended elsewhere: both come back, one after the other', [first, message().value, records().length], ['K souboru', 'Čekající', 1]);
 // An own project without a file: the copy takes only its own text, the end of the sharing all of them
 place = 'shared:F2';
 await swap('shared:F2');
