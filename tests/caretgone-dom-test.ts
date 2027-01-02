@@ -475,7 +475,7 @@ for (const [what, id, steps] of OTHERS)
   const hidden = (e: HTMLElement) => win.root.classList.contains('kw') && !!(e.compareDocumentPosition(win.root.querySelector('.kw-prev') ?? win.root.querySelector('.kw-from')!) & Node.DOCUMENT_POSITION_FOLLOWING);
   const height = (e: HTMLElement) => hidden(e) ? 0 : Math.max(1, Math.ceil((e.textContent ?? '').length / 10)) * 20;
   const top = (e: Element | null) => {
-    let y = 0;
+    let y = parseFloat(win.root.style.getPropertyValue('--kw-space')) || 0;
     for (const x of Array.from(win.root.children) as HTMLElement[]) {
       if (x.dataset.break && !hidden(x)) y += 300;
       if (x === e) return y - view.scrollTop;
@@ -490,7 +490,10 @@ for (const [what, id, steps] of OTHERS)
   Range.prototype.getClientRects = function (this: Range) {
     let n: Node | null = this.startContainer;
     while (n && n.parentNode !== win.root) n = n.parentNode;
-    return [box(top(n as Element) + Math.floor(this.startOffset / 10) * 20, 20)] as never;
+    const before = document.createRange();
+    before.setStart(n!, 0);
+    before.setEnd(this.startContainer, this.startOffset);
+    return [box(top(n as Element) + Math.floor(before.toString().length / 10) * 20, 20)] as never;
   };
   const LONG = Array.from({ length: 60 }, (_, i) => B(`p${i}`, 'Jedenáct zn.'));
   const pages = () => win.ed.applyPagination(paginateLines(win.ed.getBlocks(), 14));
@@ -547,9 +550,10 @@ for (const [what, id, steps] of OTHERS)
     eq(`the first paragraph in view begins above it, they write at its start (${how}): what is read stays`, Math.abs(top(win.el('p39')) - under) <= 20, true);
   }
   await long(['p38', 150], 0);
-  const end = top(win.el('p39'));
+  const line = () => getSelection()!.getRangeAt(0).getClientRects()[0].top;
+  const end = line();
   theirs(write('p38', (t) => 'Přidáno dřív. Přidáno dřív. Přidáno dřív. Přidáno.' + t));
-  eq('they write before the caret in its paragraph: its line stays', Math.round((top(win.el('p39')) - end) / 20), 0);
+  eq('they write before the caret in its paragraph: its line stays', line(), end);
   // „Jen piš dál“, scrolled up to the dimmed paragraph, which their new one takes the place of.
   await open('p20', 'p20');
   win.ed.setWriteLock(true);

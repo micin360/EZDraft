@@ -1669,7 +1669,7 @@ export class ScriptEditor {
     const hidden = !el.getBoundingClientRect().height;
     if (!el.isConnected || (live && hidden)) {
       const [x, y] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
-      if (x && y !== undefined) this.scrollFor(view, this.topOf(x) - y);
+      if (x && y !== undefined) this.holdBy(view, () => this.topOf(x) - y);
       return;
     }
     if (hidden) {
@@ -1677,10 +1677,13 @@ export class ScriptEditor {
       return;
     }
     const to = line !== null && at !== null ? offsetAfter(was, textOf(el), at) : 0;
-    const off = () => {
+    this.holdBy(view, () => {
       const now = line !== null ? this.lineAt(el, to) : null;
       return now !== null && line !== null ? now - line : this.topOf(el) - top;
-    };
+    });
+  }
+  /** Scrolls by what is held `off` its place. */
+  private holdBy(view: Element, off: () => number) {
     this.scrollFor(view, off());
     // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
     const short = -off();
