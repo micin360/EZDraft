@@ -3,8 +3,9 @@
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
+import { resolveConflict } from '../src/conflicts';
 import { merge3 } from '../src/local/merge';
-import { marksOf, omitScene, plainBlocks, itemRevBlocks, setItemBlocks, stashRevKey, takeSelection, withMarks, type ScriptResult } from '../src/stash';
+import { marksOf, omitScene, plainBlocks, removeItem, itemRevBlocks, setItemBlocks, stashRevKey, takeSelection, withMarks, type ScriptResult } from '../src/stash';
 import { groupMarks, type Span } from '../src/textmarks';
 import { newProject, normalizeProject, stashPartial, type Block, type BlockRevision, type Project } from '../src/types';
 
@@ -74,6 +75,43 @@ const coloured = (p: Project) => inStash(p).map(([, ...x]) => x.filter((y) => St
 
 for (const [one, two] of [[1, 2], [2, 1]]) {
   const m = ` (${one} × ${two})`;
+  // Both change the marks with the text; all at once, or one merges first and the other hears of both the edit and the merge.
+  for (const way of ['at once', 'one merges first', 'the other merges first', 'the text first, the marks after']) {
+    const [a, b] = people([one, two], true);
+    write(a.p, 'Venku prší a hřmí. Celou noc.', [[6, 10, 'r2'], [18, 29, 'r3']]);
+    a.push();
+    if (way === 'the text first, the marks after') {
+      b.p.stash!.paras[0].text = 'Dnes venku prší a hřmí.';
+      b.push();
+      b.p.revisions.marks[stashRevKey('b')] = { m: [[0, 6, 'r3'], [11, 15, 'r2']], l: 'r1' };
+    } else write(b.p, 'Dnes venku prší a hřmí.', [[0, 6, 'r3'], [11, 15, 'r2']]);
+    b.push();
+    if (way === 'one merges first') (give(b, a), a.read());
+    if (way === 'the other merges first') (give(a, b), b.read());
+    settle([a, b]);
+    eq(`both write in it in the revision mode, ${way}${m}`, [inStash(a.p)[0]?.[0], coloured(a.p), inStash(b.p)], ['Dnes venku prší a hřmí. Celou noc.', [['r2:prší']], inStash(a.p)]);
+  }
+  // The item deleted by one, written into by the other: it stays, with its colours.
+  for (const unread of [true, false]) {
+    const [a, b] = people([one, two], true);
+    write(b.p, 'Dnes venku prší a hřmí.', [[11, 15, 'r2']]);
+    b.push();
+    if (unread) give(b, a);
+    removeItem(a.p, 'i1');
+    a.push();
+    settle([a, b]);
+    eq(`deleted by one, written into by the other${unread ? ', not read yet' : ''}${m}`, [inStash(a.p), inStash(b.p)], [[['Dnes venku prší a hřmí.', 'r2:prší', '*r1']], inStash(a.p)]);
+  }
+  {
+    // … only at its end: its marks are as they were.
+    const [a, b] = people([one, two], true);
+    write(b.p, 'Venku prší a hřmí celou noc.', [[6, 10, 'r2']]);
+    b.push();
+    removeItem(a.p, 'i1');
+    a.push();
+    settle([a, b]);
+    eq(`deleted by one, its end written by the other${m}`, [inStash(a.p), inStash(b.p)], [[['Venku prší a hřmí celou noc.', 'r2:prší', '*r1']], inStash(a.p)]);
+  }
   {
     const [a, b] = people([one, two], false);
     stash(a.p);
@@ -132,6 +170,45 @@ for (const [one, two] of [[1, 2], [2, 1]]) {
   for (const [name, x, y] of [['', l, mark], [', the other way round', mark, l]] as const) {
     eq(`a file merge: marked in one, written in the other${name}`, inStash(merge3(base, x, y).project)[0][0], 'Dnes venku prší a hřmí.');
   }
+}
+{
+  // The coloured word deleted in one, the other writes before it: nothing else is coloured.
+  const base = start();
+  stash(base);
+  const l = clone(base);
+  const r = clone(base);
+  write(l, 'Venku a hřmí.', []);
+  write(r, 'Dnes venku prší a hřmí.', [[11, 15, 'r2']]);
+  for (const [name, x, y] of [['', l, r], [', the other way round', r, l]] as const) {
+    const [got] = inStash(merge3(base, x, y).project);
+    eq(`a file merge: the coloured word deleted in one${name}`, got.filter((w) => String(w).startsWith('r') && w !== 'r2:prší'), []);
+  }
+}
+{
+  // The base is not the other version's ancestor: its marks go with its text.
+  const base = start();
+  delete base.revisions.marks.b;
+  stash(base);
+  const l = clone(base);
+  l.stash!.paras[0].text = 'Venku prší a hodně hřmí.';
+  const r = clone(base);
+  r.revisions.marks[stashRevKey('b')] = { m: [[13, 17, 'r1']] };
+  const [got] = inStash(merge3(base, l, r, { unsure: true }).project);
+  eq('a file merge without a sure base: the marks of the other version on their word', got, ['Venku prší a hodně hřmí.', 'r1:hřmí']);
+}
+{
+  // A conflict decided: the other version put in the stash.
+  const base = start();
+  stash(base);
+  const l = clone(base);
+  const r = clone(base);
+  write(l, 'Dnes venku prší a hřmí.', [[11, 15, 'r2']]);
+  write(r, 'Předevčírem venku prší a hřmí.', [[18, 22, 'r2']]);
+  const { project } = merge3(base, l, r);
+  const open = (project.mergeConflicts ?? []).filter((c) => c.state === 'open');
+  eq('a conflict of a text in the stash', open.map((c) => c.place?.col), ['sblk']);
+  for (const c of open) resolveConflict(project, c.id, 'other');
+  eq('… the other version used: the colour is on its word', inStash(project), [['Předevčírem venku prší a hřmí.', 'r2:prší', '*r1']]);
 }
 {
   // The heading of a scene left out.

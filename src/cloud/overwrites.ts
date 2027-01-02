@@ -1868,6 +1868,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (A scene put into another day meanwhile stays there.)
       if (col === 'strips' && sceneIn(map.values(), v)) continue;
       map.set(key, v);
+      if (col === 'revmarks') {
+        // The marks of a text in the stash (#835): moved to how it reads now.
+        const at = key.slice(stashRevKey('').length);
+        const of = doc.getMap('sblk').has(at) ? 'sblk' : 'stash';
+        shiftStashMarks(doc, of, at, rawAt(id), doc.getMap(of).get(at));
+      }
       if (TOLD.has(col)) setMark('a', `${col}/${key}`, `${versionId(map, key)} p`);
       if (deep < 3) restoreParts(version, deep + 1); // its own parts (the marks of a sequence)
     }
@@ -1880,18 +1886,34 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     engine.addRecords(new Map([...records].map(([id, { rec }]) => [id, rec])));
   };
 
+  /**
+   * The revision marks of a text in the stash (#835) moved with the merge `w` of it: from the version of the text they were
+   * written for – that of the device whose marks they are (the text shown may be of another one that left them as they were).
+   */
+  const stashShift = (w: Settled['writes'][number], writes: Settled['writes']): (() => void) | null => {
+    const col = ['sblk', 'stash'].find((c) => w.map === doc.getMap(c));
+    if (!col) return null;
+    const map = doc.getMap<unknown>('revmarks');
+    const key = stashRevKey(w.key);
+    const merged = writes.find((x) => x.map === map && x.key === key);
+    const places = (v: unknown) => stableStringify((parse(v) as { m?: unknown } | undefined)?.m ?? null);
+    const its = places(merged ? merged.value : map.get(key));
+    const shown = versionId(map, key);
+    const by = [...(shown ? [shown] : []), ...(merged?.holds ?? [])].find((v) => places(v === shown ? map.get(key) : rawAt(v)) === its)?.split(':')[0];
+    const was = versionId(w.map, w.key)!;
+    const clock = (v: string) => Number(v.split(':')[1]);
+    const of = [was, ...w.holds].filter((v) => v.split(':')[0] === by).sort((x, y) => clock(y) - clock(x))[0];
+    const from = (of && of !== was ? rawAt(of) : undefined) ?? w.map.get(w.key);
+    return () => shiftStashMarks(doc, col, w.key, from, w.value);
+  };
+
   /** What a merge gives, as versions that hold the merged ones. */
   const writeValues = (writes: Settled['writes']) => {
+    // (Once all is written: a merge of the marks themselves may be among these.)
+    const shifts = writes.map((w) => stashShift(w, writes));
     for (const w of writes) {
       const was = versionId(w.map, w.key)!;
       const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
-      const col = w.map === doc.getMap('sblk') ? 'sblk' : w.map === doc.getMap('stash') ? 'stash' : '';
-      if (col) {
-        // (The marks fit the version of the device that wrote them – the one shown may be of another that left them as they were.)
-        const by = versionId(doc.getMap<unknown>('revmarks'), stashRevKey(w.key))?.split(':')[0];
-        const its = [was, ...w.holds].find((v) => v.split(':')[0] === by);
-        shiftStashMarks(doc, col, w.key, (its && its !== was ? rawAt(its) : undefined) ?? w.map.get(w.key), w.value);
-      }
       w.map.set(w.key, w.value);
       const now = versionId(w.map, w.key)!;
       ownMerges.add(now);
@@ -1903,6 +1925,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (w.blind) mv().set(`${now}!${was}`, '1');
       if (w.item) setMark('a', w.item, [now, ...edits].join(' '));
     }
+    for (const f of shifts) f?.();
   };
 
   /**
@@ -2463,7 +2486,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     Y.iterateDeletedStructs(tr, tr.deleteSet, (x) => {
       if (!(x instanceof Y.Item) || x.parentSub === null || !(x.parent instanceof Y.AbstractType) || x.parent._map.get(x.parentSub) !== x) return;
       const name = names.get(x.parent);
-      if (name !== undefined && (WITH_ITEM.has(name) || (REF_COLLECTIONS as readonly string[]).includes(name))) {
+      if (name !== undefined && (WITH_ITEM.has(name) || (REF_COLLECTIONS as readonly string[]).includes(name) || (name === 'revmarks' && x.parentSub.startsWith(stashRevKey(''))))) {
         const v = valueOf(x);
         if (typeof v === 'string') goneParts.push([name, x.parentSub, v, idKey(verId(x))]);
       }
@@ -2488,7 +2511,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const withItem = new Map<string, typeof goneParts>();
     for (const part of goneParts) {
       const [col, key, v] = part;
-      const of = (REF_COLLECTIONS as readonly string[]).includes(col) ? [`${col === 'bimg' ? 'bible' : col === 'beatimg' ? 'beats' : 'shots'}/${key}`] : itemsOf(col, key, v);
+      const stashed = col === 'revmarks' ? key.slice(stashRevKey('').length) : '';
+      const of = stashed ? [`sblk/${stashed}`, `stash/${stashed}`] : (REF_COLLECTIONS as readonly string[]).includes(col) ? [`${col === 'bimg' ? 'bible' : col === 'beatimg' ? 'beats' : 'shots'}/${key}`] : itemsOf(col, key, v);
       for (const x of of) {
         const id = goneItems.get(x);
         if (id) withItem.set(id, [...(withItem.get(id) ?? []), part]);

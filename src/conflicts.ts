@@ -9,6 +9,7 @@ import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from
 import { Block, cleanPageLayout, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project, STANDARD_GEOMETRY } from './types';
 import { checkImageDataUrl } from './imagedata';
 import { clipText } from './shorttext';
+import { stashTextChanged } from './stash';
 import { inPair, textDiff } from './textdiff';
 import { resizeAct } from './story';
 import { catInfo, setCategory } from './breakdowntags';
@@ -901,7 +902,15 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
   cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
   followText(cur.at, text);
+  followMarks(p, c, cur);
   return true;
+}
+
+/** A text in the stash changed here: its revision marks follow the change (#835). */
+function followMarks(p: Project, c: MergeConflict, { at, raw }: { at: { obj: Record<string, unknown>; key: string }; raw: unknown }) {
+  const now = at.obj[at.key];
+  if (at.key !== (c.place?.col === 'sblk' ? 'text' : c.place?.col === 'stash' ? 'heading' : '')) return;
+  stashTextChanged(p, c.place!.item, typeof raw === 'string' ? raw : '', typeof now === 'string' ? now : '');
 }
 
 /** A research note's text changed here (#352 part B): its formatting (`fm`) follows the change. */
@@ -1107,6 +1116,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       chosen = v.other;
     }
     if (c.place?.col === 'rnote') followText(cur.at, cur.raw);
+    followMarks(p, c, cur);
   }
   c.state = 'resolved';
   c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };

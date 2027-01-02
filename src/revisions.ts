@@ -506,14 +506,19 @@ export class Revisions {
   private snap(ids: Iterable<string>): Map<string, string> {
     return new Map([...ids].map((id) => [id, JSON.stringify(this.host.project().revisions.marks[id] ?? null)]));
   }
-  /** Whole paragraphs that read `now` get the marks `to`; those a collaborator changed meanwhile (`others`) keep theirs. */
-  private putWhole(to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>, others: ReadonlyMap<string, number>): boolean {
+  /**
+   * Whole paragraphs that read `now` get the marks `to`; those a collaborator changed meanwhile (`others`) keep theirs.
+   * `orig`: what was known of them then (`orig` of the class), for the steps before this one.
+   */
+  private putWhole(to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>, others: ReadonlyMap<string, number>, orig?: () => Revisions['orig']): boolean {
     return this.here(() => {
       const parse = this.reader();
       let changed = false;
       for (const [id, text] of now) {
         if (this.others(id) === others.get(id) && this.put(id, parse(to.get(id)))) changed = true;
-        this.orig.delete(id);
+        const was = orig?.().get(id);
+        if (was?.now === JSON.stringify(this.host.project().revisions.marks[id] ?? null)) this.orig.set(id, { ...was });
+        else this.orig.delete(id);
         this.carried.set(id, text);
       }
       return changed;
@@ -534,16 +539,16 @@ export class Revisions {
   }
   /** The heading of a scene left out: nothing of its text stays; Zpět gives it the marks it had just before, also a collaborator's. */
   private replaceText(move: TextMove) {
+    let had = this.cutOut(move.was);
     const { changed, undo, redo } = this.moveText(move);
-    let had: ReturnType<Revisions['cutOut']> | null = null;
+    had.now();
     return {
       changed,
-      undo: (on?: StepScripts) => [undo(on), had?.undo(on)].includes(true),
+      undo: (on?: StepScripts) => [undo(on), had.undo(on)].includes(true),
       redo: (on?: StepScripts) => {
-        const texts = sameBefore(move.was, on);
-        had = texts.size ? this.cutOut(texts) : null;
+        had = this.cutOut(sameBefore(move.was, on));
         const done = redo(on);
-        had?.now();
+        had.now();
         return done;
       },
     };
@@ -590,10 +595,13 @@ export class Revisions {
   cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; now(): void; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
     this.attributed(true); // (of this project)
     const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
-    const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>) => this.putWhole(to, now, others);
+    const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>, before?: () => Revisions['orig']) => this.putWhole(to, now, others, before);
     const was = this.snap(texts.keys());
+    // (Of the same revision only.)
+    const [since, kept] = [this.origOf, new Map([...this.orig].filter(([id]) => texts.has(id)).map(([id, x]) => [id, { ...x }]))];
+    const orig = () => (this.attributed(true), this.origOf === since ? kept : (new Map() as Revisions['orig']));
     return {
-      undo: (on) => put(was, sameAfter(texts, on)),
+      undo: (on) => put(was, sameAfter(texts, on), orig),
       // (The marks as they are now are the step's own.)
       now: () => {
         for (const id of texts.keys()) others.set(id, this.others(id));
@@ -606,7 +614,7 @@ export class Revisions {
           undo: (on) => put(empty, on ? sameAfter(new Map([...back.keys()].map((id) => [id, ''])), on) : new Map()),
           redo: (on) => {
             empty = this.snap(back.keys());
-            return put(was, sameAfter(back, on));
+            return put(was, sameAfter(back, on), orig);
           },
         };
       },

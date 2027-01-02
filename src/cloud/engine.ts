@@ -2188,7 +2188,8 @@ export class SyncEngine {
       const stripsNow = () => (strips ??= [...cur].filter(([x]) => x.startsWith('strips/')).map((x) => x[1]));
       // (What goes with another item – its place, links, parts – after all the items.)
       const gone = [...this.shadowKV.keys()].filter((k) => !cur.has(k));
-      for (const k of [...gone.filter((k) => !WITH_ITEM.has(splitKey(k)[0])), ...gone.filter((k) => WITH_ITEM.has(splitKey(k)[0]))]) {
+      const stashRevs = (k: string) => k.startsWith(`revmarks/${stashRevKey('')}`);
+      for (const k of [...gone.filter((k) => !WITH_ITEM.has(splitKey(k)[0]) && !stashRevs(k)), ...gone.filter((k) => WITH_ITEM.has(splitKey(k)[0])), ...gone.filter(stashRevs)]) {
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
@@ -2204,8 +2205,15 @@ export class SyncEngine {
           this.shadowKV.delete(k);
           continue;
         }
-        // The marks of an unknown stash (#835) stay with it.
-        if (col === 'revmarks' && keep.has('sblk') && !own && key.startsWith(stashRevKey(''))) continue;
+        // The marks of an unknown stash (#835) stay with it, those of what stays in it too.
+        if (stashRevs(k)) {
+          const id = key.slice(stashRevKey('').length);
+          if (keep.has('sblk') && !own) continue;
+          if (stay.has(`sblk/${id}`) || stay.has(`stash/${id}`)) {
+            this.shadowKV.delete(k);
+            continue;
+          }
+        }
         if (col === 'pord' && ((keep.has(key.slice(0, key.indexOf(':'))) && !(own && partial.has(key.slice(0, key.indexOf(':'))))))) continue;
         if (keep.has(col) && !(own && partial.has(col)) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         // Edited by a collaborator since this session saw it (#571, D-199): the edit wins over the deletion, as in a

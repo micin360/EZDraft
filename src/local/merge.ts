@@ -705,7 +705,7 @@ function withBaseBlocks(base: Project, local: Project, remote: Project): Project
 }
 
 /** The revision marks of what is in the stash (#835) follow its merged texts, as those of the script do (#297). */
-function stashMarks(merged: Project, base: Project, local: Project, remote: Project, unsure: boolean) {
+function stashMarks(merged: Project, local: Project, remote: Project) {
   const script = new Set(merged.blocks.map((b) => b.id));
   const { marks } = merged.revisions;
   /** The texts of a version by the ids of their marks; a paragraph's own id for one from a file before #835. */
@@ -718,12 +718,13 @@ function stashMarks(merged: Project, base: Project, local: Project, remote: Proj
   for (const { id, text } of [...paras, ...items.map((x) => ({ id: x.id, text: x.heading ?? '' }))]) {
     const own = stashRevKey(id);
     const key = marks[own] || script.has(id) ? own : id;
-    const [lm, rm, bm] = [local, remote, base].map((p) => p.revisions.marks[key]);
+    const br = marks[key];
     const [l, r] = [L.get(key), R.get(key)];
-    const theirs = l === undefined || (r !== undefined && same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null) && (!unsure || text === r));
-    const from = theirs ? r : l;
-    if (!marks[key] || from === undefined || from === text) continue;
-    const next = applyEdit((theirs ? rm : lm) ?? marks[key], from, text, null);
+    // From the text of the version these marks are of.
+    const has = (p: Project) => same(p.revisions.marks[key]?.m ?? null, br?.m ?? null);
+    const from = l === undefined || (r !== undefined && has(remote) && !has(local)) ? r : l;
+    if (!br || from === undefined || from === text) continue;
+    const next = applyEdit(br, from, text, null);
     if (next) marks[key] = next;
     else delete marks[key];
   }
@@ -1001,7 +1002,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
     } else delete m.img;
   }
-  stashMarks(merged, base, local, remote, unsure);
+  stashMarks(merged, local, remote);
   // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
   // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
   {

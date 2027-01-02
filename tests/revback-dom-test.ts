@@ -246,6 +246,9 @@ await both('a dual dialogue', [() => (select('n', 3, 's3', 5), del())]);
 await both('two scenes deleted one after another', [() => removeScene('s2'), () => removeScene('s1')]);
 await both('a scene deleted, a word written elsewhere', [() => removeScene('s2'), () => type('e', 5, ' celého')]);
 await both('a word written in a paragraph, then it goes with others', [() => type('b', 5, ' hodně'), () => (select('a', 5, 'c', 9), del())]);
+await both('a word written in a paragraph, then it goes into the stash', [() => type('b', 5, ' hodně'), () => take('b')]);
+await both('… and it is cut out with the next one', [() => type('b', 5, ' hodně'), () => (select('b', 0, 'c', 31), clipboard('cut'))]);
+await both('… in the heading and in a paragraph, then the scene is left out', [() => type('s2', 12, ' PETRA'), () => type('d', 3, ' tmoucí'), () => view.omit('s2')]);
 await both('split, then a part of it gone', [() => (select('b', 6), input('insertParagraph')), () => (select('a', 5, 'c', 9), del())]);
 await both('new paragraphs pasted, then deleted', [() => (select('e', 14), paste('EXT. LES - NOC\n\nTicho.\n\nSova houká.')), () => (all(), del())]);
 await both('a scene left out and restored', [() => view.omit('s2'), () => view.unomit('s2')], SCRIPT, OLD, true);
@@ -459,6 +462,42 @@ await reopen();
 backToEnd();
 refresh();
 eq('an older file: the coloured word deleted in the item', of('b'), ['b Venku a hřmí.|']);
+
+// Written into in the stash, then the step is taken back: the paragraph is there and in the script. It has no marks in the
+// stash, and those of the one in the script are not its.
+for (const again of [false, true]) {
+  await load(false, SCRIPT, {});
+  take('b');
+  refresh();
+  inDoc((doc) => doc.setBlock('b', 'action', 'Venku prší a hodně hřmí.'));
+  ed.undo();
+  refresh();
+  p.revisions.marks.b = { m: [[0, 5, 'r1']] };
+  select('a', 5, 'c', 9);
+  del();
+  refresh();
+  if (again) {
+    inDoc((doc) => doc.setBlock('b', 'action', 'Venku prší a hodně moc hřmí.'));
+    ed.undo();
+    refresh();
+    eq('the same paragraph in the stash, written into there: the one in the script has its marks back', of('b'), ['b Venku prší a hřmí.|0-5-r1']);
+  } else {
+    await reopen();
+    backToEnd();
+    refresh();
+    eq('the same paragraph in the stash has none of the marks of the one from the script', now().filter((x) => x.includes('hodně')).map((x) => x.split('|')[1]), ['']);
+  }
+}
+// … of a scene left out: what stays in the stash has the heading with its marks.
+await load(false);
+view.omit('s2');
+refresh();
+inDoc((doc) => doc.setBlock('d', 'action', 'Tma tmoucí.'));
+ed.undo();
+refresh();
+backToEnd();
+refresh();
+eq('a scene left out, written into, Zpět, returned: both headings have their marks', now().filter((x) => x.includes('KUCHYNĚ')).map((x) => x.split('|')[1]), ['5-12-r1 *r2', '5-12-r1 *r2']);
 
 // Split, joined, cut and pasted in the document of the item.
 for (const on of [false, true]) {

@@ -18,9 +18,10 @@
  * History (as alternates', D-172): the stash is flattened into entries, a step remembers only the ones it
  * changed; undo / redo never loses anything – an entry a collaborator changed meanwhile stays as it is (`kept`).
  */
-import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type BlockRevision, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
+import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_REV, STASH_TITLE_MAX, stashPartial, uid, type Block, type BlockRevision, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
 import { stableOrder, stableStringify } from './cloud/engine';
 import type { TextMove, TextPiece } from './anchormove';
+import { applyEdit } from './revisions';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText, clipText } from './shorttext';
 import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, sliceSpans, spansKey, spansRecord, tidy, type Span, type TextMark } from './textmarks';
@@ -38,7 +39,7 @@ export type MBlock = MarkedBlock & {
  * The revision marks of what is in the stash (#835) wait among the project's (`revisions.marks`) under a key of their own –
  * by the id of the paragraph, of a scene left out (its heading) by the id of the item: the same id may be in the script too.
  */
-export const stashRevKey = (id: string): string => `stash:${id}`;
+export const stashRevKey = (id: string): string => `${STASH_REV}${id}`;
 type WithRevs = Partial<Pick<Project, 'revisions'>>;
 
 /** The marks on the characters `s`–`e`, for a paragraph of its own (the line's flag stays with the rest). */
@@ -59,6 +60,11 @@ function keepRev(p: Project, id: string, rev: BlockRevision | undefined): boolea
   if (rev) marks[key] = JSON.parse(JSON.stringify(rev)) as BlockRevision;
   else delete marks[key];
   return true;
+}
+
+/** The text of a paragraph / a scene's heading in the stash changed (a conflict decided): its marks stay on their letters. */
+export function stashTextChanged(p: Project, id: string, was: string, now: string): void {
+  keepRev(p, id, applyEdit((p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(id)], was, now, null));
 }
 
 /** What a move into the stash or back does to the revision marks of the script (`Revisions.stashed`). */
@@ -335,10 +341,12 @@ export function setItemBlocks(p: Project, itemId: string, blocks: readonly MBloc
   const next = list.map((b, i) => toPara(b, itemId, o[i]));
   const ids = new Set(list.map((b) => b.id));
   const script = new Set(p.blocks.map((b) => b.id));
+  const known = (id: string): boolean => !!(p.revisions?.marks as Record<string, BlockRevision | undefined> | undefined)?.[stashRevKey(id)];
   /** Marks under the paragraph's own id (a file from before #835) are read from there no more. */
-  const moved = (id: string): boolean => !script.has(id) && !!(p.revisions?.marks as Record<string, BlockRevision | undefined> | undefined)?.[id] && delete p.revisions.marks[id];
+  const moved = (id: string): boolean => !script.has(id) && !known(id) && !!(p.revisions?.marks as Record<string, BlockRevision | undefined> | undefined)?.[id] && delete p.revisions.marks[id];
   const revs = [
-    ...list.map((b) => 'rev' in b && [keepRev(p, b.id, fitRev(b.rev, b.text.length)), moved(b.id)].includes(true)),
+    // (None while the script has or had a paragraph of the same id: that is kept too – its marks are not these.)
+    ...list.map((b) => 'rev' in b && [moved(b.id), keepRev(p, b.id, fitRev(b.rev, b.text.length) ?? (script.has(b.id) || known(b.id) ? { m: [] } : undefined))].includes(true)),
     ...now.map((x) => !ids.has(x.id) && keepRev(p, x.id, undefined)),
   ].includes(true);
   if (stableStringify(now) === stableStringify(next)) return revs;
@@ -647,8 +655,13 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
     if (s.items.some((x) => x.id === id)) continue;
     const was = [from.get(`i:${id}`), to.get(`i:${id}`)].map((v) => (v ? parse(`i:${id}`, v) : null)).find(Boolean) as StashItem | undefined;
     s.items.push(was ?? { id, title: '', at: Date.now(), o: newOrder(p) });
+    // (With the marks of its heading.)
+    const rev = cur.get(`r:${id}`);
+    if (rev) keepRev(p, id, JSON.parse(rev) as BlockRevision);
     kept = true;
   }
+  // … and it may be in the script again: that it has no marks here is kept too (those under its own id are not its).
+  for (const x of s.paras) if (stay.has(x.id) && p.revisions && !(stashRevKey(x.id) in p.revisions.marks)) keepRev(p, x.id, { m: [] });
   return kept ? 'kept' : 'applied';
 }
 
