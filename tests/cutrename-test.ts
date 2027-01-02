@@ -82,7 +82,7 @@ let latency = 0;
         return warned();
       case 'local_write':
         // (As the command answers when the folder is gone; else the fs plugin writes.)
-        return { kind: fs.existsSync(norm(decodeURIComponent(options!.headers!['ezd-dir']))) ? 'unsupported' : 'missing' };
+        return { kind: options!.headers!['ezd-expect'] === 'newfolder' || fs.existsSync(norm(decodeURIComponent(options!.headers!['ezd-dir']))) ? 'unsupported' : 'missing' };
       case 'local_rename': {
         if (!native) return { kind: 'unsupported' };
         const a = args as { dir: string; file: string; toDir: string | null; toFile: string };
