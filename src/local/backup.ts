@@ -33,6 +33,7 @@
  *
  * Storage and locks are passed in (tests use in-memory fakes); this module never touches `window`.
  */
+import { breathOver } from '../bigtext';
 import { projectJson } from '../projecttext';
 import { applyChange, atLeast, type Change, changeOf, snapshot } from './jsonpatch';
 import { localLockKey, lockName, type LockApi } from './projectlock';
@@ -1971,6 +1972,9 @@ export class WindowBackups {
     if (!long && slot === this.slot) {
       // (Not a project that has no room in localStorage: stored in its row, and the journal says so.)
       if (this.last === null || this.last.startsWith('{"project":')) void this.note(data, null);
+      // A long one is stored in a step of its own (#825).
+      await breathOver(json);
+      if (!still()) return 'off';
     }
     const r = since !== null && this.sure === known && this.replace(key, since) ? 'ok' : await this.store(key, json, place, content, title, still, snap, enough);
     if (r !== 'ok' || !still() || this.last === null) return r;

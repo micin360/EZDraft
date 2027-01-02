@@ -454,6 +454,15 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   }
   const at = JSON.parse(ls.getItem(slotKey(W.backups.id!))!) as BackupData;
   const lag = 59 - Number(texts(at.project).at(-1)!.slice(1));
+  let turned = false;
+  const set = ls.setItem.bind(ls);
+  const apart: boolean[] = [];
+  ls.setItem = (k, v) => (v.length > 1_000_000 && apart.push(turned), set(k, v));
+  W.type('krok');
+  setTimeout(() => (turned = true), 0);
+  await W.writer.write();
+  ls.setItem = set;
+  eq('a long project: put into localStorage in a step of its own', apart, [true]);
   W.type('zavřeno');
   W.writer.writeNow();
   eq('a long project: localStorage at most some seconds behind, and nothing at the end', [lag <= 13, texts((JSON.parse(ls.getItem(slotKey(W.backups.id!))!) as BackupData).project).at(-1)], [true, 'zavřeno']);
@@ -529,6 +538,8 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   const N = open('G7n');
   await N.backups.start({ abandoned: false });
   await N.opener.openDrive({ id: 'G7', name: 'G7.aidraft.json' });
+  await wait(5);
+  await N.writer.write();
   const id = W.backups.id!;
   const disk = ls.getItem(slotKey(id))!;
   const saved = { ...(JSON.parse(disk) as BackupData), pending: false, dirty: false };
