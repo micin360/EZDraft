@@ -471,17 +471,17 @@ for (const on of [false, true]) {
   refresh();
   eq(`split in the item${m}`, now().filter((x) => /Petr vaří|prší/.test(x)).map((x) => x.slice(x.indexOf(' ') + 1)), ['Petr vaří. Jana spí.|0-4-r1 11-15-r2 *r1', 'prší a hřmí.|0-4-r2']);
   await load(on);
-  take('a', 0, 'b', 18);
+  take('a', 0, 'd', 4);
   refresh();
   inDoc(() => {
-    select('b', 0, 'b', 18);
+    select('b', 0, 'c', 31);
     clipboard('cut');
-    select('a', 20);
+    select('d', 4);
     clipboard('paste');
   });
   backToEnd();
   refresh();
-  eq(`cut and pasted in the item${m}: moved`, of('a', 'b'), ['a Petr vaří. Jana spí.|0-4-r1 11-15-r2 *r1', 'b Venku prší a hřmí.|6-10-r2']);
+  eq(`cut and pasted in the item${m}: moved`, of('b', 'c'), ['b Venku prší a hřmí.|6-10-r2', 'c Zvoní telefon. Nikdo ho nebere.|0-6-r2 21-31-r1']);
 }
 
 // The revisions cleared while it was in the stash: nothing of them comes back.
