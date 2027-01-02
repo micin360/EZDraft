@@ -556,8 +556,10 @@ for (const [what, id, steps] of OTHERS)
   eq('they write before the caret in its paragraph: its line stays', line(), end);
   // „Jen piš dál“, scrolled up to the dimmed paragraph, which their new one takes the place of.
   await open('p20', 'p20');
+  win.theirs(write('p20', () => 'Slovo jde. '.repeat(60)));
+  win.caret('p20', 600);
+  await settle();
   win.ed.setWriteLock(true);
-  win.caret('p50', 3);
   view.scrollTop = 0;
   await new Promise((r) => setTimeout(r, 220));
   const dim = top(win.el('p20'));
