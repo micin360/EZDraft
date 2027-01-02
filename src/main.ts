@@ -267,6 +267,7 @@ const markPlaces: MarkFollower = new MarkFollower({
   project: () => state.project,
   text: (id) => editor.getBlock(id)?.text,
   history: () => ({ at: editor.historyAt, from: editor.historyFrom }),
+  senders: () => cloud.senders,
   caret: (id) => {
     const at = editor.selectionInfo();
     return at?.blockId === id && at.start === at.end ? at.start : undefined;
@@ -978,6 +979,8 @@ const stripboard = new Stripboard($('#schedule-view'), {
     showNotice(t, 0);
     conflictPanel.refresh(); // (the text went into the list of conflicts)
   },
+  // (One of a kind: the next Zpět replaces it.)
+  stepped: (t) => showNotice(t, 0, 0, undefined, undefined, false, false, 'schedule-step'),
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -1662,7 +1665,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
   const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
-  return { key: sprintKey(p), title: cloud.copyOwner ? 'Projekt kolegy' : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: cloud.copyOwner ? (cloud.ownCopy ? 'Sdílený projekt' : 'Projekt kolegy') : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2339,6 +2342,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     beatBoard.beforeExternal();
     applySharedBoard(pr.beatBoard, p.beatBoard);
     pr.bible = p.bible;
+    stripboard.history.seal();
     pr.schedule = p.schedule;
     pr.budget = p.budget;
     // The shot list too (a conflict of a shot's description / image, f/shotOpts – D-144); typing in
@@ -2852,7 +2856,7 @@ const cloud = new CloudController({
   },
   // With every key (#715): the script was read for the push already, never gone through again for the revisions.
   alts: () => state.project.alts,
-  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent() },
+  places: { hold: (k) => markPlaces.hold(k), release: (all) => markPlaces.release(all), sent: () => markPlaces.sent(), waits: () => markPlaces.waits(), takeOver: (...x) => markPlaces.takeOver(...x) },
   openShared: (pid) => openShared(pid),
   mayReplace: () => agreed.mayReplace(),
   lostWith: () => lostSentence(),
@@ -2945,10 +2949,25 @@ const cloud = new CloudController({
     return true;
   },
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
-  sharedClosed: (joined) =>
-    hub.tell(
-      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.${lostSentence()}`,
-    ),
+  localFile: async (loc) => {
+    if (!isTauri()) return null;
+    const { exists } = await import('@tauri-apps/plugin-fs');
+    return exists(pathOfKey(loc));
+  },
+  endWithoutFile: async () => {
+    const r = await saveSomewhere(
+      'Ukončit sdílení?',
+      'Kolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt tu není otevřený ze souboru, proto si ho nejdřív uložte. Bez uložení zůstane jen otevřený v tomto okně a v jeho záloze v tomto zařízení.',
+      'Ukončit bez uložení',
+    );
+    return r !== null;
+  },
+  sharedClosed: (joined, own) => {
+    const where = own
+      ? 'Váš projekt bez souboru se odhlášením zavřel. Až se přihlásíte stejným účtem, najdete ho tady v Projektech.'
+      : `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.`;
+    hub.tell(where + lostSentence());
+  },
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
     showSample();
@@ -2964,7 +2983,7 @@ const cloud = new CloudController({
     if (texts.length) {
       const lost = await chooseAction(
         'Zavřít projekt s rozepsaným textem?',
-        lossText(texts, 'Odhlášením se projekt kolegy zavře a rozepsaný text se ztratí'),
+        lossText(texts, `Odhlášením se ${cloud.ownCopy ? 'sdílený projekt' : 'projekt kolegy'} zavře a rozepsaný text se ztratí`),
         [
           { value: 'keep', label: 'Nechat otevřený' },
           { value: 'close', label: 'Zahodit a odhlásit' },
@@ -2984,7 +3003,7 @@ const cloud = new CloudController({
       async () =>
         (await chooseAction(
           'Zavřít projekt bez uložení v tomto zařízení?',
-          'Projekt kolegy se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
+          'Projekt se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
           [
             { value: 'keep', label: 'Nechat otevřený' },
             { value: 'close', label: 'Zavřít a odhlásit' },
@@ -3159,7 +3178,9 @@ const hub = new ProjectsHub({
     if (!state.project.blocks.some((b) => b.text.trim()) && store.loc.kind === 'memory') return null;
     const where = cloud.isGuest
       ? `Sdílený projekt (${cloud.info?.ownerName || 'kolega'})`
-      : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
+      : store.loc.kind === 'memory' && state.project.share
+        ? `👥 Sdíleno živě, ${cloud.info?.hasFile ? 'soubor je jinde' : 'zatím bez souboru'}` // (without one its card is on this page, #831)
+        : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
   sampleShown: () => writer.showingSample && !state.dirty,
@@ -3198,6 +3219,11 @@ const hub = new ProjectsHub({
   },
   openDrive: (f) => openFromDrive(f),
   openShared: (pid) => openShared(pid),
+  saveShared: async (pid) => {
+    await openShared(pid);
+    // (Not opened, or it is somebody else's or in a file: nothing to save.)
+    if (state.project.share?.pid === pid && store.loc.kind === 'memory') await saveSomewhere('Uložit sdílený projekt', 'Kolegové v něm píšou dál. Vy budete mít i svůj soubor.');
+  },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (at) => {
     const r = { ...at, path: await store.nowAt(at.path) };
@@ -3210,6 +3236,8 @@ const hub = new ProjectsHub({
       if (await recentGone(r.path)) {
         removeRecent(r.path);
         void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+        // Still shared: its card without a file (#831).
+        void localKeyOf(r.path).then((k) => cloud.fileGone(k)).then((shared) => shared && hub.listsChanged()).catch(() => undefined);
       } else if (isForbidden(e)) void notify(access ? `K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.` : `K souboru „${r.name}“ nemá aplikace přístup – zůstává v seznamu.`);
       else void notify(`Soubor „${r.name}“ se nepodařilo otevřít.\n${errMsg(e)}`);
     }
@@ -3236,7 +3264,7 @@ const hub = new ProjectsHub({
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
     if (!(await beforeSwitch()) || currentAccount() !== account) return null;
     keepUnsaved(r.project, r.title, false);
-    cloud.setCopyOwner(account); // a colleague's project: this account's only (D-204)
+    cloud.setCopyOwner(account, r.own); // a colleague's project: this account's only (D-204)
     return null;
   },
   unsentDamaged: () => store.unsentDamaged(),
@@ -3282,9 +3310,11 @@ async function openShared(pid: string): Promise<void> {
   if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
   const uid = cloud.user?.uid;
   if (await opener.joinsStart(`shared:${pid}`)) return; // the start is opening it (#739)
+  // The own one is open here already, also from its file (#831): never a second time without it.
+  if (uid && state.project.share?.pid === pid && state.project.share.owner === uid && !(cloud.applyFailed && store.loc.kind === 'memory')) return hub.goOn();
   if (!(await beforeSwitch(cloud.shows(pid))) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
   await agreed.during(() => cloud.openCloud(pid, false, false, true));
-  if (cloud.isGuest) afterOpen();
+  if (cloud.isGuest || cloud.info?.pid === pid) afterOpen(); // (also the own one, #831)
   // Its shared content shown now: the script status remembered for its card (#566).
   if (cloud.guestPidShown) workApp?.remember();
 }
@@ -3326,7 +3356,7 @@ const mergeFailed = new MergeFailed({
  * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
  * from a colleague's project – that account's only (D-204).
  */
-async function openAsUnsaved(content: string, title: string, owner: string | null = null): Promise<string | null> {
+async function openAsUnsaved(content: string, title: string, owner: string | null = null, own = false): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
@@ -3336,7 +3366,7 @@ async function openAsUnsaved(content: string, title: string, owner: string | nul
   const account = currentAccount();
   if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, title, false);
-  cloud.setCopyOwner(owner);
+  cloud.setCopyOwner(owner, own);
   return null;
 }
 
@@ -3497,6 +3527,9 @@ function applyRemoteProject(p: Project, keepHistory = false, shared = false) {
   beatBoard.beforeExternal();
   applySharedBoard(pr.beatBoard, p.beatBoard);
   pr.bible = p.bible;
+  // Its history as the shot list's below (D-273).
+  if (keepHistory) stripboard.history.seal();
+  else stripboard.history.clear();
   pr.schedule = p.schedule;
   pr.budget = p.budget;
   // The shot list (D-144): the shared one – the local list is no longer partial (its pushes may delete).
@@ -3787,6 +3820,7 @@ const writer: BackupWriter = new BackupWriter({
   isGuest: () => cloud.isGuest,
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
+  ownCopy: () => cloud.ownCopy,
   unsent: () => cloud.guestUnsent(state.localEdit),
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: (what) => showUrgent(unkeptMessage(what), true),
@@ -3812,7 +3846,8 @@ const opener: ProjectOpener = new ProjectOpener({
   setPendingShared: (pid) => {
     cloud.restoredShared(pid);
   },
-  setCopyOwner: (uid) => cloud.setCopyOwner(uid),
+  setCopyOwner: (uid, own) => cloud.setCopyOwner(uid, own),
+  fileGone: (loc) => void cloud.fileGone(loc).catch(() => undefined),
   notify: (msg) => void notify(msg),
   opened: (n) => sayOpened(n),
   addRecent: (path, name) => {
@@ -3992,6 +4027,7 @@ function loadProject(p: Project, same = false) {
   deletedShots.clear();
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard, same);
+  stripboard.load();
   shotView.load();
   researchView.load();
   translationView.load();
@@ -4085,7 +4121,7 @@ const beforeSwitch = (same = false): Promise<boolean> => {
   agreed.start();
   return maySwitch(agreed.host, same, [
     () => bibleView.confirmLeave(),
-    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || mergeFailed.discard(),
+    async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || (await cloud.ownKept(state.localEdit)) || mergeFailed.discard(),
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
     // storage full): asked, as when closing the app.
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
@@ -4282,7 +4318,7 @@ const versionsDialog = new VersionsDialog({
     delete p.share;
     const same = sameProjectStill();
     if (scriptImport.busy) return IMPORT_BUSY; // #536
-    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner, cloud.ownCopy);
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (same() ? '' : null);
   },
@@ -4406,7 +4442,7 @@ async function readByKey(key: string, auto = false): Promise<string> {
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
   const same = sameProjectStill();
-  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
+  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner, cloud.ownCopy);
   if (why) return { error: why };
   if (same()) return null; // (also loaded again while asked: its file never becomes the branch's, #767)
   const fromKey = versionProj();
@@ -4527,7 +4563,13 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
   });
   // The voices of its table read on this device go too (D-163).
   if (done) forgetVoicesAt(loc);
+  if (done) await fileGone(loc, async () => normalizeProject(JSON.parse(await readDriveContent(f.id))).share);
   return done;
+}
+
+/** The file of a project still shared is gone: its card without one is there when the lists are read again (#831; not waited for long). */
+async function fileGone(loc: string, sharing?: () => Promise<Project['share']>) {
+  if (cloud.user) await Promise.race([cloud.fileGone(loc, sharing).catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
 }
 
 /** A file picked in the browser for Otevřít…, asked about above 200 MB (#219) like openScript. */
@@ -4610,8 +4652,24 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   }
 }
 
+/**
+ * Where to save the open project, then „Uložit jako“ (#831). True = it is saved (in a browser maybe downloaded), false =
+ * `without` was chosen, null = neither.
+ */
+async function saveSomewhere(title: string, text: string, without?: string): Promise<boolean | null> {
+  const here = sameProjectStill();
+  const local = { value: 'local', label: isTauri() ? 'Uložit do počítače…' : 'Stáhnout soubor' };
+  const drive = cloudConfig && cloud.hasDrive ? [{ value: 'drive', label: 'Uložit na Google Disk' }] : [];
+  const to = await chooseAction(title, text, [...(isTauri() ? [local, ...drive] : [...drive, local]), ...(without ? [{ value: 'without', label: without }] : [])]);
+  if (!to || !here()) return null;
+  if (to === 'without') return false;
+  let saved = false;
+  await cmdSaveAs(to as 'local' | 'drive', () => (saved = true));
+  return saved || null;
+}
+
 /** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
-async function cmdSaveAs(target: 'local' | 'drive') {
+async function cmdSaveAs(target: 'local' | 'drive', done?: () => void) {
   if (target === 'drive' && !cloudConfig) return cloud.explainNoCloud(); // #668
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
@@ -4637,7 +4695,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
       still,
       locKey: () => store.locKey,
-      ownFile: () => cloud.setCopyOwner(null),
+      ownFile: () => cloud.inFile(),
       downloaded: () => writer.downloaded(),
     });
     if (saved) {
@@ -4653,6 +4711,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
         carryVersions(fromKey, store.locKey);
         moveCheckIgnored(fromKey, store.locKey); // the hidden findings too (D-123)
       }
+      done?.();
     }
   } catch (e) {
     // (The same project loaded again, or an opening that came to nothing: not saved, never without a word.)
@@ -5926,6 +5985,7 @@ const actions: Record<string, () => void> = {
   undo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
+    else if (owner === 'schedule') stripboard.undo();
     else if (owner === 'shots') shotView.undo();
     else if (owner === 'research') researchView.undo();
     else if (owner === 'translation') translationView.undo();
@@ -5934,6 +5994,7 @@ const actions: Record<string, () => void> = {
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
+    else if (owner === 'schedule') stripboard.redo();
     else if (owner === 'shots') shotView.redo();
     else if (owner === 'research') researchView.redo();
     else if (owner === 'translation') translationView.redo();

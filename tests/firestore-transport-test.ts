@@ -70,6 +70,18 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
+// #817: each change says which connection sent it; one written by something else says nothing.
+{
+  project('p817', base);
+  store.set('projects/p817/updates/a', { u: bytes(x), by: 'u2', client: 'okno-2', at: 1 });
+  store.set('projects/p817/updates/b', { u: bytes(y), by: 'u2', client: 5, at: 2 });
+  const from: (string | undefined)[] = [];
+  const t = new FirestoreTransport('p817', user, true);
+  await t.start({ update: (_u, by) => void from.push(by), peers() {}, status() {} }, () => new Uint8Array());
+  eq('#817 a change says whose it is', from, [undefined, 'okno-2', undefined]);
+  await t.stop();
+}
+
 // b) Compaction (>150 documents) never deletes what its snapshot does not contain.
 {
   project('p62b', base);
