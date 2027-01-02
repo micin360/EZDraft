@@ -30,7 +30,7 @@ interface App {
 
 const project = (): Project => {
   const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }, { id: 'a1', type: 'action', text: 'Text.' }]);
-  const b = p.board;
+  const b = p.beatBoard;
   newBeat(b, 'lane1', 1, { title: 'X' });
   newBeat(b, 'lane2', 2, { title: 'Y' });
   const [x, y] = b.beats;
@@ -45,22 +45,22 @@ const project = (): Project => {
 
 const board = (p: Project): App => {
   const h = new BoardHistory(100);
-  h.reset(boardEntries(p.board));
+  h.reset(boardEntries(p.beatBoard));
   return {
     p,
     mine(f) {
       h.record();
       f(p);
-      h.commit(boardEntries(p.board));
+      h.commit(boardEntries(p.beatBoard));
     },
     theirs(f) {
       const c = clone(p);
       f(c);
-      applySharedBoard(p.board, c.board);
-      h.external(boardEntries(p.board));
+      applySharedBoard(p.beatBoard, c.beatBoard);
+      h.external(boardEntries(p.beatBoard));
     },
     step(dir) {
-      const r = h[dir](p.board);
+      const r = h[dir](p.beatBoard);
       return !r ? 'none' : r.applied && !r.skipped ? 'ok' : 'skipped';
     },
   };
@@ -105,14 +105,14 @@ interface Text {
   drop: (p: Project) => void;
 }
 const rec = (x: unknown) => x as Rec | undefined;
-const beat = (p: Project) => rec(p.board.beats.find((b) => b.laneId === 'lane1'));
+const beat = (p: Project) => rec(p.beatBoard.beats.find((b) => b.laneId === 'lane1'));
 const TEXTS: Text[] = [
-  ...['title', 'text'].map((key): Text => ({ name: `karta: ${key}`, app: board, of: beat, key, other: ['length', 3, 7], drop: (p) => void (p.board.beats = p.board.beats.filter((b) => b.laneId !== 'lane1')) })),
-  { name: 'akt', app: board, of: (p) => rec(p.board.acts[1]), key: 'name', other: ['color', '#111111', '#222222'], drop: (p) => void p.board.acts.splice(1) },
-  { name: 'linka', app: board, of: (p) => rec(p.board.lanes[2]), key: 'name', other: ['color', '#111111', '#222222'], drop: (p) => void p.board.lanes.splice(2) },
-  { name: 'popisek vazby', app: board, of: (p) => rec(p.board.canvas.links!.l1), key: 'l', max: LINK_LABEL_MAX, other: ['k', 'setup', 'jiny'], drop: (p) => void delete p.board.canvas.links!.l1 },
-  { name: 'sekvence', app: board, of: (p) => rec(p.board.canvas.seq!.q1), key: 'n', max: SEQ_NAME_MAX, other: ['l', 6, 8], drop: (p) => void delete p.board.canvas.seq!.q1 },
-  { name: 'popisek v chronologii', app: board, of: (p) => rec(Object.values(p.board.canvas.chrono!)[0]), key: 'l', max: CHRONO_LABEL_MAX, other: ['o', 'b', 'c'], drop: (p) => void (p.board.canvas.chrono = {}) },
+  ...['title', 'text'].map((key): Text => ({ name: `karta: ${key}`, app: board, of: beat, key, other: ['length', 3, 7], drop: (p) => void (p.beatBoard.beats = p.beatBoard.beats.filter((b) => b.laneId !== 'lane1')) })),
+  { name: 'akt', app: board, of: (p) => rec(p.beatBoard.acts[1]), key: 'name', other: ['color', '#111111', '#222222'], drop: (p) => void p.beatBoard.acts.splice(1) },
+  { name: 'linka', app: board, of: (p) => rec(p.beatBoard.lanes[2]), key: 'name', other: ['color', '#111111', '#222222'], drop: (p) => void p.beatBoard.lanes.splice(2) },
+  { name: 'popisek vazby', app: board, of: (p) => rec(p.beatBoard.canvas.links!.l1), key: 'l', max: LINK_LABEL_MAX, other: ['k', 'setup', 'jiny'], drop: (p) => void delete p.beatBoard.canvas.links!.l1 },
+  { name: 'sekvence', app: board, of: (p) => rec(p.beatBoard.canvas.seq!.q1), key: 'n', max: SEQ_NAME_MAX, other: ['l', 6, 8], drop: (p) => void delete p.beatBoard.canvas.seq!.q1 },
+  { name: 'popisek v chronologii', app: board, of: (p) => rec(Object.values(p.beatBoard.canvas.chrono!)[0]), key: 'l', max: CHRONO_LABEL_MAX, other: ['o', 'b', 'c'], drop: (p) => void (p.beatBoard.canvas.chrono = {}) },
   ...([['name', SHOT_NAME_MAX], ['move', SHOT_MOVE_MAX], ['description', SHOT_DESC_MAX]] as const).map(([key, max]): Text => ({ name: `záběr: ${key}`, app: shots, of: (p) => rec(p.shots![0]), key, max, other: ['size', 'ms', 'cu'], drop: (p) => void (p.shots = []) })),
   { name: 'překlad', app: translation, of: (p) => rec(p.translations![0]), key: 'text', max: TRANSLATION_TEXT_MAX, other: ['h', 'h2', 'h3'], drop: (p) => void (p.translations = []) },
   ...['title', 'notes'].map((key): Text => ({ name: `natáčecí den: ${key}`, app: schedule, of: (p) => rec(p.schedule.days[0]), key, other: ['date', '2027-01-02', '2027-01-03'], drop: (p) => void (p.schedule.days = []) })),
@@ -216,12 +216,12 @@ for (const T of TEXTS) {
 {
   const p = project();
   const a = board(p);
-  const b = p.board;
+  const b = p.beatBoard;
   a.mine(() => {
     b.beats[0].text = 'moje';
     b.beats[1].text = 'moje';
   });
-  a.theirs((q) => void (q.board.beats.find((x) => x.id === b.beats[1].id)!.text = 'kolega'));
+  a.theirs((q) => void (q.beatBoard.beats.find((x) => x.id === b.beats[1].id)!.text = 'kolega'));
   const other = b.beats[1].id;
   eq('board: the other item of the step goes back, theirs stays', [a.step('undo'), b.beats.map((x) => [x.id === other, x.text])], ['skipped', [[false, ''], [true, 'kolega']]]);
 }
@@ -229,14 +229,14 @@ for (const T of TEXTS) {
 {
   const p = project();
   const a = board(p);
-  const q1 = () => p.board.canvas.seq!.q1;
+  const q1 = () => p.beatBoard.canvas.seq!.q1;
   a.mine(() => void (q1().s = 3));
-  a.theirs((q) => void (q.board.canvas.seq!.q1.l = 9));
+  a.theirs((q) => void (q.beatBoard.canvas.seq!.q1.l = 9));
   eq('sequence: I moved it, they made it longer – skipped', [a.step('undo'), q1().s, q1().l], ['skipped', 3, 9]);
 }
 // A collaborator writes into a card while I drag it: Zpět takes back the drag only
 {
-  const { board: b } = project();
+  const { beatBoard: b } = project();
   const h = new BoardHistory(100);
   h.reset(boardEntries(b));
   const x = b.beats[0];
@@ -254,7 +254,7 @@ for (const T of TEXTS) {
 }
 // … and when they move it as well, Zpět goes to their place
 {
-  const { board: b } = project();
+  const { beatBoard: b } = project();
   const h = new BoardHistory(100);
   h.reset(boardEntries(b));
   const x = b.beats[0];
