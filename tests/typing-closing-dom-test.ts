@@ -211,8 +211,9 @@ for (const how of ['decided about and deleted', 'only taken out'] as const) for 
 let withRecord = 0;
 let wroteAgain = 0;
 const texts = (d: Device) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' | ');
-for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
+for (const field of [FIELDS[0], FIELDS[2]]) for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
   const { clock, all, type } = two();
+  for (const d of all) d.field = field;
   const [a, b] = [all[i], all[1 - i]];
   type(a, 0, ' zvon', 'řekou');
   type(b, from, words, 'řekou', gap);
@@ -232,9 +233,12 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   other.close();
   const back = a.reopen(11);
   clock.run();
-  eq(`put right by the ${i + 1}., decided about and deleted by the other one („${words}“ from ${from}, ${gap}; ${had ? 'a record' : 'none'}): not made again`, [back.records(), back.told], [[], []]);
+  eq(`${field.name}: put right by the ${i + 1}., decided about and deleted by the other one („${words}“ from ${from}, ${gap}; ${had ? 'a record' : 'none'}): not made again`, [back.records(), back.told], [[], []]);
   // The text as it was, then the very same words written once more, both close: what was decided is no answer to this.
   const last = other.reopen(31);
+  clock.run();
+  // (A scene's synopsis taken out is gone as a whole: a version after that goes on from nothing.)
+  if (field === FIELDS[2]) back.put('');
   clock.run();
   back.put(NOTE);
   clock.run();
@@ -246,10 +250,10 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   clock.run();
   const both = [back.reopen(41), last.reopen(51)];
   clock.run();
-  wroteAgain++;
+  if (had) wroteAgain++;
   eq('… the same written once more: every word is there or told, the same on both', [both.map((d) => `zvon${words}`.split(' ').filter((x) => !texts(d).includes(x))), both[0].records()], [[[], []], both[1].records()]);
 }
-eq('… written once more in some of these', wroteAgain > 3 || wroteAgain, true);
+eq('… written once more in some of these that had a record', wroteAgain > 3 || wroteAgain, true);
 eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {

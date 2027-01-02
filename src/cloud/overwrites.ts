@@ -2253,9 +2253,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const text = fieldOf(where, rawAt(v), field);
     if (text !== undefined && [...doc.getMap('cres').keys()].some(decided)) {
       // (Both texts were there before already: that may have been decided then, and this is the same thing written once more.)
-      const before = new Set([...closureOf(v).set].flatMap((x) => (x === v ? [] : [fieldOf(where, rawAt(x), field)])));
+      // (Also what was there before the place was cleared; a version whose text is not known any more may have been either.)
+      const line = new Set([v]);
+      for (const x of line) for (const y of [writtenOver(x), ...merged(x)]) if (y) line.add(y);
+      const before = new Set([...line].flatMap((x) => (x === v ? [] : [fieldOf(where, rawAt(x), field)])));
+      const was = (x: string) => before.has(x) || before.has(undefined);
       for (const t of new Set(later.map((x) => fieldOf(where, rawAt(x), field)))) {
-        if (t === undefined || t === text || (before.has(text) && before.has(t))) continue;
+        if (t === undefined || t === text || (was(text) && was(t))) continue;
         let id = valueConflictId('value', place, t, text);
         for (let n = 0; n < 50 && doc.getMap('cgone').has(id) && !decided(id); n++) id = conflictId([id, 'again']);
         if (decided(id)) return true;
