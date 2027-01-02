@@ -730,10 +730,14 @@ native = true;
   const { db } = await import('../src/local/db');
   let disk = new FakeStorage();
   let asks = 0;
+  /** A lock is granted only after this long. */
+  let lag = 0;
   /** A window of the desktop app, put together as main.ts does it. */
   const app = (big = bigBackups(), track = true) => {
     const w = win();
-    const backups = new WindowBackups({ storage: disk, session: new FakeStorage(), locks: lh.client(w.id), big, track, sudden: true });
+    const locks = lh.client(w.id);
+    const slow = { ...locks, request: (async (...a: Parameters<typeof locks.request>) => (lag && (await wait(lag)), locks.request(...a))) as typeof locks.request };
+    const backups = new WindowBackups({ storage: disk, session: new FakeStorage(), locks: slow, big, track, sudden: true });
     const attempts = new OpenAttempts({ project: () => w.shown, store: w.store });
     const writer: InstanceType<typeof BackupWriter> = new BackupWriter({ backups, store: w.store, project: () => ({ ...w.shown }), shown: () => w.shown, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts });
     (w.store as unknown as { host: { changed(): void } }).host.changed = () => writer.storeChanged();
@@ -883,7 +887,9 @@ native = true;
     if (text === null) put(`Navrat/Navrat${EXT}`, '{ zničené');
     else if (text === 'Novější.') put(`Navrat/Navrat${EXT}`, JSON.parse(Object.values(same).find((v) => v.includes('Novější.'))!).project as Project);
     else put(`Navrat/Navrat${EXT}`, named('Navrat', text));
+    lag = 80;
     await b.opener.openPath(path).catch(() => undefined);
+    lag = 0;
     await wait(100);
     const got: unknown[] = [b.text(), await b.offered()];
     if (text === null) {
