@@ -1336,7 +1336,7 @@ Odvolané hlášení není odpověď serveru: rozestupy dalších pokusů po ně
 **Teď** si okno z fronty zařízení přečte úpravy svého účtu a projektu a ukáže je, ať je druhé okno zavřené, spadlé, nebo pořád otevřené. Otevřená okna si tak bez připojení ukazují úpravy navzájem. Úpravy ve frontě zůstanou, okno je neodesílá ani nezařazuje znovu; posílá je ten, kdo dosud.
 **Čí jsou:** jsou to vlastní úpravy zařízení. Nevznikne z nich konflikt ani oznámení o přepsání a Zpět je nevrací. Výjimkou je totéž pole přepsané v obou oknech ve stejné chvíli: jedna verze je v projektu a druhá v Konfliktech, aby se žádná neztratila (D-264).
 **Kdy se čte:** po zprávě od druhého okna, nejvýš jednou za sekundu, a po návratu do okna. Čte se jen to, co od minula přibylo, vlastní psaní čtení nespouští.
-**Co navazuje na slova kolegy, která okno ještě nemá,** ukáže se i s nimi, má-li je kopie v zařízení. Jinak to počká na připojení, nic se neukáže napůl.
+**Co navazuje na slova kolegy, která okno ještě nemá,** ukáže se i s nimi, má-li je kopie v zařízení; platí to i pro konec textu, který ve frontě není. Jinak to počká na připojení, nic se neukáže napůl. Kvůli pouhému ukázání se kopie nepřepisuje, aby se psaní v druhém okně nezdrželo.
 **Připojení obou oken naráz:** co druhé okno mezitím prokazatelně odeslalo, se do fronty nedá znovu. Není-li to jisté, raději se zařadí; v textu se nic nezdvojí.
 **Beze změny:** okno jen ke čtení, bez přístupu, jiný účet ani jiný projekt nic neukážou. Okno, které projekt teprve načítá, počká, až ho ukáže. **Formát:** ne.
 

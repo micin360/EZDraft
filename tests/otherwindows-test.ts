@@ -147,6 +147,21 @@ const start = async (pid: string, a = {}, b = {}) => {
   B.leave();
 }
 
+// 3b. Without Web Locks nothing is sent for the other one, but what it wrote is told to who shows it (#833).
+{
+  const { A, B } = await start('p3b', { withLocks: false }, {});
+  const heard: unknown[] = [];
+  const off = A.others.onNews((pid, uid) => void heard.push([pid, uid]));
+  await B.write('ukázat');
+  B.leave();
+  await secs(10);
+  off();
+  B.others.tell('wrote', 'p3b', 'u1');
+  await secs(1);
+  eq('3b without Web Locks: told, not looked after', [heard, queries >= 0 && sent.length <= 1], [[['p3b', 'u1'], ['p3b', 'u1']], true]);
+  A.leave();
+}
+
 // 4. Left while its write is on the way: never sent a second time; what came after it goes in its order.
 {
   const { A, B } = await start('p4');

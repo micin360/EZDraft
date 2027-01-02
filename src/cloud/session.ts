@@ -471,6 +471,9 @@ const TAIL_AGAIN_MS = 30_000;
  */
 const QUEUE_LOOKS = [1_000, 3_000, 10_000];
 
+/** The stored copy is read for what those edits go on from this often at most. */
+const REST_MS = 2_000;
+
 /** Edits of a closed window going on from the stored copy: a part of it, not another device's work. */
 const TAIL_ORIGIN = { tail: true };
 
@@ -583,6 +586,7 @@ export class CollabSession {
       if (tr.origin !== LOCAL_ORIGIN) this.deletedSince += deletedIn(tr.deleteSet);
     });
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
+      if (this.onDisk && this.savedAt === this.updates) this.savedAt++;
       this.updates++;
       if (origin === LOCAL_ORIGIN) {
         this.ownAt = this.updates;
@@ -595,7 +599,7 @@ export class CollabSession {
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
-      if (this.pid && origin !== PERSIST_ORIGIN && origin !== TAIL_ORIGIN && !this.stopped) this.schedulePersist();
+      if (this.pid && origin !== PERSIST_ORIGIN && origin !== TAIL_ORIGIN && !this.onDisk && !this.stopped) this.schedulePersist();
     });
   }
 
@@ -816,6 +820,7 @@ export class CollabSession {
     if (this.engine.isEmpty()) return false; // (never opened from the queue alone)
     if (applyQueued(this.engine.doc, queued, PERSIST_ORIGIN)) this.unread = true;
     this.queueSeen = lastOf(items);
+    if (this.incomplete) this.queueNews(); // (what they go on from may be written into the copy in a moment)
     return true;
   }
 
@@ -948,24 +953,26 @@ export class CollabSession {
    * compared with them as with any other ones. What can't be shown whole waits. True = to be looked at again.
    */
   private async showQueued(): Promise<boolean> {
-    const may = () => !this.stopped && this.ready && this.hasState && !this.unread && !this.noAccess && !this.joining;
     // (Without access it is looked at when it is given back: connecting reads the whole queue.)
-    if (!may()) return !this.noAccess;
+    if (!this.mayShow) return !this.noAccess;
     const got = await syncQueue.pendingSince('yjs', this.pid!, this.queueSeen);
     if (!got) return true;
-    if (!may()) return !this.noAccess;
+    if (!this.mayShow) return !this.noAccess;
     this.queueSeen = Math.max(this.queueSeen, got.last);
     const items = got.items.filter((i) => mine(i, this.uid));
-    this.passing?.push(...items);
+    if (this.hearing) this.taken = [];
+    else this.taken.push(...items.map((item) => ({ item, at: Date.now() })));
     const own = this.engine.doc.clientID;
-    const news = payloadsOf(items).filter((u) => [...clientsOf([u])].some((c) => c !== own) || !clientsOf([u]).size);
-    if (!news.length && !this.unfit.length) return false;
-    this.unfit = this.showWhole([...this.unfit, ...news]);
-    if (!this.unfit.length) return false;
-    const rest = await this.restOfCopy();
-    if (!rest || !may()) return false;
-    this.unfit = this.showWhole([rest.update, ...this.unfit], rest.theirs).filter((u) => u !== rest.update);
+    const news = payloadsOf(items).filter((u) => {
+      const by = clientsOf([u]);
+      return by.size !== 1 || !by.has(own);
+    });
+    if (news.length || this.unfit.length) this.unfit = this.showWhole([...this.unfit, ...news]);
+    if ((this.unfit.length || this.incomplete) && (await this.takeRest())) this.unfit = this.showWhole(this.unfit);
     return false;
+  }
+  private get mayShow(): boolean {
+    return !this.stopped && this.ready && this.hasState && !this.unread && !this.noAccess && !this.joining;
   }
 
   /** Shows those of the updates that show whole now, in their order; returns the others. `theirs`: clients that aren't this device's. */
@@ -991,33 +998,52 @@ export class CollabSession {
     }
     const list = updates.filter((u) => whole.has(u));
     for (const c of clientsOf(list)) if (!theirs.has(c)) this.ancestors?.wroteAs(c); // (this device's, known before they are applied, #571)
+    this.onDisk = true;
     applyQueued(doc, list, REMOTE_ORIGIN);
+    this.onDisk = false;
     return left;
   }
+  /** What is being applied is in the queue or in the copy: the copy isn't written for it (the window written in would have to merge it each time). */
+  private onDisk = false;
 
+  private restAt = 0;
   /**
-   * What the stored copy has and this document doesn't: another window heard of it from the server before the connection
-   * was lost, and its edits go on from it. Only when all this device wrote there is on the server or in the queue – the
-   * rest is its window's to queue (`storeNow`, `takeTails`).
+   * What the stored copy has and this document doesn't is shown too: another window heard of it from the server before the
+   * connection was lost, and its edits go on from it. Only when all this device wrote there was sent, or waits in the queue
+   * or beside the copy – what is nowhere else is its window's to queue. True = something new.
    */
-  private async restOfCopy(): Promise<{ update: Uint8Array; theirs: Set<number> } | null> {
-    const queue = (await this.ownItems()).map((i) => i.payload as Uint8Array);
-    const safe = new Map(sentOf(await getDoc(sentKey(this.uid, this.pid!))));
-    for (const u of queue) for (const [c, n] of endsOf(u)) safe.set(c, Math.max(n, safe.get(c) ?? 0));
-    if ((await this.othersTails()).length) return null;
+  private async takeRest(): Promise<boolean> {
+    if (Date.now() - this.restAt < REST_MS) return false;
+    this.restAt = Date.now();
+    const waiting = [...(await this.ownQueue()), ...(await this.othersTails()).map((t) => t.state)];
+    const safe = sentOf(await getDoc(sentKey(this.uid, this.pid!)));
     const row = await getDoc(copyKey(this.uid, this.pid!));
-    if (!row?.state) return null;
-    const update = Y.diffUpdate(row.state, Y.encodeStateVector(this.engine.doc));
+    if (!row?.state) return false;
+    const have = Y.encodeStateVector(this.engine.doc);
+    const update = Y.diffUpdate(row.state, have);
     const ends = endsOf(update);
-    const theirs = new Set<number>();
-    const prefix = `${ancestorPrefix(this.uid, this.pid!)}c`;
-    const known = await db.docs.bulkGet([...ends.keys()].map((c) => prefix + c));
-    for (const [i, [c, n]] of [...ends].entries()) {
-      if (!known[i] && !safe.has(c)) theirs.add(c);
-      else if (n > (safe.get(c) ?? 0)) return null;
+    const clients = [...ends.keys()];
+    const rows = await db.docs.bulkGet(clients.map((c) => `${ancestorPrefix(this.uid, this.pid!)}c${c}`));
+    if (!this.mayShow) return false;
+    const inQueue = clientsOf(waiting);
+    const own = clients.filter((c, i) => rows[i] || safe.has(c) || inQueue.has(c));
+    for (const [c, n] of Y.decodeStateVector(have)) safe.set(c, Math.max(n, safe.get(c) ?? 0));
+    // (Without a gap: one the queue refused is in the copy, with those after it in the queue.)
+    for (let more = true; more; ) {
+      more = false;
+      for (const u of waiting) {
+        const to = endsOf(u);
+        for (const [c, n] of startsOf([u])) if (n <= (safe.get(c) ?? 0) && to.get(c)! > (safe.get(c) ?? 0)) (safe.set(c, to.get(c)!), (more = true));
+      }
     }
-    return { update, theirs };
+    if (own.some((c) => ends.get(c)! > (safe.get(c) ?? 0))) return false;
+    for (const c of own) this.fromCopy.add(c);
+    const before = this.updates;
+    this.showWhole([update], new Set(clients.filter((c) => !own.includes(c))));
+    return this.updates !== before;
   }
+  /** Clients of this device whose edits came from the copy: what their windows left is queued though it is in the document. */
+  private fromCopy = new Set<number>();
 
   /** Those of other windows with edits that are nowhere else to be sent from, and aren't in this document yet. */
   private async othersTails(): Promise<Tail[]> {
@@ -1060,7 +1086,8 @@ export class CollabSession {
     const doc = this.engine.doc;
     // (Nothing new since it could not be taken over: not tried again.)
     const now = [this.updates, queued.length, ...tails.map((t) => `${t.key} ${t.at} ${t.state.length}`)].join();
-    if (this.tailsTried === now) return true;
+    const withRest = async () => ((await this.takeRest()) ? this.takeTailsNow() : true);
+    if (this.tailsTried === now) return withRest();
     // (What goes on from something that is nowhere here is seen without trying it.)
     const has = Y.decodeStateVector(Y.encodeStateVector(doc));
     const inQueue = new Map<number, number>();
@@ -1091,15 +1118,17 @@ export class CollabSession {
       applyQueued(doc, queued, REMOTE_ORIGIN);
       const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
       // (What collaborators wrote came from the server: never into the queue – all written in it is this device's.)
-      for (const c of clientsOf([tail.state])) if (!own.has(c)) sv.set(c, Number.MAX_SAFE_INTEGER);
-      if (applyQueued(doc, [tail.state], REMOTE_ORIGIN)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(sv)));
+      const theirs = new Map([...clientsOf([tail.state])].flatMap((c) => (own.has(c) ? [] : [[c, Number.MAX_SAFE_INTEGER] as const])));
+      for (const [c, n] of theirs) sv.set(c, n);
+      const news = applyQueued(doc, [tail.state], REMOTE_ORIGIN);
+      if (news || ([...own].some((c) => this.fromCopy.has(c)) && !covers(queued, tail.state, own))) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(news ? sv : theirs)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
       else if (!this.connected && !covers(queued, tail.state, own)) this.lacking([tail.state]);
       taken.push(tail);
     }
     if (!taken.length) {
       this.tailsTried = now;
-      return true;
+      return withRest();
     }
     // Refused (no room): it stays beside the copy, and is tried again – it is in the document already.
     const parts = [...this.toQueue];
@@ -1384,26 +1413,27 @@ export class CollabSession {
     return this.connected && this.lastStatus === 'online' && !this.stopped;
   }
 
-  /** What other windows had queued and was read here while this connection was being made. */
-  private passing: QueueItem[] | null = null;
+  /** What other windows had queued when it was read here, and when that was – since the last connection. */
+  private taken: { item: QueueItem; at: number }[] = [];
   /** What is missing on the server is being found out: nothing is shown from the queue in between. */
   private joining = false;
   /**
-   * Those of `items` (in the queue at `since`) that another window has sent meanwhile: the server has them though its
-   * content came before them – never queued again (#833). Only what is known to have been confirmed (`noteSent`).
+   * Those of `items` (in the queue at `at`) that another window has sent since: the server has them though its content
+   * came before them – never queued again (#833). Only what is known to have been confirmed (`noteSent`).
    */
-  private async sentSince(items: readonly QueueItem[], still: readonly QueueItem[], since: number): Promise<Uint8Array[]> {
+  private async sentSince(items: readonly { item: QueueItem; at: number }[], still: readonly QueueItem[]): Promise<Uint8Array[]> {
     const there = new Set(still.map((i) => i.seq));
-    const gone = payloadsOf(items.filter((i) => !there.has(i.seq)));
+    const gone = items.filter(({ item }) => !there.has(item.seq));
     if (!gone.length) return [];
     const row = await getDoc(sentKey(this.uid, this.pid!));
     const sent = sentOf(row);
     const deleted = Number((row?.info as { d?: unknown } | undefined)?.d ?? 0);
-    return gone.filter((u) => {
+    return gone.flatMap(({ item, at }) => {
+      const u = item.payload;
       try {
-        return [...endsOf(u)].every(([c, n]) => n <= (sent.get(c) ?? 0)) && (!Y.decodeUpdate(u).ds.clients.size || deleted >= since);
+        return u instanceof Uint8Array && [...endsOf(u)].every(([c, n]) => n <= (sent.get(c) ?? 0)) && (!Y.decodeUpdate(u).ds.clients.size || deleted >= at) ? [u] : [];
       } catch {
-        return false;
+        return [];
       }
     });
   }
@@ -1415,10 +1445,9 @@ export class CollabSession {
     let serverRole: Role | null = null;
     this.heard = false;
     this.pendingAccess = null; // only what this connection reports
-    const since = Date.now();
-    this.passing = [];
     this.joining = false;
-    const before = server && this.pid ? this.ownItems() : null;
+    const at = Date.now();
+    const before = server && this.pid ? this.ownItems().then((l) => l.map((item) => ({ item, at }))) : null;
     await this.transport.start(
       {
         role: (r) => {
@@ -1480,8 +1509,7 @@ export class CollabSession {
       await this.allStored();
       this.joining = true;
       const items = await this.ownItems();
-      const queued = [...(await this.sentSince([...(await before!), ...this.passing], items, since)), ...payloadsOf(items)];
-      this.passing = null;
+      const queued = [...(await this.sentSince([...this.taken, ...(await before!)], items)), ...payloadsOf(items)];
       if (this.stopped) {
         server.destroy();
         await this.transport.stop().catch(() => undefined);
@@ -1492,6 +1520,7 @@ export class CollabSession {
       if (applyQueued(this.engine.doc, queued, REMOTE_ORIGIN) && !this.ready) this.unread = true;
       this.queueSeen = Math.max(this.queueSeen, lastOf(items));
       this.unfit = [];
+      this.taken = [];
       this.joining = false;
       // Everything we have that neither the server nor the queue does (lost queue entries, a kept version …).
       applyQueued(server, queued);
