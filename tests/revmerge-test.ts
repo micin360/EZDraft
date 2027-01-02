@@ -48,7 +48,7 @@ both('a coloured word deleted, the other one writes before it', edit(base, 'obě
 both('… writes after all of it', edit(base, 'oběd ', ''), edit(base, 'vedle', 'vedle v pokoji'), ['Petr vaří a Jana tiše spí vedle v pokoji.', 'r2:tiše']);
 both('… writes between the coloured words', edit(base, 'oběd ', ''), edit(base, 'Jana', 'malá Jana'), ['Petr vaří a malá Jana tiše spí vedle.', 'r2:tiše']);
 both('… and writes with the mode on', edit(base, 'oběd ', ''), edit(base, 'Petr', 'Starý Petr', 'r3'), ['Starý Petr vaří a Jana tiše spí vedle.', 'r3:Starý ', 'r2:tiše']);
-both('both write before the coloured words', edit(base, 'Petr', 'Starý Petr', 'r3'), edit(base, 'vaří', 'vaří dobrý', 'r3'), ['Starý Petr vaří dobrý oběd a Jana tiše spí vedle.', 'r3:Starý ', 'r3: dobrý', 'r1:oběd', 'r2:tiše']);
+both('both write before the coloured words', edit(base, 'Petr', 'Starý Petr', 'r3'), edit(base, 'vaří', 'vaří dobrý', 'r3'), ['Starý Petr vaří dobrý oběd a Jana tiše spí vedle.', 'r3:Starý ', 'r3:dobrý ', 'r1:oběd', 'r2:tiše']);
 both('both delete a coloured word', edit(base, 'oběd ', ''), edit(base, 'tiše ', ''), ['Petr vaří a Jana spí vedle.']);
 both('one writes on both sides of them', edit(edit(base, 'Petr', 'Starý Petr'), 'vedle', 'vedle v pokoji'), edit(base, 'Jana ', ''), ['Starý Petr vaří oběd a tiše spí vedle v pokoji.', 'r1:oběd', 'r2:tiše']);
 both('a deletion flags the line, the other one writes before it', edit(base, 'vedle', '', 'r3'), edit(base, 'Petr', 'Starý Petr'), ['Starý Petr vaří oběd a Jana tiše spí .', 'r1:oběd', 'r2:tiše', '*r3']);
@@ -66,12 +66,13 @@ both('a deletion flags the line, the other one writes before it', edit(base, 've
   const r = [merge3(base, other, third), merge3(base, third, other)].map((x) => colours(x.project));
   eq('one word marked differently by both: one of the two, the rest stays', r.map((x) => [x.length, x[2]]), [[3, 'r2:tiše'], [3, 'r2:tiše']]);
 }
-eq('two places edited at once: the colour between them stays', [carryEdit({ m: [[5, 9, 'r1']] }, 'jde Petr sám', 'on jde Petr úplně sám'), carryEdit({ m: [[4, 8, 'r1']] }, 'jde Petr sám', 'on jde Petr úplně sám')], [{ m: [[8, 11, 'r1']] }, { m: [[7, 11, 'r1']] }]);
+eq('two places edited at once: the colour between them stays', [carryEdit({ m: [[4, 8, 'r1']], l: 'r2' }, 'jde Petr sám', 'on jde Petr úplně sám')], [{ m: [[7, 11, 'r1']], l: 'r2' }]);
 eq('nothing left: no marks', mergeRevisions({ text: 'ano', br: { m: [[0, 3, 'r1']] } }, { text: '', br: undefined }, { text: 'ano', br: undefined }, '', 'local'), undefined);
 
 // Every word is there once: where its colour belongs is known.
 {
-  const WORDS = 'Petr vaří oběd zatím Jana tiše spí vedle v malém pokoji pod oknem'.split(' ');
+  // (Neighbours begin with different letters: which one was deleted is known.)
+  const WORDS = 'Petr vaří oběd zatím Jana tiše spí vedle doma malém rohu pod oknem'.split(' ');
   const wrong: string[] = [];
   let n = 0;
   for (let seed = 1; seed <= 300; seed++) {

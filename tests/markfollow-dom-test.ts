@@ -8,6 +8,12 @@ import type { Block, Project } from '../src/types';
 import { rndFrom } from './rnd';
 import { cpuMs } from './cputime';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  o.value = value ?? text;
+  return o;
+};
 const { ScriptEditor } = await import('../src/editor');
 const { ScriptNotes } = await import('../src/scriptnotes');
 const { carry, moveMarks } = await import('../src/anchormove');
