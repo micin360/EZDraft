@@ -9,7 +9,7 @@
  */
 import { shortcutLetter } from './keys';
 import { isBackward, keepsCaret, selectRange } from './focusreturn';
-import { movedSelection, offsetAfter, type Place } from './keepselection';
+import { gonePlace, movedSelection, offsetAfter, type Place } from './keepselection';
 import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from './types';
 import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
@@ -98,7 +98,19 @@ interface Caret {
   offset: number;
   /** The element's id: the caret goes back into it even when collaborators added elements above (#248). */
   id?: string;
+  /** It only stands at this element's start / end: the paragraph it was in is gone (#839, `Lost`). */
+  lost?: 'before' | 'after';
 }
+/**
+ * The caret's paragraph was deleted or cut by a collaborator (#839, D-282): the caret stands at the start of `el` (or `after`
+ * it: at its end), but what is written there is no part of `el` – it gets a paragraph of its own on that side of it.
+ */
+interface Lost {
+  el: HTMLElement;
+  after: boolean;
+}
+/** The user scrolled less than this long ago: still scrolling. */
+const SCROLL_MS = 200;
 /** A selection deleted: from `ao` in the element `a` to `bo` in `b`; `at`, `bt` = their texts before it. The end of `b` joined `a`. */
 interface Cut {
   a: HTMLElement;
@@ -300,6 +312,13 @@ export class ScriptEditor {
   private composing = false;
   private burstTimer = 0;
   private lastCaret: Caret | null = null;
+  private lost: Lost | null = null;
+  /** The own paragraph an input method started in (`lost` before it) and its step: gone again when nothing is composed. */
+  private composedIn: { el: HTMLElement; lost: Lost; step: Snapshot | null } | null = null;
+  /** When the view last scrolled, other than to hold its place (`heldTop`); a finger is on it. */
+  private scrolledAt = -Infinity;
+  private touching = false;
+  private heldTop = NaN;
   private popup: SuggestPopup;
   /** Formatting by element (#353, D-175) and the text of each element it fits (moved with later edits – `fit`). */
   private fm: Marks = new Map();
@@ -340,9 +359,18 @@ export class ScriptEditor {
       this.composing = true;
       // „Jen piš dál“ (#343): composed text can't be refused – a selection reaching the locked text shrinks first.
       if (this.lockFrom !== null && !this.mayEdit('insert')) this.collapseToWritable();
+      // (… nor put elsewhere later: its paragraph is there before the first letter, #839.)
+      const lost = this.lostHere();
+      if (!lost) return;
+      const top = this.undoStack[this.undoStack.length - 1];
+      this.typingRecord();
+      const step = this.undoStack[this.undoStack.length - 1];
+      const el = this.ownPlace();
+      if (el) this.composedIn = { el, lost, step: step === top ? null : step };
     });
     root.addEventListener('compositionend', () => {
       this.composing = false;
+      this.dropComposed();
       // The marks of page breaks waited for the input method: the next refresh draws them.
       this.changed();
     });
@@ -353,6 +381,17 @@ export class ScriptEditor {
     root.addEventListener('focus', () => this.turnBack());
     root.addEventListener('keyup', () => (this.heldKey = null));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
+    // A click right where the caret stands chooses that paragraph (#839).
+    root.addEventListener('mousedown', (e) => {
+      if (e.button === 0) this.lost = null;
+    });
+    const scrolls = (e: Event) => {
+      const view = this.root.closest('.scroll');
+      if (!view || !(e.target instanceof Node)) return;
+      if (e.type === 'scroll' ? e.target === view && view.scrollTop !== this.heldTop : view.contains(e.target)) this.scrolledAt = performance.now();
+      if (e.type.startsWith('touch')) this.touching = view.contains(e.target) && !!(e as TouchEvent).touches?.length;
+    };
+    for (const type of ['scroll', 'wheel', 'touchstart', 'touchend', 'touchcancel']) document.addEventListener(type, scrolls, { capture: true, passive: true });
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
     let kept: Range | null = null;
     let last: Caret | null = null;
@@ -390,7 +429,7 @@ export class ScriptEditor {
     this.redoStack = [];
     this.endBurst();
     this.popup.hide();
-    this.lastCaret = null;
+    this.lastCaret = this.lost = null;
     if (this.lockFrom !== null) {
       this.lockTo(false);
       this.ev.lockEnded?.('load');
@@ -808,14 +847,16 @@ export class ScriptEditor {
     if (!c && this.lastCaret) {
       const el = this.els()[Math.min(this.lastCaret.index, this.els().length - 1)];
       if (el) {
+        const { lost } = this;
         this.focusEl(el, Math.min(this.lastCaret.offset, textOf(el).length));
+        this.lost = lost;
         c = this.getCaret();
       }
     }
     if (!c || !this.mayEdit('other')) return;
-    if (this.typeOf(c.el) === 'image' || type === 'image') return; // #359, D-177: no empty step
+    if ((this.typeOf(c.el) === 'image' && !this.lostHere()) || type === 'image') return; // #359, D-177: no empty step
     this.record();
-    this.applyType(c.el, type);
+    this.applyType(this.ownPlace() ?? c.el, type);
     this.afterEdit();
   }
 
@@ -853,7 +894,9 @@ export class ScriptEditor {
     const els = this.els();
     const el = els[Math.min(this.lastCaret.index, els.length - 1)];
     if (!el) return false;
+    const { lost } = this;
     this.focusEl(el, Math.min(this.lastCaret.offset, textOf(el).length), false);
+    this.lost = lost;
     return true;
   }
 
@@ -1593,9 +1636,11 @@ export class ScriptEditor {
   /**
    * `f` hides or shows what is around the text: the element with the caret (out of view: the first one in it) stays where
    * it is on the screen – its line with the caret, also when a page starts there now or the text before it changed (#828).
-   * Hidden now, there is only the caret to go to.
+   * Hidden now, there is only the caret to go to. `live`: a collaborator's change, maybe with every letter of theirs (#850) –
+   * a scrolling under way is not interrupted.
    */
-  keepPlace(f: () => void) {
+  keepPlace(f: () => void, live = false) {
+    if (live && (this.touching || performance.now() - this.scrolledAt < SCROLL_MS)) return f();
     const view = this.root.closest('.scroll');
     const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
@@ -1614,7 +1659,7 @@ export class ScriptEditor {
     if (!view || !el) return;
     if (!el.isConnected) {
       const [x, y] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
-      if (x && y !== undefined) view.scrollTop += this.topOf(x) - y;
+      if (x && y !== undefined) this.scrollFor(view, this.topOf(x) - y);
       return;
     }
     if (!el.getBoundingClientRect().height) {
@@ -1626,12 +1671,17 @@ export class ScriptEditor {
       const now = line !== null ? this.lineAt(el, to) : null;
       return now !== null && line !== null ? now - line : this.topOf(el) - top;
     };
-    view.scrollTop += off();
+    this.scrollFor(view, off());
     // Too little left above it to scroll by: that much room at the top of the page, as long as the rest is hidden.
     const short = -off();
     if (short < 1 || this.lockFrom === null) return;
     this.setSpace(this.space + short / cssZoomOf(this.root));
-    view.scrollTop += off();
+    this.scrollFor(view, off());
+  }
+  /** Scrolls so that something stays where it is on the screen: no scrolling of the user's. */
+  private scrollFor(view: Element, by: number) {
+    if (by) view.scrollTop += by;
+    this.heldTop = view.scrollTop;
   }
   /** Where the text of `el` starts on the screen: below the rest of the page before it, when it starts a new one. */
   private topOf(el: HTMLElement): number {
@@ -1818,6 +1868,7 @@ export class ScriptEditor {
       }
     } else this.syncMarks(false);
     const keep = this.holdSelections();
+    const findLost = this.watchLost();
     const last = this.lastCaret;
     const lastEl = last?.id ? this.blockEl(last.id) : null;
     const lastText = lastEl ? textOf(lastEl) : '';
@@ -1852,6 +1903,7 @@ export class ScriptEditor {
     keep();
     // The caret to come back to (the focus is elsewhere, e.g. on „Načíst“, #828) stays at its words too.
     if (last && lastEl && this.lastCaret === last) this.lastCaret = { ...last, offset: offsetAfter(lastText, textOf(lastEl), last.offset) };
+    findLost(keepHistory);
     if (!keepHistory) {
       this.cutText = null;
       this.undoStack = [];
@@ -1861,6 +1913,84 @@ export class ScriptEditor {
     // Typing goes on as a new step: theirs and mine are never one step.
     this.endBurst();
     if (this.lockFrom !== null) this.markLock();
+  }
+
+  // ------------------------------------------------------------------ the caret's paragraph is gone (#839, D-282)
+
+  /** The place of a paragraph that is gone, when the caret still stands there. */
+  private lostHere(): Lost | null {
+    const p = this.lost;
+    const c = p && window.getSelection()?.isCollapsed ? this.getCaret() : null;
+    return p && c?.el === p.el && c.offset === this.lostOffset(p) ? p : null;
+  }
+  private lostOffset(p: Lost): number {
+    return p.after ? textOf(p.el).length : 0;
+  }
+
+  /**
+   * Before a collaborator's change: the returned function finds out after it whether what the caret (or the whole selection) was
+   * in is gone, and then puts the caret there. `same`: the same script as before, surely.
+   */
+  private watchLost(): (same: boolean) => void {
+    const was = this.els();
+    const sel = window.getSelection();
+    const r = sel?.rangeCount && this.root.contains(sel.anchorNode) && this.root.contains(sel.focusNode) ? sel.getRangeAt(0) : null;
+    const last = this.lastCaret?.id ? this.blockEl(this.lastCaret.id) : null;
+    const a = r ? this.pointFor(r.startContainer, r.startOffset)?.el : last;
+    const b = r ? this.pointFor(r.endContainer, r.endOffset)?.el : last;
+    const caret = !r || r.collapsed;
+    const before = r ? this.lostHere() : this.lost?.el === last ? this.lost : null;
+    return (same) => {
+      this.lost = null;
+      if (!a || !b) return;
+      const now = this.els();
+      const [i, j] = [was.indexOf(a), was.indexOf(b)];
+      let p = before?.el.isConnected ? before : null;
+      if (!p && i >= 0 && was.slice(i, j + 1).every((el) => !el.isConnected) && (same || was.some((el) => el.isConnected))) {
+        const to = gonePlace(was, now, textOf, i, j);
+        const c = caret ? null : this.getCaret();
+        // (Of a selection maybe only its words are elsewhere.)
+        if (caret || (sel?.isCollapsed && c?.el === to.el && c.offset === to.offset)) p = { el: to.el, after: to.after };
+      }
+      if (!p) return;
+      const at = { el: p.el, offset: this.lostOffset(p) };
+      if (r) this.putBack(at, at);
+      this.lastCaret = { index: this.lastCaret?.index ?? -1, offset: at.offset, id: p.el.dataset.id };
+      this.lost = p;
+      this.popup.hide();
+    };
+  }
+
+  /** The caret stands where its paragraph was: an empty one of its own there, with the caret in it (the step is recorded already). Null = it does not. */
+  private ownPlace(): HTMLElement | null {
+    const p = this.lostHere();
+    if (!p) return null;
+    const own = this.makeEl('action', '');
+    if (p.after) p.el.after(own);
+    else p.el.before(own);
+    const id = own.dataset.id!;
+    // „Jen piš dál“ (#343): it is above the first writable one – written from it on.
+    if (!p.after && this.lockFrom !== null && this.lockFrom === p.el.dataset.id) this.lockFrom = id;
+    // A format switched at the caret is for what is written.
+    const pend = this.pending?.id === p.el.dataset.id ? this.pending : null;
+    this.focusEl(own, 0);
+    if (pend) this.pending = { id, offset: 0, text: '', p: pend.p };
+    return own;
+  }
+
+  /** Nothing was composed after all: no empty paragraph stays, nor its step. */
+  private dropComposed() {
+    const made = this.composedIn;
+    this.composedIn = null;
+    if (!made?.el.isConnected || textOf(made.el) !== '' || !made.lost.el.isConnected) return;
+    if (made.step && this.undoStack[this.undoStack.length - 1] === made.step) {
+      this.undoStack.pop();
+      this.historyTo(-1);
+    }
+    this.endBurst();
+    made.el.remove();
+    this.focusEl(made.lost.el, this.lostOffset(made.lost), false);
+    this.lost = made.lost;
   }
 
   // ------------------------------------------------------------------ anchors (ScriptNotes)
@@ -2513,6 +2643,7 @@ export class ScriptEditor {
   }
 
   private focusEl(el: HTMLElement, offset: number, scroll = true) {
+    this.lost = null;
     if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
     this.setCaret(el, offset);
     if (scroll) el.scrollIntoView({ block: 'nearest' });
@@ -2602,7 +2733,8 @@ export class ScriptEditor {
   private caretPos(): Caret | null {
     const c = this.getCaret();
     if (!c) return this.lastCaret;
-    return { index: this.els().indexOf(c.el), offset: c.offset, id: c.el.dataset.id };
+    const lost = this.lostHere();
+    return { index: this.els().indexOf(c.el), offset: c.offset, id: c.el.dataset.id, ...(lost ? { lost: lost.after ? 'after' : 'before' } : {}) };
   }
 
   private capture(): Snapshot {
@@ -2660,8 +2792,12 @@ export class ScriptEditor {
     this.redraw(s.blocks);
     const els = this.els();
     if (s.caret && els.length) {
-      const el = (s.caret.id ? this.blockEl(s.caret.id) : null) ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
-      this.focusEl(el, Math.min(s.caret.offset, textOf(el).length), false);
+      const own = s.caret.id ? this.blockEl(s.caret.id) : null;
+      const el = own ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
+      // (Its paragraph is gone: what is written next belongs to none of these, #839.)
+      const lost = s.caret.lost || (s.caret.id && !own) ? { el, after: s.caret.lost === 'after' } : null;
+      this.focusEl(el, lost ? this.lostOffset(lost) : Math.min(s.caret.offset, textOf(el).length), false);
+      this.lost = lost;
       // (A step in the part „Jen piš dál“ hides shows it first: a hidden paragraph has no place to scroll to.)
       this.lockToCaret();
       this.showCaret(el);
@@ -2720,15 +2856,17 @@ export class ScriptEditor {
   private cycleType(dir: 1 | -1) {
     const c = this.getCaret();
     if (!c) return;
-    const t = this.typeOf(c.el);
+    const t = this.lostHere() ? 'action' : this.typeOf(c.el);
     if (t === 'image') return; // nothing to cycle (#359, D-177) – no empty step either
     this.record();
-    this.applyType(c.el, (dir > 0 ? TAB_NEXT : TAB_PREV)[t]);
+    this.applyType(this.ownPlace() ?? c.el, (dir > 0 ? TAB_NEXT : TAB_PREV)[t]);
     this.afterEdit();
   }
 
   private enter() {
     this.record();
+    // (Enter in the sentence whose paragraph is gone: the next one starts there, #839.)
+    if (this.ownPlace()) return this.afterEdit();
     const sel = window.getSelection();
     const cut = sel && !sel.isCollapsed ? this.deleteSelection() : null;
     const c = this.getCaret();
@@ -2812,6 +2950,7 @@ export class ScriptEditor {
 
   private softBreak() {
     this.record();
+    if (this.ownPlace()) return this.afterEdit();
     const sel = window.getSelection();
     const cut = sel && !sel.isCollapsed ? this.deleteSelection() : null;
     this.insertText('\n');
@@ -3021,6 +3160,8 @@ export class ScriptEditor {
     // (Shift held for the menu of the right button is no key of a step.)
     this.heldKey = /^(?:Shift|Control|Alt|Meta)$/.test(e.key) ? null : e;
     if (e.isComposing) return;
+    // Gone on by the keyboard, even where the caret can't move: the place is chosen (#839).
+    if (/^(?:Arrow|Home$|End$|Page)/.test(e.key)) this.lost = null;
     if (this.popup.open && this.popup.key(e)) {
       e.preventDefault();
       return;
@@ -3078,7 +3219,7 @@ export class ScriptEditor {
     }
     if (e.key === 'Enter' && !mod) {
       e.preventDefault();
-      if (!this.mayEdit(e.shiftKey ? 'insert' : 'enter')) return;
+      if (!this.mayEdit(e.shiftKey || this.lostHere() ? 'insert' : 'enter')) return;
       if (e.shiftKey) this.softBreak();
       else this.enter();
     }
@@ -3097,8 +3238,14 @@ export class ScriptEditor {
       this.stepByKey(t === 'historyUndo' ? 'undo' : 'redo', this.heldKey ?? { repeat: false, timeStamp: e.timeStamp });
       return;
     }
+    const lost = this.lostHere();
+    // The text to delete is gone with its paragraph (#839): nothing of anybody else's is deleted instead.
+    if (lost && t.startsWith('delete')) {
+      e.preventDefault();
+      return;
+    }
     // „Jen piš dál“ (#343): nothing above the writable part changes (a spelling fix too – its target range).
-    if (this.lockFrom !== null && !this.mayEdit(lockKind(t), e.getTargetRanges?.()[0] ?? null)) {
+    if (this.lockFrom !== null && !this.mayEdit(lost ? 'insert' : lockKind(t), e.getTargetRanges?.()[0] ?? null)) {
       e.preventDefault();
       return;
     }
@@ -3164,6 +3311,18 @@ export class ScriptEditor {
           return;
         }
       }
+    }
+    if (lost && t.startsWith('insert')) {
+      this.typingRecord();
+      this.ownPlace();
+      if (this.smartInsert(e)) return;
+      const data = e.data ?? e.dataTransfer?.getData('text/plain');
+      // (What can't be stopped the browser writes at the caret, which is in the own paragraph now.)
+      if (!data || e.isComposing || !e.cancelable) return;
+      e.preventDefault();
+      this.insertText(data);
+      this.onInput();
+      return;
     }
     if (sel?.isCollapsed && (this.noteInsert(e) || this.smartInsert(e))) return;
     this.typingRecord();
@@ -3297,6 +3456,7 @@ export class ScriptEditor {
       mine.live = false;
       this.addSide({ undo: () => void (mine.live = true), redo: () => void (mine.live = false) });
     }
+    this.ownPlace();
     const sel = window.getSelection();
     // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
     // bindings must not move to other content (a whole scene pasted over a selected heading).
@@ -3741,6 +3901,7 @@ export class ScriptEditor {
     if (s && this.checkLock(s)) return;
     const c = this.getCaret();
     if (!c) return;
+    if (this.lost && !this.lostHere()) this.lost = null;
     // A format switched at the caret (#353) is only for typing right there.
     if (this.pending && (this.pending.id !== c.el.dataset.id || this.pending.offset !== c.offset)) this.pending = null;
     this.ev.format?.();

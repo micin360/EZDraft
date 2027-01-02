@@ -2965,7 +2965,8 @@ const cloud = new CloudController({
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
     const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById(), state.project.revisions.marks), state.project, p);
-    applyRemoteProject(p, live, true);
+    // The line being read or written stays where it is, whatever they write above it (#850).
+    editor.keepPlace(() => applyRemoteProject(p, live, true), true);
     keepTyped(typed);
   },
   notCarried: (what) => showNotice(notCarriedNotice(what), 1),

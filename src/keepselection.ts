@@ -25,6 +25,19 @@ export const offsetAfter = (was: string, text: string, at: number): number => {
 };
 
 /**
+ * Where the paragraphs `i`–`j` of `was`, all gone, were: right before the next one that is still there, else right `after` the
+ * last one (or after the empty one a script with nothing left has). As a caret: its start, or its end.
+ */
+export function gonePlace<T>(was: readonly T[], now: readonly T[], textNow: (x: T) => string, i: number, j: number): Place<T> & { after: boolean } {
+  const there = new Set(now);
+  const next = was.slice(j + 1).find((p) => there.has(p));
+  const prev = next === undefined ? was.slice(0, i).reverse().find((p) => there.has(p)) : undefined;
+  const el = next ?? prev ?? now[0];
+  const after = prev !== undefined || (next === undefined && textNow(el) === '');
+  return { el, offset: after ? textNow(el).length : 0, after };
+}
+
+/**
  * The selection `s`–`e` (in the order of the script; the same place = a caret) after the paragraphs `was` with `texts`
  * became `now`. An end whose paragraph is gone, or was moved away from the rest, goes to the nearest text still selected –
  * the selection gets shorter, it never takes in text that was not in it. All of it gone: a caret where it was. Null = not known.
@@ -98,11 +111,8 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     // None of the selected paragraphs is there: maybe their words, in the one above or in new ones.
     const x = caret ? null : stretch(i);
     if (x && (x.a < x.b || x.a < x.end)) return { s: x.find(x.a), e: x.find(x.b) };
-    const next = was.slice(j + 1).find((p) => place!.has(p));
-    const prev = next === undefined ? was.slice(0, i).reverse().find((p) => place!.has(p)) : undefined;
-    const el = next ?? prev ?? now[0];
-    const at = { el, offset: prev === undefined ? 0 : textNow(el).length };
-    return { s: at, e: at };
+    const { el, offset } = gonePlace(was, now, textNow, i, j);
+    return { s: { el, offset }, e: { el, offset } };
   }
 
   const [a, b] = [part[0], part[part.length - 1]];
