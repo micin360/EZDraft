@@ -86,7 +86,7 @@ let account: string | null = 'anna';
 let remote = new Set<string>();
 let shared = false;
 const said: string[] = [];
-let keeper: InstanceType<typeof UnsentKeeper>;
+let keeper!: InstanceType<typeof UnsentKeeper>;
 let win = '';
 let n = 0;
 /** A new window (its fields are empty), the project opened in it. */
