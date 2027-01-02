@@ -28,6 +28,13 @@ export const prefixOf = (uid: string, pid: string) => `ytail:${uid}:${pid}:`;
 export const tailKey = (uid: string, pid: string, win: string) => prefixOf(uid, pid) + win;
 /** The key in localStorage. */
 const LS = 'aidraft.';
+/**
+ * Each one there has the time in its key (#807): localStorage has no transactions – another window may write a newer one
+ * between the read and the removal of `dropTails`, and that one can't be removed by the key of the one read.
+ */
+const sureKey = (key: string, at: number) => `${LS}${key}@${at}`;
+/** The window's key of one in localStorage (`stored`); an earlier version's has no time in it. */
+const plain = (k: string) => k.replace(/@\d+$/, '');
 /** Longer (characters) only in the database: localStorage holds the windows' backups too. */
 export const TAIL_MAX = 300_000;
 
@@ -42,7 +49,7 @@ const tell = (key: string | null) => [...listeners].forEach((fn) => fn(key));
 const bus = lockBusFrom('aidraft-tails');
 bus?.listen((m) => typeof m === 'string' && tell(m));
 if (typeof window !== 'undefined') {
-  window.addEventListener('storage', (e) => e.key?.startsWith(`${LS}ytail:`) && tell(e.key.slice(LS.length)));
+  window.addEventListener('storage', (e) => e.key?.startsWith(`${LS}ytail:`) && tell(plain(e.key.slice(LS.length))));
   window.addEventListener('focus', () => tell(null));
 }
 
@@ -69,7 +76,16 @@ function keepSure(t: Tail): boolean {
     if (t.state.length * 1.34 < TAIL_MAX) {
       let s = '';
       for (let i = 0; i < t.state.length; i += 8192) s += String.fromCharCode(...t.state.subarray(i, i + 8192));
-      localStorage.setItem(LS + t.key, JSON.stringify({ state: btoa(s), at: t.at, ...infoOf(t) }));
+      const value = JSON.stringify({ state: btoa(s), at: t.at, ...infoOf(t) });
+      const older = stored(t.key).filter((k) => plain(k) === t.key && k !== `${t.key}@${t.at}`);
+      try {
+        localStorage.setItem(sureKey(t.key, t.at), value);
+      } catch (e) {
+        // (No room for both: in the place of the older one.)
+        if (!older.length) throw e;
+        localStorage.setItem(LS + older.pop()!, value);
+      }
+      for (const k of older) localStorage.removeItem(LS + k);
       return true;
     }
   } catch {
@@ -90,10 +106,11 @@ function stored(prefix: string): string[] {
 export async function readTails(uid: string, pid: string): Promise<Tail[]> {
   const prefix = prefixOf(uid, pid);
   const out = new Map<string, Tail>();
-  for (const key of stored(prefix)) {
+  for (const k of stored(prefix)) {
     try {
-      const v = JSON.parse(localStorage.getItem(LS + key)!) as Omit<Tail, 'state'> & { state: string };
-      out.set(key, { ...infoOf(v as never), key, state: Uint8Array.from(atob(v.state), (c) => c.charCodeAt(0)), at: v.at });
+      const key = plain(k);
+      const v = JSON.parse(localStorage.getItem(LS + k)!) as Omit<Tail, 'state'> & { state: string };
+      if ((out.get(key)?.at ?? -1) <= v.at) out.set(key, { ...infoOf(v as never), key, state: Uint8Array.from(atob(v.state), (c) => c.charCodeAt(0)), at: v.at });
     } catch {
       /* unreadable */
     }
@@ -110,11 +127,13 @@ export async function readTails(uid: string, pid: string): Promise<Tail[]> {
 /** Those the copy has – never what their window (still running) has written there since. */
 export async function dropTails(tails: readonly Pick<Tail, 'key' | 'at'>[]) {
   for (const { key, at } of tails) {
-    try {
-      const v = localStorage.getItem(LS + key);
-      if (v && !((JSON.parse(v) as { at: number }).at > at)) localStorage.removeItem(LS + key);
-    } catch {
-      /* not available, unreadable */
+    for (const k of stored(key).filter((x) => plain(x) === key)) {
+      try {
+        const v = localStorage.getItem(LS + k);
+        if (v && !((JSON.parse(v) as { at: number }).at > at)) localStorage.removeItem(LS + k);
+      } catch {
+        /* not available, unreadable */
+      }
     }
   }
   await db
@@ -127,6 +146,6 @@ export async function dropTails(tails: readonly Pick<Tail, 'key' | 'at'>[]) {
 /** All of the account's for the project (the sharing ended, the copy is dropped). */
 export async function forgetTails(uid: string, pid: string) {
   const prefix = prefixOf(uid, pid);
-  const keys = [...stored(prefix), ...((await db.docs.where('key').startsWith(prefix).primaryKeys().catch(() => [])) as string[])];
+  const keys = [...stored(prefix).map(plain), ...((await db.docs.where('key').startsWith(prefix).primaryKeys().catch(() => [])) as string[])];
   await dropTails(keys.map((key) => ({ key, at: Infinity })));
 }

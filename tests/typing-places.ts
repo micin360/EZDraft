@@ -19,6 +19,9 @@ const { SamePlace } = await import('../src/sameplace');
 const { newProject } = await import('../src/types');
 type Project = import('../src/types').Project;
 type ConflictPlace = import('../src/types').ConflictPlace;
+type AncestorRow = import('../src/cloud/overwrites').AncestorRow;
+/** The stored copy and the queue of a window opened again (session.ts). */
+const COPY = 'copy';
 
 let fails = 0;
 export const eq = (name: string, a: unknown, b: unknown) => {
@@ -35,7 +38,7 @@ interface Field {
   of(p: Project): Record<string, unknown>;
 }
 const rec = (x: unknown) => x as Record<string, unknown>;
-const FIELDS: Field[] = [
+export const FIELDS: Field[] = [
   { name: 'Rešerše', place: { col: 'rnote', item: 'n1', field: 'text' }, of: (p) => rec(p.research?.notes[0] ?? {}) },
   { name: 'Záběry', place: { col: 'shots', item: 'z1', field: 'description' }, of: (p) => rec(p.shots?.[0] ?? {}) },
   { name: 'synopse scény', place: { col: 'blocks', item: 's1', field: 'synopsis' }, of: (p) => rec(p.blocks[0] ?? {}) },
@@ -43,11 +46,30 @@ const FIELDS: Field[] = [
   { name: 'Nástěnka', place: { col: 'beats', item: 'k1', field: 'text' }, of: (p) => rec(p.beatBoard.beats[0] ?? {}) },
 ];
 let trace: string[] | null = null;
-/** What the app does itself: the pause before an edit is sent (controller.ts). */
-const PUSH_MS = 150;
+/** The steps of what `f` runs. */
+export const traced = (f: () => void): string[] => {
+  const out = (trace = [] as string[]);
+  try {
+    f();
+  } finally {
+    trace = null;
+  }
+  return out;
+};
+/** The time of the runs, in the database's rows, too. */
+const START = Date.UTC(2026, 11, 28);
+let ticking: Clock | null = null;
+const realNow = Date.now;
+Date.now = () => (ticking ? Math.round(START + ticking.now) : realNow());
 
-class Clock {
+/** What the app does itself: the pause before an edit is sent (controller.ts). */
+export const PUSH_MS = 150;
+
+export class Clock {
   now = 0;
+  constructor() {
+    ticking = this;
+  }
   private list: { t: number; n: number; f: () => void }[] = [];
   private n = 0;
   at(ms: number, f: () => void): () => void {
@@ -68,7 +90,7 @@ class Clock {
   }
 }
 
-class Device {
+export class Device {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
   others: Device[] = [];
@@ -76,6 +98,13 @@ class Device {
   told: string[] = [];
   markers = 0;
   field = FIELDS[0];
+  /** What the closed windows wrote last, when it was looked at: what was there before it, and their last text. */
+  left: string[][] = [];
+  /** Whether what is not in the place was decided about or taken out knowingly, each time it was asked. */
+  answers: boolean[] = [];
+  /** What it wrote to the database beside the text. */
+  stored: string[] = [];
+  private putAt = new Map<string, number>();
   private writing: { place: ConflictPlace; at: number; since: number; value?: string } | null = null;
   private readonly watch: ReturnType<typeof watchOverwrites>;
   private readonly together: InstanceType<typeof SamePlace>;
@@ -91,14 +120,28 @@ class Device {
   private out: Uint8Array[] = [];
   private sending = false;
 
-  constructor(private clock: Clock, client: number, delay: () => number, private joins: boolean, private any: (n: number) => number) {
+  constructor(private clock: Clock, client: number, private delay: () => number, private joins: boolean, private any: (n: number) => number, readonly disk = new Map<string, AncestorRow>()) {
     this.e.doc.clientID = client;
-    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN], undefined, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
+    const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || (this.stored.push(r.id), (this.putAt.set(r.id, clock.now), disk.set(r.id, r)))), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
+    this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN, COPY], store, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });
     this.together = new SamePlace({
       project: () => this.p,
       changed: () => this.changed(),
       say: (text) => void this.told.push(text),
       knew: (id, place, text) => this.watch.knew(id, place, text),
+      left: () => {
+        const x = this.watch.left();
+        this.left = x.at.map((l) => [l.base, l.edits[l.edits.length - 1].now]);
+        if (trace) for (const l of x.at) trace.push(`LEFT ${this.e.doc.clientID} base ${l.base} records ${l.records.map((i) => i.slice(-6))}${l.edits.map((e) => `\n${e.v} ${e.was} -> ${e.now}`).join('')}`);
+        return x;
+      },
+      looked: (clients) => this.watch.looked(clients),
+      ordinary: (place, v, has) => {
+        const x = this.watch.ordinary(place, v, has);
+        this.answers.push(x);
+        return x;
+      },
+      decided: (place) => this.watch.decided(place),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
     });
@@ -116,12 +159,13 @@ class Device {
     this.sending = this.joins;
     this.clock.at(this.sent - this.clock.now, () => {
       // (On the server: from there everybody gets all the messages in the one order it has them.)
+      this.server.push(u);
       for (const d of this.others) {
         d.last = Math.max(d.last, d.online(this.clock.now + delay() / 2));
         this.clock.at(d.last - this.clock.now, () => d.does(() => d.receive(u)));
       }
       this.sending = false;
-      if (this.out.length) this.send(delay);
+      if (this.out.length && !this.dead) this.send(delay);
     });
   }
   /** Connected again: its whole state goes out, all that is gone in it too – also what others wrote over (#748). */
@@ -141,8 +185,51 @@ class Device {
   }
   /** Closed: nothing comes here any more. */
   closed = false;
+  /** All the messages the server has, in its order (one list for all the devices). */
+  server: Uint8Array[] = [];
+  /** The window is gone: nothing runs in it. What it had not sent waits in the queue on the device. */
+  private dead = false;
+  /** The window is closed by its user, or just stops (`crash`): what was not pushed yet is gone. */
+  close(crash = false, lossy = false) {
+    if (this.dead) return;
+    if (!crash) {
+      this.push();
+    }
+    // (The database gets nothing asked for in the last moment of a page.)
+    if (lossy) for (const [id, at] of this.putAt) if (at >= this.clock.now - (crash ? 400 : 0)) this.disk.delete(id);
+    this.closed = this.dead = true;
+    this.cancel();
+  }
+  /** The user took the records of the place out themselves. */
+  decides() {
+    for (const c of this.p.mergeConflicts ?? []) c.state = 'resolved';
+    this.together.decided(this.field.place);
+    this.changed();
+  }
+  /** The project opened again on this device: its copy and queue first, then what the server has. */
+  reopen(client: number): Device {
+    const d = new Device(this.clock, client, this.delay, this.joins, this.any, this.disk);
+    d.field = this.field;
+    d.server = this.server;
+    d.others = this.others;
+    for (const x of this.others) x.others = [...x.others.filter((y) => y !== this), d];
+    d.watch.ancestors.load([...this.disk.values()]);
+    d.watch.ancestors.opened(true, [this.e.doc.clientID]);
+    Y.applyUpdate(d.e.doc, Y.encodeStateAsUpdate(this.e.doc), COPY);
+    d.read();
+    d.together.reset();
+    d.told = [];
+    if (this.out.length) {
+      d.out = this.out;
+      d.send(this.delay);
+    }
+    d.receive(Y.mergeUpdates(this.server));
+    this.clock.at(60, () => d.does(() => d.together.opened()));
+    return d;
+  }
   /** `f` in this window – later when it does nothing just now. */
   does(f: () => void) {
+    if (this.dead) return;
     if (this.stopped) this.stopped.push(f);
     else f();
   }
@@ -246,20 +333,22 @@ const KINDS: [Kind, string][] = [
 ];
 
 /** One shared project open on all the devices. */
-const opened = (all: Device[], field: Field): Device[] => {
+export const opened = (all: Device[], field: Field, text = BASE): Device[] => {
   const p = (all[0].p = newProject([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
-  p.research = { notes: [{ ...newNote({ text: BASE }), id: 'n1' }], refs: [], cites: [] } as never;
-  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: BASE })];
-  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: BASE, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
-  p.blocks[0].synopsis = BASE;
-  p.meta.title = BASE;
+  p.research = { notes: [{ ...newNote({ text }), id: 'n1' }], refs: [], cites: [] } as never;
+  p.shots = [newShot('s1', { id: 'z1', name: '1A', description: text })];
+  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text, color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
+  p.blocks[0].synopsis = text;
+  p.meta.title = text;
   all[0].e.seed(p);
   const state = Y.encodeStateAsUpdate(all[0].e.doc);
+  all[0].server.push(state);
   for (const d of all) {
     d.field = field;
     if (d !== all[0]) Y.applyUpdate(d.e.doc, state, REMOTE_ORIGIN);
     d.read();
     d.others = all.filter((x) => x !== d);
+    d.server = all[0].server;
   }
   return all;
 };
@@ -579,7 +668,7 @@ const ALIKE = ['žena', 'Jana', 'vrána', 'brána', 'stěna', 'pěna', 'strana',
  * third one writes elsewhere; one of them is without a connection for a while (#800). At the end every word is whole or in
  * two pieces that are its own (both wrote into one word), in the text or in a record.
  */
-export const following = (n: number, alone = false, from = 0) => {
+export const following = (n: number, alone = false, from = 0, reopened = false) => {
   const bad: string[] = [];
   let [lost, records] = [0, 0];
   for (let k = from; k < from + n; k++) {
@@ -621,6 +710,12 @@ export const following = (n: number, alone = false, from = 0) => {
     let error = '';
     try {
       clock.run();
+      // (The windows did nothing about the records and are gone: done when the project is open again, #809.)
+      if (reopened) {
+        for (const d of all) d.close(true);
+        for (const [i, d] of all.entries()) all[i] = d.reopen(d.e.doc.clientID + 10);
+        clock.run();
+      }
     } catch (e) {
       error = (e as Error).message;
     }
@@ -630,7 +725,11 @@ export const following = (n: number, alone = false, from = 0) => {
     const typed = `${first}${second}`.split(' ').filter((w) => w.length > 1);
     /** The word whole, or in two pieces, none of them a part of another word written. */
     const there = (has: readonly string[], w: string, own: string) => {
-      const list = has.flatMap((t) => t.split(/[^\p{L}]+/u)).filter((x) => x && !known.includes(x));
+      const list = has.flatMap((t) => {
+        // (Those that were there, each as many times as it was: „se“ may be a piece of „seděla“ too.)
+        const old = [...known];
+        return t.split(/[^\p{L}]+/u).filter((x) => x && !(old.includes(x) && old.splice(old.indexOf(x), 1)));
+      });
       if (list.includes(w)) return true;
       const pieces = list.flatMap((x) => typed.filter((y) => y !== w).reduce((l, y) => l.flatMap((z) => z.split(y)), [x])).filter(Boolean);
       // (In more pieces only where its writer had it so before their eyes when they stopped.)
@@ -652,12 +751,12 @@ export const following = (n: number, alone = false, from = 0) => {
       return ([[first, second, saw[0]], [second, first, saw[1]]] as const).flatMap(([x, y, own]) =>
         has.some((t) => within(t, x, y)) ? [] : x.split(' ').filter((w) => w.length > 1 && !there(has, w, own)));
     });
-    records += a.open.length;
-    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === a.text && d.records().join() === a.records().join())) continue;
+    records += all[0].open.length;
+    if (!error && gone.every((x) => !x.length) && all.every((d) => d.text === all[0].text && d.records().join() === all[0].records().join())) continue;
     lost++;
-    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), a.open.map((x) => [x.kept, x.other])])}`);
+    if (bad.length < 4) bad.push(`${k} ${ids.join('/')} ${most} ${error}: ${JSON.stringify([first, second, gone, all.map((d) => d.text), all[0].open.map((x) => [x.kept, x.other])])}`);
   }
-  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
+  eq(`one goes on right after a word half written, words that end alike${alone ? ', the document alone' : ''}${reopened ? ', then the project opened again' : ''}, ${n} random run${n > 1 ? 's' : ` (${from})`}: no letter of either is lost, the same everywhere`, [lost, bad], [0, []]);
   eq(`… and few records (${records} in ${n} runs)`, records <= 3 * n || records, true);
 };
 export const end = () => {

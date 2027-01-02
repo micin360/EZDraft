@@ -107,6 +107,8 @@ export interface CloudHost {
   applyRemote(p: Project, live?: boolean): void;
   /** … whose plot line / dual mark set here did not go on: a collaborator joined or deleted the line meanwhile (#624). */
   notCarried?(what: readonly { id: string; field: 'color' | 'dual' }[]): void;
+  /** The open project shows what the others wrote, and windows closed since left something to look at (#809). */
+  leftOver?(): void;
   setReadOnly(ro: boolean): void;
   /** Account / session changed – window title, status bar, Hub. */
   stateChanged(): void;
@@ -1705,6 +1707,18 @@ export class CloudController {
     };
   }
 
+  /** The session connected with what closed windows wrote last (#809): told once the open project shows it. */
+  private leftOver: CollabSession | null = null;
+  /** What the others wrote could not be read or shown: the project here is older than the shared one. */
+  get unread(): boolean {
+    return this.remoteReadError !== null || this.remoteApplyFailed;
+  }
+  private tellLeft() {
+    if (!this.leftOver || this.leftOver !== this.session || !this.canSend || this.remoteReadError !== null) return;
+    this.leftOver = null;
+    this.host.leftOver?.();
+  }
+
   /** Session events; `mine` = the session they come from – events of any other (stopped) session are ignored. */
   private events(mine: () => CollabSession | null = () => this.session) {
     const current = () => {
@@ -1750,6 +1764,11 @@ export class CloudController {
           this.remoteReadError = null;
           this.setStatus('online');
         }
+        this.tellLeft();
+      },
+      leftOver: () => {
+        this.leftOver = current();
+        this.tellLeft();
       },
       peers: (p: Peer[]) => {
         if (!current()) return;
@@ -2285,6 +2304,7 @@ export class CloudController {
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
       this.watchPlaces();
+      this.tellLeft();
       if (this.session === s) this.sayNotCarried();
       // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (role === 'owner' && this.session === s && !this.remoteApplyFailed && this.belongs()) {

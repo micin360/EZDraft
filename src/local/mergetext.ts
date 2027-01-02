@@ -1371,8 +1371,9 @@ export function writtenOn(was: string, now: string): 'whole' | 'word' | null {
   return words === 0 ? 'whole' : words === 1 ? 'word' : null;
 }
 
-/** (Also what is between two digits: „12:30“, „1,5“.) */
-const inWord = (t: string, i: number): boolean => i >= 0 && i < t.length && (/[\p{L}\p{M}\p{N}]/u.test(t[i]) || /^\d[.,:]\d$/.test(t.slice(Math.max(0, i - 1), i + 2)));
+/** A sign between two digits („12:30“, „1,5“), and one within a word („e-mail“, „O’Neill“): a part of it (#821). */
+const SIGN_IN = /^(?:\d[.,:/]\d|[\p{L}\p{M}\p{N}][-'’@][\p{L}\p{N}])$/u;
+const inWord = (t: string, i: number): boolean => i >= 0 && i < t.length && (/[\p{L}\p{M}\p{N}]/u.test(t[i]) || SIGN_IN.test(t.slice(Math.max(0, i - 1), i + 2)));
 /** Whether what `now` has more than `was` (`d`) begins and ends inside one word of `was`: that word is in two pieces. */
 function partsWord(was: string, now: string, d: { p: number; newEnd: number }): boolean {
   // (One or two letters put into it are a correction; more may be another word begun there: „ozvěna“ and „ozvěnhrana“.)
@@ -1389,7 +1390,7 @@ export function allIn(was: string, now: string): boolean {
   if (was === now) return true;
   const one = textDiff(was, now);
   if (one.oldEnd === one.p) return !partsWord(was, now, one);
-  return wordEdits(was, now).every(({ gone, put }) => {
+  return wholeEdits(was, now).every(({ gone, put }) => {
     const d = textDiff(gone, put);
     return !gone.slice(d.p, d.oldEnd).trim() && !partsWord(gone, put, d);
   });
@@ -1397,7 +1398,7 @@ export function allIn(was: string, now: string): boolean {
 
 /** What of `was` is not in `now` (as `allIn` sees it), by the whole words changed: `gone` was there, `put` is there instead (#810). */
 export function lostIn(was: string, now: string): { gone: string; put: string }[] {
-  return wordEdits(was, now).filter(({ gone, put }) => {
+  return wholeEdits(was, now).filter(({ gone, put }) => {
     const d = textDiff(gone, put);
     return !!gone.slice(d.p, d.oldEnd).trim() || partsWord(gone, put, d);
   });
@@ -1425,13 +1426,35 @@ export function lettersApart(a: string, b: string): number {
   }, 0);
 }
 
-/** What was changed from `a` to `b`, by whole words. */
-function wordEdits(a: string, b: string): { gone: string; put: string }[] {
+/** What was changed from `a` to `b`, by whole words; `at` = where in `a`. */
+function wordEdits(a: string, b: string): { gone: string; put: string; at: number }[] {
   const inPart = (x: string, y: string, _: string, part?: Part) => {
     const t = tokens(x);
-    return hunks(t, tokens(y), 0, false, undefined, part?.edge).map((h) => ({ gone: t.slice(h.s, h.e).join(''), put: h.t.join('') }));
+    let [i, at] = [0, 0];
+    return hunks(t, tokens(y), 0, false, undefined, part?.edge).map((h) => {
+      while (i < h.s) at += t[i++].length;
+      return { gone: t.slice(h.s, h.e).join(''), put: h.t.join(''), at };
+    });
   };
-  return hasMark(a) || hasMark(b) ? inPart(a, b, b) : onPart(a, b, b, inPart).out;
+  if (hasMark(a) || hasMark(b)) return inPart(a, b, b);
+  const { out, head } = onPart(a, b, b, inPart);
+  return out.map((h) => ({ ...h, at: h.at + head.length }));
+}
+/** The same with a time, a number or a word with a sign in it always whole (#821): „12:30“ made „12 a 15:30“, not „ a 15“ put in. */
+function wholeEdits(a: string, b: string): { gone: string; put: string }[] {
+  const out: { s: number; e: number; put: string }[] = [];
+  const within = (i: number) => inWord(a, i - 1) && inWord(a, i);
+  for (const { gone, put, at } of wordEdits(a, b)) {
+    let [s, e] = [at, at + gone.length];
+    while (within(s)) s--;
+    while (within(e)) e++;
+    const last = out[out.length - 1];
+    const all = a.slice(s, at) + put + a.slice(at + gone.length, e);
+    // (Two changes of one word.)
+    if (last && s < last.e) [last.put, last.e] = [last.put.slice(0, last.put.length - (last.e - at)) + put + a.slice(at + gone.length, e), e];
+    else out.push({ s, e, put: all });
+  }
+  return out.map(({ s, e, put }) => ({ gone: a.slice(s, e), put }));
 }
 
 /**
