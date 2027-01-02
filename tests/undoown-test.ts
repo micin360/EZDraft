@@ -573,6 +573,7 @@ eq('… and one added', f('a x\nq\nb y', 'a x\nq\nc y', 'a x\na x\nq\nb y'), 'a 
 eq('the nearest word on the left rewritten: not certain', f('a b c d e f', 'a b X d e f', 'z a Q c d e f g'), null);
 eq('two numbers side by side neither', f('2h 30m', '1h 30m', '2h 45m'), null);
 eq('a number between two changed words is in nobody’s way', f('jen 5 lidi', 'asi 5 lidi', 'jen 5 osob'), 'asi 5 osob');
+eq('a word and a number next to it', f('bezi 5 krat', 'jde 5 krat', 'bezi 6 krat'), 'jde 6 krat');
 eq('a number and a word next to it', f('Den 2 doma', 'Den 1 doma', 'Den 2 venku'), 'Den 1 venku');
 eq('two numbers with a word between', f('2 lidi a 3 psi', '1 lidi a 3 psi', '2 lidi a 4 psi'), '1 lidi a 4 psi');
 eq('a word with a digit next to other words: put together', f('Den 1 doma', 'Den 2 doma', 'Den 1 doma venku'), 'Den 2 doma venku');
