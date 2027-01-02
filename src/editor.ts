@@ -915,7 +915,7 @@ export class ScriptEditor {
     }
     const at = this.historyTo(s.at);
     const r = this.rebase(s);
-    if (!r) return;
+    if (!r) return void (this.historyAt = at); // (nothing changed)
     this.redoStack.push({ ...r.now, side: s.side, at });
     this.historyMoves++;
     // The other data first: the change event after the text sees both as they were.
@@ -931,7 +931,7 @@ export class ScriptEditor {
     if (!s) return;
     const at = this.historyTo(s.at);
     const r = this.rebase(s);
-    if (!r) return;
+    if (!r) return void (this.historyAt = at); // (nothing changed)
     this.undoStack.push({ ...r.now, side: s.side, at });
     this.historyMoves++;
     s.side?.redo({ now: r.now.blocks, next: r.blocks });

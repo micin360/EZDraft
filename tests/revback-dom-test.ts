@@ -313,6 +313,47 @@ await inBoth((on) => {
   refresh();
   same(`… Znovu (${on})`, now(), gone);
 });
+{
+  // … a word written with the mode on, the step forgotten, the mode off: Znovu gives the word its colour.
+  await load(true);
+  pause();
+  change('b', 0, 0, 'Dnes ');
+  refresh();
+  const side = { undo: () => {}, redo: () => {} };
+  ed.recordSide(side);
+  ed.dropSide(side);
+  p.revisions.active = false;
+  const end = now();
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  same('a word written with the mode on, a step forgotten, the mode off, Zpět and Znovu', now(), end);
+}
+{
+  // A step that cannot be taken back (a collaborator wrote there) is left out: the states after it stay right.
+  await load(false);
+  pause();
+  change('a', 0, 4, 'Karel');
+  refresh();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  ed.applyExternal(ed.getBlocks().map((x) => (x.id === 'a' ? { ...x, text: x.text.replace('Karel', 'Karolína') } : x)), true, []);
+  refresh();
+  const left = of('b');
+  ed.undo();
+  refresh();
+  const back = of('b');
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  const again = of('b');
+  ed.undo();
+  refresh();
+  eq('a step left out, Znovu and Zpět of the next one: the colours are right', [ed.getBlocks()[1].text.startsWith('Karolína'), back, again, of('b')], [true, ['b Venku prší a hřmí.|6-10-r2'], left, ['b Venku prší a hřmí.|6-10-r2']]);
+}
 await inBoth((on) => {
   // Zpět at once, Znovu and Zpět later.
   const start = now();

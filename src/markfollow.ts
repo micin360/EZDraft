@@ -54,6 +54,8 @@ interface Known {
   refused?: number;
   /** Another device wrote the place of one only guessed here: it knows better and goes on writing it, since when. */
   yields?: number;
+  /** … and where that place is in the text here was found: written from here when that device is gone. */
+  found?: boolean;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
@@ -425,8 +427,9 @@ export class MarkFollower {
       else this.awaited.add(key);
       // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
       const known = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && told() && now !== undefined && isAt(now, to);
-      if (!known || (!this.late.has(key) && (was === now || !settled))) this.late.delete(key);
-      else if (was !== now) {
+      const found = !!k.found && this.awaited.has(key) && now !== undefined && isAt(now, to);
+      if (known ? !this.late.has(key) && (was === now || !settled) : !found) this.late.delete(key);
+      else if (known && was !== now) {
         // (Written after the words: the places are still the other one's to write.)
         const by = to.start === start ? this.late.get(key)?.by : this.host.senders?.();
         this.late.set(key, { by: by ?? new Set() });
@@ -486,6 +489,20 @@ export class MarkFollower {
     }
     // (Asked for only when needed: it goes through the script.)
     const recordOf = () => record?.(this.shared(key), m.blockId) ?? null;
+    if (k.guessed && a !== b) this.keepText(m.blockId, a, b);
+    if (k.guessed && live && m.start !== before) {
+      const wrote = recordOf();
+      if (wrote && wrote !== 'mine' && (wrote !== 'fresh' || !shared)) {
+        // Only found here, and written by another one that did not know the last of this text: that one puts it right again.
+        k.yields = this.clock();
+        this.owed.delete(key);
+        this.forget(key, m.blockId);
+        const at = this.fromPast(m);
+        k.found = at !== null;
+        if (k.found) this.late.set(key, { by: this.host.senders?.() ?? new Set() });
+        return this.at(m, at ?? to.start);
+      }
+    }
     if (m.start === to.start && m.end === to.start + m.quote.length) {
       // (Never when the same words stand side by side: the other one may have only guessed as well.)
       if (live && k.unsure && k.alt === undefined && m.start !== before && recordOf() === 'fresh') k.confirmed = true;
@@ -496,20 +513,13 @@ export class MarkFollower {
     const by = recordOf();
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
     const doubt = k.unsure || k.guessed;
-    if (k.guessed && a !== b) this.keepText(m.blockId, a, b);
-    if (k.guessed && live && !!by && by !== 'mine' && m.start !== before && (by !== 'fresh' || !shared)) {
-      // Only found here, and written by another one that did not know the last of this text: that one puts it right again.
-      k.yields = this.clock();
-      this.owed.delete(key);
-      this.forget(key, m.blockId);
-      return this.at(m, this.fromPast(m) ?? to.start);
-    }
     const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || doubt || k.alt === m.start) : !told;
     // … or by one that opened the project before the right place was written, and only found the nearest same words (#849).
     const guess = live && told && !!by && by !== 'mine' && m.start !== before && !!k.guesses?.includes(m.start) && (k.refused ?? 0) < trust;
     if (shared && theirs && !guess) {
       this.forget(key, m.blockId);
       delete k.yields;
+      delete k.found;
       delete k.unsure;
       delete k.guessed;
       delete k.alt;

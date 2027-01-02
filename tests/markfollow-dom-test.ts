@@ -1300,10 +1300,13 @@ await crashed();
       f.put(0, 0, 'Dlouhé přidané věty.....'.slice(0, more));
       f.push();
       f.receive(e);
+      f.type(0, '!');
       f.now += 2_000;
       f.push(true);
+      if (on && f.records !== 3) wrong.push(`word ${on}, +${more}: written again by the one who only guessed (${f.records})`);
       for (let i = 0; i < 3; i++) exchange(e, f);
-      const want = at + N + 3 + more;
+      const want = at + N + 4 + more;
+      if (on && f.records !== 3) wrong.push(`word ${on}, +${more}: … later (${f.records})`);
       if (f.where() !== want || e.where() !== want || openedNow(f).some((x) => x !== want)) wrong.push(`word ${on}, +${more}: ${JSON.stringify([e.where(), f.where(), openedNow(f)])} ≠ ${want}`);
       const before = [e.records, f.records].join();
       exchange(e, f);
@@ -1315,6 +1318,25 @@ await crashed();
     }
   }
   eq('#849 the right place comes while the other one writes on: all end on the right word', wrong.slice(0, 4), []);
+}
+for (const back of [false, true]) {
+  // … and the one who knows it is gone before it gets the last text: after a while the other one writes it.
+  await crashed(LINE, 24);
+  f.type(0, 'Ano');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.type(0, 'Pak ');
+  f.push();
+  f.receive(e);
+  const want = 24 + N + 7;
+  const wrote = f.records;
+  eq('#849 the right place for an earlier text: shown where it is now, not written yet', [f.where(), f.records, f.places.waits()], [want, wrote, true]);
+  watch([f], back ? ['e', 'f'] : ['f'], 200_000);
+  eq(`#849 … ${back ? 'still not while that one is connected' : 'written when that one is gone'}`, [openedNow(f)[0] === want, f.records - wrote], back ? [false, 0] : [true, 3]);
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  eq('#849 … that one back: all the same', [e.where(), f.where(), openedNow(e)], [want, want, [want, want, want]]);
 }
 {
   // Zpět after the right place came.
@@ -1346,8 +1368,19 @@ await crashed();
   e.push();
   f.receive(e);
   f.push(true);
+  const first = f.records;
   e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.receive(e);
+  f.now += 6_000;
+  f.push(true);
+  e.receive(f); // (nothing came in between: what it wrote itself is known)
+  e.now += 6_000;
+  e.push(true);
+  eq('#849 … written again by the one who knows, whatever comes', openedNow(e), [9, 9, 9]);
   for (let i = 0; i < 6; i++) exchange(e, f);
+  eq('#849 … the other one insists once at most', f.records - first <= 3, true);
   eq('#849 the old place on another same word by chance: the one who knows it wins', [e.where(), f.where(), openedNow(e)], [9, 9, [9, 9, 9]]);
 }
 await crashed();

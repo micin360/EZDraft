@@ -67,6 +67,11 @@ both('a deletion flags the line, the other one writes before it', edit(base, 've
   eq('one word marked differently by both: one of the two, the rest stays', r.map((x) => [x.length, x[2]]), [[3, 'r2:tiše'], [3, 'r2:tiše']]);
 }
 eq('two places edited at once: the colour between them stays', [carryEdit({ m: [[4, 8, 'r1']], l: 'r2' }, 'jde Petr sám', 'on jde Petr úplně sám')], [{ m: [[7, 11, 'r1']], l: 'r2' }]);
+for (const wins of ['local', 'remote'] as const) {
+  const of = (r: string) => ({ text: 'ano', br: { m: [[0, 3, r]], l: r } as BlockRevision });
+  eq(`only one of the two changed the colour: that one counts (${wins})`, [mergeRevisions(of('r1'), of('r3'), of('r1'), 'ano', wins), mergeRevisions(of('r1'), of('r1'), of('r3'), 'ano', wins)], [of('r3').br, of('r3').br]);
+  eq(`both changed it: ${wins}`, mergeRevisions(of('r1'), of('r2'), of('r3'), 'ano', wins), of(wins === 'local' ? 'r2' : 'r3').br);
+}
 eq('nothing left: no marks', mergeRevisions({ text: 'ano', br: { m: [[0, 3, 'r1']] } }, { text: '', br: undefined }, { text: 'ano', br: undefined }, '', 'local'), undefined);
 
 // Every word is there once: where its colour belongs is known.
