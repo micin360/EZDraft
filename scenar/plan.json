@@ -1,0 +1,29 @@
+[
+ {
+  "name": "vse1",
+  "run": "bash dva.sh nastenka.totezk:3 nastenka.vse:3",
+  "emu": true,
+  "builds": {
+   "a": 53337556859,
+   "b": 53337561092
+  }
+ },
+ {
+  "name": "vse2",
+  "run": "bash dva.sh zabery.totezk:3 zabery.vse:3 preklad.totezk:3 preklad.vse:3 nataceni.totezk:3 nataceni.vse:3",
+  "emu": true,
+  "builds": {
+   "a": 53337556859,
+   "b": 53337561092
+  }
+ },
+ {
+  "name": "vse3",
+  "run": "bash dva.sh nastenka.totezk nastenka.vse zabery.totezk zabery.vse preklad.totezk preklad.vse nataceni.totezk nataceni.vse",
+  "emu": true,
+  "builds": {
+   "a": 53329137331,
+   "b": 53329140175
+  }
+ }
+]

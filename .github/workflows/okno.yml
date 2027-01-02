@@ -1,0 +1,72 @@
+# Temporary: tests of the Windows app's window with a real mouse and keyboard on GitHub's machines.
+name: Window tests (temporary)
+on:
+  push:
+    branches: ['tmp/okno-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  okno:
+    name: ${{ matrix.s.name }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        s: [{"name":"vse1","run":"bash dva.sh nastenka.totezk:3 nastenka.vse:3","emu":true,"builds":{"a":"53337556859","b":"53337561092"},"argsA":"","argsB":""},{"name":"vse2","run":"bash dva.sh zabery.totezk:3 zabery.vse:3 preklad.totezk:3 preklad.vse:3 nataceni.totezk:3 nataceni.vse:3","emu":true,"builds":{"a":"53337556859","b":"53337561092"},"argsA":"","argsB":""},{"name":"vse3","run":"bash dva.sh nastenka.totezk nastenka.vse zabery.totezk zabery.vse preklad.totezk preklad.vse nataceni.totezk nataceni.vse","emu":true,"builds":{"a":"53329137331","b":"53329140175"},"argsA":"","argsB":""}]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A larger screen, the debugging port (WebView2 takes it only from the policy in a process with administrator rights).
+      - name: Screen and debugging port
+        shell: powershell
+        env:
+          ARGS_A: ${{ matrix.s.argsA }}
+          ARGS_B: ${{ matrix.s.argsB }}
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "rozliseni: $_" }
+          $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $pol -Force | Out-Null
+          $bg = '--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling'
+          New-ItemProperty -Path $pol -Name 'AIDraft-Test.exe' -Value "--remote-debugging-port=9333 $bg $env:ARGS_A".Trim() -Force | Out-Null
+          New-ItemProperty -Path $pol -Name 'AIDraft-Test2.exe' -Value "--remote-debugging-port=9334 $bg $env:ARGS_B".Trim() -Force | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Screen]::PrimaryScreen.Bounds.Size.ToString()
+      - name: Test builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          A: ${{ matrix.s.builds.a }}
+          B: ${{ matrix.s.builds.b }}
+        run: |
+          get() { for i in 1 2 3; do gh run download "$1" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/app/$2" && return 0; sleep 5; done; return 1; }
+          get "$A" a & pa=$!
+          if [ -n "$B" ]; then get "$B" b & pb=$!; fi
+          wait $pa || exit 1; if [ -n "$B" ]; then wait $pb || exit 1; fi
+          echo "EXE_A=$(cygpath -m "$(find "$RUNNER_TEMP/app/a" -name 'AIDraft-Test*.exe' -path '*portable*' | head -1)")" >> "$GITHUB_ENV"
+          if [ -n "$B" ]; then echo "EXE_B=$(cygpath -m "$(find "$RUNNER_TEMP/app/b" -name 'AIDraft-Test*.exe' -path '*portable*' | head -1)")" >> "$GITHUB_ENV"; fi
+          T=$(cygpath -m "$RUNNER_TEMP"); W=$(cygpath -m "$GITHUB_WORKSPACE"); mkdir -p "$T/out"
+          { echo "RUNNER_TEMP=$T"; echo "OUT=$T/out"; echo "LIB=$W/lib"; echo "SCENAR=$W/scenar"; echo "EMU=$W/emu"; } >> "$GITHUB_ENV"
+      - name: Local database
+        if: matrix.s.emu
+        shell: bash
+        run: bash "$EMU/start.sh"
+      - name: Scenario
+        shell: bash
+        env:
+          CO: ${{ matrix.s.run }}
+          JMENO: ${{ matrix.s.name }}
+        run: |
+          set +e
+          . "$LIB/okno.sh"; cd "$SCENAR"; : > "$OUT/souhrn.txt"
+          eval "$CO"; r=$?
+          echo "== konec scenare, kod $r, $(grep -c '^OK' "$OUT/souhrn.txt") v poradku, $(grep -c '^CHYBA' "$OUT/souhrn.txt") chyb"
+          [ "$r" = 0 ] && [ -s "$OUT/souhrn.txt" ]
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.s.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1

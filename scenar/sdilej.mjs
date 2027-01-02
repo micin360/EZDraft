@@ -1,0 +1,3 @@
+// Účty A a B v místní databázi: A založí projekt z ukázky a sdílí ho, B ho přijme; obě aplikace zůstanou otevřené.
+const E = process.env.EMU; const { run, setupN, stat, until } = await import('file:///' + E + '/vic/l.mjs'); const { zapis } = await import('file:///' + E + '/zapis.mjs');
+await run(async ({ user, say }) => { const [A, B] = await setupN(say, user, 'Plan pro dva', ['A', 'B']); const s = await until(async () => /synchronizováno/.test(await stat(A)) && /synchronizováno/.test(await stat(B)), 30000); zapis('sdílený projekt otevřený u obou účtů', 1, !!s, s ? 'synchronizováno za ' + s + ' s' : `A ${await stat(A)} | B ${await stat(B)}`); }, 200000);
