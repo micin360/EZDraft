@@ -739,10 +739,10 @@ for (const place of ['memory', 'drive'] as const) {
   if (place === 'drive') await W.store.flush();
   await W.backups.settled();
   const { stringify } = JSON;
-  let long = 0;
+  const long: string[] = []; // (who asked for it)
   JSON.stringify = ((...a: Parameters<typeof stringify>) => {
     const r = stringify(...a);
-    if (r?.length > 1_000_000) long++;
+    if (r?.length > 1_000_000) long.push((new Error().stack ?? '').split('\n').slice(2, 7).map((l) => l.trim().split(' ')[1]).join(' < '));
     return r;
   }) as typeof stringify;
   try {
@@ -761,7 +761,7 @@ for (const place of ['memory', 'drive'] as const) {
   } finally {
     JSON.stringify = stringify;
   }
-  eq(`writing in one paragraph of a big project (${place}): the rest is never converted again`, long, 0);
+  eq(`writing in one paragraph of a big project (${place}): the rest is never converted again`, long, []);
   W.kill({});
 }
 
