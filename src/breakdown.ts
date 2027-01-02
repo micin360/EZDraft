@@ -101,10 +101,38 @@ export class SceneBreakdown {
   get unsent(): boolean {
     return this.newNames?.project === this.host.project() && [...this.newNames.of.values()].some((n) => !!n.trim());
   }
+  /** … and the category chosen for them. */
+  private newCats = new Map<string, string>();
+  /** The names written and not added, by their scenes. */
+  drafts(): [string, { t: string; c?: string }][] {
+    if (!this.unsent) return [];
+    return [...this.newNames!.of].flatMap(([scene, t]) => (t.trim() ? [[scene, { t, ...(this.newCats.has(scene) ? { c: this.newCats.get(scene)! } : {}) }]] : []));
+  }
+  /** One kept in the device is back in its field (#827). False = another one is being written there. */
+  putDraft(scene: string, d: { t: string; c?: string }): boolean {
+    const project = this.host.project();
+    if (this.newNames?.project !== project) this.newNames = { project, of: new Map() };
+    const had = this.newNames.of.get(scene);
+    if (had?.trim()) return had === d.t;
+    this.newNames.of.set(scene, d.t);
+    if (d.c) this.newCats.set(scene, d.c);
+    const form = !this.anew && this.drawnScene === scene ? this.panel.querySelector<HTMLFormElement>('.bd-add') : null;
+    if (form) {
+      form.querySelector('input')!.value = d.t;
+      const cat = form.querySelector('select')!;
+      if (d.c && [...cat.options].some((o) => o.value === d.c)) {
+        cat.value = d.c;
+        cat.dispatchEvent(new Event('change', { bubbles: true })); // (what is offered goes by it)
+      }
+    }
+    return true;
+  }
   /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
   projectChanged(same: boolean) {
     if (same) return void (this.newNames &&= { ...this.newNames, project: this.host.project() });
     this.newNames = null;
+    this.newCats.clear();
+    draftChanged();
     const field = this.panel.querySelector<HTMLInputElement>('.bd-add input');
     if (!field) return;
     field.blur(); // (written on in it, the name would go to a scene of the previous project)
@@ -512,7 +540,14 @@ export class SceneBreakdown {
     if (this.newNames?.project !== project) this.newNames = { project, of: new Map() };
     const names = this.newNames.of;
     input.value = names.get(scene.id) ?? '';
-    input.addEventListener('input', () => names.set(scene.id, input.value));
+    const own = input.value.trim() ? this.newCats.get(scene.id) : undefined;
+    if (own && [...cat.options].some((o) => o.value === own)) cat.value = own;
+    const written = () => {
+      names.set(scene.id, input.value);
+      this.newCats.set(scene.id, cat.value);
+      draftChanged();
+    };
+    input.addEventListener('input', written);
     const dl = h('datalist');
     dl.id = 'bd-add-list';
     const fill = () => {
@@ -524,6 +559,7 @@ export class SceneBreakdown {
     cat.addEventListener('change', () => {
       this.lastCat = cat.value;
       fill();
+      if (input.value.trim()) written();
     });
     input.setAttribute('list', dl.id);
     const add = btn('btn', 'Přidat');
@@ -536,6 +572,7 @@ export class SceneBreakdown {
       const catId = cat.value;
       this.lastCat = catId;
       names.delete(scene.id);
+      draftChanged();
       this.step((q) => {
         const c = catInfo(catId, q.bible);
         if (!c) return false;

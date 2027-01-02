@@ -3,6 +3,7 @@ import { Comment, uid } from './types';
 import { authorSlot, formatDate, getAuthor, giveAuthor, nowIso } from './identity';
 import { typingTarget } from './focusreturn';
 import { stripInvisible } from './shorttext';
+import { draftChanged } from './draftsignal';
 
 export interface ThreadOptions {
   comments: Comment[];
@@ -16,8 +17,8 @@ export interface ThreadOptions {
 }
 
 /**
- * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, for
- * „Konflikty sloučení“ (#572).
+ * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, to be offered
+ * to the user (#572, unsent.ts).
  */
 export function goneDrafts(there: (key: string) => boolean): { key: string; text: string }[] {
   const at = typingTarget()?.closest<HTMLElement>('.thread-form')?.dataset.draft;
@@ -26,7 +27,7 @@ export function goneDrafts(there: (key: string) => boolean): { key: string; text
     if (key === at || there(key)) continue;
     drafts.delete(key);
     // Its form may stay on the screen (a deleted card's inspector): handed over once, never sent again.
-    for (const f of document.querySelectorAll<HTMLElement>('.thread-form')) if (f.dataset.draft === key) f.querySelector('textarea')!.value = '';
+    for (const ta of fieldsOf(key)) ta.value = '';
     if (d.text.trim()) out.push({ key, text: d.text });
   }
   return out;
@@ -35,8 +36,27 @@ export function goneDrafts(there: (key: string) => boolean): { key: string; text
 /** Comments being written and not sent yet, by `draftKey` (this window only); `who` = whose the name is (#606). */
 const drafts = new Map<string, { text: string; name: string; who: string }>();
 
-/** Another project: its notes and cards may have the same ids (a copy) – nothing written in the previous one. */
-export const clearDrafts = () => drafts.clear();
+/** The fields on the screen a comment is written in; without a key all of them. */
+const fieldsOf = (key?: string) => [...document.querySelectorAll<HTMLElement>('.thread-form')].filter((f) => f.dataset.draft && (key === undefined || f.dataset.draft === key)).map((f) => f.querySelector('textarea')!);
+
+/** Another project: its notes and cards may have the same ids (a copy) – nothing written in the previous one. Or another account. */
+export function clearDrafts() {
+  drafts.clear();
+  for (const f of document.querySelectorAll<HTMLElement>('.thread-form')) if (f.dataset.draft) for (const x of f.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('textarea, input')) x.value = '';
+  draftChanged();
+}
+
+/** The comments written and not sent, by what they are written to; `there` as in `unsentDraft`. */
+export const draftTexts = (there: (key: string) => boolean): [string, string][] => [...drafts].flatMap(([key, d]) => (d.text.trim() && there(key) ? [[key, d.text]] : []));
+
+/** A comment kept in the device is back in its field (#827). False = another one is being written there. */
+export function putDraft(key: string, text: string): boolean {
+  const d = drafts.get(key);
+  if (d?.text.trim()) return d.text === text;
+  drafts.set(key, { name: '', who: authorSlot(), ...d, text });
+  for (const ta of fieldsOf(key)) ta.value = text;
+  return true;
+}
 
 /** Whether a comment is written and not sent: it is no part of the project. `there`: what it is written to still is. */
 export const unsentDraft = (there: (key: string) => boolean = () => true): boolean => [...drafts].some(([key, d]) => !!d.text.trim() && there(key));
@@ -100,6 +120,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
       const now = { text: ta.value, name: nameInput?.value ?? '', who };
       if (now.text || now.name) drafts.set(key, now);
       else drafts.delete(key);
+      draftChanged();
     };
     ta.addEventListener('input', keep);
     nameInput?.addEventListener('input', keep);
@@ -119,6 +140,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
       giveAuthor(nameInput.value);
     }
     if (key) drafts.delete(key);
+    draftChanged();
     opts.comments.push({ id: uid(), author: getAuthor(), text, created: nowIso() });
     opts.onChange();
     renderThread(host, opts);

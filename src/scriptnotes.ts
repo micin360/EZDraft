@@ -175,6 +175,15 @@ export class ScriptNotes {
     this.openNoteDialog(null, anchor);
   }
 
+  /** A new note with `text` written already, at the caret, else at the script's beginning; `saved` = it was made. */
+  addWritten(text: string, saved: () => void) {
+    const { editor } = this.host;
+    const first = editor.blockOrder().keys().next().value;
+    const quote = first === undefined ? '' : (editor.blockEl(first)?.textContent ?? '');
+    const anchor = editor.selectionAnchor() ?? (first === undefined ? null : { blockId: first, start: 0, end: quote.length, quote });
+    if (anchor) this.openNoteDialog(null, anchor, { text, saved });
+  }
+
   // ------------------------------------------------------------------ anchoring & painting
 
   private tagOf(n: ScriptNote, tags = this.host.project().noteTags): NoteTag {
@@ -493,7 +502,7 @@ export class ScriptNotes {
     return d;
   }
 
-  private openNoteDialog(note: ScriptNote | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
+  private openNoteDialog(note: ScriptNote | null, anchor?: { blockId: string; start: number; end: number; quote: string }, given?: { text: string; saved(): void }) {
     const here = holdsHere(notify);
     const p = this.host.project();
     const d = this.noteDlg;
@@ -524,7 +533,7 @@ export class ScriptNotes {
     const quote = note?.quote ?? anchor?.quote ?? '';
     const q = d.querySelector<HTMLElement>('.sn-dlg-quote')!;
     q.textContent = quote || '(celý řádek)';
-    text.value = note?.text ?? '';
+    text.value = note?.text ?? given?.text ?? '';
     author.value = getAuthor();
     let who = authorSlot(); // whose name is asked for
     authorRow.hidden = !!getAuthor() || !!note;
@@ -595,6 +604,7 @@ export class ScriptNotes {
         };
         this.host.project().notes.push(n);
         this.active = n.id;
+        given?.saved();
       }
       this.host.change();
       if (!this.isOpen) this.open(true);

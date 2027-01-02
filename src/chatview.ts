@@ -112,7 +112,10 @@ export class ChatView {
       void this.submit();
     });
     this.input.addEventListener('keydown', (e) => this.onInputKey(e));
-    this.input.addEventListener('input', () => this.suggest());
+    this.input.addEventListener('input', () => {
+      this.suggest();
+      draftChanged();
+    });
     this.input.addEventListener('focus', () => this.place());
     this.input.addEventListener('blur', () => setTimeout(() => afterClick(() => this.place()), 0)); // (a tap on a button comes first)
     this.input.addEventListener('blur', () => setTimeout(() => this.hideSugg(), 150));
@@ -199,10 +202,25 @@ export class ChatView {
     return !!this.input.value.trim();
   }
 
-  /** Another project: the reply and the text being written belong to the previous one. */
+  /** The message being written, with what it replies to; null = none. */
+  get draft(): { t: string; q?: ChatQuote } | null {
+    return this.unsent ? { t: this.input.value, ...(this.quote ? { q: this.quote } : {}) } : null;
+  }
+  /** One kept in the device is back in its field (#827). False = another one is being written. */
+  putDraft(d: { t: string; q?: unknown }): boolean {
+    if (this.unsent) return this.input.value === d.t;
+    this.input.value = d.t;
+    this.quote ??= cleanQuote(d.q);
+    this.renderQuote();
+    return true;
+  }
+
+  /** Another project: the reply and the text being written belong to the previous one. Or another account. */
   reset() {
     this.quote = null;
     this.input.value = '';
+    this.renderQuote();
+    draftChanged();
     this.current = '';
     this.shownSig = '';
     this.refresh();
@@ -226,6 +244,7 @@ export class ChatView {
     if (this.host.writeBlocked()) return;
     this.quote = quoteOf(m);
     this.renderQuote();
+    draftChanged();
     this.input.focus();
   }
 
@@ -387,6 +406,7 @@ export class ChatView {
     if (await this.host.send(text, this.quote)) {
       this.input.value = '';
       this.quote = null;
+      draftChanged();
       this.renderQuote();
       this.render();
       this.scrollEnd();
@@ -444,6 +464,7 @@ export class ChatView {
     if (!at || !name) return this.hideSugg();
     const r = insertMention(this.input.value, at.start, caret, name);
     this.input.value = r.text;
+    draftChanged();
     this.input.setSelectionRange(r.caret, r.caret);
     this.hideSugg();
     this.input.focus();

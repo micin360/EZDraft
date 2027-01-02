@@ -11,6 +11,7 @@ import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
 import { LeftBehind, onceLeft } from './leftbehind';
 import { tellOver } from './formsave';
+import { draftChanged } from './draftsignal';
 import { clashed, composingIn, fieldPlace, followProject, keepWith, redrawAround, syncActive } from './livefield';
 import type { Project } from './types';
 import {
@@ -109,6 +110,22 @@ export class WorkView {
   get unsent(): boolean {
     return !!this.newText.trim();
   }
+  /** The new task being written, '' = none. */
+  get draft(): string {
+    return this.unsent ? this.newText : '';
+  }
+  /** One kept in the device is back in its field (#827). False = another one is being written. */
+  putDraft(text: string): boolean {
+    if (this.unsent) return this.newText === text;
+    this.write(text);
+    return true;
+  }
+  private write(text: string) {
+    this.newText = text;
+    const field = this.body.querySelector<HTMLInputElement>('input[data-key="new-task"]');
+    if (field) field.value = text;
+    draftChanged();
+  }
   /** The dialog is being drawn again. */
   private drawing = false;
   /** The day written over a collaborator's while its field is being typed into (#688, #695), as its record has it. */
@@ -162,10 +179,8 @@ export class WorkView {
   /** A project was opened: a new task being written goes with the previous one (stays when it is the `same` one again). */
   projectChanged(same: boolean) {
     if (same) return;
-    this.newText = '';
     this.shown = '';
-    const field = this.body.querySelector<HTMLInputElement>('input[data-key="new-task"]');
-    if (field) field.value = '';
+    this.write('');
   }
 
   /** Opens the dialog on its tasks (or its statuses). */
@@ -371,7 +386,10 @@ export class WorkView {
     input.dataset.key = 'new-task';
     input.disabled = ro;
     input.value = this.newText;
-    input.addEventListener('input', () => (this.newText = input.value));
+    input.addEventListener('input', () => {
+      this.newText = input.value;
+      draftChanged();
+    });
     const addBtn = btn('btn small-btn', 'Přidat', 'Přidat úkol (Enter)');
     addBtn.disabled = ro;
     // The field keeps the focus: leaving it may draw the dialog again and this click would be lost (#572). Another
@@ -385,10 +403,12 @@ export class WorkView {
       this.newText = ''; // the edit draws the dialog again, with an empty field
       if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
         input.value = '';
+        draftChanged();
         this.focus('new-task');
         return;
       }
       this.newText = text;
+      draftChanged();
       if (!this.ro() && workOf(this.host.project()).tasks.length >= WORK_TASKS_MAX) {
         this.host.say(`Úkolů je nejvíc, kolik projekt unese (${WORK_TASKS_MAX}) – nejdřív hotové smažte.`);
       }

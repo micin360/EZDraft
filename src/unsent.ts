@@ -1,0 +1,237 @@
+/**
+ * The texts written and not sent, kept in this device with their project, account and window (#827, D-275): back in
+ * their fields once the project is opened again. Storage: local/unsent.ts. What can't be stored is asked about as before
+ * (closing.ts).
+ */
+import type { SceneBreakdown } from './breakdown';
+import type { ChatView } from './chatview';
+import { unsentNames } from './closing';
+import { onDraftChanged } from './draftsignal';
+import type { Draft, Drafts, UnsentSlot, UnsentStore } from './local/unsent';
+import { clearDrafts, draftTexts, putDraft } from './thread';
+import type { WorkView } from './workview';
+
+/** A text whose card, note or scene is in the project no more: offered to be copied or made a new note. */
+export interface GoneText {
+  field: string;
+  text: string;
+}
+
+export interface UnsentHost {
+  store: UnsentStore;
+  /** Where the open project is; null = nowhere it could be opened from again (the sample), undefined = just changing. */
+  place(): string | null | undefined;
+  account(): string | null;
+  /** The card, note (`beat:<id>`, `note:<id>`) or scene is in the project. */
+  there(kind: 'comment' | 'item', id: string): boolean;
+  /** A comment to it counts: it is there, or a collaborator deleted it (what the user deleted is given up with it). */
+  counts(key: string): boolean;
+  /** A shared version of the project may still bring what is missing. */
+  waits(): boolean;
+  views: { chat(): ChatView | undefined; work(): WorkView | undefined; breakdown(): SceneBreakdown };
+  offer(g: GoneText): void;
+  unoffer(field: string): void;
+  /** Texts of another window whose fields are taken wait on. */
+  waiting(names: string[]): void;
+  /** The account's texts left the fields with it; `kept` = they are on the device. */
+  putAway(kept: boolean): void;
+  /** (Tests.) */
+  times?: { again: readonly number[]; offer: number };
+}
+
+/** A window loaded again or just closing lets its record go only after a moment. */
+const AGAIN = [300, 1500, 5000] as const;
+/** The shared version is given this long to bring a missing card or note. */
+const OFFER_MS = 10_000;
+/** A project saved nowhere: opened again only from its window's backup, gone when another project takes its place. */
+const NOWHERE = 'mem:';
+
+const kindOf = (field: string): 'comment' | 'item' | null => (field.startsWith('comment:') ? 'comment' : field.startsWith('item:') ? 'item' : null);
+const idOf = (field: string) => field.slice(field.indexOf(':') + 1);
+
+/** What the fields hold, as the question names it. */
+const namesOf = (fields: string[]) =>
+  unsentNames({ comment: fields.some((f) => kindOf(f) === 'comment'), message: fields.includes('chat'), item: fields.some((f) => kindOf(f) === 'item'), task: fields.includes('task'), forms: [] });
+
+export class UnsentKeeper {
+  private slot: UnsentSlot | null = null;
+  /** The project shown is at its place (not being replaced). */
+  private open = false;
+  private kept = false;
+  private homeless = new Map<string, Draft>();
+  private offered = new Set<string>();
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor(private h: UnsentHost) {
+    onDraftChanged(() => this.write());
+  }
+
+  private later(fn: () => void, ms: number) {
+    const t = setTimeout(() => (this.timers.delete(t), fn()), ms);
+    this.timers.add(t);
+  }
+
+  /** Everything written now. */
+  private all(): Drafts {
+    const { chat, work, breakdown } = this.h.views;
+    const out: Drafts = Object.fromEntries(this.homeless);
+    for (const [key, t] of draftTexts((k) => this.h.counts(k))) out[`comment:${key}`] = { t };
+    const message = chat()?.draft;
+    if (message) out.chat = message;
+    const task = work()?.draft;
+    if (task) out.task = { t: task };
+    for (const [scene, d] of breakdown().drafts()) out[`item:${scene}`] = d;
+    return out;
+  }
+
+  private write() {
+    if (this.slot) this.kept = this.slot.save(this.all());
+  }
+
+  /** All that is written is on the device. `leaving` = another project takes the place of this one in the window. */
+  safe(leaving = false): boolean {
+    this.write(); // (there may be room again)
+    return !!this.slot && this.kept && !(leaving && this.slot.project.startsWith(NOWHERE));
+  }
+
+  /** A text whose item is no more is written (named with the comments). */
+  get hasHomeless(): boolean {
+    return this.homeless.size > 0;
+  }
+
+  /** Before another project is loaded or this one is closed: its texts are its own from now on. */
+  leave(replaced = false) {
+    this.open = false;
+    this.write();
+    if (replaced && this.slot?.project.startsWith(NOWHERE)) this.slot.save({}); // (the user was asked)
+    this.unbind();
+  }
+  private unbind() {
+    this.slot?.leave();
+    this.slot = null;
+    this.kept = false;
+    for (const f of this.homeless.keys()) this.h.unoffer(f);
+    this.homeless.clear();
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
+
+  /** The project is shown and at its place (also the same one loaded again: its messages went). */
+  loaded() {
+    this.open = true;
+    this.offered.clear();
+    this.check();
+    this.offer();
+  }
+
+  /** The project's place or content may have changed. */
+  check() {
+    if (!this.open) return;
+    const p = this.h.place();
+    if (p === undefined) return;
+    if (p !== null && !this.slot) this.bind(p);
+    else if (p !== null && this.slot!.project !== p) {
+      const from = this.slot!.project;
+      this.slot!.project = p;
+      // Known only now: the backup's own id, a colleague's project joined. (Not „Uložit jako“ over another project's file.)
+      if (from.startsWith(NOWHERE) && !/^(local|drive):/.test(p)) this.take();
+    }
+    for (const [f, d] of this.homeless) {
+      const kind = kindOf(f)!;
+      if (!this.h.there(kind, idOf(f)) || !this.put(f, d)) continue; // brought back
+      this.homeless.delete(f);
+      this.offered.delete(f);
+      this.h.unoffer(f);
+    }
+    this.write();
+  }
+
+  private bind(place: string) {
+    this.slot = this.h.store.slot(place, this.h.account());
+    this.write();
+    this.take();
+  }
+
+  private take(again: readonly number[] = this.h.times?.again ?? AGAIN) {
+    const slot = this.slot!;
+    const still = () => this.slot === slot;
+    const give = (d: Drafts) => Object.entries(d).flatMap(([f, x]) => (this.place(f, x) ? [f] : []));
+    void this.h.store.take(slot, still, give, () => this.all()).then(({ held, left }) => {
+      if (!still()) return;
+      this.write();
+      this.offer();
+      if (held && again.length) this.later(() => still() && this.take(again.slice(1)), again[0]);
+      const names = namesOf(left);
+      if (names.length) this.h.waiting(names);
+    });
+  }
+
+  /** A text from the device to its field; its item gone: kept aside. False = there is another text. */
+  private place(field: string, d: Draft): boolean {
+    const kind = kindOf(field);
+    if (!kind || this.h.there(kind, idOf(field))) return this.put(field, d);
+    const had = this.homeless.get(field);
+    if (!had) this.homeless.set(field, d);
+    return !had || had.t === d.t;
+  }
+  private put(field: string, d: Draft): boolean {
+    const { chat, work, breakdown } = this.h.views;
+    if (field === 'chat') return !!chat()?.putDraft(d);
+    if (field === 'task') return !!work()?.putDraft(d.t);
+    if (kindOf(field) === 'comment') return putDraft(idOf(field), d.t);
+    return kindOf(field) === 'item' && breakdown().putDraft(idOf(field), d);
+  }
+
+  /** Comments whose card or note a collaborator deleted (thread.ts `goneDrafts`): never lost, never into the project. */
+  gone(list: { key: string; text: string }[]) {
+    if (!list.length) return;
+    for (const { key, text } of list) this.homeless.set(`comment:${key}`, { t: text });
+    this.write();
+    this.offerNow();
+  }
+
+  private offer() {
+    if (!this.homeless.size) return;
+    if (this.h.waits()) this.later(() => this.offerNow(), this.h.times?.offer ?? OFFER_MS);
+    else this.offerNow();
+  }
+  private offerNow() {
+    this.check();
+    for (const [field, d] of this.homeless) {
+      if (this.offered.has(field)) continue;
+      this.offered.add(field);
+      this.h.offer({ field, text: d.t });
+    }
+  }
+
+  /** Made a new note, or thrown away by the user. */
+  settled(field: string) {
+    this.homeless.delete(field);
+    this.offered.delete(field);
+    this.write();
+  }
+
+  /** Another account (or none): the texts stay with the one that wrote them; those written signed out go on with who signs in. */
+  accountChanged() {
+    const { slot } = this;
+    const to = this.h.account();
+    if (!slot || !this.open || slot.owner === to) return;
+    if (slot.owner === null) {
+      slot.owner = to;
+      this.write();
+      return this.take();
+    }
+    this.write();
+    const { kept } = this;
+    const had = Object.keys(this.all()).length > 0;
+    const { project } = slot;
+    this.unbind();
+    clearDrafts();
+    this.h.views.chat()?.reset();
+    this.h.views.work()?.projectChanged(false);
+    this.h.views.breakdown().projectChanged(false);
+    this.h.views.breakdown().refresh();
+    this.bind(project);
+    if (had) this.h.putAway(kept);
+  }
+}
