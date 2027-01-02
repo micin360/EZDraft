@@ -586,6 +586,8 @@ await swap('drive:F');
 await until(() => message().value !== '');
 empty();
 for (const k of [...data.keys()]) data.delete(k);
+await open();
+await wait(5);
 write(message(), 'K souboru');
 said.length = 0;
 // Opened again with the field free
