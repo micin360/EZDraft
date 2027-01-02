@@ -1,6 +1,6 @@
 // Whoever closes the window right after the last letter (#809): what is not in the text is in the records – at the latest
 // once the project is open again. See `typing-closing.ts`.
-import { deleteConflicts, valueConflictId } from '../src/conflicts';
+import { conflictId, deleteConflicts, valueConflictId } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
 import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
@@ -255,10 +255,34 @@ for (const field of [FIELDS[0], FIELDS[2]]) for (const i of [0, 1]) for (const f
 }
 eq('… written once more in some of these that had a record', wroteAgain > 3 || wroteAgain, true);
 eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
+// Taken out by an app first, made again and only then decided about: known all the same.
+{
+  let asked = 0;
+  for (const i of [0, 1]) for (const from of [0, 20, 60, 130]) {
+    const { clock, all, type } = two();
+    const [a, b] = [all[i], all[1 - i]];
+    type(a, 0, ' zvon', 'řekou');
+    type(b, from, ' loďka', 'řekou');
+    clock.at(960, () => a.close());
+    clock.run();
+    if (b.text.includes('zvon')) continue;
+    const id = valueConflictId('value', b.field.place, 'Ranní mlha leží nad řekou zvon.', b.text);
+    const gone = [...(b.p.mergeConflicts ?? []).map((c) => c.id), id].filter((x, j, l) => l.indexOf(x) === j);
+    b.p.mergeConflicts = [...gone.map((x) => ({ id: x, state: 'gone' })), { id: conflictId([id, 'again']), state: 'gone', res: { chosen: 'x' } }] as never;
+    b.changed();
+    clock.run();
+    const back = a.reopen(11);
+    clock.run();
+    asked += back.answers.length;
+    eq(`made again and decided about, the ${i + 1}. closed, ${from} ms: not told once more`, [back.records(), back.told], [[], []]);
+  }
+  eq('… asked in some of these', asked > 1 || asked, true);
+}
 // The same two texts met, were decided about and deleted, everything put back; then met again and the windows closed at
 // once: the document makes no record (it knows that pair), so the closed window has to tell its word.
 {
   let missing = 0;
+  let asked = 0;
   for (const cleared of [false, true]) for (const i of [0, 1]) for (const ids of [[11, 21], [21, 11]]) for (const from of [0, 20, 60, 130]) {
     const { clock, all, type } = two();
     for (const d of all) d.field = FIELDS[cleared ? 2 : 0];
@@ -293,7 +317,10 @@ eq('… some of these had a record to decide about', withRecord > 3 || withRecor
     const want = words.map((x) => x.trim());
     if (want.some((x) => !a.text.includes(x))) missing++;
     eq(`the same two texts once more (${cleared ? 'cleared between, ' : ''}the ${i + 1}. closes first, ${ids.join()}, ${from} ms): every word is there or told`, [a, b].map((d) => want.filter((x) => !texts(d).includes(x))), [[], []]);
+    asked += a.answers.length + b.answers.length;
+    eq('… and what was decided before is no answer to it', [...a.answers, ...b.answers].filter((x) => x), []);
   }
+  eq('… asked in some of these', asked > 3 || asked, true);
   eq('… in some of these a word is only in a record', missing > 3 || missing, true);
 }
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.

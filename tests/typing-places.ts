@@ -100,6 +100,8 @@ export class Device {
   field = FIELDS[0];
   /** What the closed windows wrote last, when it was looked at: what was there before it, and their last text. */
   left: string[][] = [];
+  /** Whether what is not in the place was decided about or taken out knowingly, each time it was asked. */
+  answers: boolean[] = [];
   /** What it wrote to the database beside the text. */
   stored: string[] = [];
   private putAt = new Map<string, number>();
@@ -134,7 +136,11 @@ export class Device {
         return x;
       },
       looked: (clients) => this.watch.looked(clients),
-      ordinary: (place, v, has) => this.watch.ordinary(place, v, has),
+      ordinary: (place, v, has) => {
+        const x = this.watch.ordinary(place, v, has);
+        this.answers.push(x);
+        return x;
+      },
       decided: (place) => this.watch.decided(place),
       now: () => clock.now,
       later: (f, ms) => clock.at(ms, () => this.does(() => (f(), this.log('over')))),
