@@ -22,6 +22,7 @@ import { alignVersions, mergeMarked, mergeShort, mergeTyped } from './mergetext'
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
+import { orNone, stashOf, stashRevKey } from '../stash';
 import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 import { notePictures } from '../notedoc';
@@ -703,6 +704,30 @@ function withBaseBlocks(base: Project, local: Project, remote: Project): Project
   return { ...remote, blocks, revisions: { ...remote.revisions, marks }, ...(textMarks.length ? { textMarks } : {}) };
 }
 
+/** The revision marks of what is in the stash (#835) follow its merged texts, as those of the script do (#297). */
+function stashMarks(merged: Project, local: Project, remote: Project) {
+  const script = new Set(merged.blocks.map((b) => b.id));
+  const { marks } = merged.revisions;
+  /** The texts of a version by the ids of their marks; a paragraph's own id for one from a file before #835. */
+  const texts = (p: Project) => {
+    const { items, paras } = stashOf(p);
+    return new Map([...p.blocks, ...paras].map((x): [string, string] => [x.id, x.text]).concat(paras.map((x) => [stashRevKey(x.id), x.text]), items.map((x) => [stashRevKey(x.id), x.heading ?? ''])));
+  };
+  const [L, R] = [texts(local), texts(remote)];
+  const { items, paras } = stashOf(merged);
+  for (const { id, text } of [...paras, ...items.map((x) => ({ id: x.id, text: x.heading ?? '' }))]) {
+    const own = stashRevKey(id);
+    const key = marks[own] || script.has(id) ? own : id;
+    const br = marks[key];
+    const [l, r] = [L.get(key), R.get(key)];
+    // From the text of the version these marks are of.
+    const has = (p: Project) => same(p.revisions.marks[key]?.m ?? null, br?.m ?? null);
+    const from = l === undefined || (r !== undefined && has(remote) && !has(local)) ? r : l;
+    if (!br || from === undefined || from === text) continue;
+    marks[key] = orNone(applyEdit(br, from, text, null), br)!;
+  }
+}
+
 /**
  * New elements both sides inserted at the same place (#107): the replay orders them by replica, i.e. by
  * which side is local. In every run of elements new to the base, the elements both sides have are kept
@@ -975,6 +1000,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
     } else delete m.img;
   }
+  stashMarks(merged, local, remote);
   // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
   // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
   {
