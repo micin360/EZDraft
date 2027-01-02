@@ -537,8 +537,8 @@ export class WindowBackups {
   private logBase: { n: string; whose: string; snap: unknown } | null = null;
   /** The time of the backup in localStorage: the journal counts only when it is later. */
   private over = 0;
-  /** … and of the journal. */
-  private notedAt = 0;
+  /** The order (`order`) of what the journal says: nothing asked for before takes its place. */
+  private notedBy = 0;
   private logPause = -Infinity;
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
   cloudLast = false;
@@ -600,11 +600,18 @@ export class WindowBackups {
     if (!this.put(k, v)) return false;
     this.last = v;
     const named = rowsOf(v);
-    for (const row of old) if (!named.includes(row)) this.dropRow(row);
+    this.letGo(old.filter((row) => !named.includes(row)));
     if (this.sure && !named.includes(this.sure.row)) this.sure = null;
     this.dropUnnamed(k);
     return true;
   }
+
+  /** Rows this window's backup names no more: each goes once its journal doesn't name it either (at once without one). */
+  private letGo(rows: string[]) {
+    if (this.logs) this.leftRows.push(...rows);
+    else for (const row of rows) this.dropRow(row);
+  }
+  private leftRows: string[] = [];
 
   /** This window's backup has a journal: never the old single key, which windows without locks write. */
   private get logs(): boolean {
@@ -615,15 +622,16 @@ export class WindowBackups {
    * The journal says what this backup holds (#826): `raw` as it is stored, or the project's changes since the journal's own
    * base. Never waited for; not stored = the backup in localStorage alone, as before.
    */
-  private note(data: BackupData, raw: string | null): Promise<boolean> | null {
-    if (!this.logs) return null;
+  private note(data: BackupData, raw: string | null, n: number): Promise<boolean> | null {
+    // (What was asked for later is there already.)
+    if (!this.logs || n < this.notedBy) return null;
+    this.notedBy = n;
     const id = this.slot!;
     const epoch = this.epoch;
     const who = whose(data);
     const at = data.at ?? this.clock();
-    this.notedAt = at;
     const { project, ...place } = data;
-    let n: string | null = null;
+    let from: string | null = null;
     let base: { n: string; content: string } | null = null;
     let content = raw;
     if (content === null) {
@@ -634,10 +642,14 @@ export class WindowBackups {
         base = { n: b.n, content: textsOf(data).content };
         patch = null;
       }
-      n = b.n;
+      from = b.n;
       content = JSON.stringify({ patch, rest: place });
     } else this.logBase = null;
-    return this.o.big!.log!(id, { at, content, n }, base).then((ok) => {
+    const named = raw === null ? [] : rowsOf(raw);
+    const left = this.leftRows.filter((row) => !named.includes(row));
+    this.leftRows = [];
+    return this.o.big!.log!(id, { at, content, n: from }, base).then((ok) => {
+      for (const row of left) this.dropRow(row);
       if (!ok && epoch === this.epoch && id === this.slot) {
         this.logBase = null;
         this.logPause = this.clock();
@@ -647,10 +659,10 @@ export class WindowBackups {
   }
 
   /** The journal after this window's backup was written as `raw`. */
-  private noteStored(data: BackupData, raw: string) {
+  private noteStored(data: BackupData, raw: string, n: number) {
     if (this.last !== raw) return;
     this.over = data.at ?? 0;
-    void this.note(data, raw.startsWith('{"project":') ? null : raw);
+    void this.note(data, raw.startsWith('{"project":') ? null : raw, n);
   }
 
   /**
@@ -668,11 +680,11 @@ export class WindowBackups {
     if (sure) {
       const patch = changeOf(sure.snap, project) ?? ([1, {}] satisfies Change);
       if (atLeast(patch, PATCH_ROOM)) return false;
-      void this.note(data, JSON.stringify({ big: sure.row, title: titleOf(project, place.name), patch, ...place }));
+      void this.note(data, JSON.stringify({ big: sure.row, title: titleOf(project, place.name), patch, ...place }), ++this.order);
       return true;
     }
     if (this.logBase?.whose !== whose(data) && textsOf(data).content.length > LOCAL_ROOM) return false;
-    void this.note(data, null);
+    void this.note(data, null, ++this.order);
     return true;
   }
 
@@ -702,6 +714,12 @@ export class WindowBackups {
       const cur = this.get(key);
       const had = parseBackup(cur);
       if (!j || (cur !== null && !had) || j.at <= (had?.at ?? 0)) return;
+      // A row asked for later is there (#720): what the browser kept leads to it.
+      const asked = nextOf(cur).filter((k) => rowAt(k) >= j.at);
+      if (asked.length) {
+        const rows = await big.keys();
+        if (!still() || this.get(key) !== cur || asked.some((k) => rows.includes(k))) return;
+      }
       if (j.n !== null) {
         if (j.base === null) {
           if (cur === null) this.unlog(key); // nothing can be read from it
@@ -720,12 +738,10 @@ export class WindowBackups {
       const said = parseBackup(j.content);
       if (!said) return;
       const row = rowOf(j.content);
-      const asked = nextOf(cur);
-      if (had && ((row && had.big && !nextOf(j.content).length) || asked.length)) {
+      if (row && had?.big && !nextOf(j.content).length) {
+        // Its own row was replaced by a later one just then: the same.
         const rows = await big.keys();
-        if (!still() || this.get(key) !== cur) return;
-        // A row asked for later is there (#720), or its own was replaced by a later one just then: what the browser kept leads to that one.
-        if (asked.some((k) => rowAt(k) >= j.at && rows.includes(k)) || (row && had.big && !nextOf(j.content).length && !rows.includes(row))) return;
+        if (!still() || this.get(key) !== cur || !rows.includes(row)) return;
       }
       const { next, ...rest } = said; // (`next` is always the last)
       this.put(key, JSON.stringify({ ...rest, logged: 1, ...(next ? { next } : {}) }));
@@ -924,7 +940,10 @@ export class WindowBackups {
       const running = this.supported ? await this.held() : null;
       // Read after the rows, and never guessed: storage that can't be read clears nothing.
       const named = new Set<string>();
-      for (const j of (await big.logs?.()) ?? []) for (const r of rowsOf(j.content)) named.add(r);
+      for (const j of (await big.logs?.()) ?? []) {
+        const ended = !!running?.ok && !running.backups.has(j.id);
+        for (const r of rowsOf(j.content)) if (!ended || r !== fromOf(j.content)) named.add(r);
+      }
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
@@ -1110,7 +1129,7 @@ export class WindowBackups {
     this.sure = null;
     this.logBase = null;
     this.over = parseBackup(last)?.at ?? 0;
-    this.notedAt = 0;
+    this.leftRows = []; // (of the backup before: cleared by `sweep`)
     this.releaseSlot = release;
     this.last = last;
     this.hint(id);
@@ -1725,7 +1744,7 @@ export class WindowBackups {
         return 'ok';
       }
       if (epoch !== this.epoch || !this.supported || !this.slot) return 'off';
-      const r = data ? await this.doWrite(data, epoch) : 'ok';
+      const r = data ? await this.doWrite(data, epoch, ++this.order) : 'ok';
       if (epoch !== this.epoch) return r;
       const release = this.releaseSlot;
       const id = this.slot;
@@ -1791,8 +1810,9 @@ export class WindowBackups {
       const cur = this.get(key);
       if (cur !== null && cur !== this.last) return { r: 'off' }; // someone else's: a new backup first
     } else if (this.othersWork()) return { r: 'off' };
+    const n = ++this.order;
     const written = () => {
-      this.nowOrder = ++this.order;
+      this.nowOrder = n;
       if (this.supported) return;
       this.singleOwn = true;
       this.unread = null;
@@ -1801,13 +1821,12 @@ export class WindowBackups {
     const { project, ...place } = data;
     const { content, json } = textsOf(data);
     if (json.length <= LOCAL_ROOM && this.replace(key, json)) {
-      this.noteStored(data, json);
+      this.noteStored(data, json, n);
       written();
       this.giveUpUnopened(data);
       return { r: 'ok' };
     }
     const title = titleOf(project, place.name);
-    const at = place.at ?? 0;
     const before = this.get(key);
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock()) ?? null;
     const next = put ? { next: [put.key] } : {};
@@ -1829,9 +1848,9 @@ export class WindowBackups {
         this.last = plain;
         this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
         // (The journal may say more already, or of another project: then it is told from the row by who asked.)
-        if (at >= this.notedAt) this.noteStored(data, plain);
-      }
-      for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
+        this.letGo(rowsOf(now).filter((row) => row !== put!.key));
+        this.noteStored(data, plain, n);
+      } else for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
       this.dropUnnamed(key);
       return true;
     };
@@ -1842,7 +1861,7 @@ export class WindowBackups {
       const patch = changeOf(sure.snap, project) ?? ([1, {}] satisfies Change);
       const now = JSON.stringify({ big: sure.row, title, patch, ...place, ...next });
       if (now.length <= LOCAL_ROOM && this.replace(key, now)) {
-        this.noteStored(data, now);
+        this.noteStored(data, now, n);
         written();
         this.giveUpUnopened(data);
         return { r: 'ok', ...(put ? { done: put.stored.then((ok) => ok && took(now, applyChange(sure.snap, patch))) } : {}) };
@@ -1924,7 +1943,7 @@ export class WindowBackups {
     return old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old))))) ? old : null;
   }
 
-  private async doWrite(data: BackupData, epoch: number, n = Infinity): Promise<WriteResult> {
+  private async doWrite(data: BackupData, epoch: number, n: number): Promise<WriteResult> {
     if (!this.o.storage) return 'off';
     const current = () => epoch === this.epoch && n >= this.nowOrder;
     // Taken at once: the project may change while something is waited for.
@@ -1979,20 +1998,20 @@ export class WindowBackups {
     const noted = !long && slot === this.slot && (this.last === null || this.last.startsWith('{"project":'));
     if (!long && slot === this.slot) {
       // (Not a project that has no room in localStorage: stored in its row, and the journal says so.)
-      if (noted) void this.note(data, null);
+      if (noted) void this.note(data, null, n);
       // A long one is stored in a step of its own (#825).
       await breathOver(json);
       if (!still()) return 'off';
     }
     const r = since !== null && this.sure === known && this.replace(key, since) ? 'ok' : await this.store(key, json, place, content, title, still, snap, enough);
     if (r !== 'ok' || !still() || this.last === null) return r;
-    if (this.last !== json) this.noteStored(data, this.last);
+    if (this.last !== json) this.noteStored(data, this.last, n);
     else {
       this.over = data.at ?? 0;
       // Whole again after a row, which is gone now: the journal still names it.
       if (!noted) {
         await breathOver(json);
-        if (still()) void this.note(data, null);
+        if (still()) void this.note(data, null, n);
       }
     }
     return r;

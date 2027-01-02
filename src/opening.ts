@@ -1025,16 +1025,19 @@ export class ProjectOpener {
     const { store, backups, writer, attempts } = this.h;
     const key = store.locKey;
     if (!key || !backups.waiting || !backups.speaks) return null;
-    if (!backups.speaks(key)) {
-      // A window may have ended only now, with its last words in the journal (#826).
-      await backups.recoverAll?.();
-      if (!still() || !backups.speaks(key)) return null;
-    }
     const shown = attempts.shown();
     // (A merge changes the project shown in place: its stamp tells.)
     const stamp = () => JSON.stringify(attempts.shown().rev ?? null);
     const rev = stamp();
     this.finishing = still;
+    if (!backups.speaks(key)) {
+      // A window may have ended only now, with its last words in the journal (#826).
+      await backups.recoverAll?.();
+      if (!still() || !backups.speaks(key)) {
+        if (this.finishing === still) this.finishing = null;
+        return null;
+      }
+    }
     // What the window's backup says of the project before is over: it isn't left behind as unsaved (#739).
     await writer.write().catch(() => false);
     if (!still()) {

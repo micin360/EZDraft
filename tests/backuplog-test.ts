@@ -478,7 +478,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   Date.now = () => now() - 3_600_000;
   try {
     W.type('dřív');
-    await W.go(2000);
+    await W.go(700); // (the whole backup is written sooner then)
     await W.backups.settled();
     await wait(5);
     const disk = ls.snapshot();
@@ -493,6 +493,20 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   } finally {
     Date.now = now;
   }
+}
+{
+  // … and one that only can't read a journal: the tab's own backup isn't waited for long
+  await clean();
+  const session = new FakeStorage();
+  const W = await begin('GG', 'memory', false, { session });
+  W.type('v prohlížeči');
+  await W.go(2000);
+  await W.backups.settled();
+  W.kill(ls.snapshot());
+  const N = open('GGn', { session, wait: 100, big: { ...bigBackups(), readLog: () => new Promise<never>(() => undefined) } });
+  const r = await Promise.race([N.opener.restoreLast(), wait(1500)]);
+  eq('a journal that can’t be read: one short wait', [!!r, texts(N.w.shown)], [true, ['původní', 'v prohlížeči']]);
+  N.kill({});
 }
 {
   // The database doesn't answer at the start: the backup as the browser kept it, soon
@@ -675,6 +689,31 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   const N = open('G9n');
   await N.opener.restoreLast();
   eq('the page ended before the row asked for was there: the journal is read', texts(N.w.shown).slice(0, 2), ['původní', 'v žurnálu']);
+  N.kill({});
+}
+{
+  // … and when that row did get there, it counts: it was asked for after the journal
+  await clean();
+  const W = await begin('GH', 'memory', false);
+  W.type('v žurnálu');
+  await W.go(700);
+  await wait(10);
+  W.type('q'.repeat(5.4 * 1024 * 1024));
+  const old = ls.snapshot();
+  W.writer.writeNow();
+  const disk = ls.snapshot();
+  eq('(the backup names the row asked for, its own content is the one before)', [disk !== old, /"next":\["wbak:/.test(disk[slotKey(W.backups.id!)])], [true, true]);
+  W.timers.clear();
+  hub.crash('GH');
+  await wait(40);
+  ls = new FakeStorage(disk);
+  const big = bigBackups();
+  const j = await big.readLog!(W.backups.id!);
+  // (Its journal as it was when the page ended.)
+  await big.log!(W.backups.id!, { at: (JSON.parse(disk[slotKey(W.backups.id!)]) as BackupData).at! + 1, content: j!.n ? j!.content : JSON.stringify({ patch: null, rest: { loc: { kind: 'memory' }, name: 'Film', pending: false } }), n: j!.n ?? 'nx' }, { n: j!.n ?? 'nx', content: j!.base ?? JSON.stringify(proj('Film', 'starší')) });
+  const N = open('GHn');
+  await N.opener.restoreLast();
+  eq('the row asked for at the end is there: it counts, not the journal before it', [texts(N.w.shown)[1], texts(N.w.shown).at(-1)?.length], ['v žurnálu', 5.4 * 1024 * 1024]);
   N.kill({});
 }
 {

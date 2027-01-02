@@ -148,6 +148,12 @@ const project = (n: number): Any => {
   eq('a big text lets the window go on between the steps', [hashing >= 3, turns - hashing >= 3], [true, true]);
 }
 
+{
+  const own = { a: 1, toJSON: () => ({ b: [1] }) };
+  const p = { blocks: [own, { id: 'x', own }, [own]], own };
+  eq('an object that says itself what it is written as', projectJson(p), JSON.stringify(p));
+}
+
 // ==================================================================== the same but for the stamp
 {
   const base = (pad: number) => ({ ...(JSON.parse(JSON.stringify(project(3))) as Any), pad: 'p'.repeat(pad), rev: { updatedAt: 1, version: 1, id: 'aaaaaaaaaa.1', rw: 3 } });
