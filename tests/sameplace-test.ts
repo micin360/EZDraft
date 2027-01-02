@@ -1132,7 +1132,10 @@ for (const how of ['put right', 'only read', 'not shown', 'written on', 'written
     if (!mine) s.before();
     note.text = text;
     if (mine) s.typed(PLACE, text, was);
-    else s.look();
+    else {
+      keepOverwritten(p, PLACE, text, `${now} b`);
+      s.look();
+    }
   };
   const run = () => {
     for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());

@@ -118,7 +118,7 @@ export class Device {
   private out: Uint8Array[] = [];
   private sending = false;
 
-  constructor(private clock: Clock, client: number, private delay: () => number, private joins: boolean, private any: (n: number) => number, private disk = new Map<string, AncestorRow>()) {
+  constructor(private clock: Clock, client: number, private delay: () => number, private joins: boolean, private any: (n: number) => number, readonly disk = new Map<string, AncestorRow>()) {
     this.e.doc.clientID = client;
     const store = { put: (rows: AncestorRow[]) => rows.forEach((r) => this.dead || (this.stored.push(r.id), (this.putAt.set(r.id, clock.now), disk.set(r.id, r)))), del: (ids: string[]) => ids.forEach((id) => this.dead || disk.delete(id)) };
     this.watch = watchOverwrites(this.e, [REMOTE_ORIGIN, COPY], store, { writing: () => (this.writing && clock.now - this.writing.at < WRITING_MS ? this.writing : undefined), over: (id) => this.together.isOver(id) });

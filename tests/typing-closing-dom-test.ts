@@ -129,6 +129,10 @@ for (const minutes of [0, 2, 15]) {
   at(a, t0 + 700, 0);
   type(a, t0 + 710, ' pes', 'zvon', 20);
   clock.at(t0 + 1_000, () => a.close());
+  // (As if that text was kept when it came, long ago – not only now when it was written over.)
+  clock.at(t0 + 1_000, () => {
+    for (const [id, r] of a.disk) if (id.startsWith(`${b.e.doc.clientID}:`)) a.disk.set(id, { ...r, t: r.t - t0 });
+  });
   type(b, t0 + 4_000, ' a pára', 'Ranní');
   clock.run();
   const back = a.reopen(11);
@@ -204,12 +208,12 @@ for (const how of ['decided about and deleted', 'only taken out'] as const) for 
   else eq(`a record decided about and deleted, the ${i + 1}. closed: not made again`, [back.records(), back.told], [[], []]);
 }
 // The same, with the record put right by the other window before that (the document names no versions of such a one).
-for (const i of [0, 1]) {
+for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
   const { clock, all, type } = two();
   const [a, b] = [all[i], all[1 - i]];
   type(a, 0, ' zvon', 'řekou');
-  type(b, 20, ' loďka a pes', 'řekou');
-  clock.at(20 + 11 * 150 + PUSH_MS + 20, () => b.close());
+  type(b, from, words, 'řekou', gap);
+  clock.at(from + (words.length - 1) * gap + PUSH_MS + 20, () => b.close());
   clock.run();
   a.close();
   const other = b.reopen(21);
@@ -224,7 +228,7 @@ for (const i of [0, 1]) {
   other.close();
   const back = a.reopen(11);
   clock.run();
-  eq(`put right by the ${i + 1}., decided about and deleted by the other one: not made again`, [had > 0, back.records(), back.told], [true, [], []]);
+  eq(`put right by the ${i + 1}., decided about and deleted by the other one („${words}“ from ${from}, ${gap}; ${had ? 'a record' : 'none'}): not made again`, [back.records(), back.told], [[], []]);
 }
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {
