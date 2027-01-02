@@ -5,6 +5,7 @@ import { newProject, normalizeProject, Project, STANDARD_GEOMETRY } from './type
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
+import { within } from './libraries';
 import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSource } from './scriptimport';
@@ -1564,7 +1565,7 @@ export class ProjectOpener {
         const mine = await store.claimLock();
         // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
         if (!o.still()) return res('stale', true);
-        if (mine) store.changed();
+        if (mine) store.restoredFromBackup(!!(data.pending || data.dirty));
         else if (loc.kind === 'local' && (data.pending || data.dirty)) {
           // A shared local file edited in another window (D-203), not readable now: unsaved work never stays bound
           // to it read-only (taking editing over would replace it) – opened unsaved, as a copy.
@@ -1715,7 +1716,7 @@ export class ProjectOpener {
       if (!o.still()) return;
       await this.loadContent({ path, name, content }, o, same);
       // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
-      if (!path.startsWith(await store.localBase())) this.h.addRecent(path, name);
+      if (!within(path, await store.localBase())) this.h.addRecent(path, name);
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return this.rejoinIf(o);
       this.h.attempts.fail(o);
@@ -1800,11 +1801,11 @@ export class ProjectOpener {
   /** A new project from a template. False when not created here (cancelled, overtaken). */
   async newProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
     if (this.importRuns()) return false;
-    // Closing the window waits from the moment the folder is confirmed (#822).
-    return where === 'network' ? this.h.store.afterPick((chosen) => this.makeProject(p, name, where, chosen)) : this.makeProject(p, name, where, () => undefined);
+    // Closing the window waits for the answer of the folder dialog too (#840).
+    return where === 'network' ? this.h.store.place(() => this.makeProject(p, name, where)) : this.makeProject(p, name, where);
   }
 
-  private async makeProject(p: Project, name: string, where: NewProjectTarget, chosen: (on: boolean) => void): Promise<boolean> {
+  private async makeProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
     const { store } = this.h;
     // A network project asks for its folder before anything is switched: cancelling changes nothing.
     let networkParent: string | null = null;
@@ -1813,7 +1814,7 @@ export class ProjectOpener {
         this.h.notify('Síťovou složku lze vybrat jen v desktopové aplikaci.');
         return false;
       }
-      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt', chosen);
+      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt');
       if (!networkParent) return false;
     }
     if (!(await this.h.beforeSwitch())) return false;

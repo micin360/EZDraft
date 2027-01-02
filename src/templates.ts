@@ -3,6 +3,7 @@ import { Block, ElementType, emptyBoard, newProject, plotMirror, Project, uid } 
 import { sampleBlocks } from './sample';
 import { newSeason } from './season';
 import { localKeyOfPath } from './newerseen';
+import { localLockKey } from './local/projectlock';
 
 export type TemplateId = 'film' | 'game' | 'sample' | 'series';
 
@@ -62,7 +63,9 @@ export function recentFiles(): RecentFile[] {
 }
 
 export function addRecent(path: string, name: string) {
-  const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => r.path !== path)].slice(0, 8);
+  // (Once, however its path was written.)
+  const key = localLockKey(path, '');
+  const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => localLockKey(r.path, '') !== key)].slice(0, 8);
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(list));
   } catch {

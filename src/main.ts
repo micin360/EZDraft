@@ -43,7 +43,7 @@ import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
 import { authorTag, noteAccount } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged, settingsWithoutCloud } from './settingsview';
-import { addLibrary, listLibraries } from './libraries';
+import { addLibrary, listLibraries, within } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { hasDriveAccess, RefreshTimeout, wasSignedIn } from './cloud/auth';
@@ -60,7 +60,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxHeaderNote, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
-import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, baseName, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, holdSaves, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
 import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
@@ -2577,9 +2577,9 @@ const access: AccessGate | null =
           );
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
-        pick: async ({ defaultPath, directory, chosen }) => {
+        pick: async ({ defaultPath, directory }) => {
           // A folder: granted only after the check for a disk's root or the home folder (#123).
-          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce', chosen });
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
           const { open } = await import('@tauri-apps/plugin-dialog');
           // The type filter named in Czech on Windows: without one, its dialog shows „All Files (*.*)“ (#485).
           const filters = /Windows/.test(navigator.userAgent) ? [ALL_FILES] : undefined;
@@ -2682,7 +2682,14 @@ const store: ProjectStore = new ProjectStore({
         return (await access.file(await join(dir, file), { auto })).kind === 'same';
       }
     : undefined,
+  madeFile: (path) => noteRecent(path),
 }, undefined, { locks: projectLocks });
+// A file being saved through a dialog (an export): the window waits for it as for the project (#840).
+holdSaves((run) => store.place(run));
+/** A project file outside Documents/AIDraft (listed there by itself) goes among the recent ones (#848). */
+async function noteRecent(path: string): Promise<void> {
+  if (!within(path, await store.localBase())) addRecent(path, baseName(path));
+}
 
 // The open project's file in the Google Drive trash (#731, D-260): a bar of its own, until it is solved.
 const openDriveFile = () => (store.loc.kind === 'drive' && !cloud.isGuest && !store.accountLocked ? store.loc.fileId : null);
@@ -4603,9 +4610,9 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
         await store.createLocal(title, parent, still);
       } catch (e) {
         // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-        // (Closing the window waits from the moment the folder is confirmed, #822.)
-        await store.afterPick(async (chosen) => {
-          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev', chosen }))) throw e;
+        // (Closing the window waits for the answer too, #840.)
+        await store.place(async () => {
+          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev' }))) throw e;
           await store.createLocal(title, parent, still);
         });
       }
@@ -4787,7 +4794,10 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
     let r = await store.replaceDamaged(d);
     // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
     if (r.kind === 'copyfailed' && r.scope && access && store.loc.kind === 'local') {
-      if (await access.folder(store.loc.dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+      const { dir } = store.loc;
+      await store.place(async () => {
+        if (await access.folder(dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+      });
     }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
@@ -6741,7 +6751,7 @@ void (async () => {
   // The file the window was started with is that very project, under the name it had: shown, not opened again.
   const was = finished ? plan.open?.path : undefined;
   const here = !!was && localLockKey(was, '') === from;
-  if (here && !was.startsWith(await store.localBase())) addRecent(await store.nowAt(was), `${store.name}.aidraft.json`);
+  if (here) await noteRecent(await store.nowAt(was));
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);

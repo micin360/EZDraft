@@ -146,6 +146,8 @@ export interface StoreHost {
    * `auto`: saving asks (a path declined in this run is not asked for again); false = the user's Ctrl+S.
    */
   accessNeeded?(dir: string, file: string, auto: boolean): Promise<boolean>;
+  /** The open project has got a new file of its own there, however it was saved (#848). */
+  madeFile?(path: string): Promise<void>;
 }
 
 /**
@@ -2124,6 +2126,8 @@ export class ProjectStore {
    * content – a change made while the file is written stays unsaved until it is written too.
    */
   private edits = 0;
+  /** `edits` of a project bound from a backup with nothing unsaved, its file not readable (#841); -1 = none. */
+  private sameAt = -1;
   private markPending() {
     this.pending = true;
     this.edits++;
@@ -2745,6 +2749,7 @@ export class ProjectStore {
     this.localEdit = loc.kind === 'local' ? sharedKey : null;
     this.name = name;
     this.pending = false;
+    this.sameAt = -1;
     this.error = null;
     this.copyFailTold = false;
     this.wholeKept.clear();
@@ -2865,6 +2870,15 @@ export class ProjectStore {
     if (this.timer && this.quietMs <= AUTOSAVE_DELAY) void this.save();
   }
 
+  /**
+   * Bound from a backup because its file couldn't be read; `work` = the backup holds unsaved work. Saved into the file
+   * when possible. Without work and with the file gone nothing is unsaved (#841): leaving asks nothing until something changes.
+   */
+  restoredFromBackup(work: boolean) {
+    this.changed();
+    if (!work && this.pending && this.loc.kind === 'local') this.sameAt = this.edits;
+  }
+
   /** Writes the project to its location now (Drive: to the local database + outbox). */
   async save(): Promise<boolean> {
     clearTimeout(this.timer);
@@ -2974,6 +2988,7 @@ export class ProjectStore {
         // The file was written by a newer app meanwhile (#128): this save's content kept as a copy, the window read-only.
         if (e instanceof NewerVersion && loc.kind === 'local') return await this.newerFile(loc, `${loc.dir}/${loc.file}`);
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? (this.host.accessNeeded ? FORBIDDEN_MSG : FORBIDDEN_NO_GATE_MSG) : errMsg(e);
+        if (e instanceof FileMissing && this.edits === this.sameAt) this.pending = false;
         // Access missing (#115): never retried by itself – asked once (outside any lock); the backup keeps the work.
         if (loc.kind === 'local' && isForbidden(e)) void this.offerAccess(loc);
         // Device storage may free up (another tab closed, space cleared): tried again later, less
@@ -3002,11 +3017,13 @@ export class ProjectStore {
    * saves again. `still`: checked right before saving – false (e.g. another project is being opened,
    * the location may already be the new one) = nothing is saved. True = the current content is at
    * the project's location – an edit made while that save was writing is saved too (`flush`, #34 G4):
-   * closing the window, Save as, working on a copy and switching projects never leave it behind.
+   * closing the window, Save as, working on a copy and switching projects never leave it behind. Also true when
+   * the file is gone and nothing was unsaved (`restoredFromBackup`).
    */
   async saveCurrent(still: () => boolean = () => true): Promise<boolean> {
     if (this.saving) await this.saving.catch(() => false);
-    if (!still() || !(await this.save())) return false;
+    if (!still()) return false;
+    if (!(await this.save())) return still() && !this.pending && this.error === FILE_MISSING_MSG;
     return this.flush(still);
   }
 
@@ -3367,7 +3384,8 @@ export class ProjectStore {
     const key = localLockKey(loc.dir, loc.file);
     if (!this.host.accessNeeded || (!again && this.accessAsked.has(key))) return;
     this.accessAsked.add(key);
-    const ok = await this.host.accessNeeded(loc.dir, loc.file, !again).catch(() => false);
+    // (The window closing waits for the answer, #840: confirmed, the project is saved then.)
+    const ok = await this.place(() => this.host.accessNeeded!(loc.dir, loc.file, !again)).catch(() => false);
     if (ok && this.loc === loc) this.changed();
   }
 
@@ -4700,7 +4718,8 @@ export class ProjectStore {
   private placings = new Set<Promise<unknown>>();
   /**
    * The one way there: whatever closes the project (the window, signing out) knows of it and waits (`placed`). Also for
-   * what belongs to it (the versions going with the project, a batch of episodes).
+   * what belongs to it (the versions going with the project, a batch of episodes). With the question where to: the
+   * answer of a dialog comes a moment after it is gone, so the dialog is waited for too (#840); cancelled = over.
    */
   async place<T>(run: () => Promise<T>): Promise<T> {
     if (!this.placings.size) this.placeFailed = false;
@@ -4714,29 +4733,6 @@ export class ProjectStore {
       throw e;
     } finally {
       this.placings.delete(p);
-    }
-  }
-  /**
-   * `run` asks for a folder and writes a project there: under way from the moment the folder is confirmed (`chosen`,
-   * given to the picker), not while the dialog is open – then the window closes as ever, and so it does after a cancel (#822).
-   */
-  async afterPick<T>(run: (chosen: (on: boolean) => void) => Promise<T>): Promise<T> {
-    let end: (() => void) | null = null;
-    const chosen = (on: boolean) => {
-      if (on && !end) void this.place(() => new Promise<void>((r) => (end = r)));
-      else if (!on) {
-        end?.();
-        end = null;
-      }
-    };
-    try {
-      return await run(chosen);
-    } catch (e) {
-      // (As in `place`; also what fails before anything is written, e.g. the access to the folder.)
-      if (end && !(e instanceof StaleOpen || e instanceof FileForbidden)) this.placeFailed = true;
-      throw e;
-    } finally {
-      chosen(false);
     }
   }
   /** The project (or a new one made from it) is on its way to a new place. */
@@ -4806,6 +4802,8 @@ export class ProjectStore {
     this.host.setRev(p.rev);
     this.lockChanged();
     if (this.shownBare() !== taken) this.changed();
+    const { join } = await import('@tauri-apps/api/path');
+    await this.host.madeFile?.(await join(u.dir, file)).catch(() => undefined);
   }
 
   /** The shown project without its stamp: what was typed while a new file was being made isn't in it, so it is saved next (#731). */
@@ -5402,15 +5400,15 @@ export class ProjectStore {
 
   /**
    * Asks for a parent folder (Uložit jako, a new network project). null = cancelled / no dialog here.
-   * The dialog starts in Documents/AIDraft; a network share is reached by navigating there. `chosen`: from `afterPick`.
+   * The dialog starts in Documents/AIDraft; a network share is reached by navigating there. Asked inside `place`.
    */
-  async pickFolder(title: string, chosen: (on: boolean) => void): Promise<string | null> {
+  async pickFolder(title: string): Promise<string | null> {
     if (!isTauri()) return null;
     const base = await this.localBase();
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
     if (!(await exists(base))) await mkdir(base, { recursive: true });
     // Granted only after the check for a disk's root or the home folder (#123).
-    return pickFolderChecked(tauriFolderIO, { defaultPath: base, title, chosen });
+    return pickFolderChecked(tauriFolderIO, { defaultPath: base, title });
   }
 
   /** The name Save as gives: a newer app's project is copied under another name, never mistaken for it (#128). */
@@ -5442,13 +5440,11 @@ export class ProjectStore {
       downloadText(name + PROJECT_EXT, JSON.stringify(p, null, 2));
       return true;
     }
-    return this.afterPick(async (chosen) => {
-      const parent = await this.pickFolder('Kam uložit složku projektu', chosen);
+    return this.place(async () => {
+      const parent = await this.pickFolder('Kam uložit složku projektu');
       if (!parent) return false;
-      await this.place(async () => {
-        await before?.();
-        await this.createLocal(this.saveAsName, parent, still);
-      });
+      await before?.();
+      await this.createLocal(this.saveAsName, parent, still);
       return true;
     });
   }
@@ -5541,6 +5537,7 @@ export class ProjectStore {
       const from: Location & { kind: 'local' } = { kind: 'local', dir: m.was!, file: (await basename(m.was!)) + PROJECT_EXT };
       const here = tryParse(await readTextFile(await join(loc.dir, loc.file)));
       if (moveKey(from) !== key || !here || !surely(here, m)) continue;
+      await this.dropOldName(loc.dir, from.file, loc.file);
       if (!m.until) {
         const old = await join(from.dir, from.file);
         const there = (await exists(old)) ? tryParse(await readTextFile(old)) : undefined;
@@ -5551,6 +5548,26 @@ export class ProjectStore {
         await this.host.placeMoved?.(locKeyOf(from)!, locKeyOf(loc));
       }
       await moveDone(from, loc);
+    }
+  }
+
+  /**
+   * The app ended between giving the file its new name and taking the old one away (#841): the old one goes, only when
+   * the system says both are one and the same file (the app's command; never on its content or time). True = it went.
+   */
+  private async dropOldName(dir: string, old: string, file: string): Promise<boolean> {
+    if (this.native === false || localLockKey(dir, old) === localLockKey(dir, file)) return false;
+    try {
+      const { exists } = await import('@tauri-apps/plugin-fs');
+      const { join } = await import('@tauri-apps/api/path');
+      if (!(await exists(await join(dir, old))) || !(await exists(await join(dir, file)))) return false;
+      return await this.localIo(dir, old, async () => {
+        if ((await localRename(dir, old, null, file)).kind !== 'renamed') return false;
+        this.locks?.moved(localLockKey(dir, old), { dir, file, name: projectNameFromFile(file), from: `${dir}/${old}` });
+        return true;
+      });
+    } catch {
+      return false; // it stays
     }
   }
 
@@ -5796,12 +5813,14 @@ export class ProjectStore {
             const path = await join(loc.dir, loc.file);
             if (own && (await exists(path))) {
               const there = tryParse(await readTextFile(path));
-              if (!there || ours(there)) {
+              // (Only the file was being renamed and it has both names: it goes on under the new one, #841.)
+              const two = !!there && ours(there) && localLockKey(to.dir, '') === localLockKey(loc.dir, '') && (await this.dropOldName(loc.dir, loc.file, to.file));
+              if (!two && (!there || ours(there))) {
                 // Never renamed, or back again (only the letter case changing: the note is still needed, `takePlace`).
                 if (!to.going || moveKey(to) !== moveKey(loc)) await writeMoves(loc, list.slice(0, -1));
                 return null;
               }
-              own = false; // another project was put there (not by this app)
+              if (!two) own = false; // another project was put there (not by this app)
             }
           }
           // Its folder may have been renamed and the file in it not yet.
@@ -5812,6 +5831,7 @@ export class ProjectStore {
             unread ||= !there;
             if (!there || !ours(there)) continue; // another project came there: it went on
             const now: Location = { kind: 'local', dir: to.dir, file };
+            if (to.going && file === to.file) await this.dropOldName(to.dir, loc.file, file); // (before it is saved: then they are two files)
             if (own) await this.bringPrints(from, now, there.share?.pid);
             return { loc: now, name: file === to.file ? to.name : projectNameFromFile(file), own };
           }
