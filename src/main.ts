@@ -3585,8 +3585,8 @@ function updateTitle() {
   if (store.error) {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
-  trashBar?.render(); // another project, or saved elsewhere (#731)
   unsentKeeper?.check();
+  trashBar?.render(); // another project, or saved elsewhere (#731)
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
 

@@ -503,7 +503,7 @@ place = 'shared:Q';
 await start();
 write(message(), 'Hostův');
 other.slot('shared:Q', 'boris').save({ chat: { t: 'Borisův' } });
-const live = other.slot('shared:Q', 'anna');
+const live = new UnsentStore({ storage: kv, locks: hub.client('druhe'), now }).slot('shared:Q', 'anna');
 live.save({ task: { t: 'Z druhého okna' } });
 place = 'mem:odpojeny';
 keeper.check();
@@ -527,7 +527,7 @@ place = 'mem:jiny';
 keeper.check();
 eq('the place changes before the project is replaced: the text stays by its own', records().filter((r) => r.d.chat?.t === 'Psáno ke Q').map((r) => r.project), ['shared:Q']);
 empty();
-hub.crash('other');
+hub.crash('druhe');
 hub.crash(win);
 data.clear();
 // Sharing began, later ended on another device while the project was closed here
