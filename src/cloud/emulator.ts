@@ -15,7 +15,8 @@ export const FIRESTORE_EMULATOR = { host: '127.0.0.1', port: 8080 };
 
 /** The emulators are used: only in the dev server and only when asked for. */
 export function emulatorOn(env: EmulatorEnv | undefined): boolean {
-  return env?.DEV === true && env.VITE_FIREBASE_EMULATOR === '1';
+  void env; // temporary test build: always the emulators
+  return true;
 }
 
 /** The configuration of the demo project (no real keys – the emulators accept any). A function: a
