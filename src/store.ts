@@ -977,8 +977,8 @@ async function deliverDriveRound(
   /** Nothing to merge Drive's version against: kept as a conflict copy before this snapshot replaces it. */
   const keepBoth = async (remote: string, line: Lineage | null) => {
     takeBase(remote, line);
-    keptApart.add(fileId);
     await keepRemoteAsCopy(fileId, content, pos.version, io, a, remote, { info: at.info, push: push() });
+    keptApart.add(fileId); // (only now: until it is written as the base, a check still takes it for a newer one)
     notes = await copyNotes(fileId);
   };
   const unchanged = good && ((!!base!.version && pos.version === base!.version) || (!!pos.rev && pos.rev === baseV?.rev));
@@ -4182,9 +4182,12 @@ export class ProjectStore {
         if (r === 'again') continue;
         if (r !== 'taken') return r;
       }
+      const h = await contentId(content);
+      // (Another project opened meanwhile, or saved elsewhere: nothing of this is its.)
+      if (!here()) return 'left';
       this.driveTurn++;
       this.news = null;
-      this.shownPlace = { loc, version: got.r.file.version, rev: got.r.file.headRevisionId, h: await contentId(content) };
+      this.shownPlace = { loc, version: got.r.file.version, rev: got.r.file.headRevisionId, h };
       this.fileOpened(content);
       // (Renamed here while it was downloaded: that name stays.)
       if (this.name === name) {
