@@ -290,6 +290,23 @@ export class SyncQueue {
     }
   }
 
+  /**
+   * What was queued for a target after the item `after`, in order, and the last one there is (#833) – the rest of the queue
+   * is never read again; null = it can't be read now. (Writes of the queue run one after another: a later one never has a
+   * lower number.)
+   */
+  async pendingSince(kind: QueueKind, key: string, after: number): Promise<{ items: QueueItem[]; last: number } | null> {
+    try {
+      const seqs = (await db.sync_queue.where('key').equals(key).primaryKeys()).filter((n) => n > after).sort((a, b) => a - b);
+      if (!seqs.length) return { items: [], last: after };
+      // (One sent in the meantime is there no more.)
+      const items = (await db.sync_queue.bulkGet(seqs)).filter((i): i is QueueItem => i?.kind === kind);
+      return { items, last: seqs[seqs.length - 1] };
+    } catch {
+      return null;
+    }
+  }
+
   /** Drops everything for a target (e.g. sharing ended); `which` = only the items it accepts. */
   async discard(kind: QueueKind, key: string, which: (i: QueueItem) => boolean = () => true) {
     try {
