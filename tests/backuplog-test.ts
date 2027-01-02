@@ -134,13 +134,17 @@ function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?:
     writer.schedule();
     w.dirty = store.loc.kind === 'memory';
   };
-  const kill = (disk: Record<string, string>) => {
+  /** Its page is gone – with the store's own timer, which is a real one: it would go on saving in the tests after. */
+  const crash = () => {
     timers.clear();
     store.set({ kind: 'memory' }, 'konec');
     hub.crash(id);
+  };
+  const kill = (disk: Record<string, string>) => {
+    crash();
     ls = new FakeStorage(disk);
   };
-  return { w, id, store, bases, backups, writer, opener, go, type, kill, timers };
+  return { w, id, store, bases, backups, writer, opener, go, type, kill, crash };
 }
 type Win = ReturnType<typeof open>;
 const journal = async () => (await db.docs.where('key').startsWith('wlog').toArray()).map((r) => r.key).sort();
@@ -646,6 +650,24 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   N.kill({});
 }
 {
+  // A new row in the place of the one before: that one stays until the journal names it no more, then it goes
+  await clean();
+  const real = bigBackups();
+  let go: (() => void) | null = null;
+  const W = await begin('GI', 'memory', true, { big: { ...real, log: async (...a) => (go && (await new Promise<void>((r) => (go = r))), real.log!(...a)) } });
+  const rows = () => db.docs.where('key').startsWith('wbak').count();
+  const one = await rows();
+  go = () => undefined;
+  W.type('n'.repeat(400_000));
+  await W.writer.write();
+  await wait(30);
+  const both = await rows();
+  (go as () => void)();
+  await wait(50);
+  eq('a row goes only once the journal names it no more', [one, both, await rows()], [1, 2, 1]);
+  W.kill({});
+}
+{
   // Tidying the rows: one a journal names stays
   await clean();
   const old = Date.now() - 3_600_000;
@@ -670,8 +692,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   W.type('vedle');
   await W.go(700);
   await wait(10);
-  W.timers.clear();
-  hub.crash('GF');
+  W.crash();
   await N.opener.openDrive({ id: 'GF', name: 'GF.aidraft.json' });
   eq('a window crashed beside this one: its last words are in the file opened here', texts(N.w.shown), ['původní', 'vedle']);
   N.kill({});
@@ -704,8 +725,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   W.writer.writeNow();
   const disk = ls.snapshot();
   eq('(the backup names the row asked for, its own content is the one before)', [disk !== old, /"next":\["wbak:/.test(disk[slotKey(W.backups.id!)])], [true, true]);
-  W.timers.clear();
-  hub.crash('GH');
+  W.crash();
   await wait(40);
   ls = new FakeStorage(disk);
   const big = bigBackups();
@@ -755,6 +775,7 @@ for (const place of ['memory', 'drive'] as const) {
       W.writer.schedule();
       await W.go(400);
     }
+    await wait(2500); // (the store saves by a real timer)
     if (place === 'drive') await W.store.flush();
     await W.writer.write();
     await W.backups.settled();
