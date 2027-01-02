@@ -179,7 +179,18 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     { locks: new ProjectLocks(lockApi, bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue },
   );
   const refused: LockApi = { request: () => Promise.reject(new Error('refused')), query: () => lockApi.query() };
-  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: bigBackups(), noCloud: opts.noCloud, ...(opts.track ? { track: true } : {}), ...(opts.account ? { account: opts.account } : {}) });
+  /** What goes to the database without anybody waiting: the journal, and a row removed once the journal names it no more (#826). */
+  const busy = new Set<Promise<unknown>>();
+  const seen = <T>(p: Promise<T>): Promise<T> => (busy.add(p), void p.finally(() => busy.delete(p)), p);
+  const real = bigBackups();
+  const big = { ...real, log: (...a: Parameters<NonNullable<typeof real.log>>) => seen(real.log!(...a)), remove: (k: string) => seen(real.remove(k)) };
+  const idle = async () => {
+    do {
+      await Promise.all(busy);
+      await wait(0);
+    } while (busy.size);
+  };
+  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big, noCloud: opts.noCloud, ...(opts.track ? { track: true } : {}), ...(opts.account ? { account: opts.account } : {}) });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   /** Timers by hand: `fire()` runs a scheduled backup now. */
   const timers = new Map<number, () => void>();
@@ -265,7 +276,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     store.changed();
     writer.schedule();
   };
-  return { w, store, backups, attempts, writer, opener, fire, type, session, timers };
+  return { idle, w, store, backups, attempts, writer, opener, fire, type, session, timers };
 }
 const slot = (x: Win) => {
   const raw = ls.getItem(slotKey(x.backups.id!));
@@ -1839,11 +1850,11 @@ const bigRows = () => db.docs.where('key').startsWith('wbak:').primaryKeys();
 const clearBig = async () => db.docs.bulkDelete(await bigRows());
 const raw = (id: string) => ls.getItem(slotKey(id)) ?? '';
 const words = (p: unknown) => texts(p).filter((t) => t.length < 1000);
-/** The scheduled backup written, its content stored. */
+/** The scheduled backup written, its content stored, the row before it gone (that one waits for the journal). */
 const stored = async (x: Win) => {
   await x.fire();
   await x.backups.settled();
-  await wait(0);
+  await x.idle();
 };
 const clearSlots = () => {
   for (const k of Object.keys(ls.snapshot())) if (k.startsWith('aidraft.')) ls.removeItem(k);
