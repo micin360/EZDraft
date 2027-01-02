@@ -52,6 +52,8 @@ interface Known {
   /** Where a device that did not know it would find the nearest same words; how many times such a place was put right here. */
   guesses?: number[];
   refused?: number;
+  /** Another device wrote the place of one only guessed here: it knows better and goes on writing it, since when. */
+  yields?: number;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
@@ -59,6 +61,8 @@ const TEXTS_MAX = 300;
 /** How many places a mark may have that were only looked for, and how many times this device puts such a one right. */
 const GUESSES_MAX = 10;
 const REFUSED_MAX = 5;
+/** Texts of an element with a guessed mark since this device wrote its place. */
+const PAST_MAX = 400;
 /** How long a collaborator writing before a mark is waited for before this device writes its place. */
 const WAIT_MS = 5_000;
 /** The one who wrote is not connected for so long, and nobody writes in the paragraph: then another device writes the places (#817). */
@@ -94,6 +98,8 @@ export class MarkFollower {
   private stepOf = new Map<string, number>();
   /** Marks moved by an edit made here, their places not written yet. */
   private owed = new Set<string>();
+  /** Element with a guessed mark -> its texts since the guess was written. */
+  private past = new Map<string, string[]>();
   /** Marks moved by an edit of a collaborator, who writes their places. */
   private awaited = new Set<string>();
   /** Those of them known for sure: whose text moved them last, and since when none of these is connected. */
@@ -168,7 +174,7 @@ export class MarkFollower {
 
   private reset(p: Project) {
     this.p = p;
-    for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited, this.late]) x.clear();
+    for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited, this.late, this.past]) x.clear();
     this.from = this.clock();
     followTo(null);
     this.open = this.force = false;
@@ -223,6 +229,7 @@ export class MarkFollower {
         const k = this.of(key, m);
         this.others(k, m, this.ahead.get(key) ?? a, b, k.doc, (to ?? m).start);
         if (k.guessed || k.lost || !isAt(b, to ?? m)) delete k.sure;
+        if (k.guessed) this.keepText(m.blockId, a, b);
         k.at = to ?? placeOf(m);
         followTo(m.id, k.at);
         if (this.ahead.has(key)) {
@@ -231,9 +238,12 @@ export class MarkFollower {
         }
         if (local) {
           if (to ? to.start !== m.start || to.end !== m.end : !isAt(b, m)) {
-            this.owed.add(key);
-            this.awaited.delete(key);
-            owes = true;
+            if (k.guessed && k.yields !== undefined && this.clock() - k.yields < GONE_MS) this.awaited.add(key);
+            else {
+              this.owed.add(key);
+              this.awaited.delete(key);
+              owes = true;
+            }
           }
         }
         return to;
@@ -327,6 +337,27 @@ export class MarkFollower {
     else delete k.guesses;
   }
 
+  private keepText(id: string, a: string, b: string) {
+    const texts = this.past.get(id) ?? [a];
+    if (texts[texts.length - 1] !== b) texts.push(b);
+    this.past.set(id, texts.slice(-PAST_MAX));
+  }
+  /** The place `m` is of a text this element had since the guess was written: where it is in the last one. */
+  private fromPast(m: Place): number | null {
+    const texts = this.past.get(m.blockId) ?? [];
+    for (let i = 0; i < texts.length; i++) {
+      if (!isAt(texts[i], m)) continue;
+      let start: number | undefined = m.start;
+      for (let j = i; start !== undefined && j + 1 < texts.length; j++) start = carry(start, start + m.quote.length, m.quote, texts[j], texts[j + 1])?.start;
+      if (start !== undefined) return start;
+    }
+    return null;
+  }
+  /** What was believed of a mark is not right: Zpět does not put it back there. */
+  private forget(key: string, id: string) {
+    for (const of of this.memory.get(id)?.values() ?? []) of.delete(key);
+  }
+
   /** (A note whose words were rewritten held its whole line in an older app: its length is that of its words again.) */
   private at(m: Place, start: number): Place {
     return m.quote ? { ...placeOf(m), start, end: start + m.quote.length } : putAt(m, start);
@@ -376,8 +407,10 @@ export class MarkFollower {
       const told = () => !k.lost && !k.guessed && (!k.unsure || !!k.confirmed);
       const settled = this.clock() - this.from >= SETTLED_MS;
       // Known for sure till now (moved by what was written here, or as it was in the shared document for long enough).
-      const sure = live && exact && told() && (!!k.sure || this.owed.has(key) || (!waited && settled));
-      const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live, sure);
+      const sure = live && exact && told() && (!!k.sure || (!waited && settled));
+      // (Moved by what was written here, but from a place this device has only since a moment ago: put right once, then not.)
+      const trust = sure ? REFUSED_MAX : live && exact && told() && this.owed.has(key) ? 1 : 0;
+      const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live, trust);
       if (sure && told() && now !== undefined && isAt(now, to)) k.sure = true;
       else delete k.sure;
       k.at = placeOf(to);
@@ -412,8 +445,8 @@ export class MarkFollower {
     return owes;
   }
 
-  /** The place of a mark both here (`k.at`, in the text `a`, known for `sure`) and in the shared document (`m`), in the text `b`. */
-  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord | null, live: boolean, sure: boolean): Place {
+  /** The place of a mark both here (`k.at`, in the text `a`, others' guesses put right `trust` times at most) and in the shared document (`m`), in the text `b`. */
+  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord | null, live: boolean, trust: number): Place {
     if (!m.quote) return m;
     const own = k.at;
     const shared = isAt(b, m);
@@ -463,13 +496,20 @@ export class MarkFollower {
     const by = recordOf();
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
     const doubt = k.unsure || k.guessed;
-    // (Only found here, and the one who wrote it did not know the last of this text: near its words, not these.)
-    const near = k.guessed && live && !shared && !!by && by !== 'mine' && m.start !== before ? anchorCite(b, m) : null;
-    if (near) return { ...placeOf(m), ...near };
+    if (k.guessed && a !== b) this.keepText(m.blockId, a, b);
+    if (k.guessed && live && !!by && by !== 'mine' && m.start !== before && (by !== 'fresh' || !shared)) {
+      // Only found here, and written by another one that did not know the last of this text: that one puts it right again.
+      k.yields = this.clock();
+      this.owed.delete(key);
+      this.forget(key, m.blockId);
+      return this.at(m, this.fromPast(m) ?? to.start);
+    }
     const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || doubt || k.alt === m.start) : !told;
     // … or by one that opened the project before the right place was written, and only found the nearest same words (#849).
-    const guess = live && sure && told && !!by && by !== 'mine' && m.start !== before && !!k.guesses?.includes(m.start) && (k.refused ?? 0) < REFUSED_MAX;
+    const guess = live && told && !!by && by !== 'mine' && m.start !== before && !!k.guesses?.includes(m.start) && (k.refused ?? 0) < trust;
     if (shared && theirs && !guess) {
+      this.forget(key, m.blockId);
+      delete k.yields;
       delete k.unsure;
       delete k.guessed;
       delete k.alt;
@@ -555,6 +595,9 @@ export class MarkFollower {
       this.owed.delete(key);
       const k = this.known.get(key);
       if (!k) continue;
+      k.doc = k.at.start;
+      const text = k.guessed ? this.host.text(k.at.blockId) : undefined;
+      if (text !== undefined) this.past.set(k.at.blockId, [text]);
       delete k.unsure;
       delete k.alt;
       delete k.since;

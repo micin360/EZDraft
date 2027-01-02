@@ -142,6 +142,8 @@ interface Snapshot {
   after: Block[] | null;
   caret: Caret | null;
   side?: StepSide;
+  /** The state of the history this step leads to (`historyAt`). */
+  at?: number;
   /** The formatting of `blocks` / of `after` (#353, D-175). */
   marks: Marks;
   afterMarks?: Marks | null;
@@ -190,6 +192,8 @@ export interface EditorEvents {
    * pages' anchors) is taken now, so it joins the step it belongs to – not the next one.
    */
   beforeStep?(): void;
+  /** Zpět / Znovu is about to start: the edits so far are taken first too, each state of the history has its own (#846). */
+  beforeReplay?(): void;
   /**
    * The edit being made moved text to another element (#790): what is on it (notes, citations, breakdown marks) goes with it
    * now; the side of the edit's step takes it back. null = nothing is there.
@@ -903,15 +907,16 @@ export class ScriptEditor {
   undo() {
     if (this.root.contentEditable === 'false') return; // read-only (viewer, another window edits it)
     this.endBurst();
+    this.ev.beforeReplay?.();
     const s = this.undoStack.pop();
     if (!s) {
       this.ev.nothingToUndo?.();
       return;
     }
-    this.historyTo(-1);
+    const at = this.historyTo(s.at);
     const r = this.rebase(s);
     if (!r) return;
-    this.redoStack.push({ ...r.now, side: s.side });
+    this.redoStack.push({ ...r.now, side: s.side, at });
     this.historyMoves++;
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo({ now: r.now.blocks, next: r.blocks });
@@ -921,12 +926,13 @@ export class ScriptEditor {
   redo() {
     if (this.root.contentEditable === 'false') return;
     this.endBurst();
+    this.ev.beforeReplay?.();
     const s = this.redoStack.pop();
     if (!s) return;
-    this.historyTo(1);
+    const at = this.historyTo(s.at);
     const r = this.rebase(s);
     if (!r) return;
-    this.undoStack.push({ ...r.now, side: s.side });
+    this.undoStack.push({ ...r.now, side: s.side, at });
     this.historyMoves++;
     s.side?.redo({ now: r.now.blocks, next: r.blocks });
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
@@ -969,12 +975,23 @@ export class ScriptEditor {
    * – then it belongs to no new step.
    */
   historyMoves = 0;
-  /** Which state of the history the script is in now, and which one it was in before the last step (#805). */
+  /**
+   * Which state of the history the script is in now, and which one it was in before the last step (#805). Every new step leads to
+   * a state with a number of its own; a step forgotten again leads back to the one before it (#846).
+   */
   historyAt = 0;
   historyFrom = 0;
-  private historyTo(d: 1 | -1) {
+  private historyLast = 0;
+  /** Goes to a state (none given = a new one); the one it was in. */
+  private historyTo(at = ++this.historyLast): number {
     this.historyFrom = this.historyAt;
-    this.historyAt += d;
+    this.historyAt = at;
+    return this.historyFrom;
+  }
+  /** The last step is forgotten: it changed nothing. */
+  private forgetStep() {
+    const s = this.undoStack.pop();
+    if (s?.at !== undefined) this.historyAt = s.at;
   }
   private replay(f: () => void) {
     this.replaying = true;
@@ -1164,7 +1181,7 @@ export class ScriptEditor {
   /** A side-only step that turned out to change nothing (a colour picked back): out of the history when it is the last one. */
   dropSide(side: StepSide) {
     const top = this.undoStack[this.undoStack.length - 1];
-    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks()) && sameMarks(top.marks, this.marksNow())) this.undoStack.pop();
+    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks()) && sameMarks(top.marks, this.marksNow())) this.forgetStep();
   }
 
   /** Viewers of a shared project can read and comment but not type. */
@@ -1506,7 +1523,7 @@ export class ScriptEditor {
    * inserted) – only while it is still the last step.
    */
   dropStep() {
-    if (this.fnStep && this.undoStack[this.undoStack.length - 1] === this.fnStep) this.undoStack.pop();
+    if (this.fnStep && this.undoStack[this.undoStack.length - 1] === this.fnStep) this.forgetStep();
     this.fnStep = null;
   }
 
@@ -2617,8 +2634,8 @@ export class ScriptEditor {
       top.after = s.blocks;
       top.afterMarks = s.marks;
     }
+    s.at = this.historyTo();
     this.undoStack.push(s);
-    this.historyTo(1);
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];
   }

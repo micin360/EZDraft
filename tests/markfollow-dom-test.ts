@@ -1285,6 +1285,71 @@ await crashed();
   }
   settled('it writes for a while', MID + N + 24);
 }
+{
+  // The right place comes late to the one who guessed and writes on: the marks on the third word, other same words between.
+  const wrong: string[] = [];
+  for (const more of [1, 3, 7, 10, 11, 13, 17, 24]) {
+    for (const on of [0, 1, 2]) {
+      const at = [0, 13, 24][on];
+      await crashed(LINE, at);
+      f.type(0, 'Ano');
+      f.push(true);
+      e.receive(f);
+      e.now += 6_000;
+      e.push(true);
+      f.put(0, 0, 'Dlouhé přidané věty.....'.slice(0, more));
+      f.push();
+      f.receive(e);
+      f.now += 2_000;
+      f.push(true);
+      for (let i = 0; i < 3; i++) exchange(e, f);
+      const want = at + N + 3 + more;
+      if (f.where() !== want || e.where() !== want || openedNow(f).some((x) => x !== want)) wrong.push(`word ${on}, +${more}: ${JSON.stringify([e.where(), f.where(), openedNow(f)])} ≠ ${want}`);
+      const before = [e.records, f.records].join();
+      exchange(e, f);
+      if ([e.records, f.records].join() !== before) wrong.push(`word ${on}, +${more}: they go on writing`);
+      // … and when that is settled, the writer writes the places again.
+      f.type(0, 'Oh. ');
+      f.push(true);
+      if (openedNow(f).some((x) => x !== want + 4)) wrong.push(`word ${on}, +${more}: not written by the writer: ${openedNow(f)}`);
+    }
+  }
+  eq('#849 the right place comes while the other one writes on: all end on the right word', wrong.slice(0, 4), []);
+}
+{
+  // Zpět after the right place came.
+  await crashed();
+  f.type(0, 'Ano');
+  f.refresh();
+  f.pause();
+  f.type(3, 'Ne.');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.receive(e);
+  f.undo();
+  eq('#849 Zpět after the right place came: on the right word', f.where(), MID + N + 3);
+  f.undo();
+  eq('#849 … once more', f.where(), MID + N);
+}
+{
+  // The old place is on another same word by chance: the one who opened it cannot know.
+  await both('Petr vešel. Petr seděl. Petr mlčel.', 12, 'Petr');
+  d.put(0, 12, '');
+  d.push();
+  e.receive(d);
+  await opens(e);
+  f.type(0, 'Zase ráno');
+  f.type(0, 'Nic.', 'z');
+  e.p.notes[0].text = 'Jinak.';
+  e.push();
+  f.receive(e);
+  f.push(true);
+  e.receive(f);
+  for (let i = 0; i < 6; i++) exchange(e, f);
+  eq('#849 the old place on another same word by chance: the one who knows it wins', [e.where(), f.where(), openedNow(e)], [9, 9, [9, 9, 9]]);
+}
 await crashed();
 {
   // Only the note is edited.
@@ -1383,6 +1448,10 @@ await crashed();
   const list = [...(d.notes as unknown as { listEl: HTMLElement }).listEl.querySelectorAll<HTMLElement>('[data-id]')].map((x) => x.dataset.id);
   const report = teamReport(d.p, [], new Map(d.p.blocks.map((b, i) => [b.id, i])));
   eq('#849 the panel, the report, the print and the sources: the order of the words in the text', [list, notesInOrder(d.p.notes, d.p.blocks).map((n) => n.id), report.indexOf('kočka') < report.indexOf('pes'), citedRefs(d.p).map((r) => r.title)], [['n1', 'n0'], ['n1', 'n0'], true, ['Druhá', 'Kronika']]);
+  for (const [id, start] of [['g1', 30], ['g2', 5]] as const) d.p.notes.push({ ...d.p.notes[0], id, blockId: 'gone', start, end: start + 3 });
+  d.refresh();
+  const all = [...(d.notes as unknown as { listEl: HTMLElement }).listEl.querySelectorAll<HTMLElement>('[data-id]')].map((x) => x.dataset.id);
+  eq('#849 … notes of a deleted paragraph too', [all, notesInOrder(d.p.notes, d.p.blocks).map((n) => n.id)], [['n1', 'n0', 'g2', 'g1'], ['n1', 'n0', 'g2', 'g1']]);
 }
 
 // ---- how much is written

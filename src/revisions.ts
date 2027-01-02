@@ -307,7 +307,7 @@ export interface RevisionsHost {
 }
 
 /** States of the history whose marks are remembered for an element (Zpět / Znovu). */
-const STATES_MAX = 300;
+const STATES_MAX = 301; // (one more than the steps the editor keeps)
 
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -352,9 +352,8 @@ export class Revisions {
    * had there. `others`: as in `left`.
    */
   private states = new Map<string, Map<number, { text: string; marks: string; others: number }>>();
-  /** The state of the history at the last tracking, and the last one remembered. */
+  /** The state of the history at the last tracking. */
   private lastAt = 0;
-  private topAt = 0;
   /** The editor's moves through the history at the last tracking (#519): a change from Zpět / Znovu is no new step. */
   private seenMoves: number;
   private layer: HTMLElement;
@@ -404,14 +403,10 @@ export class Revisions {
     // Text changed by Zpět / Znovu (its own anchors put back or not – a collaborator's lock): no step to add to.
     const fromHistory = this.host.editor.historyMoves !== this.seenMoves;
     this.seenMoves = this.host.editor.historyMoves;
-    // (One step at most since the last tracking: each new one has the edits before it tracked first.)
+    // (One step at most since the last tracking: each new one, and each of Zpět / Znovu, has the edits before it tracked first.)
     const { historyAt: at, historyFrom } = this.host.editor;
     const wasAt = at === this.lastAt ? at : historyFrom;
-    const lastAt = this.lastAt;
     this.lastAt = at;
-    // (A new step after Zpět: there is no Znovu of the states after it.)
-    if (!fromHistory && at !== lastAt && this.topAt > wasAt) for (const of of this.states.values()) for (const k of [...of.keys()]) if (k > wasAt) of.delete(k);
-    if (!fromHistory) this.topAt = at;
     const lock = replayed ? undefined : p.pageLock;
     const lockBefore = lock ? JSON.stringify(lock) : null;
     let changed = carryAnchors(lock, this.last, blocks, 'split');
@@ -431,7 +426,7 @@ export class Revisions {
       let next = applyEdit(rs.marks[b.id], from, b.text, b.type === 'note' ? null : rev);
       if (!fromHistory && this.last.has(b.id)) this.keepState(b.id, wasAt, from);
       else if (this.left.has(b.id)) this.others(b.id);
-      const then = fromHistory ? this.stateAt(b.id, at, from, b.text, lastAt) : null;
+      const then = fromHistory ? this.stateAt(b.id, at, from, b.text, wasAt) : null;
       if (then) next = then.br;
       const before = this.orig.get(b.id);
       // Only while its marks are as the tracking here left them (not changed meanwhile – a collaborator, a step).
@@ -484,29 +479,23 @@ export class Revisions {
     of.set(at, { text, marks: JSON.stringify(this.host.project().revisions.marks[id] ?? null), others });
     if (of.size > STATES_MAX) of.delete(of.keys().next().value!);
   }
-  /** What an element was in the state `at`: kept with each change of it, so else as before the next one, or as after the last one. */
-  private stateOf(id: string, at: number) {
-    const of = this.states.get(id);
-    if (!of || of.has(at)) return of?.get(at);
-    const keys = [...of.keys()];
-    const next = keys.filter((k) => k > at);
-    return of.get(next.length ? Math.min(...next) : Math.max(...keys));
-  }
   /**
    * The marks of an element whose text Zpět / Znovu changed from `from` to `text`, in the state `at` of the history (`was` = the one
    * before): exactly those it had there. What a collaborator wrote or marked since stays, and only what came back has its old
    * ones. null = not known.
    */
   private stateAt(id: string, at: number, from: string, text: string, was: number): { br: BlockRevision | undefined } | null {
-    const then = this.stateOf(id, at);
+    const then = this.states.get(id)?.get(at);
     if (!then) return null;
     const old = this.reader()(then.marks);
     if (then.text === text && this.others(id) === then.others) return { br: old };
     const cur = this.host.project().revisions.marks[id];
-    const mine = applyEdit(cur, from, text, null);
-    const { p, newEnd } = textDiff(from, text);
-    const back = (carryEdit(old, then.text, text)?.m ?? []).map(([s, e, r]) => [Math.max(s, p), Math.min(e, newEnd), r] as [number, number, string]);
-    const left = this.stateOf(id, was);
+    const mine = carryEdit(cur, from, text);
+    const one = textDiff(from, text);
+    const places = changedPlaces(from, text) ?? [{ b: one.p, be: one.newEnd }];
+    const had = carryEdit(old, then.text, text)?.m ?? [];
+    const back = places.flatMap((h) => had.map(([s, e, r]) => [Math.max(s, h.b), Math.min(e, h.be), r] as [number, number, string]));
+    const left = this.states.get(id)?.get(was);
     const l = left && (JSON.parse(left.marks) as BlockRevision | null)?.l === cur?.l ? old?.l : (cur?.l ?? old?.l);
     const m = tidy([...(mine?.m ?? []), ...back]);
     return { br: m.length || l ? { m, ...(l ? { l } : {}) } : undefined };
@@ -553,11 +542,7 @@ export class Revisions {
     const was = JSON.stringify(marks[id] ?? null);
     // (Back to the text before this revision's edits: its marks as they were then, as `track`.)
     const back = kept?.now === was && kept.text === text;
-    // (A step of Zpět / Znovu not tracked yet gave it back the text of that state: its marks too.)
-    const { historyFrom, historyMoves } = this.host.editor;
-    const then = historyMoves !== this.seenMoves ? this.stateOf(id, historyFrom) : undefined;
-    const known = then?.text === text && then.others === this.others(id);
-    this.put(id, known ? this.reader()(then.marks) : back ? ((JSON.parse(kept.marks) as BlockRevision | null) ?? undefined) : applyEdit(marks[id], from, text, this.isNote(id) ? null : rev));
+    this.put(id, back ? ((JSON.parse(kept.marks) as BlockRevision | null) ?? undefined) : applyEdit(marks[id], from, text, this.isNote(id) ? null : rev));
     const now = JSON.stringify(marks[id] ?? null);
     if (back) this.orig.delete(id);
     else if (kept?.now === was) kept.now = now;

@@ -353,7 +353,7 @@ export class ScriptNotes {
     const q = this.searchEl.value.trim().toLocaleLowerCase('cs');
     const draft = this.draftEl.value;
     const order = this.host.editor.blockOrder();
-    const at = new Map(p.notes.map((n) => [n.id, this.placeNow(n).start]));
+    const at = new Map(p.notes.map((n) => [n.id, this.orphans.has(n.id) ? n.start : this.placeNow(n).start]));
     const notes = p.notes
       .filter(
         (n) =>

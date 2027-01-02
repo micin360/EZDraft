@@ -36,6 +36,7 @@ const ed = new ScriptEditor(root, {
   caret: () => {},
   // As main.ts.
   beforeStep: () => void (dirty && revisions.track(ed.getBlocks())),
+  beforeReplay: () => void (dirty && revisions.track(ed.getBlocks())),
   textMoved: (move) => {
     const rev = revisions.moveText(move);
     return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };
@@ -287,6 +288,111 @@ await both('… then the paragraph is split and joined', [own(() => change('a', 
     eq(`a collaborator wrote before a deleted word, Zpět: both have their colours (${on})`, of('b'), ['b Tma. Venku prší a hřmí.|0-4-r1 11-15-r2']);
   }
 }
+
+/** `f` with the mode on and off, the script as loaded. */
+const inBoth = async (f: (on: boolean) => void | Promise<void>) => {
+  for (const on of [false, true]) {
+    await load(on);
+    await f(on);
+  }
+};
+await inBoth((on) => {
+  // A step forgotten again in between (an empty footnote, a colour picked back).
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  const gone = now();
+  const side = { undo: () => {}, redo: () => {} };
+  ed.recordSide(side);
+  ed.dropSide(side);
+  ed.undo();
+  refresh();
+  same(`a step forgotten after the deletion, Zpět (${on})`, now(), start);
+  ed.redo();
+  refresh();
+  same(`… Znovu (${on})`, now(), gone);
+});
+await inBoth((on) => {
+  // Zpět at once, Znovu and Zpět later.
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  ed.undo();
+  refresh();
+  same(`deleted, Zpět at once (${on})`, now(), start);
+  ed.redo();
+  refresh();
+  ed.undo();
+  refresh();
+  same(`… Znovu and Zpět later (${on})`, now(), start);
+  pause();
+  change('b', 0, 0, 'A');
+  refresh();
+  pause();
+  change('b', 7, 7, 'velmi ');
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  eq(`a word written, Zpět at once, Znovu: its colour (${on})`, of('b'), [`b AVenku velmi prší a hřmí.|${on ? '0-1-r3 7-13-r3 ' : ''}13-17-r2`]);
+});
+await inBoth((on) => {
+  // Marked by hand, then deleted; both taken back at once.
+  const start = now();
+  const said: string[] = [];
+  const s = revisions.here(() => revs.revStep(p, ['b'], () => void p.revisions.marks.b.m.unshift([0, 5, 'r3'])))!;
+  const run = (dir: 'undo' | 'redo') => void said.push(revisions.here(() => revs.applyRevStep(p, s, dir)));
+  ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  refresh();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  const end = now();
+  ed.undo();
+  ed.undo();
+  refresh();
+  same(`marked by hand and deleted, Zpět twice at once (${on})`, now(), start);
+  ed.redo();
+  ed.redo();
+  refresh();
+  same(`… Znovu twice at once (${on})`, now(), end);
+  eq(`… nothing skipped (${on})`, said, ['applied', 'applied']);
+});
+await inBoth((on) => {
+  // A collaborator only changes a colour, between two places taken back at once.
+  pause();
+  change('b', 0, 5, 'Doma');
+  refresh();
+  pause();
+  change('b', 12, 16, 'sněží');
+  refresh();
+  const line = p.revisions.marks.b.l;
+  p.revisions.marks.b = { m: p.revisions.marks.b.m.map(([x, y, r]) => [x, y, r === 'r2' ? 'r1' : r]), ...(line ? { l: line } : {}) };
+  ed.undo();
+  ed.undo();
+  refresh();
+  eq(`a collaborator changed a colour meanwhile, Zpět twice: it stays (${on})`, of('b'), ['b Venku prší a hřmí.|6-10-r1']);
+});
+await inBoth((on) => {
+  // After Zpět something else is done: the steps that are gone say nothing.
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  ed.undo();
+  refresh();
+  pause();
+  change('c', 3, 3, 'X');
+  refresh();
+  pause();
+  change('b', 0, 6);
+  refresh();
+  ed.undo();
+  ed.undo();
+  refresh();
+  same(`another edit after Zpět, Zpět twice (${on})`, now(), start);
+});
 
 // ---- … and those it does not name
 const PIC: Block[] = [...SCRIPT.slice(0, 2), { ...B('i', 'image', 'Mapa města'), img: { src: 'x1', w: 60 } as unknown as Block['img'] }, ...SCRIPT.slice(2)];

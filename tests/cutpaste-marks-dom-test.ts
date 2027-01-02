@@ -61,6 +61,7 @@ class Device {
         this.revisions.track(this.ed.getBlocks());
         this.places.step();
       },
+      beforeReplay: () => void this.revisions.track(this.ed.getBlocks()),
       change: () => {
         this.places.edited(this.ed.replaying);
         this.engine?.pushBlocks(this.ed.getBlocks());

@@ -297,6 +297,7 @@ const editor = new ScriptEditor($('#script'), {
     trackTyped();
     markPlaces.step();
   },
+  beforeReplay: () => trackTyped(),
   // Text went to another paragraph (Enter, a join, a paste into the middle): the marks on it with it (#790), and its
   // revisions' marks (#793).
   textMoved: (move) => {
