@@ -184,6 +184,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     },
     claimLock: async () => true,
     changed: () => log.push('changed'),
+    restoredFromBackup: () => log.push('changed'),
     localBase: async () => '/Dokumenty/AIDraft',
   };
   let project = newProject();

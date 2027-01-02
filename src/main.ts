@@ -60,7 +60,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxHeaderNote, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
-import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, baseName, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, holdSaves, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { announce, OnceSaid, startAnnouncer, unannounce } from './announce';
 import { blockNativeMenu, keepSelectionOnShiftMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
@@ -135,7 +135,7 @@ import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
 import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
 import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
-import { addRecent, moveRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
+import { addRecent, listedItself, moveRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
@@ -164,7 +164,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { localLockKey, lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
 import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
+import { aheadNote, BackupWriter, contentMissing, copiedNote, detachedMessage, guestSaveAsStep, keptNote, lostNote, neverJoined, OLDER_NOTE, OpenAttempts, type OpenedNote, ProjectOpener, saveAndLeave, saveAsStep, savedOrKept, sharedTell, UNJOINED, unjoinedCopyNote, unjoinedNote, unkeptMessage } from './opening';
 import { Agreed, guardReload, lossText, mayLose, maySwitch, placedBefore, projectReplaced, unsavedQuestion, unsentNames, watchForms, WindowClosing } from './closing';
 import { installLastWords } from './lastwords';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
@@ -2582,9 +2582,9 @@ const access: AccessGate | null =
           );
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
-        pick: async ({ defaultPath, directory, chosen }) => {
+        pick: async ({ defaultPath, directory }) => {
           // A folder: granted only after the check for a disk's root or the home folder (#123).
-          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce', chosen });
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
           const { open } = await import('@tauri-apps/plugin-dialog');
           // The type filter named in Czech on Windows: without one, its dialog shows „All Files (*.*)“ (#485).
           const filters = /Windows/.test(navigator.userAgent) ? [ALL_FILES] : undefined;
@@ -2687,7 +2687,14 @@ const store: ProjectStore = new ProjectStore({
         return (await access.file(await join(dir, file), { auto })).kind === 'same';
       }
     : undefined,
+  madeFile: (path) => noteRecent(path),
 }, undefined, { locks: projectLocks });
+// A file being saved through a dialog (an export): the window waits for it as for the project (#840).
+holdSaves((run) => store.place(run));
+/** A project file the Projects page doesn't list by itself goes among the recent ones (#848). */
+async function noteRecent(path: string): Promise<void> {
+  if (!listedItself(path, await store.localBase())) addRecent(path, baseName(path));
+}
 
 // The open project's file in the Google Drive trash (#731, D-260): a bar of its own, until it is solved.
 const openDriveFile = () => (store.loc.kind === 'drive' && !cloud.isGuest && !store.accountLocked ? store.loc.fileId : null);
@@ -2785,7 +2792,7 @@ async function workOnCopy() {
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
-  if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  if (store.pending && !(await store.saveCurrent()) && !store.goneUnchanged && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
   if (!here()) return;
   const lock = cloud.canvasLock();
@@ -4275,7 +4282,7 @@ const beforeSwitch = (same = false): Promise<boolean> => {
     // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
     // storage full): asked, as when closing the app.
     // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
-    () => saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
+    () => saveAndLeave({ store, kept: () => writer.keepsGone(true), leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(true), ask }),
   ]);
 };
 
@@ -4546,13 +4553,15 @@ async function openByKey(key: string): Promise<boolean> {
 async function rewriteByKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'> {
   if (key.startsWith('drive:')) return store.rewriteAt(key, change);
   if (!isTauri()) throw new Error('soubor na lokálním disku jde zapsat jen v desktopové aplikaci');
-  let path = pathOfKey(key);
+  const path = pathOfKey(key);
   if (access) {
-    const a = await access.file(path, { auto: false });
+    // (Closing the window waits for the answer and for the writing, #840.)
+    const gate = access;
+    const a = await store.place(() => gate.file(path, { auto: false }));
     // Another file chosen in the dialog: never written in place of the branch's.
     if (a.kind !== 'same') throw new Error('přístup k souboru větve nebyl povolen');
   }
-  return store.rewriteAt(`local:${path}`, change);
+  return store.place(() => store.rewriteAt(`local:${path}`, change));
 }
 
 /** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */
@@ -4609,9 +4618,9 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
         await store.createLocal(title, parent, still);
       } catch (e) {
         // The folder outside the permitted ones (#115): access confirmed, then tried once more.
-        // (Closing the window waits from the moment the folder is confirmed, #822.)
-        await store.afterPick(async (chosen) => {
-          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev', chosen }))) throw e;
+        // (Closing the window waits for the answer too, #840.)
+        await store.place(async () => {
+          if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev' }))) throw e;
           await store.createLocal(title, parent, still);
         });
       }
@@ -4793,7 +4802,10 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
     let r = await store.replaceDamaged(d);
     // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
     if (r.kind === 'copyfailed' && r.scope && access && store.loc.kind === 'local') {
-      if (await access.folder(store.loc.dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+      const { dir } = store.loc;
+      await store.place(async () => {
+        if (await access.folder(dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+      });
     }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
@@ -6663,7 +6675,7 @@ if (isTauri()) {
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
-    save: async () => !store.pending || store.saveCurrent(),
+    save: () => savedOrKept(store, () => writer.keepsGone()),
     placed: () => store.placed(),
     unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),
     busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),
@@ -6747,7 +6759,7 @@ void (async () => {
   // The file the window was started with is that very project, under the name it had: shown, not opened again.
   const was = finished ? plan.open?.path : undefined;
   const here = !!was && localLockKey(was, '') === from;
-  if (here && !was.startsWith(await store.localBase())) addRecent(await store.nowAt(was), `${store.name}.aidraft.json`);
+  if (here) await noteRecent(await store.nowAt(was));
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);

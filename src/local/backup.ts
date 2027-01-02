@@ -224,6 +224,11 @@ export interface BackupData {
    * it out). Restored, that version on the device isn't taken for another instance's.
    */
   base?: string;
+  /**
+   * The project's file is gone and nothing else was unsaved (#841): left without a question, so all of it is only here –
+   * `pending` beside it, as work that is in no file.
+   */
+  gone?: true;
   /** How far into the shared document the content goes (`Held`, #742); missing = not known. */
   held?: string;
   /** Without `project` (#652): the row with its content; null = only where the project is. */
@@ -280,6 +285,8 @@ export interface BackupInfo {
   recent: boolean;
   /** Only where the project is (#652): nothing to download. */
   place?: true;
+  /** Its file was gone when its window left it, nothing else is unsaved (#841). */
+  gone?: true;
   /** This window tried to open it and couldn't (#656): offered again, saved or not. */
   unopened?: true;
   /** … it wasn't tried to the end: the user opened another project meanwhile (D-242). */
@@ -434,6 +441,7 @@ export function describe(id: string, d: BackupData): BackupInfo {
     here: false,
     recent: false,
     ...(mayHave(d) ? {} : { place: true as const }),
+    ...(locKey && d.gone && d.pending ? { gone: true as const } : {}),
   };
 }
 
@@ -442,7 +450,7 @@ const hasContent = (d: BackupData): boolean => !!d.project || typeof d.big === '
 /** … or a row asked for in the window's last step may have it (#759). */
 const mayHave = (d: BackupData): boolean => hasContent(d) || !!d.next?.length || d.cut !== undefined;
 
-const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
+const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent', 'place', 'gone', 'unopened', 'left'] as const satisfies readonly (keyof BackupInfo)[];
 
 /** A location key with a local path however it is written (letter case, separators – as its locks are). */
 const fileKey = (k: string): string => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
@@ -461,9 +469,10 @@ export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]):
   return a.length === b.length && a.every((x, i) => INFO_KEYS.every((k) => x[k] === b[i][k]));
 }
 
-/** Best first: unsaved work, then the newest. */
+/** Best first: unsaved work, then the newest (one whose file was gone when it was left (#841) is no work to go on with). */
 export function byPriority(a: BackupInfo, b: BackupInfo): number {
-  return Number(b.unsaved) - Number(a.unsaved) || b.at - a.at;
+  const work = (i: BackupInfo) => Number(i.unsaved && !i.gone);
+  return work(b) - work(a) || b.at - a.at;
 }
 
 /**
@@ -1725,7 +1734,8 @@ export class WindowBackups {
   }
 
   /**
-   * The colleague's project shown is closed because its account signed out (D-204): its last state is written into
+   * The colleague's project shown is closed because its account signed out (D-204) – or a project whose file is gone gives
+   * way to another one (#841, `null`): its last state is written into
    * this window's backup, which stays for that account (abandoned – startup, the Hub), and the window continues in
    * a new one. Writes queued before are dropped (older). Not 'ok' = not stored there ('off' without Web Locks:
    * the single key is the next project's; a copy kept aside is 'ok'). `null`: nothing is written, the backup
@@ -2202,6 +2212,22 @@ export class WindowBackups {
       release();
     }
     if (n) this.o.changed?.();
+  }
+
+  /**
+   * The project at `key` was opened from its file: a backup kept because that project's file was gone from another place
+   * (#841 – its folder was renamed) goes, when `has` finds all of it in the file. Not surely all of it: it stays.
+   */
+  async dropGone(key: string, has: (d: BackupData) => boolean): Promise<void> {
+    if (!this.supported) return;
+    await this.chain; // (this window may be just leaving it)
+    if (!Object.values(this.marked(SLOT_PREFIX)).some((raw) => raw.includes('"gone":true'))) return;
+    await this.leaving;
+    for (const { info, data } of await this.abandoned()) {
+      if (!info.gone || sameProject(info.locKey, key)) continue; // (of this very place: `waiting`)
+      const d = await this.full(info.id, data);
+      if (d.project && !d.older && has(d)) await this.discard(info.id, info.at);
+    }
   }
 
   /** `read` with the content of a big project from the database (#652). */

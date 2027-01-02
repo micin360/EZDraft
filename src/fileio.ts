@@ -259,17 +259,23 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
   return { held: () => link ?? (busy ? btn : null) };
 }
 
+/** What runs the saving of a file through a dialog: the closing of the window waits for it, from the dialog on (#840). */
+let holding: <T>(run: () => Promise<T>) => Promise<T> = (run) => run();
+export const holdSaves = (hold: typeof holding): void => void (holding = hold);
+
 /** Saves an arbitrary text file (e.g. the team report). Returns false when cancelled. */
 export async function saveTextFile(suggestedName: string, content: string, filter: { name: string; extensions: string[] }): Promise<boolean> {
   if (!isTauri()) {
     downloadText(suggestedName, content);
     return true;
   }
-  const { save } = await import('@tauri-apps/plugin-dialog');
-  const path = await save({ defaultPath: safeFileName(suggestedName), filters: [filter] });
-  if (!path) return false;
-  await writeText(path, content);
-  return true;
+  return holding(async () => {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const path = await save({ defaultPath: safeFileName(suggestedName), filters: [filter] });
+    if (!path) return false;
+    await writeText(path, content);
+    return true;
+  });
 }
 
 /** The path with the expected extension; `appended` = the user's path had another one. */
@@ -288,6 +294,10 @@ export async function saveFile(suggestedName: string, content: string | Blob, fi
     downloadNow(suggestedName, content);
     return true;
   }
+  return holding(() => saveBinary(suggestedName, content, filter));
+}
+
+async function saveBinary(suggestedName: string, content: Blob, filter?: { name: string; extensions: string[] }): Promise<boolean> {
   const name = safeFileName(suggestedName);
   const ext = name.includes('.') ? name.split('.').pop()! : 'bin';
   const { save } = await import('@tauri-apps/plugin-dialog');
@@ -346,13 +356,32 @@ export async function notify(message: string): Promise<void> {
   });
 }
 
+/** The title asked for last, the one the window surely has (null = not known), and whether one is being written. */
+let wantedTitle = '';
+let windowTitle: string | null = null;
+let writingTitle = false;
+
+/**
+ * The window's title, written one at a time (#851): Windows does calls made at once in any order, so an older one could
+ * stay. Only the last one asked for meanwhile is written next, the same one never again.
+ */
 export async function setWindowTitle(title: string) {
   if (document.title !== title) document.title = title;
   if (!isTauri()) return;
-  try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    await getCurrentWindow().setTitle(title);
-  } catch {
-    /* not available on mobile */
+  wantedTitle = title;
+  if (writingTitle) return;
+  writingTitle = true;
+  while (windowTitle !== wantedTitle) {
+    const now = wantedTitle;
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().setTitle(now);
+      windowTitle = now;
+    } catch {
+      // (Not available on mobile.) What the window has isn't known; tried again with the next one asked for.
+      windowTitle = null;
+      if (now === wantedTitle) break;
+    }
   }
+  writingTitle = false;
 }

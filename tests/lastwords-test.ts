@@ -2517,7 +2517,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     P.type('první');
     creating = () => Promise.reject(new Error('test'));
     void saveAs(P);
-    const NOT = 'Uložení na nové místo nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
+    const NOT = 'Uložení souboru nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
     eq(`#765 ${size}: a first save that fails: asked once, „ne“ keeps the window`, [await close(P, [false]), P.store.loc.kind, P.w.dirty], [[false, [NOT]], 'memory', true]);
     let end2 = () => {};
     creating = () => new Promise<void>((r) => (end2 = r));

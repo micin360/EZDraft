@@ -836,15 +836,71 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::ffi::c_void;
-    use std::fs::File;
+    use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn ReplaceFileW(replaced: *const u16, replacement: *const u16, backup: *const u16, flags: u32, exclude: *mut c_void, reserved: *mut c_void) -> i32;
+        fn GetFileInformationByHandleEx(file: *mut c_void, class: i32, info: *mut c_void, size: u32) -> i32;
+        fn SetFileInformationByHandle(file: *mut c_void, class: i32, info: *const c_void, size: u32) -> i32;
     }
+
+    /// FILE_ID_INFO: the volume and the file's number on it – the same only for names of one file.
+    #[repr(C)]
+    #[derive(Default, PartialEq)]
+    struct FileId {
+        volume: u64,
+        id: [u8; 16],
+    }
+    /// FILE_STANDARD_INFO.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Standard {
+        allocated: i64,
+        end: i64,
+        links: u32,
+        delete_pending: u8,
+        directory: u8,
+    }
+    const FILE_STANDARD_INFO: i32 = 1;
+    const FILE_DISPOSITION_INFO: i32 = 4;
+    const FILE_ID_INFO: i32 = 18;
+
+    fn info<T: Default>(f: &File, class: i32) -> io::Result<T> {
+        let mut out = T::default();
+        // SAFETY: an open handle; `out` is a plain structure of this class (repr(C)) with its size.
+        let ok = unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), class, (&mut out as *mut T).cast(), size_of::<T>() as u32) };
+        if ok != 0 { Ok(out) } else { Err(io::Error::last_os_error()) }
+    }
+
+    /// Takes the name `old` away when it and `new` are two names (hard links) of one file (#841). The name is taken
+    /// through the very handle that was compared: a file put there by another program meanwhile is never touched. False, or
+    /// an error (a file system that can't tell, a write-protected file …) = both stay.
+    pub fn drop_second_name(old: &Path, new: &Path) -> io::Result<bool> {
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let open = |p: &Path, access: u32| OpenOptions::new().access_mode(access).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p);
+        let o = open(old, DELETE | FILE_READ_ATTRIBUTES)?;
+        let n = open(new, FILE_READ_ATTRIBUTES)?;
+        if info::<FileId>(&o, FILE_ID_INFO)? != info::<FileId>(&n, FILE_ID_INFO)? || info::<Standard>(&n, FILE_STANDARD_INFO)?.links < 2 {
+            return Ok(false);
+        }
+        let yes = 1u8; // FILE_DISPOSITION_INFO { DeleteFile: TRUE }
+        // SAFETY: an open handle with the DELETE right; the structure is the one byte.
+        let ok = unsafe { SetFileInformationByHandle(o.as_raw_handle(), FILE_DISPOSITION_INFO, (&yes as *const u8).cast(), 1) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // (The name goes with its last handle – a moment later when another program, e.g. an antivirus, has it open.)
+        Ok(true)
+    }
+
     const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x2;
     const REPLACEFILE_IGNORE_ACL_ERRORS: u32 = 0x4;
 
@@ -868,6 +924,21 @@ mod sys {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 mod sys {
     pub fn copy_attrs(_from: &std::fs::File, _to: &std::fs::File) {}
+}
+
+/// Elsewhere a name can only be removed by its path, where another file may have come meanwhile: both stay (#841).
+#[cfg(not(windows))]
+fn drop_second_name(_old: &Path, _new: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+#[cfg(windows)]
+use sys::drop_second_name;
+
+/// Both names are in the folder, written exactly so (never one entry reached by two spellings).
+fn listed(dir: &Path, a: &str, b: &str) -> bool {
+    let Ok(names) = fs::read_dir(dir) else { return false };
+    let names: Vec<_> = names.flatten().map(|e| e.file_name()).collect();
+    a != b && [a, b].iter().all(|n| names.iter().any(|x| x == n))
 }
 
 /// Renames a project under the OS lock of its old path (#69): `to_dir` Some = the project folder moves
@@ -913,7 +984,16 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
                 return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
             }
             if fs::symlink_metadata(&target).is_ok() && !same(file, to_file) {
-                return Ok(Outcome::Exists);
+                // The app ended between the two steps below (#841): the old name goes now – only when both surely
+                // are one file, and never under a write of the new name.
+                let _to = match lock(locks, &target) {
+                    Ok(g) => g,
+                    Err(o) => return Ok(o),
+                };
+                if !listed(&real_dir, file, to_file) || !drop_second_name(&real, &target).unwrap_or(false) {
+                    return Ok(Outcome::Exists);
+                }
+                return Ok(Outcome::Renamed { dir: real_dir.to_string_lossy().into(), file: to_file.into() });
             }
             // A link first (fails if a file appeared meanwhile – never overwritten), then the old name removed.
             match link_new(&real, &target) {
@@ -1220,6 +1300,44 @@ mod tests {
         fs::write(t.proj().join("loose.aidraft.json"), P).unwrap();
         assert!(matches!(rename(&l, &t.proj(), "loose.aidraft.json", Some(&t.0.join("Moved")), "Moved.aidraft.json", &any).unwrap(), Outcome::Forbidden(_)));
         assert!(t.proj().join("loose.aidraft.json").exists() && !t.0.join("Moved").exists());
+    }
+
+    /// The app ended with the project under both names (#841): the next rename to the new one takes the old one away –
+    /// only when they are one file.
+    #[test]
+    fn a_second_name_goes_only_when_it_is_the_same_file() {
+        let t = T::new("two");
+        let l = t.locks();
+        let d = t.proj();
+        let go = |a: &str, b: &str| rename(&l, &d, a, None, b, &any).unwrap();
+        fs::write(d.join("new.json"), P).unwrap();
+        fs::hard_link(d.join("new.json"), d.join("old.json")).unwrap();
+        if cfg!(windows) {
+            assert!(matches!(go("old.json", "new.json"), Outcome::Renamed { ref file, .. } if file == "new.json"));
+            assert!(!d.join("old.json").exists());
+        } else {
+            assert_eq!(go("old.json", "new.json"), Outcome::Exists, "can't be told safely: both stay");
+        }
+        assert_eq!(t.read("new.json"), P, "the project whole");
+        // another file with the very same content, also one with a second name of its own elsewhere
+        fs::write(d.join("copy.json"), P).unwrap();
+        assert_eq!(go("copy.json", "new.json"), Outcome::Exists);
+        fs::hard_link(d.join("copy.json"), d.join("copy 2.json")).unwrap();
+        fs::hard_link(d.join("new.json"), t.0.join("elsewhere.json")).unwrap();
+        assert_eq!(go("copy.json", "new.json"), Outcome::Exists);
+        // saved since: two files, the older one stays
+        fs::hard_link(d.join("new.json"), d.join("before.json")).unwrap();
+        assert!(matches!(write(&l, &d, "new.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { atomic: true, .. }));
+        assert_eq!(go("before.json", "new.json"), Outcome::Exists);
+        assert_eq!((t.read("before.json"), t.read("copy.json"), t.read("new.json")), (P.to_vec(), P.to_vec(), Q.to_vec()));
+        // never the only name, however it is written
+        let _ = go("new.json", "NEW.json");
+        assert_eq!(fs::read(d.join("new.json")).or_else(|_| fs::read(d.join("NEW.json"))).unwrap(), Q);
+        // outside the permitted folders nothing goes
+        fs::hard_link(d.join("copy.json"), d.join("copy 3.json")).unwrap();
+        let only_old = |p: &Path| !p.ends_with("copy 3.json");
+        assert!(matches!(rename(&l, &d, "copy.json", None, "copy 3.json", &only_old).unwrap(), Outcome::Forbidden(_)));
+        assert!(d.join("copy.json").exists());
     }
 
     #[test]

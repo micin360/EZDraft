@@ -172,8 +172,8 @@ export interface WaitTimes {
 }
 const WAIT: WaitTimes = { cover: 300, ask: 10_000 };
 const SAVING = 'Ukládám projekt…';
-/** Said to the user when a new place of the project could not be made. */
-const NOT_PLACED = 'Uložení na nové místo nebo přejmenování projektu se nezdařilo.';
+/** Said to the user when a new place of the project could not be made, or a file (an export) saved. */
+const NOT_PLACED = 'Uložení souboru nebo přejmenování projektu se nezdařilo.';
 
 /** Nothing is done in the window meanwhile. `on`: it is covered already. */
 function coverSoon(ms: number): { readonly on: boolean; start(): void; end(): void } {

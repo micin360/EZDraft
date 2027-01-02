@@ -3,6 +3,7 @@ import { Block, ElementType, emptyBoard, newProject, plotMirror, Project, uid } 
 import { sampleBlocks } from './sample';
 import { newSeason } from './season';
 import { localKeyOfPath } from './newerseen';
+import { localLockKey } from './local/projectlock';
 
 export type TemplateId = 'film' | 'game' | 'sample' | 'series';
 
@@ -61,8 +62,16 @@ export function recentFiles(): RecentFile[] {
   }
 }
 
+/** The Projects page lists the file by itself: in a folder right in Documents/AIDraft (`base`) – not deeper (#848). */
+export function listedItself(path: string, base: string): boolean {
+  const [file, root] = [localLockKey(path, ''), `${localLockKey(base, '')}/`];
+  return file.startsWith(root) && file.slice(root.length).split('/').length === 2;
+}
+
 export function addRecent(path: string, name: string) {
-  const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => r.path !== path)].slice(0, 8);
+  // (Once, however its path was written.)
+  const key = localLockKey(path, '');
+  const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => localLockKey(r.path, '') !== key)].slice(0, 8);
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(list));
   } catch {

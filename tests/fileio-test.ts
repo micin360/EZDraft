@@ -211,5 +211,79 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
   w.confirm = confirm0;
 }
 
+// ---------------------------------------------------------------- the window's title (#851), a file saved through a dialog (#840)
+{
+  const io = (await import('../src/fileio')) as typeof import('../src/fileio');
+  const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+  const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
+  let calls: { title: string; end(ok: boolean): void }[] = [];
+  let shown = '';
+  const order: string[] = [];
+  let answer!: (path: string | null) => void;
+  const fake = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    invoke: (cmd: string, a: { value?: string }) => {
+      if (cmd === 'plugin:window|set_title') return new Promise<void>((res, rej) => calls.push({ title: a.value!, end: (ok) => (ok ? ((shown = a.value!), res()) : rej(new Error('test'))) }));
+      if (cmd === 'plugin:dialog|save') return new Promise((r) => (answer = r));
+      if (cmd.startsWith('plugin:fs|')) return Promise.resolve(void order.push('written'));
+      return Promise.reject(new Error(cmd));
+    },
+  };
+  g.__TAURI_INTERNALS__ = fake;
+  const page = globalThis as unknown as { document?: unknown };
+  const doc0 = page.document;
+  page.document = { title: '' };
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = fake;
+  /** Every call there is answered, the newest first (as Windows may do it). */
+  const settle = async (ok = true) => {
+    for (await wait(); calls.length; await wait()) for (const c of calls.splice(0).reverse()) c.end(ok);
+  };
+  for (const t of ['Ukázka', 'Film', '• Film']) void io.setWindowTitle(t);
+  await wait();
+  const atOnce = calls.length;
+  const first = calls[0]?.title;
+  const all: string[] = [];
+  for (; calls.length; await wait()) for (const c of calls.splice(0).reverse()) (all.push(c.title), c.end(true));
+  eq('#851 titles asked for at once: one call at a time, the last one stays, the ones between are left out', [atOnce, first, all, shown], [1, 'Ukázka', ['Ukázka', '• Film'], '• Film']);
+  void io.setWindowTitle('• Film');
+  await wait();
+  eq('#851 the same title: not written again', calls.length, 0);
+  // A call that fails: the next one goes on, the same title is tried again
+  void io.setWindowTitle('Spadne');
+  await wait();
+  void io.setWindowTitle('Další');
+  calls.shift()?.end(false);
+  await settle();
+  const after = shown;
+  void io.setWindowTitle('Potíž');
+  await settle(false);
+  void io.setWindowTitle('Potíž');
+  await settle();
+  eq('#851 a call that fails: the last title asked for stays all the same', [after, shown], ['Další', 'Potíž']);
+
+  io.holdSaves?.(async (run) => {
+    order.push('waits');
+    try {
+      return await run();
+    } finally {
+      order.push('over');
+    }
+  });
+  for (const content of ['text', new Blob(['x'])]) {
+    for (const path of ['D:/v.txt', null]) {
+      order.length = 0;
+      const saving = io.saveFile('v.txt', content);
+      await wait();
+      const over = [...order];
+      answer(path);
+      eq(`#840 ${typeof content === 'string' ? 'a text' : 'a binary'} file ${path ? 'saved' : 'cancelled'}: the window waits from the dialog until it is there`, [over, await saving, order], [['waits'], !!path, path ? ['waits', 'written', 'over'] : ['waits', 'over']]);
+    }
+  }
+  io.holdSaves?.((run) => run());
+  page.document = doc0;
+  delete g.__TAURI_INTERNALS__;
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
