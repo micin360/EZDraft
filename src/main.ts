@@ -2153,7 +2153,8 @@ function textSettled(field: string) {
   unsay(goneKind(field));
   // The button pressed is hidden now: the keyboard goes on in the next message, else in the workspace.
   setTimeout(() => {
-    if (document.activeElement && document.activeElement !== document.body) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && !(at instanceof HTMLButtonElement && noticeBar.contains(at) && !at.offsetParent)) return;
     const next = noticeBar.hidden ? null : [...noticeBar.querySelectorAll('button')].find((b) => !b.hidden);
     const main = np('#main');
     if (!next) main.tabIndex = -1;
