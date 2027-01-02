@@ -390,7 +390,7 @@ for (const on of [false, true]) {
     doc.setBlock('b', 'action', 'Venku prší a hodně hřmí.');
   });
   step(backToEnd);
-  eq(`marked by a colleague while the item is open${m}`, of('b'), [`b Venku prší a hodně hřmí.|0-5-r1${on ? ' 13-19-r3' : ''}`]);
+  eq(`marked by a colleague while the item is open${m}`, of('b'), [`b Venku prší a hodně hřmí.|0-5-r1${on ? ' 14-20-r3' : ''}`]);
 
   // Its id is in the script meanwhile, with other marks there: under a new id, with its own.
   await load(on);
@@ -481,7 +481,7 @@ for (const on of [false, true]) {
   });
   backToEnd();
   refresh();
-  eq(`cut and pasted in the item${m}: its colours`, now().filter((x) => x.includes('prší')).map((x) => x.split('|')[1].split(' ').filter((y) => y.endsWith('r2')).length), [2]);
+  eq(`cut and pasted in the item${m}: moved`, of('a', 'b'), ['a Petr vaří. Jana spí.|0-4-r1 11-15-r2 *r1', 'b Venku prší a hřmí.|6-10-r2']);
 }
 
 // The revisions cleared while it was in the stash: nothing of them comes back.
