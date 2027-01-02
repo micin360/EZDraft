@@ -293,7 +293,7 @@ for (const [name, said, open, end] of kinds) {
 // ---- a save under way (#765): waited for, never without a way out
 {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const FAILED = 'Uložení na nové místo nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
+  const FAILED = 'Uložení souboru nebo přejmenování projektu se nezdařilo. Přesto okno zavřít?';
   const UNSAVED = 'Projekt není uložený. Opravdu chcete okno zavřít?';
   const open = () => [...document.querySelectorAll('dialog')].filter((d) => d.open).map((d) => d.getAttribute('aria-label'));
   const press = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('dialog.choose-dialog button')].find((b) => b.textContent === label)!.click();

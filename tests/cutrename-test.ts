@@ -23,6 +23,8 @@ let native = true;
 /** The app ends in the next rename, its folder renamed and its file not. */
 let ends = false;
 let hung = false;
+/** … or in the step between: the file has its new name, and the old one still. */
+let twice = false;
 /** Folders that can't be read. */
 const closed = new Set<string>();
 /** The folder dialog, the access to what it picked, the warning about a wide folder (#123). */
@@ -86,8 +88,19 @@ let latency = 0;
         const dir = norm(a.toDir ?? a.dir);
         if (!fs.existsSync(`${norm(a.dir)}/${a.file}`)) return { kind: 'missing' };
         if (a.toDir !== null && fs.existsSync(dir)) return { kind: 'exists' };
-        if (fs.existsSync(`${norm(a.dir)}/${a.toFile}`)) return { kind: 'exists' };
+        if (fs.existsSync(`${norm(a.dir)}/${a.toFile}`)) {
+          // (As the command does: one file under both names loses the old one.)
+          const [x, y] = [a.file, a.toFile].map((f) => fs.statSync(`${norm(a.dir)}/${f}`));
+          if (a.toDir !== null || x.ino !== y.ino || x.nlink < 2) return { kind: 'exists' };
+          fs.unlinkSync(`${norm(a.dir)}/${a.file}`);
+          return { kind: 'renamed', dir: `//?/${dir}`, file: a.toFile };
+        }
         if (a.toDir !== null) fs.renameSync(norm(a.dir), dir);
+        if (twice) {
+          twice = false;
+          fs.linkSync(`${dir}/${a.file}`, `${dir}/${a.toFile}`);
+          return new Promise(() => undefined);
+        }
         if (ends) {
           ends = false;
           return new Promise(() => undefined);
@@ -126,13 +139,15 @@ const lb = new FakeBusHub();
 let went: [string, string | null][] = [];
 let brought: [string, string | null][] = [];
 const short = (k: string | null) => k && k.replace(`local:${BASE}/`, '').replaceAll(EXT, '');
+/** Files of their own the projects got (what main.ts puts among the recent ones). */
+const made: string[] = [];
 type W = { id: string; shown: Project; store: InstanceType<typeof ProjectStore> };
 let ids = 0;
 const win = (): W => {
   const id = `W${++ids}`;
   const w = { id, shown: newProject() } as W;
   w.store = new ProjectStore(
-    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m), placeMoved: (a, b) => void brought.push([short(a)!, short(b)]) },
+    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m), placeMoved: (a, b) => void brought.push([short(a)!, short(b)]), madeFile: async (p: string) => void made.push(p) } as never,
     undefined,
     { locks: new ProjectLocks(lh.client(id), lb.client(id)), queue: new SyncQueue(), localIoWaitMs: 150 },
   );
@@ -620,7 +635,92 @@ native = true;
   eq('… the next opening finishes it', [await finish(c), Object.keys(tree('Zamek novy'))], ['Zamek novy', [`Zamek novy${EXT}`]]);
 }
 
-// ---- a folder picked for a project: closing the window waits from the moment it is confirmed, not over the dialog
+// ---- #841: the app ends when the file has its new name and the old one still
+{
+  /** [the place before, the one after]; `root`: a file outside a folder of its own. */
+  const ended = async (from: string, to: string, p: Project, alone = false) => {
+    const w = win();
+    await open(w, put(alone ? `${from}${EXT}` : `${from}/${from}${EXT}`, p));
+    twice = true;
+    void w.store.rename(to);
+    for (let i = 0; i < 400 && twice; i++) await wait(5);
+    lh.crash(w.id);
+    lb.crash(w.id);
+    return alone ? `${BASE}/${to}${EXT}` : `${BASE}/${to}/${to}${EXT}`;
+  };
+  const files = (dir: string) => Object.keys(tree(dir));
+  let path = await ended('Dvoje', 'Dvoje nove', project('Jeden.'));
+  const both = files('Dvoje nove');
+  let w = win();
+  await open(w, path);
+  await finish(w);
+  eq('#841 opened from its card: the old name is gone, the project whole', [both, tree('Dvoje nove'), w.store.name], [[`Dvoje nove${EXT}`, `Dvoje${EXT}`].sort(), { [`Dvoje nove${EXT}`]: 'Jeden.' }, 'Dvoje nove']);
+
+  await ended('Zaloha', 'Zaloha nova', project('Jeden.'));
+  const found = await win().store.movedOff({ kind: 'local', dir: `${BASE}/Zaloha`, file: `Zaloha${EXT}` });
+  eq('#841 found by its backup: gone before anything can be saved', [found?.name, files('Zaloha nova')], ['Zaloha nova', [`Zaloha nova${EXT}`]]);
+
+  // A file outside a folder of its own
+  await ended('Volny841', 'Volny841 novy', project('Jeden.'), true);
+  const alone = await win().store.movedOff({ kind: 'local', dir: BASE, file: `Volny841${EXT}` });
+  eq('#841 only the file renamed: it goes on under the new name', [alone?.name, alone?.own, fs.existsSync(`${BASE}/Volny841${EXT}`), read(`Volny841 novy${EXT}`).includes('Jeden.')], ['Volny841 novy', true, false, true]);
+
+  // Not one file any more: nothing goes
+  path = await ended('Ruzne', 'Ruzne nove', project('Starší.'));
+  const newer = fs.readFileSync(path, 'utf8').replace('Starší.', 'Novější.');
+  fs.unlinkSync(path);
+  fs.writeFileSync(path, newer);
+  w = win();
+  await open(w, path);
+  await finish(w);
+  eq('#841 saved since under one name: two files, both stay', tree('Ruzne nove'), { [`Ruzne${EXT}`]: 'Starší.', [`Ruzne nove${EXT}`]: 'Novější.' });
+  path = await ended('Kopie841', 'Kopie841 nova', project('Stejné.'));
+  const old = `${BASE}/Kopie841 nova/Kopie841${EXT}`;
+  const text = fs.readFileSync(old);
+  fs.unlinkSync(old);
+  fs.writeFileSync(old, text);
+  w = win();
+  await open(w, path);
+  await finish(w);
+  eq('#841 another file with the very same content: stays', files('Kopie841 nova').length, 2);
+  // No rename of the app’s: two names the user gave it stay
+  path = put(`Vlastni/Vlastni${EXT}`, project('Uživatel.'));
+  fs.linkSync(path, `${BASE}/Vlastni/Druhe${EXT}`);
+  w = win();
+  await open(w, path);
+  await finish(w);
+  eq('#841 two names without a rename of the app: both stay', files('Vlastni').length, 2);
+}
+
+// ---- #841: a project whose folder was renamed while the app was closed; then another one is opened
+{
+  const { ProjectOpener, OpenAttempts, saveAndLeave } = await import('../src/opening');
+  const restored = async (name: string, work: boolean) => {
+    const w = win();
+    const p = project('Uložené.');
+    w.shown = project('Nic.');
+    const host = { store: w.store, attempts: new OpenAttempts({ project: () => w.shown, store: w.store }), writer: { continueFrom() {} }, backups: {}, load: (x: Project) => void (w.shown = x), setDirty() {}, setPendingShared() {}, notify() {}, errMsg: String };
+    const path = put(`${name}/${name}${EXT}`, p);
+    await win().store.openLocal(path); // (the last run knew the file)
+    fs.renameSync(`${BASE}/${name}`, `${BASE}/${name} jinde`);
+    const r = await new ProjectOpener(host as never).openBackupData({ project: p, loc: { kind: 'local', dir: `${BASE}/${name}`, file: `${name}${EXT}` }, name, dirty: false, pending: work, guestPid: null, backupId: 'z', at: 1 } as never);
+    return { w, r: r.r, path };
+  };
+  let asks = 0;
+  const leave = (w: W) => saveAndLeave({ store: w.store, leave: async () => undefined, reconnect() {}, ask: async () => (asks++, false) });
+  const a = await restored('Zmizely', false);
+  eq('#841 the file gone, nothing unsaved: left without a question, nothing made at the old place', [a.r, a.w.store.loc.kind, await leave(a.w), asks, a.w.store.pending, fs.existsSync(a.path)], [true, 'local', true, 0, false, false]);
+  // Something written in it: asked
+  a.w.shown = { ...a.w.shown, blocks: [...a.w.shown.blocks, { id: 'n', type: 'action', text: 'Nové.' }] };
+  a.w.store.changed();
+  eq('#841 … written in since: asked', [await leave(a.w), asks, a.w.store.pending], [false, 1, true]);
+  asks = 0;
+  const b = await restored('Zmizely2', true);
+  eq('#841 … its backup had unsaved changes: asked', [await leave(b.w), asks, b.w.store.pending], [false, 1, true]);
+  for (const x of [a, b]) x.w.store.set({ kind: 'memory' }, 'konec');
+}
+
+// ---- a folder picked for a project: closing the window waits for the answer of the dialog too (#840)
 {
   const gate = <T>() => {
     let go!: (v: T) => void;
@@ -651,15 +751,20 @@ native = true;
     access = () => allow.p;
     let done = run(w, 'Kniha');
     await wait(20);
-    const over = [w.store.placing, await w.store.placed()];
+    const closed = w.store.placed().then((ok) => [ok, fs.existsSync(file), w.store.locKey]);
+    let gone = false;
+    void closed.then(() => (gone = true));
+    await wait(20);
+    const over = [w.store.placing, gone];
+    made.length = 0;
     pick.go({ path: folder, real: null });
     await wait(20);
     const slow = w.store.placing;
-    const closed = w.store.placed().then((ok) => [ok, fs.existsSync(file), w.store.locKey]);
     await wait(20);
     const early = fs.existsSync(file);
     allow.go();
-    eq(`#822 ${how}: nothing waits over the dialog; from the confirmed folder the window waits until the file is there`, [over, slow, early, await closed, !!(await done), w.store.placing], [[false, true], true, false, [true, true, `local:${file}`], true, false]);
+    eq(`#840 ${how}: the window closed before the dialog's answer waits until the file is there`, [over, slow, early, await closed, !!(await done), w.store.placing], [[true, false], true, false, [true, true, `local:${file}`], true, false]);
+    eq(`#848 ${how}: the host is told of the new file, once`, made, [file]);
 
     // Cancelled: nothing waits, nothing is granted
     const v = win();
@@ -667,8 +772,9 @@ native = true;
     granted.length = 0;
     done = run(v, 'Zrusena');
     await wait(20);
+    const off = v.store.placed();
     pick.go(null);
-    eq(`#822 ${how}: cancelled: nothing waits`, [await done, v.store.placing, await v.store.placed(), granted], [false, false, true, []]);
+    eq(`#840 ${how}: cancelled: the window closes at once, nothing failed`, [await off, await done, v.store.placing, granted], [true, false, false, []]);
 
     // The access to the folder fails: closing is told
     pick = gate();
@@ -695,7 +801,7 @@ native = true;
     await wait(20);
     const again = [v.store.placing, [...granted]];
     pick.go(null);
-    eq(`#822 ${how}: a wide folder: waited for at the warning, not over the dialog opened again; nothing granted`, [asked, again, await done, v.store.placing, granted], [[true, []], [false, []], false, false, []]);
+    eq(`#840 ${how}: a wide folder: waited for at the warning and over the dialog opened again; nothing granted`, [asked, again, await done, v.store.placing, granted], [[true, []], [true, []], false, false, []]);
     warn = gate();
     pick = gate();
     done = run(v, 'Siroka');
@@ -717,7 +823,39 @@ native = true;
   dialog = async () => null;
   access = async () => undefined;
   const main = fs.readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
-  eq('main.ts: a branch beside its project: the same after the access to the folder', /await store\.afterPick\(async \(chosen\) => \{[^\n]*\n[^\n]*uložit větev', chosen \}\)\)\) throw e;\n\s*await store\.createLocal\(title, parent, still\);/.test(main) && main.includes("title: 'Potvrďte přístup ke složce', chosen })"), true);
+  // The access to the project's file confirmed (Ctrl+S, a save refused)
+  {
+    const w = win();
+    await open(w, put(`Pristup/Pristup${EXT}`, project('P.')));
+    const q = gate<boolean>();
+    (w.store as unknown as { host: { accessNeeded: () => Promise<boolean> } }).host.accessNeeded = () => q.p;
+    const asked = w.store.confirmAccess();
+    await wait(5);
+    const waits = w.store.placing;
+    q.go(true);
+    await asked;
+    eq('#840 access to the file: waited for, then the project is to be saved', [waits, w.store.placing, w.store.pending], [true, false, true]);
+    await w.store.flush();
+  }
+  // Every way to a file of its own tells it (#848): a colleague's project copied, a branch
+  {
+    const w = win();
+    w.shown = project('Kolegův.');
+    w.store.set({ kind: 'memory' }, 'Od kolegy');
+    dialog = async () => ({ path: TMP, real: null });
+    warned = async () => ALLOW_WIDE_LABEL;
+    made.length = 0;
+    await w.store.saveAsLocal(undefined, async () => undefined);
+    await w.store.createLocal('Vetev', TMP);
+    eq('#848 a copy of a colleague’s project, a branch: told once each', made, [`${TMP}/Od kolegy/Od kolegy${EXT}`, `${TMP}/Vetev/Vetev${EXT}`]);
+    const { addRecent, recentFiles } = await import('../src/templates');
+    localStorage.removeItem('aidraft.recent');
+    addRecent('D:\\Hry\\Nova\\Nova.aidraft.json', 'Nova.aidraft.json');
+    addRecent('d:/Hry/Nova/Nova.aidraft.json', 'Nova.aidraft.json');
+    eq('#848 a file is among the recent ones once, however its path is written', recentFiles().map((r) => r.path), ['d:/Hry/Nova/Nova.aidraft.json']);
+    eq('#848 main.ts: outside Documents/AIDraft', [main.includes('madeFile: (path) => noteRecent(path),'), main.includes('if (!within(path, await store.localBase())) addRecent(path, baseName(path));'), main.includes('holdSaves((run) => store.place(run));')], [true, true, true]);
+  }
+  eq('main.ts: a branch beside its project: the same after the access to the folder', /await store\.place\(async \(\) => \{[^\n]*\n[^\n]*uložit větev' \}\)\)\) throw e;\n\s*await store\.createLocal\(title, parent, still\);/.test(main) && main.includes("title: 'Potvrďte přístup ke složce' })"), true);
 }
 
 // ---- a network folder, how long the reading takes
