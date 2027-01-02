@@ -1,12 +1,13 @@
 // Zpět / Znovu of the workspaces next to a collaborator (#829, D-278): a step takes back only its own change. Every
 // written text of Nástěnka, Záběry, Překlad and Natáčení: a collaborator writes before, after, around and into the place.
 import { boardEntries, BoardHistory } from '../src/boardhistory';
+import { addNote, addRef, researchEntries, ResearchHistory, updateNote } from '../src/research';
 import { scheduleEntries, ScheduleHistory } from '../src/schedulehistory';
 import { shotEntries, ShotHistory } from '../src/shots';
 import { applySharedBoard, newBeat } from '../src/story';
 import { trEntries, TrHistory } from '../src/translation';
 import { rebaseFields, rebaseJson } from '../src/undorebase';
-import { CHRONO_LABEL_MAX, LINK_LABEL_MAX, newProject, SEQ_NAME_MAX, SHOT_DESC_MAX, SHOT_MOVE_MAX, SHOT_NAME_MAX, TRANSLATION_TEXT_MAX, type Project } from '../src/types';
+import { CHRONO_LABEL_MAX, LINK_LABEL_MAX, newProject, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, RNOTE_TITLE_MAX, SEQ_NAME_MAX, SHOT_DESC_MAX, SHOT_MOVE_MAX, SHOT_NAME_MAX, TRANSLATION_TEXT_MAX, type Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -40,6 +41,8 @@ const project = (): Project => {
   p.shots = [{ id: 'z1', sceneId: 's1', name: '', size: '', angle: '', move: '', description: '' }];
   p.translations = [{ id: 'en:a1', b: 'a1', l: 'en', text: '', h: 'h1' }];
   p.schedule.days = [{ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'b1', isBanner: true, bannerKind: 'move', label: '', rank: 1 }] }];
+  addNote(p, { title: 'T' });
+  addRef(p, { title: 'T' });
   return p;
 };
 
@@ -93,6 +96,11 @@ const schedule = (p: Project): App => {
   return plain(p, () => scheduleEntries(p.schedule), { record: (b) => h.record(b, p.schedule, 'krok', scenes, {}), step: (dir) => h.step(dir, p.schedule, scenes).r as Done, seal: () => h.seal() });
 };
 
+const research = (p: Project): App => {
+  const h = new ResearchHistory();
+  return plain(p, () => researchEntries(p), { record: (b) => void h.record(b, p), step: (dir) => h[dir](p), seal: () => h.seal() });
+};
+
 /** A written text: where it is, its longest length, another field of the same item, and the item's deletion. */
 interface Text {
   name: string;
@@ -116,6 +124,8 @@ const TEXTS: Text[] = [
   ...([['name', SHOT_NAME_MAX], ['move', SHOT_MOVE_MAX], ['description', SHOT_DESC_MAX]] as const).map(([key, max]): Text => ({ name: `záběr: ${key}`, app: shots, of: (p) => rec(p.shots![0]), key, max, other: ['size', 'ms', 'cu'], drop: (p) => void (p.shots = []) })),
   { name: 'překlad', app: translation, of: (p) => rec(p.translations![0]), key: 'text', max: TRANSLATION_TEXT_MAX, other: ['h', 'h2', 'h3'], drop: (p) => void (p.translations = []) },
   ...['title', 'notes'].map((key): Text => ({ name: `natáčecí den: ${key}`, app: schedule, of: (p) => rec(p.schedule.days[0]), key, other: ['date', '2027-01-02', '2027-01-03'], drop: (p) => void (p.schedule.days = []) })),
+  ...([['title', RNOTE_TITLE_MAX], ['text', RNOTE_TEXT_MAX], ['quote', RNOTE_QUOTE_MAX]] as const).map(([key, max]): Text => ({ name: `rešerše: ${key}`, app: research, of: (p) => rec(p.research!.notes[0]), key, max, other: [key === 'title' ? 'quote' : 'title', 'ms', 'cu'], drop: (p) => void (p.research!.notes = []) })),
+  { name: 'zdroj', app: research, of: (p) => rec(p.research!.refs[0]), key: 'title', other: ['year', '1999', '2001'], drop: (p) => void (p.research!.refs = []) },
   { name: 'oddělovač', app: schedule, of: (p) => rec(p.schedule.days[0]?.items[0]), key: 'label', other: ['bannerKind', 'lunch', 'note'], drop: (p) => void (p.schedule.days[0].items = []) },
 ];
 
@@ -297,7 +307,7 @@ for (const T of TEXTS) {
   b.canvas.chrono![id] = { o: 'q', l: 'kolega' };
   h.commit(boardEntries(b));
   h.undo(b);
-  eq('a card put into the chronology, labelled by them: the label stays', b.canvas.chrono![id], { o: 'm', l: 'kolega' });
+  eq('a card put into the chronology, labelled by them: the label stays', [b.canvas.chrono![id]?.o, b.canvas.chrono![id]?.l], ['m', 'kolega']);
 }
 // … and when they move it as well, Zpět goes to their place
 {
@@ -403,6 +413,35 @@ for (const T of TEXTS) {
   eq('… and again', [a.step('redo'), a.step('redo'), s().name], ['ok', 'ok', 'Prijezd auta']);
 }
 
+// Rešerše: the time of the last edit is nobody's conflict
+{
+  const p = project();
+  const a = research(p);
+  const n = () => p.research!.notes[0];
+  updateNote(p, n().id, { text: WAS }, '2027-01-01T10:00:00.000Z');
+  a.mine(() => void updateNote(p, n().id, { text: NOW }, '2027-01-01T11:00:00.000Z'));
+  a.theirs(() => void updateNote(p, n().id, { text: `${NOW} tam` }, '2027-01-01T12:00:00.000Z'));
+  eq('a note edited by both at other times: back', [a.step('undo'), n().text, n().updated], ['ok', `${WAS} tam`, '2027-01-01T12:00:00.000Z']);
+}
+// A card's place on the canvas is one value
+{
+  const p = project();
+  const a = board(p);
+  const [x] = p.beatBoard.beats.map((b) => b.id);
+  a.mine(() => void (p.beatBoard.canvas.pos![x] = { x: 10, y: 10 }));
+  a.theirs((q) => void (q.beatBoard.canvas.pos![x] = { x: 99, y: 10 }));
+  eq('a card moved by both on the canvas: theirs stays', [a.step('undo'), p.beatBoard.canvas.pos![x]], ['skipped', { x: 99, y: 10 }]);
+}
+// Natáčení: two days in one step, all or nothing
+{
+  const p = project();
+  p.schedule.days.push({ ...clone(p.schedule.days[0]), id: 'd2', items: [] });
+  const a = schedule(p);
+  a.mine(() => p.schedule.days.forEach((d) => (d.callTime = '07:00')));
+  a.theirs(() => void (p.schedule.days[1].callTime = '09:00'));
+  eq('schedule: one of two days changed by them – neither goes back', [a.step('undo'), p.schedule.days.map((d) => d.callTime)], ['skipped', ['07:00', '09:00']]);
+}
+
 // --- the shared function
 const T1 = { t: 100 };
 const f = (from: string, to: string, cur: string) => rebaseFields({ t: from }, { t: to }, { t: cur }, T1)?.t ?? null;
@@ -418,6 +457,7 @@ eq('the nearest word rewritten, and more elsewhere: not certain', f('a b c d e f
 eq('two words off is enough', f('a b c d e f', 'a b X d e f', 'z a b c d e Q'), 'z a b X d e Q');
 eq('my several places with their one', f('a b c d e f g h', 'X b c d e f g Y', 'a b c d Q f g h'), 'X b c d Q f g Y');
 eq('a field gone by the step goes', rebaseFields({ t: 'a', x: 1 }, { t: 'a' }, { t: 'b', x: 1 }, T1), { t: 'b' });
+eq('… not left there empty', Object.keys(rebaseFields({ t: 'a', x: 1 }, { t: 'a' }, { t: 'b', x: 1 }, T1)!), ['t']);
 eq('a field of the prototype is no text', rebaseFields({ toString: 'a b c' }, { toString: 'a X c' }, { toString: 'a b c d' }, {}), null);
 eq('added or deleted: null', [rebaseJson(undefined, '{}', '{}', T1), rebaseJson('{}', undefined, '{}', T1), rebaseJson('{}', '{}', undefined, T1)], [null, null, null]);
 {
