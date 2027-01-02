@@ -389,7 +389,7 @@ export class ScriptEditor {
       const view = this.root.closest('.scroll');
       if (!view || !(e.target instanceof Node)) return;
       if (e.type === 'scroll' ? e.target === view && view.scrollTop !== this.heldTop : view.contains(e.target)) this.scrolledAt = performance.now();
-      if (e.type.startsWith('touch')) this.touching = (e as TouchEvent).touches?.length ? e.target : null;
+      if (e.type.startsWith('touch')) this.touching = (e as TouchEvent).touches?.length && view.contains(e.target) ? e.target : null;
     };
     for (const type of ['scroll', 'wheel', 'touchstart', 'touchend', 'touchcancel']) document.addEventListener(type, scrolls, { capture: true, passive: true });
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
@@ -715,10 +715,7 @@ export class ScriptEditor {
 
   /** The id of the paragraph with the caret (else the last caret's), for what is put there after a dialog (#575). */
   caretParagraph(): string | undefined {
-    let el = this.getCaret()?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : undefined);
-    // Its paragraph is gone (#839): under the one above that place, not under the next one.
-    const p = this.lost;
-    if (p && !p.after && p.el === el && this.lockFrom === null) el = (el.previousElementSibling as HTMLElement | null) ?? el;
+    const el = this.getCaret()?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : undefined);
     if (el && !el.dataset.id) el.dataset.id = uid();
     return el?.dataset.id;
   }
@@ -740,7 +737,9 @@ export class ScriptEditor {
     const lb = this.lockIndex();
     if (at && lb >= 0 && els.indexOf(at) < lb) return false;
     this.record();
-    const reuse = !!at && (this.typeOf(at) === 'action' || this.typeOf(at) === 'general') && textOf(at).trim() === '';
+    // The caret only stands at it, its paragraph is gone (#839): the picture goes to that place, as what is written does.
+    const lost = this.lost?.el === at ? this.lost : null;
+    const reuse = !!at && !lost && (this.typeOf(at) === 'action' || this.typeOf(at) === 'general') && textOf(at).trim() === '';
     let last: HTMLElement | null = at;
     list.forEach((img, i) => {
       let el: HTMLElement;
@@ -751,7 +750,10 @@ export class ScriptEditor {
         if (!el.dataset.id) el.dataset.id = uid();
       } else {
         el = this.makeEl('image', '');
-        if (last) last.after(el);
+        if (i === 0 && lost && !lost.after) {
+          lost.el.before(el);
+          if (this.lockFrom !== null && this.lockFrom === lost.el.dataset.id) this.lockFrom = el.dataset.id!;
+        } else if (last) last.after(el);
         else this.root.append(el);
       }
       this.meta.set(el.dataset.id!, { ...this.meta.get(el.dataset.id!), img });

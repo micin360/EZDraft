@@ -327,6 +327,17 @@ w.ed.undo();
 await gone1();
 w.ed.insertImages([{ media: 'm1' } as never], w.ed.caretParagraph());
 eq('a picture: where the paragraph was, not under the next heading', w.ed.getBlocks().slice(0, 3).map((b) => b.type), ['scene', 'image', 'scene']);
+await w.load();
+w.caret('a1', 7);
+w.ed.setWriteLock(true);
+w.theirs(without('s1', 'a1'));
+eq('… with „Jen piš dál“, above everything else', [w.ed.insertImages([{ media: 'm1' }, { media: 'm2' }] as never, w.ed.caretParagraph()), w.ed.getBlocks().slice(0, 3).map((b) => b.type), w.ed.writeLocked], [true, ['image', 'image', 'scene'], true]);
+w.ed.setWriteLock(false);
+await w.load([...START(), B('a5', '')]);
+w.caret('a3', 3);
+w.theirs(without('a3'));
+w.ed.insertImages([{ media: 'm1' } as never], w.ed.caretParagraph());
+eq('… an empty line of theirs stays', w.ed.getBlocks().slice(5).map((b) => [b.id === 'a5', b.type]), [[false, 'image'], [true, 'action']]);
 
 // ---- a format, smart typing
 await gone1();
@@ -611,6 +622,13 @@ for (const [what, id, steps] of OTHERS)
     theirs(LINES);
     eq(`a touch ${how}: held again`, top(win.el('p40')), c);
   }
+  await open('p40', 'p38');
+  const away = new Event('touchstart', { bubbles: true });
+  Object.defineProperty(away, 'touches', { value: [{}] });
+  button.dispatchEvent(away);
+  const beside = top(win.el('p40'));
+  theirs(LINES);
+  eq('a finger on a panel: held', top(win.el('p40')), beside);
   await open('p40', 'p38');
   view.scrollTop += 7;
   view.dispatchEvent(new Event('scroll'));
