@@ -1103,7 +1103,7 @@ for (const [name, then, split, want] of [
 }
 
 // ------------------------------------------------------------------ what a closed window left (#809)
-for (const how of ['put right', 'only read', 'not shown', 'written on'] as const) {
+for (const how of ['put right', 'only read', 'not shown', 'written on', 'written on again'] as const) {
   const p: Project = newProject([]);
   const now = 'Mlha. loďka';
   p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
@@ -1126,15 +1126,31 @@ for (const how of ['put right', 'only read', 'not shown', 'written on'] as const
       return () => void (jobs = jobs.filter((x) => x !== j));
     },
   });
+  const write = (text: string, mine: boolean) => {
+    const note = (p.research as unknown as { notes: { text: string }[] }).notes[0];
+    const was = note.text;
+    if (!mine) s.before();
+    note.text = text;
+    if (mine) s.typed(PLACE, text, was);
+    else s.look();
+  };
+  const run = () => {
+    for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());
+  };
+  if (how === 'written on again') {
+    // (Before all has come they wrote there, and it was over.)
+    write(`${now} a`, true);
+    write(`Ráno. ${now} a`, false);
+    run();
+  }
   s.opened();
   eq(`${how}: not before everything has come`, [looked, p.mergeConflicts?.length ?? 0], [[], 0]);
   if (how === 'only read') readOnly = true;
-  if (how === 'written on') {
-    time = 1_000;
-    (p.research as unknown as { notes: { text: string }[] }).notes[0].text = `${now} a`;
-    s.typed(PLACE, `${now} a`, now);
+  if (how === 'written on' || how === 'written on again') {
+    time += 1_000;
+    write(how === 'written on' ? `${now} a` : `Ráno. ${now} a pes`, true);
   }
-  for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());
+  run();
   const told = (p.mergeConflicts ?? []).some((c) => [c.kept, c.other].includes('Mlha. zvon'));
   eq(`${how}: ${how === 'only read' || how === 'not shown' ? 'nothing changed, looked at another time' : 'the word is told, looked at'}`, [told, looked], how === 'only read' || how === 'not shown' ? [false, []] : [true, [['7']]]);
 }

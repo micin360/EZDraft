@@ -101,7 +101,8 @@ for (const minutes of [0, 2, 15]) {
     // (The first word at once, as one edit; then on.)
     type(all[0], minutes * 60_000 + 100, ' zvon', 'řekou', 20);
     type(all[0], minutes * 60_000 + 600, ' zní dál', 'zvon');
-    clock.at(minutes * 60_000 + 600 + 8 * 150 + 10, () => all[0].close(false, lossy));
+    // (All the letters are in the document, what the last ones were written over is not in the database.)
+    clock.at(minutes * 60_000 + 600 + 7 * 150 + (lossy ? PUSH_MS + 10 : 10), () => all[0].close(lossy, lossy));
     clock.run();
     type(all[1], minutes * 60_000 + 1_000, ' a pára', 'Ranní');
     clock.run();
@@ -111,6 +112,40 @@ for (const minutes of [0, 2, 15]) {
     eq(`written ${minutes} min after what was there, opened ${minutes} min later${lossy ? ', the last rows lost' : ''}: all the window wrote last`, back.left, [[`${was}.`, `${was} zvon zní dál.`]]);
     eq('… nothing to put right', [back.text, back.records(), back.told], ['Ranní a pára mlha hodiny leží nad řekou zvon zní dál.', [], []]);
   }
+}
+// … also when a letter was written meanwhile elsewhere, over what another one left there long ago.
+{
+  const { clock, all, type } = two();
+  const [a, b] = all;
+  const at = (d: Device, t: number, i: number) => clock.at(t, () => void (d.field = FIELDS[i]));
+  b.field = FIELDS[1];
+  type(b, 0, ' hodiny', 'mlha');
+  clock.run();
+  b.field = FIELDS[0];
+  const t0 = 15 * 60_000;
+  type(a, t0, ' zvon', 'řekou', 20);
+  at(a, t0 + 400, 1);
+  type(a, t0 + 410, 's', 'řekou');
+  at(a, t0 + 700, 0);
+  type(a, t0 + 710, ' pes', 'zvon', 20);
+  clock.at(t0 + 1_000, () => a.close());
+  type(b, t0 + 4_000, ' a pára', 'Ranní');
+  clock.run();
+  const back = a.reopen(11);
+  clock.run();
+  eq('a letter written elsewhere over an old text: all the window wrote last here', back.left, [[NOTE, 'Ranní mlha leží nad řekou zvon pes.']]);
+}
+// Its last letters went over a version not read yet: what came with that one is not the user's.
+{
+  const { clock, all, type } = two();
+  const [a, b] = all;
+  type(a, 100, ' zvon', 'řekou');
+  type(b, 410, ' a pára', 'Ranní', 20);
+  clock.at(800, () => a.close());
+  clock.run();
+  const back = a.reopen(11);
+  clock.run();
+  eq('the last letters over a version not read yet: only what the user wrote', [back.left, back.text, back.records()], [[[NOTE, 'Ranní mlha leží nad řekou zvon.']], 'Ranní a pára mlha leží nad řekou zvon.', []]);
 }
 // The user decided, then wrote one more word at once and closed: only that one is looked at.
 {
