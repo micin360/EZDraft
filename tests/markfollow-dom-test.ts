@@ -1339,6 +1339,36 @@ for (const back of [false, true]) {
   eq('#849 … that one back: all the same', [e.where(), f.where(), openedNow(e)], [want, want, [want, want, want]]);
 }
 {
+  // Corrected when all of the text was known, after letters whose number could mean another same word too.
+  const wrong: string[] = [];
+  for (const n of [5, 11, 12, 13, 20, 24, 26, 40])
+    for (const how of ['stays', 'goes', 'writes on'] as const) {
+      await crashed();
+      f.type(0, 'Ano');
+      f.push(true);
+      e.receive(f);
+      f.type(0, FILL.slice(0, n));
+      f.push();
+      e.receive(f);
+      e.now += 6_000;
+      e.push(true);
+      f.receive(e);
+      let want = MID + N + 3 + n;
+      const at = [f.where()];
+      if (how !== 'goes') for (let i = 0; i < 3; i++) exchange(e, f);
+      watch([f], ['f'], 200_000);
+      if (how === 'writes on') {
+        f.type(0, 'Oh. ');
+        want += 4;
+        f.push(true);
+        for (let i = 0; i < 4; i++) exchange(e, f);
+      }
+      at.push(f.where(), openedNow(f)[0]);
+      if (at[0] !== MID + N + 3 + n || at[1] !== want || at[2] !== want) wrong.push(`${n}, ${how}: ${JSON.stringify(at)} ≠ ${want}`);
+    }
+  eq('#849 corrected knowing all of the text: that place stays, whoever goes', wrong.slice(0, 4), []);
+}
+{
   // Two corrections, each of an earlier text; the second one is on another same word of the first text.
   await crashed();
   f.type(0, 'Ano');

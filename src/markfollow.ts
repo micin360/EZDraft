@@ -345,19 +345,23 @@ export class MarkFollower {
     this.past.set(id, texts.slice(-PAST_MAX));
   }
   /**
-   * The place `m` is of a text this element had since the guess was written: where it is in the last one – `own` when that is one
-   * of the possible places, else by the oldest such text.
+   * The place `m` is of a text this element had since the guess was written: where it is in the last one. More than one such place
+   * = not `sure`: `own` when it is among them, else `m` as it is, when it holds.
    */
-  private fromPast(m: Place, own?: number): number | null {
+  private fromPast(m: Place, own?: number): { start: number; sure: boolean } | null {
     const texts = this.past.get(m.blockId) ?? [];
-    const found: number[] = [];
+    const found = new Set<number>();
     for (let i = 0; i < texts.length; i++) {
       if (!isAt(texts[i], m)) continue;
       let start: number | undefined = m.start;
       for (let j = i; start !== undefined && j + 1 < texts.length; j++) start = carry(start, start + m.quote.length, m.quote, texts[j], texts[j + 1])?.start;
-      if (start !== undefined) found.push(start);
+      if (start !== undefined) found.add(start);
     }
-    return own !== undefined && found.includes(own) ? own : (found[0] ?? null);
+    if (own !== undefined && found.has(own)) return { start: own, sure: true };
+    if (!found.size) return null;
+    // (Of a very long writing the first texts are not here any more.)
+    if (found.size === 1 && texts.length < PAST_MAX) return { start: [...found][0], sure: true };
+    return { start: found.has(m.start) ? m.start : [...found][0], sure: false };
   }
   /** What was believed of a mark is not right: Zpět does not put it back there. */
   private forget(key: string, id: string) {
@@ -502,9 +506,9 @@ export class MarkFollower {
         this.owed.delete(key);
         this.forget(key, m.blockId);
         const at = this.fromPast(m, k.found ? to.start : undefined);
-        k.found = at !== null;
+        k.found = !!at?.sure;
         if (k.found) this.late.set(key, { by: this.host.senders?.() ?? new Set() });
-        return this.at(m, at ?? to.start);
+        return this.at(m, at?.start ?? to.start);
       }
     }
     if (m.start === to.start && m.end === to.start + m.quote.length) {
