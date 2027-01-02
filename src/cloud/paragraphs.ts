@@ -35,6 +35,7 @@ import type { Ancestors } from './overwrites';
 import { besides, conflictRecord, isBesides, MERGED_MAP, mergeRecords } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, forgetText, goneNotes, leaveNote, type NoteAt, noteIndex, noteNow, notesAt, noteWriters, placedNotes, strayIn, unseenText } from './noterecords';
 import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
+import { shiftStashMarks } from './stashmarks';
 import { attrsFormat, readSpans } from './textfmt';
 import { redo, untouched } from './twocopies';
 
@@ -3313,6 +3314,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (col === 'sblk') stashed(x, next, asIs);
       if (stableStringify(next) !== stableStringify(x)) {
         if (col === 'alt' && next.text !== x.text) keepSaved(s.id, item, stableStringify(x));
+        shiftStashMarks(doc, col, item, doc.getMap<string>(col).get(item), stableStringify(next));
         doc.getMap<string>(col).set(item, stableStringify(next));
         wrote = true;
       }

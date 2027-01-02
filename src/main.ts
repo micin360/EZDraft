@@ -1236,6 +1236,8 @@ const stashView: StashView = new StashView($('#stash-panel'), {
   lost: lostEdit,
   editor,
   project: () => state.project,
+  revisions: { stashed: (x) => revisions.stashed(x), caughtUp: (ids, blocks) => revisions.caughtUp(ids, blocks) },
+  marked: () => void (marksMoved = true),
   refused,
   readOnly: isReadOnly,
   sync: () => refresh(),
@@ -2908,7 +2910,7 @@ const cloud = new CloudController({
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
-    const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById()), state.project, p);
+    const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById(), state.project.revisions.marks), state.project, p);
     applyRemoteProject(p, live, true);
     keepTyped(typed);
   },
