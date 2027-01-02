@@ -572,6 +572,26 @@ write(message(), '');
 await open();
 await wait(5);
 eq('two texts, shared here, ended elsewhere: both come back, one after the other', [first, message().value, records().length], ['K souboru', 'Čekající', 1]);
+{
+  const before = new Map(data);
+  data.clear();
+  const s = new UnsentStore({ storage: kv, locks: null, now });
+  s.slot('drive:A1', 'boris').save({ chat: { t: 'Borisův' } });
+  s.move('drive:A1', 'shared:S1');
+  s.move('shared:S1', 'mem:okno');
+  s.drop('mem:okno');
+  eq('sharing of a project with a file ended in a window without it: the text goes back to the file', records().map((r) => r.project), ['drive:A1']);
+  s.move('drive:A1', 'shared:S1');
+  s.move('shared:S1', 'drive:A1');
+  s.move('drive:A1', 'drive:G1');
+  const got: string[] = [];
+  const find = (at: string) => s.take(s.slot(at, 'boris'), () => true, () => (got.push(at), []), () => ({}));
+  await find('drive:A1');
+  await find('drive:G1');
+  eq('… renamed after the sharing: found by the new place only', got, ['drive:G1']);
+  data.clear();
+  for (const [k, v] of before) data.set(k, v);
+}
 // An own project without a file: the copy takes only its own text, the end of the sharing all of them
 place = 'shared:F2';
 await swap('shared:F2');

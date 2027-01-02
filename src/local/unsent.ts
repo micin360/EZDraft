@@ -185,11 +185,19 @@ export class UnsentStore {
     return { held, left };
   }
 
-  /** The project's place changed (renamed): its texts go with it. */
+  /**
+   * The project's place changed (renamed, shared): its texts go with it. The file is known only of a shared one; what
+   * belongs to a file goes back to it, never to a window's unsaved project (`mem:`).
+   */
   move(from: string, to: string) {
     for (const id of this.ids()) {
       const r = this.read(id);
-      if (r && sameProject(r.project, from)) this.write(id, { ...r, project: to, ...(to.startsWith('shared:') && !from.startsWith('mem:') ? { file: r.file ?? from } : {}) });
+      if (r && sameProject(r.project, from)) {
+        const { file, ...rest } = r;
+        const f = file ?? (from.startsWith('mem:') ? undefined : from);
+        if (to.startsWith('shared:')) this.write(id, { ...rest, project: to, ...(f ? { file: f } : {}) });
+        else this.write(id, { ...rest, project: to.startsWith('mem:') && file ? file : to });
+      }
       else if (r?.file && sameProject(r.file, from)) this.write(id, { ...r, file: to });
     }
   }
