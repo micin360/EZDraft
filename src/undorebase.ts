@@ -80,14 +80,28 @@ function placesOf(base: string, text: string): Place[] {
   return [{ at: p, end: oldEnd, ins }];
 }
 
-/** Everywhere the change may have been made with the same result (one of two same lines deleted: either of them). */
+/**
+ * Everywhere the change may have been made with the same result (one of two same lines deleted: either of them). A
+ * difference is always found at the last such place.
+ */
 function reach(base: string, { at, end, ins }: Place): [number, number] {
   if (ins && at < end) return [at, end];
   const x = ins || base.slice(at, end);
-  let [l, r] = [0, 0];
+  let l = 0;
   while (l < at && base[at - 1 - l] === x[x.length - 1 - (l % x.length)]) l++;
-  while (end + r < base.length && base[end + r] === x[r % x.length]) r++;
-  return [at - l, end + r];
+  return [at - l, end];
+}
+
+const blank = (c: string | undefined) => c !== undefined && /\s/.test(c);
+/** Start of the word `i` is in or right after. */
+function wordStart(s: string, i: number): number {
+  while (i > 0 && !blank(s[i - 1])) i--;
+  return i;
+}
+/** End of the word `i` is in or right before. */
+function wordEnd(s: string, i: number): number {
+  while (i < s.length && !blank(s[i])) i++;
+  return i;
 }
 
 /** Whether two changes can't be put together for certain: one may be where the other is, or both are in one number. */
@@ -95,10 +109,10 @@ function meet(base: string, a: Place, b: Place): boolean {
   const [[a1, a2], [b1, b2]] = [reach(base, a), reach(base, b)];
   if (a1 <= b2 && b1 <= a2) return true;
   const [l, r] = a.at < b.at ? [a, b] : [b, a];
-  const between = base.slice(l.end, r.at);
-  const word = `${/\S*$/.exec(base.slice(0, l.at))![0]}${base.slice(l.at, r.end)}${l.ins}${r.ins}${/^\S*/.exec(base.slice(r.end))![0]}`;
-  // („10 000“, „1 3/8“, „3. 5.“: one number with spaces.)
-  return /\d/.test(word) && (!/\s/.test(between) || !/[^\d\s.,:/–-]/.test(between));
+  const number = (x: Place) => /\d/.test(base.slice(wordStart(base, x.at), wordEnd(base, x.end)) + x.ins);
+  // („10 000“, „1 3/8“, „1h 30m“: one number with spaces – no word of letters only stands between.)
+  const words = base.slice(l.end, r.at).split(/\s+/).slice(1, -1);
+  return number(l) && number(r) && words.every((w) => /\d/.test(w) || !/\p{L}/u.test(w));
 }
 
 /**
@@ -120,8 +134,10 @@ function mergePlaces(base: string, mine: string, theirs: string): string | null 
   for (const l of L) {
     if (R.some((r) => meet(base, l, r))) return null;
     if (one !== null) continue;
-    const from = l.at - (/\S+\s*$/.exec(base.slice(0, l.at))?.[0].length ?? 0);
-    const to = l.end + (/^\s*\S+/.exec(base.slice(l.end))?.[0].length ?? 0);
+    let [from, to] = [l.at, l.end];
+    while (from > 0 && blank(base[from - 1])) from--;
+    while (to < base.length && blank(base[to])) to++;
+    [from, to] = [wordStart(base, from), wordEnd(base, to)];
     if (R.some((r) => from <= r.end && r.at <= to)) return null;
   }
   return one ?? [...L, ...R].sort((a, b) => b.at - a.at).reduce((s, x) => s.slice(0, x.at) + x.ins + s.slice(x.end), base);
@@ -174,7 +190,7 @@ export const isDone = (cur: ReadonlyMap<string, string>, set: ReadonlyMap<string
  */
 export function noteDone(from: Map<string, string | undefined>, to: Map<string, string | undefined>, was: ReadonlyMap<string, string>, set: ReadonlyMap<string, string | undefined>, only: RegExp): void {
   for (const [k, v] of set) {
-    if (!only.test(k) || was.get(k) === from.get(k)) continue;
+    if (!only.test(k) || (was.get(k) === from.get(k) && v === to.get(k))) continue;
     from.set(k, was.get(k));
     to.set(k, v);
   }

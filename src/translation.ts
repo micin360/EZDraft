@@ -358,7 +358,6 @@ export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boo
     set.set(k, v);
   }
   if (isDone(cur, set)) return false;
-  noteDone(from, to, cur, set, /^tr:/);
   const list = ensureTranslations(p);
   const index = new Map<string, number>(list.map((t, i) => [`tr:${t.id}`, i]));
   const remove = new Set<string>();
@@ -373,6 +372,7 @@ export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boo
     else list[i] = t;
   }
   if (remove.size) p.translations = list.filter((t) => !remove.has(`tr:${t.id}`));
+  noteDone(from, to, cur, set, /^tr:/);
   return true;
 }
 

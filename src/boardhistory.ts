@@ -365,7 +365,7 @@ export class BoardHistory {
     const cur = boardEntries(b);
     const set: Change = new Map();
     const left: string[] = [];
-    // A beat is removed only when nothing that belongs to it changed since the step (discussion,
+    // A beat is removed only when neither it nor anything that belongs to it changed since the step (discussion,
     // image, canvas position, card type) – else removing it would take that work with it.
     const blocked = new Set<string>();
     for (const [k, v] of to) {
@@ -373,7 +373,7 @@ export class BoardHistory {
       const id = k.slice(5);
       const comFrom = from.get(`com:${id}`) ?? '[]';
       const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`, `tag:${id}`, `wrk:c:${id}`];
-      if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
+      if (cur.get(k) !== from.get(k) || cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
     // Likewise an act is removed only when none of its sequences changed since the step (a colleague's
     // sequence added to it meanwhile would go with it – D-057, D-142).
@@ -402,17 +402,32 @@ export class BoardHistory {
       if (cur.get(`wrk:q:${k.slice(4)}`) !== from.get(`wrk:q:${k.slice(4)}`)) blocked.add(k);
     }
     const owner = (k: string) => (k.startsWith('wrk:c:') ? k.slice(6) : /^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
-    // A card never goes back into a line a collaborator deleted meanwhile.
+    // … and it keeps its links, unless the card at the other end goes.
+    for (const [k, v] of to) {
+      if (!k.startsWith('link:') || v !== undefined || !cur.has(k)) continue;
+      const { f, t } = JSON.parse(cur.get(k)!) as CanvasLink;
+      const ends = [f, t].filter((x): x is string => !!x);
+      if (ends.some((x) => blocked.has(x)) && ends.every((x) => blocked.has(x) || !to.has(`beat:${x}`) || to.get(`beat:${x}`) !== undefined)) blocked.add(k);
+    }
+    // A card never goes back into a line a collaborator deleted meanwhile; a deleted one comes back into the first line.
     const laneOf = (v: string | undefined) => (v === undefined ? undefined : (JSON.parse(v) as Partial<Beat>).laneId);
     const lostLane = (k: string, v: string | undefined) => {
-      const lane = k.startsWith('beat:') && cur.has(k) && laneOf(v) !== laneOf(from.get(k)) ? laneOf(v) : undefined;
+      const lane = k.startsWith('beat:') && laneOf(v) !== laneOf(from.get(k)) ? laneOf(v) : undefined;
       return lane !== undefined && !cur.has(`lane:${lane}`) && to.get(`lane:${lane}`) === undefined;
     };
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
-      const now = blocked.has(owner(k)) || blocked.has(k) ? null : lostLane(k, v) ? null : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
+      const now = blocked.has(owner(k)) || blocked.has(k) ? null : lostLane(k, v) ? (cur.has(k) || !b.lanes.length ? null : stableStringify({ ...(JSON.parse(v!) as Beat), laneId: b.lanes[0].id })) : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
       if (now === null) left.push(k);
       else set.set(k, now);
+    }
+    // A line is removed only when no card stays in it (a collaborator's would be left without a line).
+    for (const [k, v] of [...set]) {
+      if (!k.startsWith('lane:') || v !== undefined || !cur.has(k)) continue;
+      const used = [...cur.keys()].some((x) => x.startsWith('beat:') && laneOf(set.has(x) ? set.get(x) : cur.get(x)) === k.slice(5));
+      if (!used) continue;
+      set.delete(k);
+      left.push(k);
     }
     // A beat brought back gets its discussion back.
     for (const [k, v] of to) {

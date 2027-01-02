@@ -402,13 +402,22 @@ for (const T of TEXTS) {
   p.translations![1].text = 'kolega';
   eq('translations: one of two changed by them – neither goes back', [h.undo(p), p.translations!.map((t) => t.text)], ['skipped', ['moje', 'kolega']]);
 }
-// Spaces at the end are tidied away when written back: no change of anybody
+{
+  const p = project();
+  const a = shots(p);
+  for (const name of ['X', 'X ', 'X auta']) a.mine(() => void (p.shots![0].name = name));
+  eq('a space typed alone is a step like any other', [a.step('undo'), a.step('undo'), a.step('undo'), p.shots![0].name], ['ok', 'ok', 'ok', '']);
+}
+// Spaces at the end are tidied away by loading and sharing: no change of anybody
 {
   const p = project();
   const a = shots(p);
   const s = () => p.shots![0];
   a.mine(() => void (s().name = 'Prijezd '));
   a.mine(() => void (s().name = 'Prijezd auta'));
+  a.step('undo');
+  a.theirs(() => void (s().name = s().name.trim()));
+  a.step('redo');
   eq('a pause after a space: both steps back', [a.step('undo'), a.step('undo'), s().name], ['ok', 'ok', '']);
   eq('… and again', [a.step('redo'), a.step('redo'), s().name], ['ok', 'ok', 'Prijezd auta']);
 }
@@ -428,9 +437,95 @@ for (const T of TEXTS) {
   const p = project();
   const a = board(p);
   const [x] = p.beatBoard.beats.map((b) => b.id);
+  p.beatBoard.canvas.pos![x] = { x: 1, y: 1 };
+  a.theirs(() => undefined);
   a.mine(() => void (p.beatBoard.canvas.pos![x] = { x: 10, y: 10 }));
   a.theirs((q) => void (q.beatBoard.canvas.pos![x] = { x: 99, y: 10 }));
   eq('a card moved by both on the canvas: theirs stays', [a.step('undo'), p.beatBoard.canvas.pos![x]], ['skipped', { x: 99, y: 10 }]);
+}
+// A card the step would remove, written into by them: stays with everything that belongs to it
+{
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  const id = b.beats[0].id;
+  b.canvas.pos![id] = { x: 1, y: 1 };
+  b.beats[0].image = 'data:image/png;base64,AAAA';
+  a.theirs(() => undefined);
+  a.mine(() => {
+    b.beats.shift();
+    delete b.canvas.pos![id];
+    delete b.canvas.links!.l1;
+    delete b.canvas.chrono![id];
+  });
+  a.step('undo');
+  a.theirs((q) => void (q.beatBoard.beats.find((x) => x.id === id)!.text = 'kolega'));
+  a.step('redo');
+  const x = b.beats.find((c) => c.id === id);
+  eq('a card deleted again, they wrote into it: stays with its picture, place, link and chronology', [x?.text, !!x?.image, !!b.canvas.pos![id], !!b.canvas.links!.l1, !!b.canvas.chrono![id]], ['kolega', true, true, true, true]);
+}
+// … but a link goes when the card at its other end goes
+{
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  const [x, y] = b.beats.map((c) => c.id);
+  a.mine(() => {
+    b.beats = [];
+    b.canvas.links = {};
+    b.canvas.chrono = {};
+  });
+  a.step('undo');
+  a.theirs((q) => void (q.beatBoard.beats.find((c) => c.id === x)!.text = 'kolega'));
+  a.step('redo');
+  eq('two cards deleted again, they wrote into one: no link to the other', [b.beats.map((c) => c.id), Object.keys(b.canvas.links!), x === y], [[x], [], false]);
+}
+// A deleted card whose line they deleted comes back into the first line; Znovu deletes it again
+{
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  const id = b.beats[1].id;
+  a.mine(() => {
+    b.beats.pop();
+    delete b.canvas.links!.l1;
+  });
+  a.theirs((q) => void (q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'lane2')));
+  eq('a deleted card of a line they deleted: into the first line', [a.step('undo'), b.beats.find((x) => x.id === id)?.laneId], ['ok', 'lane1']);
+  eq('… and Znovu', [a.step('redo'), b.beats.some((x) => x.id === id)], ['ok', false]);
+}
+// A line I added, they put a card into it: stays. Only my card in it: goes, the card back where it was.
+for (const theirs of [true, false]) {
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  a.mine(() => {
+    b.lanes = [...b.lanes, { id: 'nova', name: 'N', color: '#111111' }];
+    b.beats[0].laneId = 'nova';
+  });
+  a.theirs((q) => void (theirs ? newBeat(q.beatBoard, 'nova', 9, { title: 'K' }) : (q.beatBoard.beats[0].text = 'kolega')));
+  eq(`a line I added, ${theirs ? 'their card in it' : 'my card in it written into'}`, [a.step('undo'), b.lanes.some((l) => l.id === 'nova'), b.beats[0].laneId], [theirs ? 'skipped' : 'ok', theirs, 'lane1']);
+}
+// A line deleted with its cards moved by the same step comes back with them
+{
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  a.mine(() => {
+    b.beats[1].laneId = 'lane1';
+    b.lanes = b.lanes.filter((l) => l.id !== 'lane2');
+  });
+  eq('a line I deleted myself comes back with its card', [a.step('undo'), b.lanes.length, b.beats[1].laneId], ['ok', 3, 'lane2']);
+}
+// Rešerše: a title with a space at its end (being written) is no reason to refuse a step in the text
+{
+  const p = project();
+  const a = research(p);
+  const n = () => p.research!.notes[0];
+  Object.assign(n(), { title: 'T ', text: WAS });
+  a.mine(() => void (n().text = NOW));
+  a.theirs(() => void (n().text = `${NOW} tam`));
+  eq('a note with an untidy title: the text goes back', [a.step('undo'), n().text], ['ok', `${WAS} tam`]);
 }
 // Natáčení: two days in one step, all or nothing
 {
@@ -451,6 +546,10 @@ eq('a sum with spaces neither', [f('20 000 Kc', '10 000 Kc', '20 500 Kc'), f('2 
 eq('one of two same lines deleted by them: not certain which', f('rychle jde\nrychle jde', 'pomalu jde\nrychle jde', 'rychle jde'), null);
 eq('… and one added', f('a x\nq\nb y', 'a x\nq\nc y', 'a x\na x\nq\nb y'), 'a x\na x\nq\nc y');
 eq('the nearest word on the left rewritten: not certain', f('a b c d e f', 'a b X d e f', 'z a Q c d e f g'), null);
+eq('two numbers side by side neither', f('2h 30m', '1h 30m', '2h 45m'), null);
+eq('a number between two changed words is in nobody’s way', f('jen 5 lidi', 'asi 5 lidi', 'jen 5 osob'), 'asi 5 osob');
+eq('a number and a word next to it', f('Den 2 doma', 'Den 1 doma', 'Den 2 venku'), 'Den 1 venku');
+eq('two numbers with a word between', f('2 lidi a 3 psi', '1 lidi a 3 psi', '2 lidi a 4 psi'), '1 lidi a 4 psi');
 eq('a word with a digit next to other words: put together', f('Den 1 doma', 'Den 2 doma', 'Den 1 doma venku'), 'Den 2 doma venku');
 eq('one word without digits: by the place', f('nejkrasnejsi', 'krasnejsi', 'nejkrasnejsich'), 'krasnejsich');
 eq('the nearest word rewritten, and more elsewhere: not certain', f('a b c d e f', 'a b X d e f', 'z a b c Q e f g'), null);
