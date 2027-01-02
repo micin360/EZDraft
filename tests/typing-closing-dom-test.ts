@@ -3,7 +3,7 @@
 import { deleteConflicts } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
-import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
+import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS, traced } from './typing-places';
 
 const runs = (how: How, list: readonly number[], name: string) => {
   const bad = { lost: [] as string[], differ: [] as string[], again: [] as string[] };
@@ -210,6 +210,7 @@ for (const how of ['decided about and deleted', 'only taken out'] as const) for 
 // The same, with the record put right by the other window before that (the document names no versions of such a one).
 let withRecord = 0;
 let wroteAgain = 0;
+const texts = (d: Device) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' | ');
 for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
   const { clock, all, type } = two();
   const [a, b] = [all[i], all[1 - i]];
@@ -243,10 +244,14 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   clock.at(4 * 150 + PUSH_MS + 20, () => back.close());
   clock.at(from + (words.length - 1) * gap + PUSH_MS + 20, () => last.close());
   clock.run();
-  const both = [back.reopen(41), last.reopen(51)];
-  clock.run();
+  const closed = [back, last].map(texts);
+  let both: Device[] = [];
+  const steps = traced(() => {
+    both = [back.reopen(41), last.reopen(51)];
+    clock.run();
+  });
+  if (!texts(both[0]).includes(' zvon')) console.log(`NOTE ${i} ${from} ${words} ${gap} closed ${JSON.stringify(closed)} now ${JSON.stringify(both.map(texts))}\nNOTE ${steps.join('\n').split('\n').join('\nNOTE ')}`);
   wroteAgain++;
-  const texts = (d: Device) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
   eq('… the same written once more: every word is there or told, the same on both', [both.map((d) => [' zvon', words].filter((x) => !texts(d).includes(x))), both[0].records()], [[[], []], both[1].records()]);
 }
 eq('… written once more in some of these', wroteAgain > 3 || wroteAgain, true);
