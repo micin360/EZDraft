@@ -15,6 +15,7 @@ import { cleanTranslation, isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, TRANSL
 import { isOmittedHeading } from './scenes';
 import { STYLE_KINDS } from './textmarks';
 import { stableStringify } from './cloud/engine';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 import { stripInvisible, clipText } from './shorttext';
 import { shortcutLetter } from './keys';
 import { baseLang, systemSpellcheck } from './spell/system';
@@ -343,17 +344,24 @@ export function diffTr(a: TrEntries, b: TrEntries): TrStep | null {
 
 /**
  * Undoes / redoes a step on the project as it is now – all or nothing (D-140): when any of its translations was
- * changed meanwhile (a collaborator), nothing is done and false is returned.
+ * changed at the same place meanwhile (a collaborator), nothing is done and false is returned. One changed elsewhere
+ * keeps their change (D-278).
  */
 export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
   const cur = trEntries(p, [...from.keys()].map((k) => k.slice(3)));
-  for (const [k, v] of from) if (cur.get(k) !== v) return false;
+  const set: Change = new Map();
+  for (const [k, want] of to) {
+    const v = cur.get(k) === from.get(k) ? want : rebaseJson(from.get(k), want, cur.get(k), { text: TRANSLATION_TEXT_MAX });
+    if (v === null) return false;
+    set.set(k, v);
+  }
+  if (isDone(cur, set)) return false;
   const list = ensureTranslations(p);
   const index = new Map<string, number>(list.map((t, i) => [`tr:${t.id}`, i]));
   const remove = new Set<string>();
-  for (const [k, want] of to) {
+  for (const [k, want] of set) {
     if (want === undefined) {
       remove.add(k);
       continue;
@@ -364,6 +372,7 @@ export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boo
     else list[i] = t;
   }
   if (remove.size) p.translations = list.filter((t) => !remove.has(`tr:${t.id}`));
+  noteDone(from, to, cur, set, /^tr:/);
   return true;
 }
 

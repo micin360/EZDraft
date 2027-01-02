@@ -12,9 +12,10 @@
  * undone only where every entry still has the step's value (all or nothing, as the script – D-140), except
  * the order of a scene, which is rebased onto a collaborator's additions / removals.
  */
-import { cleanShot, SHOT_ANGLES, SHOTS_MAX, SHOT_SIZES, shotsPartial, uid, type Project, type Shot, type ShotOpts } from './types';
+import { cleanShot, SHOT_ANGLES, SHOT_DESC_MAX, SHOT_MOVE_MAX, SHOT_NAME_MAX, SHOTS_MAX, SHOT_SIZES, shotsPartial, uid, type Project, type Shot, type ShotOpts } from './types';
 import type { SceneInfo } from './scenes';
 import { stableStringify } from './cloud/engine';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 
 /** Suggestions of the camera movement (free text). */
 export const MOVE_SUGGESTIONS: readonly string[] = ['statický', 'švenk', 'náklon', 'jízda', 'steadicam', 'z ruky', 'zoom', 'jeřáb', 'dron'];
@@ -301,8 +302,12 @@ function writeShots(p: Project, set: Change) {
       continue;
     }
     try {
-      const s = cleanShot({ ...(JSON.parse(v) as object), image: cur.get(`simg:${k.slice(5)}`) });
-      if (s) byId.set(s.id, s);
+      const raw = JSON.parse(v) as Shot;
+      const s = cleanShot({ ...raw, image: cur.get(`simg:${k.slice(5)}`) });
+      if (!s) continue;
+      // (Spaces as they were typed: the step before this one begins there.)
+      for (const f of ['name', 'move'] as const) if (raw[f]?.replace(/\s+/g, ' ').trim() === s[f]) s[f] = raw[f];
+      byId.set(s.id, s);
     } catch {
       /* unreadable: left out */
     }
@@ -336,9 +341,12 @@ function writeShots(p: Project, set: Change) {
   else delete p.shotOpts;
 }
 
+/** The written texts of a shot, with their longest length. */
+const TEXTS = { name: SHOT_NAME_MAX, move: SHOT_MOVE_MAX, description: SHOT_DESC_MAX };
+
 /**
- * Undoes / redoes a step on the project as it is now. All or nothing: false (nothing changed) when an entry
- * of the step was changed meanwhile (a collaborator) – a scene's order is rebased instead (rebaseOrder).
+ * Undoes / redoes a step on the project as it is now. All or nothing: false (nothing changed) when a collaborator
+ * changed the same meanwhile – a scene's order is rebased (rebaseOrder), so is a shot changed elsewhere (rebaseFields).
  */
 export function applyShotStep(p: Project, step: ShotStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
@@ -352,10 +360,14 @@ export function applyShotStep(p: Project, step: ShotStep, dir: 'undo' | 'redo'):
       set.set(k, o.length ? JSON.stringify(o) : undefined);
       continue;
     }
-    if (cur.get(k) !== from.get(k)) return false;
-    set.set(k, want);
+    // Changed by a collaborator too: only the step's own change, theirs stays (D-278).
+    const v = cur.get(k) === from.get(k) ? want : k.startsWith('shot:') ? rebaseJson(from.get(k), want, cur.get(k), TEXTS) : null;
+    if (v === null) return false;
+    set.set(k, v);
   }
+  if (isDone(cur, set)) return false;
   writeShots(p, set);
+  noteDone(from, to, cur, set, /^shot:/);
   return true;
 }
 

@@ -3,9 +3,10 @@
  *
  * The plan is flattened into entries: `day:<id>` (a day's fields), `strip:<id>` (a strip with the day it is in),
  * `days` / `order:<dayId>` (ids in order) and `rank:<id>`. A step remembers only the entries it changed. It is
- * undone on the plan as it is now, all or nothing: a field, a day or a strip a collaborator changed meanwhile is
- * never written over – the step is refused with the reason. One exception: a deleted day comes back also when some
- * of its scenes were planned elsewhere or deleted from the script meanwhile – those are left out (never twice).
+ * undone on the plan as it is now, all or nothing: a field (a text: the same place of it, D-278), a day or a strip a
+ * collaborator changed meanwhile is never written over – the step is refused with the reason. One exception: a
+ * deleted day comes back also when some of its scenes were planned elsewhere or deleted from the script meanwhile –
+ * those are left out (never twice).
  *
  * `rank` (the place for synchronisation) gives a strip put back its old one, so that no other strip is written, and
  * tells that a collaborator moved the very same strip. Pure logic (no DOM), testable in Node.
@@ -13,6 +14,7 @@
 import type { BannerKind, ShootingDay, ShootingSchedule, StripItem } from './types';
 import { stableStringify } from './cloud/engine';
 import { ensureRanks } from './schedule';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 
 export type ScheduleEntries = Map<string, string>;
 type Change = Map<string, string | undefined>;
@@ -116,17 +118,8 @@ export type Applied =
       placed: [string, string, string][];
     };
 
-/** The fields the step changed put into the record as it is now; null = one of them was changed meanwhile. */
-function rebaseFields(from: string, to: string, cur: string): string | null {
-  const [f, t, c] = [from, to, cur].map((x) => JSON.parse(x) as Record<string, unknown>);
-  for (const k of new Set([...Object.keys(f), ...Object.keys(t)])) {
-    if (f[k] === t[k]) continue;
-    if (c[k] !== f[k]) return null;
-    if (t[k] === undefined) delete c[k];
-    else c[k] = t[k];
-  }
-  return stableStringify(c);
-}
+/** The written texts of a day and of a separator. */
+const TEXTS = { title: Infinity, notes: Infinity, label: Infinity };
 
 /** Whether a collaborator moved the strip within its day since the step: our own new ranks the steps know (`reranked`). */
 const movedWithin = (id: string, from: Change, cur: ScheduleEntries): boolean => from.get(`rank:${id}`) !== cur.get(`rank:${id}`);
@@ -164,7 +157,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
       going.add(id);
       set.set(k, undefined);
     } else {
-      const v = rebaseFields(f, t, c);
+      const v = rebaseJson(f, t, c, TEXTS);
       if (v === null) return no(WHY.changed);
       set.set(k, v);
     }
@@ -205,7 +198,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
       continue;
     }
     if (!cur.has(`day:${day}`)) return no(WHY.dayGone);
-    const v = rebaseFields(f, t, c);
+    const v = rebaseJson(f, t, c, TEXTS);
     if (v === null) return no(WHY.changed);
     set.set(k, v);
   }
@@ -230,9 +223,10 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
     if (day !== null) for (const id of want) if (id === moved || !f.includes(id)) placed.add(id);
   }
   // Somebody did the same already: nothing to do, nothing to say as done.
-  if ([...set].every(([k, v]) => cur.get(k) === v) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
+  if (isDone(cur, set) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
 
   write(s, set, orders, placed, to);
+  noteDone(from, to, cur, set, /^(day|strip):/);
   const made = scheduleEntries(s);
   const ranks: [string, string, string][] = [];
   const put: [string, string, string][] = [];
