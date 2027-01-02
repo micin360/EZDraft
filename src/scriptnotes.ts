@@ -2,7 +2,7 @@
  * ScriptNotes – flag any text in the script with a tagged note.
  *
  *  - notes are anchored to element ids + character offsets + the flagged text, so they follow
- *    the line through edits, saves and new drafts (re-anchored by searching the quoted text)
+ *    the line through edits, saves and new drafts (shown by searching the quoted text; drawing never changes the place, #849)
  *  - flagged text is highlighted with the CSS Custom Highlight API (no DOM changes inside the
  *    contenteditable), and coloured flags are drawn in the page margin
  *  - the side panel lists all notes, filters by tag / draft / resolved, and holds team replies
@@ -25,6 +25,7 @@ import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
 import { canHighlight, dropHighlight, HL_IN, setHighlight } from './highlights';
+import { notePlace } from './research';
 
 export interface ScriptNotesHost {
   editor: ScriptEditor;
@@ -147,10 +148,10 @@ export class ScriptNotes {
   /** The note's open dialog brought up to the project. */
   private followNote: (() => void) | null = null;
 
-  /** Re-anchor, repaint highlights and flags, update the panel. Call after the script changed. */
+  /** Find the notes' words, repaint highlights and flags, update the panel. Call after the script changed. */
   refresh() {
     const p = this.host.project();
-    this.reanchor(p);
+    this.findPlaces(p);
     this.updateStyles(p.noteTags);
     this.paint(p);
     this.renderFlags(p);
@@ -190,37 +191,25 @@ export class ScriptNotes {
     return tags.find((t) => t.id === n.tag) ?? tags[0] ?? { id: 'none', name: 'Poznámka', color: '#f5c451' };
   }
 
-  private reanchor(p: Project) {
+  /** Where a note is shown now; the place in the project stays as it is. */
+  private placeNow(n: ScriptNote) {
+    return notePlace(this.host.editor.blockEl(n.blockId)?.textContent ?? '', n);
+  }
+
+  /** The user edited a note: it is saved where it is shown (#849). */
+  private settle(n: ScriptNote) {
+    if (!n.quote || !this.host.editor.blockEl(n.blockId)) return;
+    const { start, end, lost } = this.placeNow(n);
+    if (!lost) Object.assign(n, { start, end });
+  }
+
+  private findPlaces(p: Project) {
     this.orphans.clear();
     this.changedText.clear();
     for (const n of p.notes) {
-      const el = this.host.editor.blockEl(n.blockId);
-      if (!el) {
-        this.orphans.add(n.id);
-        continue;
-      }
-      const text = el.textContent ?? '';
-      if (text.slice(n.start, n.end) === n.quote) continue;
-      if (n.quote) {
-        let best = -1;
-        let bestD = Infinity;
-        for (let i = text.indexOf(n.quote); i >= 0; i = text.indexOf(n.quote, i + 1)) {
-          const d = Math.abs(i - n.start);
-          if (d < bestD) {
-            bestD = d;
-            best = i;
-          }
-        }
-        if (best >= 0) {
-          n.start = best;
-          n.end = best + n.quote.length;
-          continue;
-        }
-      }
-      // The flagged words were rewritten: keep the note on the line.
-      this.changedText.add(n.id);
-      n.start = 0;
-      n.end = text.length;
+      if (!this.host.editor.blockEl(n.blockId)) this.orphans.add(n.id);
+      // The flagged words were rewritten: the note is shown on the line.
+      else if (this.placeNow(n).lost) this.changedText.add(n.id);
     }
   }
 
@@ -238,7 +227,8 @@ export class ScriptNotes {
     const active: Range[] = [];
     for (const n of p.notes) {
       if (n.resolved || this.orphans.has(n.id)) continue;
-      const r = this.host.editor.rangeFor(n.blockId, n.start, n.end);
+      const { start, end } = this.placeNow(n);
+      const r = this.host.editor.rangeFor(n.blockId, start, end);
       if (!r || r.collapsed) continue;
       const name = `sn-${safe(this.tagOf(n, p.noteTags).id)}`;
       if (!per.has(name)) per.set(name, []);
@@ -270,7 +260,8 @@ export class ScriptNotes {
       byBlock.get(n.blockId)!.push(n);
     }
     for (const [blockId, notes] of byBlock) {
-      const r = this.host.editor.rangeFor(blockId, notes[0].start, notes[0].end);
+      const { start, end } = this.placeNow(notes[0]);
+      const r = this.host.editor.rangeFor(blockId, start, end);
       const rect = r?.getClientRects()[0] ?? this.host.editor.blockEl(blockId)?.getBoundingClientRect();
       if (!rect) continue;
       const top = (rect.top - wr.top) / zoom;
@@ -295,7 +286,10 @@ export class ScriptNotes {
     if (!n) return;
     this.active = id;
     if (!this.isOpen) this.open(true);
-    if (jump && !this.orphans.has(id)) this.host.editor.selectRange(n.blockId, n.start, n.end);
+    if (jump && !this.orphans.has(id)) {
+      const { start, end } = this.placeNow(n);
+      this.host.editor.selectRange(n.blockId, start, end);
+    }
     this.paint(p);
     this.renderFlags(p);
     this.renderList();
@@ -359,6 +353,7 @@ export class ScriptNotes {
     const q = this.searchEl.value.trim().toLocaleLowerCase('cs');
     const draft = this.draftEl.value;
     const order = this.host.editor.blockOrder();
+    const at = new Map(p.notes.map((n) => [n.id, this.placeNow(n).start]));
     const notes = p.notes
       .filter(
         (n) =>
@@ -368,7 +363,7 @@ export class ScriptNotes {
           (!draft || n.draft === draft) &&
           (!q || [n.text, n.quote, n.author, ...n.replies.map((r) => r.text)].join(' ').toLocaleLowerCase('cs').includes(q)),
       )
-      .sort((a, b) => (order.get(a.blockId) ?? 1e9) - (order.get(b.blockId) ?? 1e9) || a.start - b.start);
+      .sort((a, b) => (order.get(a.blockId) ?? 1e9) - (order.get(b.blockId) ?? 1e9) || at.get(a.id)! - at.get(b.id)!);
 
     if (!notes.length) {
       const empty = h(
@@ -418,6 +413,7 @@ export class ScriptNotes {
       const now = this.noteNow(n.id);
       if (!now) return;
       now.resolved = !n.resolved;
+      this.settle(now);
       this.host.change();
       this.refresh();
     });
@@ -433,6 +429,8 @@ export class ScriptNotes {
         placeholder: 'Odpovědět… (Ctrl+Enter odešle)',
         draftKey: `note:${n.id}`,
         onChange: () => {
+          const now = this.noteNow(n.id);
+          if (now) this.settle(now);
           this.host.change();
           disc.textContent = `Diskuse (${n.replies.length})`;
         },
@@ -585,6 +583,7 @@ export class ScriptNotes {
             now.tag = tag;
             if (theirs.tag !== tagWas) clashed({ place: place('tag'), kept: tag, other: theirs.tag });
           }
+          if (now.text !== theirs.text || now.tag !== theirs.tag) this.settle(now);
           this.active = note.id;
         } else {
           const old = { ...note, text: was.text };

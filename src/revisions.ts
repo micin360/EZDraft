@@ -18,6 +18,7 @@ import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
 import { carryAnchors, shiftAnchors } from './pagelock';
 import { textDiff } from './textdiff';
+import { changedPlaces } from './textmarks';
 import { showText } from './domwrite';
 import { canHighlight, dropHighlight, HL_IN, setHighlight } from './highlights';
 
@@ -77,6 +78,54 @@ export function applyEdit(br: BlockRevision | undefined, oldText: string, newTex
   marks = tidy(marks.filter(([a, b]) => b > a && a < newText.length)).map(([a, b, r]) => [a, Math.min(b, newText.length), r]);
   if (!marks.length && !line) return undefined;
   return line ? { m: marks, l: line } : { m: marks };
+}
+
+/** The marks of an element after a change that may touch more places of its text: those between two of them stay on their words (#846). */
+export function carryEdit(br: BlockRevision | undefined, oldText: string, newText: string): BlockRevision | undefined {
+  const places = oldText === newText ? null : changedPlaces(oldText, newText);
+  if (!br || !places || places.length < 2) return applyEdit(br, oldText, newText, null);
+  // From the last place to the first: the offsets before each one are still the old text's.
+  let cur = oldText;
+  let out: BlockRevision | undefined = br;
+  for (const h of [...places].reverse()) {
+    const next = cur.slice(0, h.a) + newText.slice(h.b, h.be) + cur.slice(h.ae);
+    out = applyEdit(out, cur, next, null);
+    cur = next;
+  }
+  return out;
+}
+
+/** An element in one version of the project: its text and the marks for it. */
+export interface MarkedText {
+  text: string;
+  br: BlockRevision | undefined;
+}
+/**
+ * The marks of an element both versions changed (#846), for the merged `text`: every letter has the colour of the version
+ * it comes from; one that both have, the colour of the version that changed it. Both changed it differently = `wins`.
+ */
+export function mergeRevisions(base: MarkedText | undefined, local: MarkedText, remote: MarkedText, text: string, wins: 'local' | 'remote'): BlockRevision | undefined {
+  /** The letters of `text` a version has (null = not coloured). */
+  const letters = (x: MarkedText | undefined): (string | null | undefined)[] => {
+    const out: (string | null | undefined)[] = new Array<undefined>(text.length).fill(undefined);
+    if (!x) return out;
+    for (const [a, b] of carryEdit({ m: [[0, x.text.length, '']] }, x.text, text)?.m ?? []) out.fill(null, a, b);
+    for (const [a, b, r] of carryEdit(x.br, x.text, text)?.m ?? []) out.fill(r, a, b);
+    return out;
+  };
+  const pick = <T>(b: T, l: T, r: T): T => (l === r || r === b ? l : l === b || wins === 'remote' ? r : l);
+  const [B, L, R] = [letters(base), letters(local), letters(remote)];
+  const m: [number, number, string][] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = L[i] === undefined ? R[i] : R[i] === undefined ? L[i] : pick(B[i], L[i], R[i]);
+    if (!c) continue;
+    const last = m[m.length - 1];
+    if (last && last[1] === i && last[2] === c) last[1]++;
+    else m.push([i, i + 1, c]);
+  }
+  const l = pick(base?.br?.l, local.br?.l, remote.br?.l);
+  if (!m.length && !l) return undefined;
+  return l ? { m, l } : { m };
 }
 
 /** The later of two revisions flagging a line, by the list's order. */
@@ -257,6 +306,9 @@ export interface RevisionsHost {
   change(): void;
 }
 
+/** States of the history whose marks are remembered for an element (Zpět / Znovu). */
+const STATES_MAX = 300;
+
 const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -295,6 +347,13 @@ export class Revisions {
    * there – they came from elsewhere (a collaborator's) and Zpět / Znovu of a step made before do not take them away.
    */
   private left = new Map<string, { marks: string; others: number }>();
+  /**
+   * Element -> the state of the history -> its text and marks then (#846): Zpět / Znovu that changes a text gives it the marks it
+   * had there. `others`: as in `left`.
+   */
+  private states = new Map<string, Map<number, { text: string; marks: string; others: number }>>();
+  /** The state of the history at the last tracking. */
+  private lastAt = 0;
   /** The editor's moves through the history at the last tracking (#519): a change from Zpět / Znovu is no new step. */
   private seenMoves: number;
   private layer: HTMLElement;
@@ -303,6 +362,7 @@ export class Revisions {
 
   constructor(private host: RevisionsHost) {
     this.seenMoves = host.editor.historyMoves;
+    this.lastAt = host.editor.historyAt;
     this.layer = h('div', 'rev-layer');
     host.paperWrap.append(this.layer);
     this.styleEl = h('style');
@@ -317,6 +377,7 @@ export class Revisions {
     this.carried.clear();
     this.lockReplayed = null;
     this.seenMoves = this.host.editor.historyMoves;
+    this.lastAt = this.host.editor.historyAt;
   }
 
   /** The script as it is now is what the next change is compared with. */
@@ -342,6 +403,11 @@ export class Revisions {
     // Text changed by Zpět / Znovu (its own anchors put back or not – a collaborator's lock): no step to add to.
     const fromHistory = this.host.editor.historyMoves !== this.seenMoves;
     this.seenMoves = this.host.editor.historyMoves;
+    // (One step at most since the last tracking: each new one has the edits before it tracked first.)
+    const { historyAt: at, historyFrom } = this.host.editor;
+    const wasAt = at === this.lastAt ? at : historyFrom;
+    const lastAt = this.lastAt;
+    this.lastAt = at;
     const lock = replayed ? undefined : p.pageLock;
     const lockBefore = lock ? JSON.stringify(lock) : null;
     let changed = carryAnchors(lock, this.last, blocks, 'split');
@@ -353,15 +419,21 @@ export class Revisions {
       if (old === b.text && from === b.text) continue;
       // An anchor inside the element moves with the text (a change to send); a new element has none to move.
       if (this.last.has(b.id) && shiftAnchors(lock, b.id, old, b.text)) changed = true;
-      if (from === b.text) continue; // its marks went with the text (#793)
+      if (from === b.text) {
+        this.keepState(b.id, at, b.text); // its marks went with the text (#793)
+        continue;
+      }
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
       let next = applyEdit(rs.marks[b.id], from, b.text, b.type === 'note' ? null : rev);
-      if (this.left.has(b.id)) this.others(b.id);
+      if (!fromHistory && this.last.has(b.id)) this.keepState(b.id, wasAt, from);
+      else if (this.left.has(b.id)) this.others(b.id);
+      const then = fromHistory ? this.stateAt(b.id, at, from, b.text, lastAt) : null;
+      if (then) next = then.br;
       const before = this.orig.get(b.id);
       // Only while its marks are as the tracking here left them (not changed meanwhile – a collaborator, a step).
       if (before && before.text === b.text && before.now === JSON.stringify(rs.marks[b.id] ?? null)) {
         // Back to the text it had before this revision's edits: its marks as they were then.
-        next = (JSON.parse(before.marks) as BlockRevision | null) ?? undefined;
+        if (!then) next = (JSON.parse(before.marks) as BlockRevision | null) ?? undefined;
         this.orig.delete(b.id);
       } else if (!before && rev && b.type !== 'note' && (this.last.has(b.id) || back !== undefined)) {
         this.orig.set(b.id, { text: from, marks: JSON.stringify(rs.marks[b.id] ?? null), now: '' });
@@ -374,6 +446,7 @@ export class Revisions {
       const kept = this.orig.get(b.id);
       if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
       this.wrote(b.id);
+      this.keepState(b.id, at, b.text);
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
     if (replayed?.changed) changed = true;
@@ -390,12 +463,41 @@ export class Revisions {
     if (this.origOf?.project !== project) {
       this.left.clear();
       this.gone.clear();
+      this.states.clear();
     }
     if (this.origOf?.project !== project || this.origOf.rev !== (rs.current ?? null)) {
       this.orig.clear();
       this.origOf = { project, rev: rs.current ?? null };
     }
     return attribute && rs.active && rs.current ? rs.current : null;
+  }
+  /** The marks an element has now are those of its `text` in the state `at` of the history. */
+  private keepState(id: string, at: number, text: string) {
+    let of = this.states.get(id);
+    if (!of) this.states.set(id, (of = new Map()));
+    const others = this.others(id);
+    of.delete(at); // (the last ones used stay)
+    of.set(at, { text, marks: JSON.stringify(this.host.project().revisions.marks[id] ?? null), others });
+    if (of.size > STATES_MAX) of.delete(of.keys().next().value!);
+  }
+  /**
+   * The marks of an element whose text Zpět / Znovu changed from `from` to `text`, in the state `at` of the history (`was` = the one
+   * before): exactly those it had there. What a collaborator wrote or marked since stays, and only what came back has its old
+   * ones. null = not known.
+   */
+  private stateAt(id: string, at: number, from: string, text: string, was: number): { br: BlockRevision | undefined } | null {
+    const then = this.states.get(id)?.get(at);
+    if (!then) return null;
+    const old = this.reader()(then.marks);
+    if (then.text === text && this.others(id) === then.others) return { br: old };
+    const cur = this.host.project().revisions.marks[id];
+    const mine = applyEdit(cur, from, text, null);
+    const { p, newEnd } = textDiff(from, text);
+    const back = (carryEdit(old, then.text, text)?.m ?? []).map(([s, e, r]) => [Math.max(s, p), Math.min(e, newEnd), r] as [number, number, string]);
+    const left = this.states.get(id)?.get(was);
+    const l = left && (JSON.parse(left.marks) as BlockRevision | null)?.l === cur?.l ? old?.l : (cur?.l ?? old?.l);
+    const m = tidy([...(mine?.m ?? []), ...back]);
+    return { br: m.length || l ? { m, ...(l ? { l } : {}) } : undefined };
   }
   /** How many times the marks of an element were changed from elsewhere – asked before they are changed here. */
   private others(id: string): number {
@@ -439,7 +541,11 @@ export class Revisions {
     const was = JSON.stringify(marks[id] ?? null);
     // (Back to the text before this revision's edits: its marks as they were then, as `track`.)
     const back = kept?.now === was && kept.text === text;
-    this.put(id, back ? ((JSON.parse(kept.marks) as BlockRevision | null) ?? undefined) : applyEdit(marks[id], from, text, this.isNote(id) ? null : rev));
+    // (A step of Zpět / Znovu not tracked yet gave it back the text of that state: its marks too.)
+    const { historyFrom, historyMoves } = this.host.editor;
+    const then = historyMoves !== this.seenMoves ? this.states.get(id)?.get(historyFrom) : undefined;
+    const known = then?.text === text && then.others === this.others(id);
+    this.put(id, known ? this.reader()(then.marks) : back ? ((JSON.parse(kept.marks) as BlockRevision | null) ?? undefined) : applyEdit(marks[id], from, text, this.isNote(id) ? null : rev));
     const now = JSON.stringify(marks[id] ?? null);
     if (back) this.orig.delete(id);
     else if (kept?.now === was) kept.now = now;

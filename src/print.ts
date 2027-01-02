@@ -40,6 +40,7 @@ import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
 import { sourcesPage } from './researchreport';
+import { notesInOrder } from './research';
 import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
@@ -124,9 +125,7 @@ function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
     for (const s of ctx.scenes) if (s.start <= i) label = `Scéna ${s.label} – ${s.heading}`;
     return label;
   };
-  const notes = [...project.notes].sort(
-    (a, b) => (ctx.blockOrder.get(a.blockId) ?? 1e9) - (ctx.blockOrder.get(b.blockId) ?? 1e9) || a.start - b.start,
-  );
+  const notes = notesInOrder(project.notes, project.blocks);
   if (!notes.length) wrap.append(div('pn-empty', 'Ve scénáři nejsou žádné poznámky.'));
   let lastScene = '';
   for (const n of notes) {

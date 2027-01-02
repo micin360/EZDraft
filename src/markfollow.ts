@@ -1,8 +1,9 @@
 /**
  * Marks of the script's text – ScriptNotes, citations, marks of the scene breakdown – stay on their words while the text
  * around them is edited (#805). Every edit of an element moves the places in it by exactly what changed before them; the
- * words are looked for (`anchorCite`, `ScriptNotes.reanchor`) only where that is not known: a project of an older app,
- * words somebody rewrote. What cannot be told stays where it is.
+ * words are looked for (`anchorCite`) only where that is not known: a project of an older app, words somebody rewrote. What
+ * cannot be told stays where it is. Opening and drawing a project changes no place (#849): a mark off its words is only shown
+ * at the nearest ones, and when somebody writes there its place is a guess – a device that knows better does not take it over.
  *
  * In a shared project each device moves the places with the text it gets, by itself. Only the one who wrote writes the
  * new places down, after a pause (`CloudController.placesMoved`); a device that only reads writes nothing. When two wrote at
@@ -44,10 +45,20 @@ interface Known {
   doc?: number;
   /** … unsure, but the one who wrote put it where it is here: known enough to write it for them later (#817). */
   confirmed?: boolean;
+  /** The place was only looked for: the nearest same words (#849). */
+  guessed?: boolean;
+  /** It is known for sure: followed from a place that held, each edit told exactly. */
+  sure?: boolean;
+  /** Where a device that did not know it would find the nearest same words; how many times such a place was put right here. */
+  guesses?: number[];
+  refused?: number;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
 const TEXTS_MAX = 300;
+/** How many places a mark may have that were only looked for, and how many times this device puts such a one right. */
+const GUESSES_MAX = 10;
+const REFUSED_MAX = 5;
 /** How long a collaborator writing before a mark is waited for before this device writes its place. */
 const WAIT_MS = 5_000;
 /** The one who wrote is not connected for so long, and nobody writes in the paragraph: then another device writes the places (#817). */
@@ -113,7 +124,12 @@ export class MarkFollower {
     putMarks(p, (key, m) => {
       const k = this.known.get(key);
       if (!k) this.known.set(key, { at: placeOf(m), doc: m.start });
-      else if (k.at.start !== m.start || k.at.end !== m.end || k.at.blockId !== m.blockId || k.at.quote !== m.quote) k.at = placeOf(m);
+      else if (k.at.start !== m.start || k.at.end !== m.end || k.at.blockId !== m.blockId || k.at.quote !== m.quote) {
+        // (Off its words till now: an edit of the note saved it where it was shown.)
+        const text = k.at.blockId === m.blockId && k.at.quote === m.quote ? this.host.text(m.blockId) : undefined;
+        if (text !== undefined && !isAt(text, k.at)) k.guessed = true;
+        k.at = placeOf(m);
+      }
       followTo(m.id, placeOf(m));
       return null;
     });
@@ -202,9 +218,11 @@ export class MarkFollower {
       putMarks(p, (key, m) => {
         seen.add(key);
         const to = next(key, m);
-        const { b } = changed.get(m.blockId) ?? {};
-        if (b === undefined) return null;
+        const { a, b } = changed.get(m.blockId) ?? {};
+        if (a === undefined || b === undefined) return null;
         const k = this.of(key, m);
+        this.others(k, m, this.ahead.get(key) ?? a, b, k.doc, (to ?? m).start);
+        if (k.guessed || k.lost || !isAt(b, to ?? m)) delete k.sure;
         k.at = to ?? placeOf(m);
         followTo(m.id, k.at);
         if (this.ahead.has(key)) {
@@ -273,6 +291,7 @@ export class MarkFollower {
       // (A place of an older app is only near its words.)
       const from = exact ? m : anchorCite(a, m);
       if (!from) return null;
+      if (!exact) k.guessed = true;
       const to = carry(from.start, from.end, m.quote, a, b, caret);
       if (to) {
         if (k.alt !== undefined) k.alt += to.start - from.start;
@@ -287,7 +306,28 @@ export class MarkFollower {
     return to && to.start !== m.start ? putAt(m, to.start) : null;
   }
 
-  /** (A note whose words were rewritten holds its whole line: its length is that of its words again.) */
+  /**
+   * Where a device that opened the project with the shared place `doc` may take the mark of the text `a` to be in `b` – not on
+   * `own`: those places are only guesses (#849).
+   */
+  private others(k: Known, m: Place, a: string, b: string, doc: number | undefined, own: number) {
+    const len = m.quote.length;
+    if (!len || (doc === undefined && !k.guesses)) return;
+    const near = (text: string) => (doc === undefined ? null : anchorCite(text, { start: doc, end: doc + len, quote: m.quote }));
+    const was = [...(k.guesses ?? []), near(a)?.start].filter((x): x is number => x !== undefined);
+    const now: (number | undefined)[] =
+      a === b
+        ? was
+        : was.flatMap((x) => {
+            const c = carry(x, x + len, m.quote, a, b);
+            return c ? [c.start, c.alt] : [];
+          });
+    const all = [...new Set([...now, near(b)?.start])].filter((x): x is number => x !== undefined && x !== own);
+    if (all.length) k.guesses = all.slice(-GUESSES_MAX);
+    else delete k.guesses;
+  }
+
+  /** (A note whose words were rewritten held its whole line in an older app: its length is that of its words again.) */
   private at(m: Place, start: number): Place {
     return m.quote ? { ...placeOf(m), start, end: start + m.quote.length } : putAt(m, start);
   }
@@ -333,7 +373,13 @@ export class MarkFollower {
       const exact = was !== undefined && isAt(was, k.at);
       const { start } = k.at;
       const waited = this.awaited.has(key);
-      const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live);
+      const told = () => !k.lost && !k.guessed && (!k.unsure || !!k.confirmed);
+      const settled = this.clock() - this.from >= SETTLED_MS;
+      // Known for sure till now (moved by what was written here, or as it was in the shared document for long enough).
+      const sure = live && exact && told() && (!!k.sure || this.owed.has(key) || (!waited && settled));
+      const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live, sure);
+      if (sure && told() && now !== undefined && isAt(now, to)) k.sure = true;
+      else delete k.sure;
       k.at = placeOf(to);
       followTo(m.id, k.at);
       if (to.start === m.start && to.end === m.end) {
@@ -345,8 +391,8 @@ export class MarkFollower {
       } else if (this.owed.has(key)) owes = true;
       else this.awaited.add(key);
       // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
-      const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && (!k.unsure || k.confirmed) && now !== undefined && isAt(now, to);
-      if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
+      const known = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && told() && now !== undefined && isAt(now, to);
+      if (!known || (!this.late.has(key) && (was === now || !settled))) this.late.delete(key);
       else if (was !== now) {
         // (Written after the words: the places are still the other one's to write.)
         const by = to.start === start ? this.late.get(key)?.by : this.host.senders?.();
@@ -366,8 +412,8 @@ export class MarkFollower {
     return owes;
   }
 
-  /** The place of a mark both here (`k.at`, in the text `a`) and in the shared document (`m`), in the text `b`. */
-  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord | null, live: boolean): Place {
+  /** The place of a mark both here (`k.at`, in the text `a`, known for `sure`) and in the shared document (`m`), in the text `b`. */
+  private agreed(key: string, k: Known, m: Place, a: string, b: string, record: PlaceRecord | null, live: boolean, sure: boolean): Place {
     if (!m.quote) return m;
     const own = k.at;
     const shared = isAt(b, m);
@@ -381,14 +427,23 @@ export class MarkFollower {
         return this.at(m, back.start);
       }
     }
+    const exact = isAt(a, own);
+    if (!exact && !k.lost) {
+      // Not known here: the shared place counts when somebody wrote one that holds; without an edit nothing is changed (#849).
+      const wrote = shared && (!live || m.start !== before);
+      if (wrote) delete k.guessed;
+      if (wrote || !live || a === b) return m;
+      k.guessed = true;
+    }
     // (A place of an older app is only near its words.)
-    const from = isAt(a, own) ? own : k.lost ? null : anchorCite(a, own);
+    const from = exact ? own : k.lost ? null : anchorCite(a, own);
     const to = !from ? null : a === b ? { start: from.start, sure: true } : carry(from.start, from.end, m.quote, a, b);
     if (!from || !to) {
       if (from) k.lost ??= { text: a, start: from.start };
       return shared ? m : own;
     }
     if (k.alt !== undefined) k.alt += to.start - from.start;
+    this.others(k, m, a, b, before, to.start);
     const told = to.sure && (a === b || onePiece(a, b));
     if (!told) {
       k.unsure = true;
@@ -401,13 +456,22 @@ export class MarkFollower {
     if (m.start === to.start && m.end === to.start + m.quote.length) {
       // (Never when the same words stand side by side: the other one may have only guessed as well.)
       if (live && k.unsure && k.alt === undefined && m.start !== before && recordOf() === 'fresh') k.confirmed = true;
+      // (Found here only as the nearest one, and now written by another device.)
+      if (live && k.guessed && m.start !== before && recordOf() !== 'mine') delete k.guessed;
       return m;
     }
     const by = recordOf();
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
-    const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || k.unsure || k.alt === m.start) : !told;
-    if (shared && theirs) {
+    const doubt = k.unsure || k.guessed;
+    // (Only found here, and the one who wrote it did not know the last of this text: near its words, not these.)
+    const near = k.guessed && live && !shared && !!by && by !== 'mine' && m.start !== before ? anchorCite(b, m) : null;
+    if (near) return { ...placeOf(m), ...near };
+    const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || doubt || k.alt === m.start) : !told;
+    // … or by one that opened the project before the right place was written, and only found the nearest same words (#849).
+    const guess = live && sure && told && !!by && by !== 'mine' && m.start !== before && !!k.guesses?.includes(m.start) && (k.refused ?? 0) < REFUSED_MAX;
+    if (shared && theirs && !guess) {
       delete k.unsure;
+      delete k.guessed;
       delete k.alt;
       delete k.since;
       return m;
@@ -415,7 +479,8 @@ export class MarkFollower {
     // (Written by this device, or by one that did not know what was written here: this one puts it right – unless the one
     // who writes now does it first. Opened now: only a shared place that is not on
     // the words; any other one is left.)
-    if (live ? by === 'mine' || (by === 'apart' && !k.unsure) : !shared && told) {
+    if (guess) k.refused = (k.refused ?? 0) + 1;
+    if (live ? by === 'mine' || (by === 'apart' && !doubt) || guess : !shared && told) {
       this.owed.add(key);
       this.awaited.delete(key);
       k.since = this.clock();
