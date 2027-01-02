@@ -209,6 +209,7 @@ for (const how of ['decided about and deleted', 'only taken out'] as const) for 
 }
 // The same, with the record put right by the other window before that (the document names no versions of such a one).
 let withRecord = 0;
+let wroteAgain = 0;
 for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
   const { clock, all, type } = two();
   const [a, b] = [all[i], all[1 - i]];
@@ -231,7 +232,24 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   const back = a.reopen(11);
   clock.run();
   eq(`put right by the ${i + 1}., decided about and deleted by the other one („${words}“ from ${from}, ${gap}; ${had ? 'a record' : 'none'}): not made again`, [back.records(), back.told], [[], []]);
+  // The text as it was, then the very same words written once more, both close: what was decided is no answer to this.
+  const last = other.reopen(31);
+  clock.run();
+  back.put(NOTE);
+  clock.run();
+  if (back.text !== NOTE || last.text !== NOTE) continue;
+  type(back, 0, ' zvon', 'řekou');
+  type(last, from, words, 'řekou', gap);
+  clock.at(4 * 150 + PUSH_MS + 20, () => back.close());
+  clock.at(from + (words.length - 1) * gap + PUSH_MS + 20, () => last.close());
+  clock.run();
+  const both = [back.reopen(41), last.reopen(51)];
+  clock.run();
+  wroteAgain++;
+  const texts = (d: Device) => [d.text, ...d.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].join(' ');
+  eq('… the same written once more: every word is there or told, the same on both', [both.map((d) => [' zvon', words].filter((x) => !texts(d).includes(x))), both[0].records()], [[[], []], both[1].records()]);
 }
+eq('… written once more in some of these', wroteAgain > 3 || wroteAgain, true);
 eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {
@@ -264,6 +282,10 @@ for (const who of ['the user', 'the other one'] as const) {
   type(b, 3_000, '<<<<<', 'zvon', 100);
   clock.run();
   if (who === 'the other one') long(b, 'Ranní mlha leží nad řekou');
+  clock.run();
+  // (Something was decided about in this project.)
+  b.p.mergeConflicts = [{ id: 'mcdecided', state: 'gone', res: { chosen: 'x' } }] as never;
+  b.changed();
   clock.run();
   const t0 = cpuMs();
   const back = a.reopen(11);

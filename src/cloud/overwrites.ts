@@ -2251,13 +2251,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     // (One that a window put right has no versions named: known by its id, made of the two texts.)
     const decided = (id: string) => doc.getMap('cgone').has(id) && doc.getMap('cres').has(id);
     const text = fieldOf(where, rawAt(v), field);
-    if (text !== undefined && [...doc.getMap('cres').keys()].some(decided))
+    if (text !== undefined && [...doc.getMap('cres').keys()].some(decided)) {
+      // (Both texts were there before already: that may have been decided then, and this is the same thing written once more.)
+      const before = new Set([...closureOf(v).set].flatMap((x) => (x === v ? [] : [fieldOf(where, rawAt(x), field)])));
       for (const t of new Set(later.map((x) => fieldOf(where, rawAt(x), field)))) {
-        if (t === undefined || t === text) continue;
+        if (t === undefined || t === text || (before.has(text) && before.has(t))) continue;
         let id = valueConflictId('value', place, t, text);
         for (let n = 0; n < 50 && doc.getMap('cgone').has(id) && !decided(id); n++) id = conflictId([id, 'again']);
         if (decided(id)) return true;
       }
+    }
     // (Taken out by a merge: nobody did it – but where one of its versions was made by somebody who had it before them.)
     if (merges.some((x) => hasIt(x) === false && ((f) => f.some(hasIt) && !f.some((y) => since.has(y) && hasIt(y) === false))(from(x) ?? []))) return false;
     // The last ones known to have it: only edits since, or merges that found no conflict.
