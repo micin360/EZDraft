@@ -906,11 +906,13 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   return true;
 }
 
-/** A text in the stash changed here: its revision marks follow the change (#835). */
-function followMarks(p: Project, c: MergeConflict, { at, raw }: { at: { obj: Record<string, unknown>; key: string }; raw: unknown }) {
+/** A text in the stash changed here (`by`: first to this one): its revision marks follow the change (#835). */
+function followMarks(p: Project, c: MergeConflict, { at, raw }: { at: { obj: Record<string, unknown>; key: string }; raw: unknown }, by?: string) {
   const now = at.obj[at.key];
   if (at.key !== (c.place?.col === 'sblk' ? 'text' : c.place?.col === 'stash' ? 'heading' : '')) return;
-  stashTextChanged(p, c.place!.item, typeof raw === 'string' ? raw : '', typeof now === 'string' ? now : '');
+  const was = typeof raw === 'string' ? raw : '';
+  if (by !== undefined) stashTextChanged(p, c.place!.item, was, by);
+  stashTextChanged(p, c.place!.item, by ?? was, typeof now === 'string' ? now : '');
 }
 
 /** A research note's text changed here (#352 part B): its formatting (`fm`) follows the change. */
@@ -1070,10 +1072,13 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
   let chosen = v.mine;
   if (how !== 'done' && (v.status === 'marker' || v.status === 'value')) {
     const cur = current(p, c)!;
+    /** The text without the marker only. */
+    let plain: string | undefined;
     if (v.status === 'marker') {
       const text = cur.raw as string;
       const m = markerOf(text, c)!;
       const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
+      plain = text.slice(0, before) + text.slice(m.end);
       if (how === 'kept') {
         cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
       } else {
@@ -1116,7 +1121,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       chosen = v.other;
     }
     if (c.place?.col === 'rnote') followText(cur.at, cur.raw);
-    followMarks(p, c, cur);
+    followMarks(p, c, cur, plain);
   }
   c.state = 'resolved';
   c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };

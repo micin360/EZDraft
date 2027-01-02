@@ -57,7 +57,7 @@ export interface StashHost {
   editor: ScriptEditor;
   project(): Project;
   /** The script's revision marks (#835): they go into the stash with the text and come back with it. */
-  revisions?: Pick<Revisions, 'stashed'>;
+  revisions?: Pick<Revisions, 'stashed' | 'caughtUp'>;
   /** A revision mark of the script changed: it is sent with the text. */
   marked?(): void;
   /** Read-only now (said by the host when refused). */
@@ -242,7 +242,9 @@ export class StashView {
     /** The marks of what goes into the stash now (of `into`), before the step's other parts change them. */
     let hand: (() => void) | null = null;
     const look = (dir: 'undo' | 'redo', on?: StepScripts) => {
-      if (dir === into && revs?.same && on) hand = marksToStash(this.host.project(), revs.same, on.now);
+      if (dir !== into || !revs?.same || !on) return;
+      this.host.revisions?.caughtUp(new Set(revs.same.map((x) => x.id)), on.now);
+      hand = marksToStash(this.host.project(), revs.same, on.now);
     };
     const handed = () => {
       hand?.();

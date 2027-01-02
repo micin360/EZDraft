@@ -1234,7 +1234,7 @@ const stashView: StashView = new StashView($('#stash-panel'), {
   lost: lostEdit,
   editor,
   project: () => state.project,
-  revisions: { stashed: (x) => revisions.stashed(x) },
+  revisions: { stashed: (x) => revisions.stashed(x), caughtUp: (ids, blocks) => revisions.caughtUp(ids, blocks) },
   marked: () => void (marksMoved = true),
   refused,
   readOnly: isReadOnly,

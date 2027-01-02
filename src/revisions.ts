@@ -443,8 +443,14 @@ export class Revisions {
     const now = JSON.stringify(marks[id] ?? null);
     if (back) this.orig.delete(id);
     else if (kept?.now === was) kept.now = now;
+    else if (!kept && rev && !this.isNote(id)) this.orig.set(id, { text: from, marks: was, now });
     this.wrote(id);
     this.carried.set(id, text);
+  }
+  /** The marks of these elements are to be read: what was written in them (or put back by Zpět) and not tracked yet is, as `blocks` read. */
+  caughtUp(ids: ReadonlySet<string>, blocks: readonly Block[]) {
+    const rev = this.attributed(true);
+    for (const b of blocks) if (ids.has(b.id)) this.catchUp(b.id, b.text, rev);
   }
   private isNote(id: string): boolean {
     return this.host.editor.blockEl(id)?.dataset.type === 'note';

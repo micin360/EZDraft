@@ -190,11 +190,11 @@ for (const [one, two] of [[1, 2], [2, 1]]) {
   delete base.revisions.marks.b;
   stash(base);
   const l = clone(base);
-  l.stash!.paras[0].text = 'Venku prší a hodně hřmí.';
+  l.stash!.paras[0].text = 'Venku prší a moc hřmí.';
   const r = clone(base);
   r.revisions.marks[stashRevKey('b')] = { m: [[13, 17, 'r1']] };
   const [got] = inStash(merge3(base, l, r, { unsure: true }).project);
-  eq('a file merge without a sure base: the marks of the other version on their word', got, ['Venku prší a hodně hřmí.', 'r1:hřmí']);
+  eq('a file merge without a sure base: the marks of the other version on their word', got, ['Venku prší a moc hřmí.', 'r1:hřmí']);
 }
 {
   // A conflict decided: the other version put in the stash.
