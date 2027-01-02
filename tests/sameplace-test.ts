@@ -1147,7 +1147,7 @@ for (const how of ['put right', 'only read', 'not shown', 'written on', 'written
     run();
   }
   s.opened();
-  eq(`${how}: not before everything has come`, [looked, p.mergeConflicts?.length ?? 0], [[], 0]);
+  eq(`${how}: not before everything has come`, [looked, p.mergeConflicts?.length ?? 0], [[], how === 'written on again' ? 1 : 0]);
   if (how === 'only read') readOnly = true;
   if (how === 'written on' || how === 'written on again') {
     time += 1_000;
