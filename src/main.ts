@@ -2156,7 +2156,7 @@ function textSettled(field: string) {
     const at = document.activeElement;
     if (at && at !== document.body && !(at instanceof HTMLButtonElement && noticeBar.contains(at) && !at.offsetParent)) return;
     const next = noticeBar.hidden ? null : [...noticeBar.querySelectorAll('button')].find((b) => !b.hidden);
-    const main = np('#main');
+    const main = document.getElementById('main')!;
     if (!next) main.tabIndex = -1;
     (next ?? main).focus({ preventScroll: true });
   }, 0);
@@ -2950,7 +2950,11 @@ const cloud = new CloudController({
   setShare: (share) => {
     chatApp?.keyChanged(); // the key until now, also right after opening (its state goes along)
     if (share) state.project.share = share;
-    else delete state.project.share;
+    else {
+      const was = state.project.share?.pid;
+      delete state.project.share;
+      if (was) unsentKeeper?.unshared(`shared:${was}`);
+    }
     chatApp?.keyChanged();
     setDirty(true);
     if (!share) void store.unshared();
@@ -3527,7 +3531,7 @@ unsentKeeper = new UnsentKeeper({
   views: { chat: () => chatApp?.chat, work: () => workApp?.view, breakdown: () => breakdown },
   offer: ({ field, text }) => offerGone(field, text),
   unoffer: (field) => void unsay(goneKind(field)),
-  waiting: (names) => showNotice(`V zařízení čeká k tomuto projektu ještě jiný rozepsaný text (${names.join(', ')}). Jeho pole je už vyplněné, vrátí se do něj, až ho uvolníte a projekt znovu otevřete.`, 0, 0, undefined, undefined, true),
+  waiting: (names) => showNotice(`V zařízení čeká k tomuto projektu ještě jiný rozepsaný text (${names.join(', ')}). Jeho pole je už vyplněné, vrátí se do něj, až ho uvolníte a projekt znovu otevřete.`, 0, 0, undefined, undefined, true, false, 'unsent:waiting'),
   putAway: (kept) =>
     kept
       ? showNotice('Rozepsaný text zůstal v tomto zařízení u účtu, který ho napsal. Po jeho přihlášení bude zpátky ve svém poli.', 0)

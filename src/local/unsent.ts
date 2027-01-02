@@ -169,7 +169,7 @@ export class UnsentStore {
       const r = this.read(id);
       if (!still() || !mine(r)) return;
       const took = give(r.d);
-      const rest: Rec = { ...r, seen: this.o.now(), d: Object.fromEntries(Object.entries(r.d).filter(([k]) => !took.includes(k))) };
+      const rest: Rec = { ...r, ...(slot.file && sameProject(r.project, slot.project) ? { file: slot.file } : {}), seen: this.o.now(), d: Object.fromEntries(Object.entries(r.d).filter(([k]) => !took.includes(k))) };
       left.push(...Object.keys(rest.d));
       if (!took.length) return this.write(id, rest);
       if (slot.save(all())) return this.write(id, rest);
@@ -189,7 +189,7 @@ export class UnsentStore {
   move(from: string, to: string) {
     for (const id of this.ids()) {
       const r = this.read(id);
-      if (r && sameProject(r.project, from)) this.write(id, { ...r, project: to });
+      if (r && sameProject(r.project, from)) this.write(id, { ...r, project: to, ...(to.startsWith('shared:') && !from.startsWith('mem:') ? { file: r.file ?? from } : {}) });
       else if (r?.file && sameProject(r.file, from)) this.write(id, { ...r, file: to });
     }
   }

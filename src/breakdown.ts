@@ -132,6 +132,17 @@ export class SceneBreakdown {
   dropDraft(scene: string) {
     this.newNames?.of.delete(scene);
     this.newCats.delete(scene);
+    const field = this.fieldOf(scene);
+    if (field) field.value = '';
+  }
+  /** The field of `scene` on the screen. */
+  private fieldOf(scene: string): HTMLInputElement | null {
+    return !this.anew && this.drawnScene === scene ? this.panel.querySelector<HTMLInputElement>('.bd-add input') : null;
+  }
+  /** The user is in the field of `scene` now. */
+  writingTo(scene: string): boolean {
+    const field = this.fieldOf(scene);
+    return !!field && field === document.activeElement;
   }
   /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
   projectChanged(same: boolean) {

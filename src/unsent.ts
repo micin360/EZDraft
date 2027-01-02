@@ -68,6 +68,8 @@ export class UnsentKeeper {
   private who: string | null = null;
   private kept = false;
   private own = false;
+  /** The waiting texts told of (once per opening of the project). */
+  private toldWaiting = '';
   private homeless = new Map<string, Draft>();
   private offered = new Set<string>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
@@ -127,6 +129,7 @@ export class UnsentKeeper {
     this.homeless.clear();
     this.offered.clear();
     this.sceneless = false;
+    this.toldWaiting = '';
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
   }
@@ -182,12 +185,13 @@ export class UnsentKeeper {
   private takeItems() {
     this.sceneless = false;
     for (const [scene, d] of this.lostItems()) {
+      if (this.h.views.breakdown().writingTo(scene)) continue; // once its field is left
       const f = `item:${scene}`;
       this.homeless.set(f, { ...d, t: joined(this.homeless.get(f)?.t, d.t) });
       this.offered.delete(f);
       this.h.views.breakdown().dropDraft(scene);
     }
-    this.offerNow();
+    this.offerNow(); // (looks again for those still written)
   }
 
   private bind(place: string) {
@@ -207,7 +211,9 @@ export class UnsentKeeper {
       this.offer();
       if (held && again.length) this.later(() => still() && this.take(again.slice(1)), again[0]);
       const names = namesOf(left);
-      if (names.length) this.h.waiting(names);
+      const now = names.join();
+      if (names.length && now !== this.toldWaiting) this.h.waiting(names);
+      this.toldWaiting = now;
     });
   }
 
@@ -263,6 +269,12 @@ export class UnsentKeeper {
   /** The project's file was moved (renamed): what waits for it goes along. */
   moved(from: string, to: string) {
     this.h.store.move(from, to);
+    this.check();
+  }
+  /** Sharing of the user's own project ended here; without a file what waits goes along too. */
+  unshared(from: string) {
+    const to = this.h.place();
+    if (this.open && to) this.h.store.move(from, to);
     this.check();
   }
   sweep() {

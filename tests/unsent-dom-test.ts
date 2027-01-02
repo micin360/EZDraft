@@ -398,7 +398,19 @@ eq('the scene deleted with an item written to it: offered a moment later, kept',
 project.blocks = scenes;
 keeper.check();
 eq('… the scene taken back: the item is in its field', [item().value, said.splice(0), keeper.hasHomeless], ['Lampa', ['unoffer item:s1'], false]);
-write(item(), '');
+item().focus();
+project.blocks = scenes.filter((b) => b.id !== 's1');
+keeper.check();
+await wait(60);
+const field = item();
+write(field, 'Lampa a');
+await wait(60);
+const meanwhile = [said.length, records()[0].d['item:s1'].t];
+field.blur();
+await until(() => said.length > 0);
+eq('… still written in when the scene goes: once it is left, the text once', [meanwhile, said.splice(0), texts(records()[0].d), field.value], [[0, 'Lampa a'], ['offer item:s1 Lampa a'], { 'item:s1': 'Lampa a' }, '']);
+keeper.settled('item:s1');
+project.blocks = scenes;
 empty();
 
 // ---- a full storage
@@ -543,10 +555,47 @@ place = 'drive:F';
 file = null;
 await start();
 eq('… sharing ended elsewhere: found too', [message().value, records().length], ['K souboru', 1]);
+// Two texts of a file; sharing begins here and ends elsewhere
+other.slot('drive:F', 'anna').save({ chat: { t: 'Čekající' } });
+hub.crash('other');
+await open();
+await wait(5);
+place = 'shared:F1';
+file = 'drive:F';
+keeper.check();
+crash();
+place = 'drive:F';
+file = null;
+await start();
+eq('two texts, shared here, ended elsewhere: both found', records().map((r) => r.d.chat.t).sort(), ['K souboru', 'Čekající'].sort());
+// An own project without a file: the copy takes only its own text, the end of the sharing all of them
+place = 'shared:F2';
+await swap('shared:F2');
+write(message(), 'Vlastní');
+other.slot('shared:F2', 'boris').save({ chat: { t: 'Borisův' } });
+hub.crash('other');
+place = 'mem:kopie';
+keeper.check();
+const copied = records().filter((r) => r.project === 'shared:F2').length;
+place = 'shared:F2';
+keeper.check();
+place = 'mem:konec';
+keeper.unshared('shared:F2');
+eq('an own shared project without a file: made a copy, others’ texts stay; sharing ended, they go along', [copied, records().filter((r) => r.project === 'mem:konec').length], [1, 2]);
+await swap('drive:F');
+await until(() => message().value !== '');
+empty();
+for (const k of [...data.keys()]) data.delete(k);
+write(message(), 'K souboru');
+said.length = 0;
 // Opened again with the field free
 other.slot('drive:F', 'anna').save({ chat: { t: 'Druhý' } });
 hub.crash('other');
 await open();
+await wait(5);
+await open();
+await wait(5);
+eq('what waits is told once, not with every return to the project', said.splice(0), ['waiting neodeslaná zpráva v chatu']);
 write(message(), '');
 await open();
 eq('the same project opened again, its field free now: the waiting text is there', [message().value, records().length], ['Druhý', 1]);
