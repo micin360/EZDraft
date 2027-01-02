@@ -81,6 +81,8 @@ export const lockName = {
   outbox: (kind: string, key: string) => `aidraft:outbox:${kind}:${key}`,
   /** The shared project one window has connected with the right to edit (src/cloud/session.ts, #672) – told by the name alone. */
   live: (uid: string, pid: string, win: string) => `aidraft:live:${uid}:${pid}:${win}`,
+  /** One window's document of a shared project, by its client – held while the window has it open (src/cloud/session.ts, #809). */
+  client: (uid: string, pid: string, client: string | number) => `aidraft:client:${uid}:${pid}:${client}`,
   /** Taking over what the project's closed windows left (src/cloud/tails.ts, #788): one window after another. */
   tails: (uid: string, pid: string) => `aidraft:tails:${uid}:${pid}`,
   /** Crash-recovery backup of one window (src/local/backup.ts, issue #50) – held for the window's whole life. */

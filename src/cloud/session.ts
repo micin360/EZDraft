@@ -12,7 +12,7 @@ import * as Y from 'yjs';
 import type { Alt, Block, ConflictPlace, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
+import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore, type LeftAt } from './overwrites';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
@@ -93,6 +93,8 @@ const live = new LiveSessions(clientId, locks);
 /** How long another window has to send its own edits, and how soon after it left the project this one looks. */
 const OTHERS_MS = 2_000;
 const LEFT_MS = 200;
+/** Longer than what is put right waits to be sent (controller.ts). */
+const LEFT_SEEN_MS = 1_000;
 /**
  * What another window queued and then left (the project closed, the window gone – #682): the queue wakes only for its own
  * window's edits, so an idle window with the same project open would never find out. It is told of them and lets its own
@@ -473,6 +475,8 @@ export interface SessionEvents {
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
   /** What closed windows of this device left, not taken over yet, may have changed (`tailsWaiting`, #788). */
   waits?(): void;
+  /** Connected, and closed windows of this device wrote something nobody looked at since (`leftWritings`, #809). */
+  leftOver?(): void;
   /** The shared title as the server had it at `asked` (when connected, when renamed – #660). */
   title?(t: string, asked: number): void;
 }
@@ -534,6 +538,7 @@ export class CollabSession {
     // What is being written in stays there while it is written (#695, D-248).
     if (this.canWrite) this.watch = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore(), { writing: writingNow, over: writingOver });
     this.ancestors = this.watch?.ancestors ?? null;
+    if (this.watch && pid) void locks?.request(lockName.client(this.uid, pid, this.engine.doc.clientID), {}, () => (this.stopped ? undefined : new Promise<void>((r) => (this.freeClient = r)))).catch(() => undefined);
     this.engine.doc.on('afterTransaction', (tr: Y.Transaction) => {
       if (tr.origin !== LOCAL_ORIGIN) this.deletedSince += deletedIn(tr.deleteSet);
     });
@@ -556,6 +561,38 @@ export class CollabSession {
 
   private watch: ReturnType<typeof watchOverwrites> | null = null;
   private ancestors: Ancestors | null = null;
+  private freeClient: () => void = () => undefined;
+  /** Clients of the windows still open: they look after what they write themselves (#809). */
+  private running: ReadonlySet<string> = new Set();
+
+  /** Connected: was something written last by a window that is closed now, not looked at since? (#809) */
+  private async lookLeft() {
+    if (!this.pid || !this.ancestors?.notLooked().some((c) => c !== String(this.engine.doc.clientID))) return;
+    const all = lockName.client(this.uid, this.pid, '');
+    const seen = locks ? await locks.query().catch(() => null) : { held: [] };
+    if (!seen || this.stopped) return; // (not known now: the next opening looks)
+    this.running = new Set((seen.held ?? []).flatMap((x) => (x.name?.startsWith(all) ? [x.name.slice(all.length)] : [])));
+    if (this.ancestors.notLooked().some((c) => c !== String(this.engine.doc.clientID) && !this.running.has(c))) this.ev.leftOver?.();
+  }
+  /** What those windows wrote last (`Watch.left`). */
+  leftWritings(): { clients: string[]; at: LeftAt[] } {
+    return this.watch?.left(this.running) ?? { clients: [], at: [] };
+  }
+  /** All of it is there, or told – remembered once that is on its way, too. */
+  leftSeen(clients: readonly string[]) {
+    window.setTimeout(async () => {
+      if (!this.stopped) await this.allStored();
+      if (!this.stopped) this.watch?.looked(clients);
+    }, LEFT_SEEN_MS);
+  }
+  /** Whether what is missing of a version was taken out by somebody who had it before them (`Watch.ordinary`). */
+  takenOut(place: ConflictPlace, version: string, has: (value: string) => boolean): boolean {
+    return this.watch?.ordinary(place, version, has) ?? false;
+  }
+  /** The user decided about the records of a place. */
+  decidedAt(place: ConflictPlace) {
+    if (this.pid) this.watch?.decided(place);
+  }
 
   /** Where the versions this device's edits write over are stored (rows of the local database); none for a local session. */
   private ancestorStore(): AncestorStore | undefined {
@@ -782,7 +819,8 @@ export class CollabSession {
    */
   storeNow() {
     if (!this.pid || !this.hasState || this.stopped || this.unread || this.tailAt === this.updates || (this.savedAt === this.updates && !this.notQueued)) return;
-    const [key, at] = [tailKey(this.uid, this.pid, this.tagBase), Date.now()];
+    const key = tailKey(this.uid, this.pid, this.tagBase);
+    const at = (this.tailTime = Math.max(Date.now(), this.tailTime + 1)); // (never two of one time, #807)
     const bases = [this.rowTag, this.persisting && this.writing].filter((v): v is string => !!v);
     const lacks = Y.encodeStateAsUpdate(this.engine.doc, this.savedSv);
     const from = this.savedSv ? Y.decodeStateVector(this.savedSv) : new Map<number, number>();
@@ -799,6 +837,8 @@ export class CollabSession {
   // ------------------------------------------------------------------ what closed windows left (#788)
 
   private offTails: () => void = () => undefined;
+  /** When the last one was left. */
+  private tailTime = 0;
   private tailTimer = 0;
   private tailLooks = 0;
 
@@ -1297,6 +1337,7 @@ export class CollabSession {
     else this.ev.waits?.();
     this.ready = true;
     if (this.lookDue) this.look();
+    void this.lookLeft();
     this.sendPresence();
     // A change reported while connecting (its own role is no change): handled now.
     const pending = this.pendingAccess as Error | null; // set by the handlers meanwhile
@@ -1545,6 +1586,7 @@ export class CollabSession {
       // Even if writing the local copy failed: no listener / presence may stay behind.
       if (this.pid) {
         live.delete(this.pid);
+        this.freeClient();
         if (this.canWrite) others.tell('left', this.pid, this.uid); // what is still queued goes from another window (#682)
       }
       connectivity.release(this); // nobody would find out the server is back (#675)

@@ -1,7 +1,7 @@
 // What a device does once two people have finished writing at one place (#695, D-248): each user's last text in place
 // of its earlier forms in the records, the same records once, nothing of the user lost, the notice once and true.
 import { CLASH_MSG, CLASH_OTHER_MSG, CLASH_THEIRS_MSG, keepOverwritten } from '../src/conflicts';
-import { writtenOn } from '../src/local/mergetext';
+import { allIn, lostIn, writtenOn } from '../src/local/mergetext';
 import { newNote } from '../src/research';
 import { SamePlace } from '../src/sameplace';
 import { cpuMs } from './cputime';
@@ -1029,6 +1029,170 @@ for (const wait of [0, 200_000]) {
     x.rest();
     eq('a word of the user back, and taken out by them: no record of it', x.open(), [['Vchází zvon tu', 'Vchází zvon tam']]);
   }
+}
+
+// ------------------------------------------------------------------ a time, a number, a word with a sign in it: one word (#821)
+{
+  const parted: [string, string][] = [
+    ['Sraz je v 12:30.', 'Sraz je v 12 a 15:30.'],
+    ['Stojí 1,5 koruny.', 'Stojí 1 a 2,5 koruny.'],
+    ['Dne 12.10. ráno.', 'Dne 12. a 13.10. ráno.'],
+    ['Přijel česko-slovenský vlak.', 'Přijel česko a moravsko-slovenský vlak.'],
+    ['Hraje O’Neill sám.', 'Hraje O a Mc’Neill sám.'],
+  ];
+  for (const [was, now] of parted) {
+    const more = [now, `Ráno. ${now}`, `${now} Večer.`, `Ráno. ${now} Večer.`];
+    eq(`„${was}“ is not in „${now}“, nor with something elsewhere`, [more.map((t) => allIn(was, t)), more.map((t) => lostIn(was, t).length)], [[false, false, false, false], [1, 1, 1, 1]]);
+  }
+  const whole: [string, string][] = [
+    ['Sraz je v 12:30.', 'Ráno. Sraz je dnes v 12:30 tady. Večer.'],
+    ['Sraz je v 12:30.', 'Sraz je v 10:00 a v 12:30. Večer.'],
+    ['Stojí 1,5 koruny.', 'Dnes stojí asi 1,5 koruny. Stojí 1,5 koruny.'],
+    ['Přijel česko-slovenský vlak.', 'Ráno. Přijel nový česko-slovenský vlak. Večer.'],
+    ['Jana, Petr a pes.', 'Ráno. Jana, Eva, Petr a pes. Večer.'],
+    ['Ano. Ne.', 'Ráno. Ano. Snad. Ne. Večer.'],
+    ['Od 5 do 7.', 'Dnes. Od 5 hodin do 7. Tady.'],
+  ];
+  for (const [was, now] of whole) eq(`„${was}“ is in „${now}“`, [allIn(was, now), lostIn(was, now)], [true, []]);
+  // The user's time, a collaborator's made of it and a change elsewhere: told.
+  for (const [mine, theirs] of [['Sraz je v 12:30. Mlha.', 'Sraz je v 12 a 15:30. Hustá mlha.'], ['Hraje česko-slovenský tým. Mlha.', 'Hraje česko a moravsko-slovenský tým. Hustá mlha.']]) {
+    const x = setup('Mlha.');
+    x.type(mine);
+    x.remote(theirs, [theirs, `${theirs} Tam.`]);
+    x.rest();
+    eq(`„${mine}“ made „${theirs}“ by the other one: told`, x.open().some((c) => c.includes(mine)), true);
+  }
+}
+
+// ------------------------------------------------------------------ a record taken out, then a word gone (#811)
+{
+  // „sám“ written letter by letter, a text of the two others has „s“ of its own.
+  const [t1, t2] = ['Jana s dítětem. Mlha.', 'Petr. Mlha.'];
+  for (const [name, keys] of [['sám', [' s', ' sá', ' sám']], ['a pes', [' a', ' a p', ' a pes']]] as const) {
+    const one = name === 'sám' ? t1 : t1.replace(' s ', ' a ');
+    const x = setup('Mlha.');
+    // (The user sees the others' words there while writing on.)
+    const both = one.replace(' Mlha.', ' Petr. Mlha.');
+    x.type(`Mlha.${keys[0]}`);
+    x.remote(`${both}${keys[0]}`);
+    for (const k of keys.slice(1)) x.type(`${both}${k}`);
+    const all = `${both} ${name}`;
+    x.remote(all, [one, t2]);
+    x.rest();
+    eq(`„${name}“ by letters, the two others' texts are both there: no record`, x.open(), []);
+    x.remote(all.replace(' Petr.', ''));
+    x.rest();
+    eq(`„${name}“ … then a word of one of them is gone: told`, x.open().some((c) => c.some((t) => t?.includes('Petr'))), true);
+  }
+}
+for (const [name, then, split, want] of [
+  ['two of their words at once', 'Mlha. zvon', 'Mlha. zv Jan on', true],
+  ['all of theirs', 'Mlha.', 'Mlha tu.', false],
+] as const) {
+  const x = setup('Mlha.');
+  x.type('Mlha. zvon starý velký');
+  x.remote('Mlha. zvon starý velký', ['Mlha. zvon starý velký', 'Mlha.']);
+  x.rest(6_000);
+  eq('all of it is there: the record is taken out', x.open(), []);
+  // (Not by letters: a piece marked and deleted.)
+  x.type(then);
+  x.rest(6_000);
+  x.remote(split);
+  x.rest();
+  eq(`the user takes out ${name}, the other one changes the rest: ${want ? 'the user\'s word is told' : 'nothing is told'}`, x.open().some((c) => c.some((t) => t?.includes('zvon') && !t.includes('starý'))) || x.open(), want || []);
+}
+
+// ------------------------------------------------------------------ what a closed window left (#809)
+for (const how of ['put right', 'only read', 'not shown', 'written on', 'written on again'] as const) {
+  const p: Project = newProject([]);
+  const now = 'Mlha. loďka';
+  p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
+  let [time, readOnly] = [0, false];
+  let jobs: { at: number; f: () => void }[] = [];
+  const looked: string[][] = [];
+  const s = new SamePlace({
+    project: () => p,
+    readOnly: () => readOnly,
+    changed: () => {},
+    say: () => {},
+    left: () => ({ clients: ['7'], at: [{ place: PLACE, base: 'Mlha.', edits: [{ v: '7:1', was: 'Mlha.', now: 'Mlha. zvon' }], records: [] }] }),
+    looked: (c) => void looked.push([...c]),
+    ordinary: () => false,
+    behind: () => how === 'not shown',
+    now: () => time,
+    later: (f, ms) => {
+      const j = { at: time + ms, f };
+      jobs.push(j);
+      return () => void (jobs = jobs.filter((x) => x !== j));
+    },
+  });
+  const write = (text: string, mine: boolean) => {
+    const note = (p.research as unknown as { notes: { text: string }[] }).notes[0];
+    const was = note.text;
+    if (!mine) s.before();
+    note.text = text;
+    if (mine) s.typed(PLACE, text, was);
+    else {
+      keepOverwritten(p, PLACE, text, `${now} b`);
+      s.look();
+    }
+  };
+  const run = () => {
+    for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());
+  };
+  if (how === 'written on again') {
+    // (Before all has come they wrote there, and it was over.)
+    write(`${now} a`, true);
+    write(`Ráno. ${now} a`, false);
+    run();
+  }
+  s.opened();
+  eq(`${how}: not before everything has come`, [looked, p.mergeConflicts?.length ?? 0], [[], how === 'written on again' ? 1 : 0]);
+  if (how === 'only read') readOnly = true;
+  if (how === 'written on' || how === 'written on again') {
+    time += 1_000;
+    write(how === 'written on' ? `${now} a` : `Ráno. ${now} a pes`, true);
+  }
+  run();
+  const told = (p.mergeConflicts ?? []).some((c) => [c.kept, c.other].includes('Mlha. zvon'));
+  eq(`${how}: ${how === 'only read' || how === 'not shown' ? 'nothing changed, looked at another time' : 'the word is told, looked at'}`, [told, looked], how === 'only read' || how === 'not shown' ? [false, []] : [true, [['7']]]);
+}
+/** The project opened with `now` in the field, `edits` and `records` of a closed window; the open records then. */
+const reopened = (now: string, edits: { v: string; was: string; now: string }[], record?: [string, string]) => {
+  const p: Project = newProject([]);
+  p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
+  if (record) keepOverwritten(p, PLACE, ...record);
+  const jobs: (() => void)[] = [];
+  const s = new SamePlace({
+    project: () => p,
+    changed: () => {},
+    say: () => {},
+    left: () => ({ clients: ['7'], at: [{ place: PLACE, base: 'Mlha.', edits, records: (p.mergeConflicts ?? []).map((c) => c.id) }] }),
+    ordinary: () => false,
+    now: () => jobs.length * 1_000_000,
+    later: (f) => (jobs.push(f), () => {}),
+  });
+  s.opened();
+  jobs[0]();
+  return (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kept, c.other]);
+};
+{
+  const zvon = { v: '7:1', was: 'Mlha.', now: 'Mlha. zvon' };
+  eq('a word gone before the last letter, the last text is there: told', reopened('Mlha. s', [zvon, { v: '7:2', was: 'Mlha.', now: 'Mlha. s' }]).some((c) => c.includes('Mlha. zvon')), true);
+  // (Nobody would notice a word that goes later, once this window is closed too.)
+  const pair: [string, string] = ['Mlha. zvon', 'Mlha. loďka'];
+  eq('a record left open, all of it is in the text: it stays', reopened('Mlha. zvon loďka', [zvon], pair), [pair]);
+}
+{
+  // A long text put in at once (also in a project nobody shares).
+  const x = setup('');
+  const long = Array.from({ length: 8000 }, (_, i) => `slov${i}`).join(' ').slice(0, 50_000);
+  const t0 = cpuMs();
+  x.type(long);
+  x.type('');
+  const ms = cpuMs() - t0;
+  console.log(`TIME a text of 50000 characters put in and taken out: ${Math.round(ms)} ms`);
+  eq('a text of 50000 characters put in and taken out: at once', ms < 500 || ms, true);
 }
 
 // ------------------------------------------------------------------ a record told besides (#703, D-249)

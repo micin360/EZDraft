@@ -902,6 +902,11 @@ const sameplace = new SamePlace({
   },
   say: (text) => !isReadOnly() && showNotice(text, 1),
   knew: bothKnew,
+  left: () => cloud.session?.leftWritings() ?? { clients: [], at: [] },
+  looked: (clients) => cloud.session?.leftSeen(clients),
+  ordinary: (place, version, has) => cloud.session?.takenOut(place, version, has) ?? false,
+  decided: (place) => cloud.session?.decidedAt(place),
+  behind: () => cloud.unread,
   now: () => Date.now(),
   later: (f, ms) => {
     const t = window.setTimeout(f, ms);
@@ -2970,6 +2975,7 @@ const cloud = new CloudController({
     keepTyped(typed);
   },
   notCarried: (what) => showNotice(notCarriedNotice(what), 1),
+  leftOver: () => sameplace.opened(),
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
     applyReadOnly();
