@@ -2791,6 +2791,8 @@ export class ProjectStore {
       this.set({ kind: 'memory' }, this.name);
       return;
     }
+    // Its file is gone and something was written in it meanwhile: unsaved, nowhere else (#841).
+    if (s.goneAt !== undefined && s.goneAt !== this.edits) s = { ...s, pending: true };
     clearTimeout(this.timer);
     this.timer = 0;
     // The lock of a project bound meanwhile is given up (D-071).

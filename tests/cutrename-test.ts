@@ -901,6 +901,11 @@ native = true;
   b.w.store.set({ kind: 'local', dir: BASE, file: 'jiny.json' }, 'jiny');
   b.w.store.restoreAfterFailedOpen(snap, false);
   eq('#841 another opening failed: its file is still known to be gone', [b.w.store.goneUnchanged, b.w.store.name], [true, 'Zpatky']);
+  await b.writer.write();
+  b.w.store.set({ kind: 'local', dir: BASE, file: 'jiny.json' }, 'jiny');
+  b.w.store.changed();
+  b.w.store.restoreAfterFailedOpen(snap, false);
+  eq('#841 … written in meanwhile: unsaved', [b.w.store.pending, b.w.store.goneUnchanged], [true, false]);
   // Written in while the other project was being opened: the backup stays with it
   await b.writer.write();
   b.w.shown = { ...b.w.shown, blocks: [...b.w.shown.blocks, { id: 'n', type: 'action', text: 'Dopsané.' }] };
