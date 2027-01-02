@@ -4,6 +4,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import type { CollabSession as Session } from '../src/cloud/session';
+import type { Project } from '../src/types';
 import { finish, REMOTE_ORIGIN, Server, SyncEngine, bus, busy, copy, cut, db, eq, fire, first, fresh, getDoc, left, more, news, notes, opened, own, p0, putDoc, putTail, queued, readTails, real, said, seed, syncQueue, tailKey, text, told, until, wait, waits, write } from './twowindows';
 
 // ------------------------------------------------------------------ closed, the other one open

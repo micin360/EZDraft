@@ -1121,7 +1121,9 @@ export class CollabSession {
       const theirs = new Map([...clientsOf([tail.state])].flatMap((c) => (own.has(c) ? [] : [[c, Number.MAX_SAFE_INTEGER] as const])));
       for (const [c, n] of theirs) sv.set(c, n);
       const news = applyQueued(doc, [tail.state], REMOTE_ORIGIN);
-      if (news || ([...own].some((c) => this.fromCopy.has(c)) && !covers(queued, tail.state, own))) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(news ? sv : theirs)));
+      // (Shown from the copy before: what is in the document need not be in the queue, all of it goes there.)
+      const all = [...own].some((c) => this.fromCopy.has(c)) && !covers(queued, tail.state, own);
+      if (news || all) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(all ? theirs : sv)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
       else if (!this.connected && !covers(queued, tail.state, own)) this.lacking([tail.state]);
       taken.push(tail);
