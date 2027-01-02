@@ -298,7 +298,37 @@ eq('Zpět past it: a paragraph a colleague deleted never comes back', w.rows(), 
 w.type('x');
 eq('… and written then: its own', w.rows(), rowsWith(['a1'], 1, '*|x'));
 
-// ---- a cut scene of one's own pasted there, a format, smart typing
+// … one whose own change can be taken back: the place where its paragraph was, also at the end and with theirs put above.
+for (const [what, more] of [['', []], [', a paragraph of theirs put above', [B('a9', 'Prší.')]]] as [string, Block[]][]) {
+  await w.load();
+  w.caret('a3', 13);
+  w.key('Enter');
+  await settle();
+  w.theirs((l) => [...more, ...without('a3')(l)]);
+  w.ed.undo();
+  w.type('x');
+  eq(`Zpět of an Enter, the paragraph before it deleted${what}: written where it was`, w.rows().slice(more.length), rowsWith(['a3'], 5, '*|x'));
+}
+// … alone, the caret noted in a scene one has deleted oneself: nobody's place is gone.
+await w.load();
+w.caret('a1', 3);
+await settle();
+getSelection()!.removeAllRanges();
+w.ed.replaceBlocks(without('s1', 'a1')(w.ed.getBlocks()));
+w.ed.replaceBlocks(without('s2')(w.ed.getBlocks()));
+w.ed.undo();
+{
+  const n = w.rows().length;
+  w.type('x');
+  eq('one\'s own scenes deleted from a panel, Zpět: no paragraph is made by writing', w.rows().length, n);
+}
+
+// ---- a picture put there
+await gone1();
+w.ed.insertImages([{ media: 'm1' } as never], w.ed.caretParagraph());
+eq('a picture: where the paragraph was, not under the next heading', w.ed.getBlocks().slice(0, 3).map((b) => b.type), ['scene', 'image', 'scene']);
+
+// ---- a format, smart typing
 await gone1();
 w.ed.toggleFormat('bold');
 w.type('Ano');
@@ -359,9 +389,21 @@ const OTHERS: [string, string, ((l: Block[]) => Block[])[]][] = [
   ['the paragraph deleted', 'a1', [without('a1')]],
   ['the scene cut and pasted at the end', 'a1', [(l) => without('a1')(write('s1', () => '')(l)), (l) => [...without('s1', 'a1')(l), ...START().slice(0, 2)]]],
   ['the scene deleted', 'a2', [without('s2', 'a2')]],
+  ['the first scene deleted', 'a1', [without('s1', 'a1')]],
   ['the last paragraph deleted', 'a3', [without('a3')]],
 ];
+/** One more key: a letter typed, pasted or composed. */
+const HOW: Record<string, (win: Window1, c: string) => void> = {
+  typed: (win, c) => win.type(c),
+  pasted: (win, c) => win.paste(c),
+  composed: (win, c) => {
+    win.compose('start');
+    if (win.before('insertCompositionText', c, { isComposing: true, cancelable: false })) win.native(c);
+    win.compose('end');
+  },
+};
 for (const [what, id, steps] of OTHERS)
+  for (const how of Object.keys(HOW))
   for (const where of ['start', 'middle', 'end'])
     for (const [ca, cb] of [[1, 2], [2, 1]]) {
       const win = new Window1();
@@ -377,7 +419,7 @@ for (const [what, id, steps] of OTHERS)
       win.caret(id, where === 'start' ? 0 : where === 'end' ? len : 7);
       const todo = [...steps];
       for (const [i, c] of [...LETTERS].entries()) {
-        win.type(c);
+        HOW[how](win, c);
         if (i % 2) b.send();
         // (What A does reaches B three letters later.)
         if (i === 4 || i === 9) {
@@ -397,12 +439,18 @@ for (const [what, id, steps] of OTHERS)
       const all = script + JSON.stringify(a.p.mergeConflicts ?? []);
       const own = a.p.blocks.filter((x) => !/^[as]\d$/.test(x.id));
       eq(
-        `${what}, written at the ${where}, clients ${ca} ${cb}: the headings as they were, every letter there and none twice, both have the same`,
+        `${what}, ${how} at the ${where}, clients ${ca} ${cb}: the headings as they were, every letter there and none twice, both have the same`,
         [a.p.blocks.filter((x) => x.type === 'scene').map((x) => x.text).sort(), [...LETTERS].filter((c) => !all.includes(c)), [...LETTERS].filter((c) => script.split(c).length > 2), own.map((x) => [x.type, LETTERS.endsWith(x.text)]), JSON.stringify(win.ed.getBlocks()) === JSON.stringify(a.p.blocks)],
-        [START().filter((x) => x.type === 'scene' && !(what === 'the scene deleted' && x.id === 's2')).map((x) => x.text).sort(), [], [], [['action', true]], true],
+        [START().filter((x) => x.type === 'scene' && !(what === 'the scene deleted' && x.id === 's2') && !(what === 'the first scene deleted' && x.id === 's1')).map((x) => x.text).sort(), [], [], [['action', true]], true],
       );
       for (let i = 0; i < 12; i++) win.ed.undo();
       const after = win.ed.getBlocks();
+      b.send();
+      for (let i = 0; i < 2; i++) {
+        a.take(b);
+        b.take(a);
+      }
+      eq('… Zpět: both have the same', JSON.stringify(win.ed.getBlocks()), JSON.stringify(a.p.blocks));
       eq('… Zpět to the end: nothing of theirs comes back, nothing is twice', [new Set(after.map((x) => x.id)).size === after.length, steps.length === 1 ? after.some((x) => x.id === id) : after.filter((x) => x.id === id).length], [true, steps.length === 1 ? false : 1]);
       win.root.remove();
     }
@@ -417,7 +465,8 @@ for (const [what, id, steps] of OTHERS)
   const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 100, width: 100 }) as DOMRect;
   view.getBoundingClientRect = () => box(0, 400);
   // A paragraph is 20 px for every ten letters, a page break 300 px.
-  const height = (e: HTMLElement) => Math.max(1, Math.ceil((e.textContent ?? '').length / 10)) * 20;
+  const hidden = (e: HTMLElement) => win.root.classList.contains('kw') && !!(e.compareDocumentPosition(win.root.querySelector('.kw-prev') ?? win.root.querySelector('.kw-from')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const height = (e: HTMLElement) => hidden(e) ? 0 : Math.max(1, Math.ceil((e.textContent ?? '').length / 10)) * 20;
   const top = (e: Element | null) => {
     let y = 0;
     for (const x of Array.from(win.root.children) as HTMLElement[]) {
@@ -444,7 +493,8 @@ for (const [what, id, steps] of OTHERS)
       win.theirs(edit);
       pages();
     }, live);
-  const LINES = write('p1', (t) => t + ' A ještě další tři řádky textu k tomu.');
+  const MORE = ' A ještě další řádky textu k tomu, tolik, aby jich bylo víc i na stránce.'.repeat(2);
+  const LINES = write('p1', (t) => t + MORE);
   const open = async (caret: string, scrollTo: string) => {
     await win.load(LONG);
     pages();
@@ -464,12 +514,45 @@ for (const [what, id, steps] of OTHERS)
   for (const [k, f] of own) sel[k] = f;
   eq('they write above it: the line with the caret stays, by scrolling, the caret is not set again', [top(win.el('p40')), view.scrollTop > y[1], set], [y[0], true, []]);
   view.dispatchEvent(new Event('scroll'));
-  theirs(write('p2', (t) => t + ' A ještě další tři řádky textu k tomu.'));
+  theirs(write('p2', (t) => t + MORE));
   eq('… the scrolling that held it is none of the user\'s', top(win.el('p40')), y[0]);
   await open('p2', 'p38');
   const z = top(win.el('p38'));
   theirs(LINES);
   eq('the caret out of view: the first line in view stays', top(win.el('p38')), z);
+  eq('(… and the pages above it changed)', win.root.querySelectorAll('[data-break]').length > 3, true);
+  await open('p2', 'p38');
+  theirs(write('p20', (t) => t + MORE));
+  eq('… written between the caret and it', top(win.el('p38')), z);
+  // A long paragraph: its line, not its start.
+  const long = async (caret: [string, number], scroll: number) => {
+    await open('p2', 'p38');
+    win.theirs(write('p38', () => 'Slovo jde. '.repeat(40)));
+    pages();
+    win.caret(...caret);
+    view.scrollTop += top(win.el('p38')) + scroll;
+    await new Promise((r) => setTimeout(r, 220));
+  };
+  for (const [how, caret] of [['the caret elsewhere', ['p2', 3]], ['the caret in it, out of view', ['p38', 5]]] as [string, [string, number]][]) {
+    await long(caret, 200);
+    const under = top(win.el('p39'));
+    theirs(write('p38', (t) => 'Přidáno dřív. Přidáno dřív. Přidáno dřív. ' + t));
+    eq(`the first paragraph in view begins above it, they write at its start (${how}): what is read stays`, Math.abs(top(win.el('p39')) - under) <= 20, true);
+  }
+  await long(['p38', 205], 0);
+  const end = top(win.el('p39'));
+  theirs(write('p38', (t) => 'Přidáno dřív. Přidáno dřív. Přidáno dřív. Přidáno.' + t));
+  eq('they write before the caret in its paragraph: its line stays', Math.abs(top(win.el('p39')) - end) <= 20, true);
+  // „Jen piš dál“, scrolled up to the dimmed paragraph, which their new one takes the place of.
+  await open('p20', 'p20');
+  win.ed.setWriteLock(true);
+  win.caret('p50', 3);
+  view.scrollTop = 0;
+  await new Promise((r) => setTimeout(r, 220));
+  const dim = top(win.el('p20'));
+  theirs((l) => l.flatMap((b) => (b.id === 'p20' ? [B('n1', 'Nový.'), b] : [b])));
+  eq('„Jen piš dál“: a paragraph of theirs above the first one: no jump to the caret', Math.abs(top(win.el('p20')) - dim) <= 20, true);
+  win.ed.setWriteLock(false);
   await open('p40', 'p38');
   const near = top(win.el('p41'));
   theirs((l) => without('p40')(LINES(l)));
@@ -485,7 +568,7 @@ for (const [what, id, steps] of OTHERS)
     eq(`${how}: not interrupted`, view.scrollTop, now);
     await new Promise((r) => setTimeout(r, 220));
     const t = top(win.el('p40'));
-    theirs(write('p2', (x) => x + ' A ještě další tři řádky textu k tomu.'));
+    theirs(write('p2', (x) => x + MORE));
     eq('… held again once it is over', top(win.el('p40')), t);
   }
   const touch = (type: string, n: number) => {
@@ -502,8 +585,25 @@ for (const [what, id, steps] of OTHERS)
   touch('touchend', 0);
   await new Promise((r) => setTimeout(r, 220));
   const t = top(win.el('p40'));
-  theirs(write('p2', (x) => x + ' A ještě další tři řádky textu k tomu.'));
+  theirs(write('p2', (x) => x + MORE));
   eq('… let go: held again', top(win.el('p40')), t);
+  for (const [how, end] of [['cancelled', () => touch('touchcancel', 0)], ['its paragraph gone, the end never told', () => win.theirs(without('p39'))]] as [string, () => void][]) {
+    await open('p40', 'p38');
+    const ev = new Event('touchstart', { bubbles: true });
+    Object.defineProperty(ev, 'touches', { value: [{}] });
+    win.el('p39').dispatchEvent(ev);
+    end();
+    await new Promise((r) => setTimeout(r, 220));
+    const c = top(win.el('p40'));
+    theirs(LINES);
+    eq(`a touch ${how}: held again`, top(win.el('p40')), c);
+  }
+  await open('p40', 'p38');
+  view.scrollTop += 7;
+  view.dispatchEvent(new Event('scroll'));
+  const c = top(win.el('p40'));
+  theirs(LINES, false);
+  eq('another version of the file taken in (D-272): held always', top(win.el('p40')), c);
   Element.prototype.getBoundingClientRect = rect;
 }
 eq('main.ts: a collaborator\'s change is taken in with the place held', readProjectFile('src/main.ts').includes('editor.keepPlace(() => applyRemoteProject(p, live, true), true);'), true);

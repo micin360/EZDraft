@@ -317,7 +317,7 @@ export class ScriptEditor {
   private composedIn: { el: HTMLElement; lost: Lost; step: Snapshot | null } | null = null;
   /** When the view last scrolled, other than to hold its place (`heldTop`); a finger is on it. */
   private scrolledAt = -Infinity;
-  private touching = false;
+  private touching: Node | null = null;
   private heldTop = NaN;
   private popup: SuggestPopup;
   /** Formatting by element (#353, D-175) and the text of each element it fits (moved with later edits – `fit`). */
@@ -389,7 +389,7 @@ export class ScriptEditor {
       const view = this.root.closest('.scroll');
       if (!view || !(e.target instanceof Node)) return;
       if (e.type === 'scroll' ? e.target === view && view.scrollTop !== this.heldTop : view.contains(e.target)) this.scrolledAt = performance.now();
-      if (e.type.startsWith('touch')) this.touching = view.contains(e.target) && !!(e as TouchEvent).touches?.length;
+      if (e.type.startsWith('touch')) this.touching = (e as TouchEvent).touches?.length ? e.target : null;
     };
     for (const type of ['scroll', 'wheel', 'touchstart', 'touchend', 'touchcancel']) document.addEventListener(type, scrolls, { capture: true, passive: true });
     // The script written in when a menu was opened (#763): its selection back, also when a collaborator's change drew it again.
@@ -715,7 +715,10 @@ export class ScriptEditor {
 
   /** The id of the paragraph with the caret (else the last caret's), for what is put there after a dialog (#575). */
   caretParagraph(): string | undefined {
-    const el = this.getCaret()?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : undefined);
+    let el = this.getCaret()?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : undefined);
+    // Its paragraph is gone (#839): under the one above that place, not under the next one.
+    const p = this.lost;
+    if (p && !p.after && p.el === el && this.lockFrom === null) el = (el.previousElementSibling as HTMLElement | null) ?? el;
     if (el && !el.dataset.id) el.dataset.id = uid();
     return el?.dataset.id;
   }
@@ -876,6 +879,7 @@ export class ScriptEditor {
   }
 
   private toCentre(el: HTMLElement) {
+    this.scrolledAt = performance.now();
     this.redrawn = this.pasted = false; // (the pages drawn next must not stop it halfway)
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
@@ -958,7 +962,7 @@ export class ScriptEditor {
     this.historyMoves++;
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo({ now: r.now.blocks, next: r.blocks });
-    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
+    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }, s.blocks));
   }
 
   redo() {
@@ -972,7 +976,7 @@ export class ScriptEditor {
     this.undoStack.push({ ...r.now, side: s.side });
     this.historyMoves++;
     s.side?.redo({ now: r.now.blocks, next: r.blocks });
-    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
+    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }, s.blocks));
   }
 
   /**
@@ -1640,13 +1644,17 @@ export class ScriptEditor {
    * a scrolling under way is not interrupted.
    */
   keepPlace(f: () => void, live = false) {
-    if (live && (this.touching || performance.now() - this.scrolledAt < SCROLL_MS)) return f();
+    if (live && (this.touching?.isConnected || performance.now() - this.scrolledAt < SCROLL_MS)) return f();
     const view = this.root.closest('.scroll');
     const box = view && insideOf(view);
     const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view, box!);
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
-    const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
-    const at = el && el === caret ? (this.getCaret()?.offset ?? this.lastCaret?.offset ?? null) : null;
+    const place = this.getCaret()?.offset ?? this.lastCaret?.offset ?? null;
+    // (Of a long paragraph maybe only lines without the caret are in view.)
+    const y = live && box && caret && place !== null && seen(caret) ? this.lineAt(caret, place) : null;
+    const written = seen(caret) && (y === null || (y > box!.top - 10 && y < box!.bottom));
+    const el = view?.clientHeight ? (written ? caret : this.els().find(seen)) : undefined;
+    const at = el && written ? place : live && el ? this.firstLine(el, box!.top) : null;
     const was = el ? textOf(el) : '';
     const top = el ? this.topOf(el) : 0;
     const line = el && at !== null ? this.lineAt(el, at) : null;
@@ -1658,12 +1666,13 @@ export class ScriptEditor {
     }
     f();
     if (!view || !el) return;
-    if (!el.isConnected) {
+    const hidden = !el.getBoundingClientRect().height;
+    if (!el.isConnected || (live && hidden)) {
       const [x, y] = others.find(([o]) => o.isConnected && o.getBoundingClientRect().height > 0) ?? [];
       if (x && y !== undefined) this.scrollFor(view, this.topOf(x) - y);
       return;
     }
-    if (!el.getBoundingClientRect().height) {
+    if (hidden) {
       if (caret) this.showCaret(caret);
       return;
     }
@@ -1678,6 +1687,17 @@ export class ScriptEditor {
     if (short < 1 || this.lockFrom === null) return;
     this.setSpace(this.space + short / cssZoomOf(this.root));
     this.scrollFor(view, off());
+  }
+  /** A place on the first whole line of `el` below `y`, when its text begins above it; null = it does not. */
+  private firstLine(el: HTMLElement, y: number): number | null {
+    if (this.topOf(el) >= y) return null;
+    let [a, b] = [0, textOf(el).length];
+    while (a < b) {
+      const m = (a + b) >> 1;
+      if ((this.lineAt(el, m) ?? y) >= y) b = m;
+      else a = m + 1;
+    }
+    return a;
   }
   /** Scrolls so that something stays where it is on the screen: no scrolling of the user's. */
   private scrollFor(view: Element, by: number) {
@@ -2783,7 +2803,8 @@ export class ScriptEditor {
     clearTimeout(this.burstTimer);
   }
 
-  private restore(s: Snapshot) {
+  /** The script of a step back; `was` = as the step had it, without what collaborators changed since. */
+  private restore(s: Snapshot, was: readonly Block[]) {
     // The synopsis and colour go back too (#193): a block's meta is exactly what the snapshot had.
     for (const b of s.blocks) {
       const m = metaOfBlock(b);
@@ -2796,9 +2817,14 @@ export class ScriptEditor {
     const els = this.els();
     if (s.caret && els.length) {
       const own = s.caret.id ? this.blockEl(s.caret.id) : null;
-      const el = own ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
-      // (Its paragraph is gone: what is written next belongs to none of these, #839.)
-      const lost = s.caret.lost || (s.caret.id && !own) ? { el, after: s.caret.lost === 'after' } : null;
+      let lost: Lost | null = own && s.caret.lost ? { el: own, after: s.caret.lost === 'after' } : null;
+      // (A collaborator deleted its paragraph since: the place where it was, what is written next belongs to none of these – #839.)
+      const i = own ? -1 : was.findIndex((b) => b.id === s.caret!.id);
+      if (i >= 0) {
+        const to = gonePlace(was.map((b) => b.id), els.map((x) => x.dataset.id ?? ''), (id) => textOf(this.blockEl(id) ?? els[0]), i, i);
+        lost = { el: this.blockEl(to.el) ?? els[0], after: to.after };
+      }
+      const el = lost?.el ?? own ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
       this.focusEl(el, lost ? this.lostOffset(lost) : Math.min(s.caret.offset, textOf(el).length), false);
       this.lost = lost;
       // (A step in the part „Jen piš dál“ hides shows it first: a hidden paragraph has no place to scroll to.)
