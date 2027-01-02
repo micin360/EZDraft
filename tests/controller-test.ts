@@ -10,7 +10,7 @@ import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
 import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
-import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
+import { clientId, NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { withWriteLevel, writeLevelOf } from '../src/caps';
 import { notCarriedNotice } from '../src/local/merge';
@@ -136,7 +136,7 @@ fakePage(elById);
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));
 
-const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, putAwayMsg } = await import('../src/cloud/controller');
+const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, PLACES_LOOK_MS, putAwayMsg } = await import('../src/cloud/controller');
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -3301,6 +3301,59 @@ async function colleagueChange(edit: (cp: Project) => void) {
         eq('#805 … written when the window closes', [there(), sent, told], [17, 3, [false, false, true]]);
         await pause(1700);
         eq('#805 … and nothing more after that', sent, 3);
+        // The one who wrote is gone before their places were written (#817): looked at from time to time, sent only then.
+        {
+          const looks: (() => void)[] = [];
+          const real = window.setTimeout;
+          window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === PLACES_LOOK_MS && String(f).includes('lateTimer') ? looks.push(f) + 1e9 : (real as (...a: unknown[]) => number)(f, ms, ...rest))) as typeof window.setTimeout;
+          let waits = false;
+          let take = false;
+          const asked: unknown[] = [];
+          Object.assign(h.places, { waits: () => waits, takeOver: (peers: string[], me: string) => (asked.push([peers, me === clientId]), take) });
+          doubt = false;
+          h.places.hold = (k) => !open && k === 'notes/n805';
+          const s = priv742.session as unknown as { engine: InstanceType<typeof SyncEngine>; lastStatus: string; peers: unknown[] };
+          const colleague = new Y.Doc();
+          const write = async (from?: string) => {
+            Y.applyUpdate(colleague, Y.encodeStateAsUpdate(s.engine.doc));
+            const sv = Y.encodeStateVector(colleague);
+            const at = colleague.getMap('f');
+            at.set('t817', String(Math.random()));
+            ftH.get(pid)!.update(Y.encodeStateAsUpdate(colleague, sv), from);
+            await pause(60);
+          };
+          const look = () => looks.shift()?.();
+          await write('okno-2');
+          eq('#817 whose change is shown; nothing waited for: nothing is looked at', [[...ctrl.senders], looks.length], [['okno-2'], 0]);
+          waits = true;
+          await write('okno-3');
+          await write();
+          eq('#817 places waited for: one look is planned', [[...ctrl.senders], looks.length, asked.length], [[''], 1, 0]);
+          put(18);
+          s.peers = [{ id: 'okno-9' }];
+          const before = sent;
+          look();
+          eq('#817 … asked with who is connected; not yet: nothing written, looked again', [asked, sent - before, there(), looks.length], [[[['okno-9'], true]], 0, 17, 1]);
+          take = true;
+          s.lastStatus = 'offline';
+          look();
+          s.lastStatus = 'error';
+          look();
+          eq('#817 … not while the server does not answer', [asked.length, sent - before], [1, 0]);
+          s.lastStatus = 'online';
+          const c = ctrl as unknown as { remoteReadError: string | null };
+          c.remoteReadError = 'x';
+          look();
+          c.remoteReadError = null;
+          eq('#817 … nor while the others’ changes cannot be read', [asked.length, sent - before], [1, 0]);
+          look();
+          eq('#817 … then they are written', [asked.length, sent - before, there()], [2, 1, 18]);
+          waits = false;
+          look();
+          eq('#817 … nothing waited for any more: no more looks', looks.length, 0);
+          s.peers = [];
+          window.setTimeout = real;
+        }
         delete h.places;
       }
       // Closing: written in that very step.
@@ -4550,7 +4603,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   flags.remoteApplyFailed = true;
   eq('#584: not following the shared project – not joined by its backup', [ctrl.isGuest, ctrl.shownGuestPid], [true, null]);
   await ctrl.leave();
-  // Sharing ended: the version kept of a colleague's project is the account's, of an own one (opened by its link) everybody's
+  // Sharing ended: the version kept of a colleague's project is the account's, of an own one (opened by its card or link) too (#831)
   const owners: (string | null)[] = [];
   for (const role of ['editor', 'owner'] as const) {
     const pid = `pG584gone${role}`;
@@ -4559,7 +4612,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await flags.sharedGone(pid, 'u1', false, '', false, () => true);
     owners.push(ctrl.copyOwner);
   }
-  eq('#584: sharing ended – whose the kept version is', owners, ['u1', null]);
+  eq('#584: sharing ended – whose the kept version is', owners, ['u1', 'u1']);
   // An own project (also shared) stays as it is
   cu.setUser(A);
   local = sharedProject();
