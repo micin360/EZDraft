@@ -344,16 +344,20 @@ export class MarkFollower {
     if (texts[texts.length - 1] !== b) texts.push(b);
     this.past.set(id, texts.slice(-PAST_MAX));
   }
-  /** The place `m` is of a text this element had since the guess was written: where it is in the last one. */
-  private fromPast(m: Place): number | null {
+  /**
+   * The place `m` is of a text this element had since the guess was written: where it is in the last one – `own` when that is one
+   * of the possible places, else by the oldest such text.
+   */
+  private fromPast(m: Place, own?: number): number | null {
     const texts = this.past.get(m.blockId) ?? [];
+    const found: number[] = [];
     for (let i = 0; i < texts.length; i++) {
       if (!isAt(texts[i], m)) continue;
       let start: number | undefined = m.start;
       for (let j = i; start !== undefined && j + 1 < texts.length; j++) start = carry(start, start + m.quote.length, m.quote, texts[j], texts[j + 1])?.start;
-      if (start !== undefined) return start;
+      if (start !== undefined) found.push(start);
     }
-    return null;
+    return own !== undefined && found.includes(own) ? own : (found[0] ?? null);
   }
   /** What was believed of a mark is not right: Zpět does not put it back there. */
   private forget(key: string, id: string) {
@@ -490,14 +494,14 @@ export class MarkFollower {
     // (Asked for only when needed: it goes through the script.)
     const recordOf = () => record?.(this.shared(key), m.blockId) ?? null;
     if (k.guessed && a !== b) this.keepText(m.blockId, a, b);
-    if (k.guessed && live && m.start !== before) {
+    if (k.guessed && live && m.start !== before && !(k.found && m.start === to.start)) {
       const wrote = recordOf();
       if (wrote && wrote !== 'mine' && (wrote !== 'fresh' || !shared)) {
         // Only found here, and written by another one that did not know the last of this text: that one puts it right again.
         k.yields = this.clock();
         this.owed.delete(key);
         this.forget(key, m.blockId);
-        const at = this.fromPast(m);
+        const at = this.fromPast(m, k.found ? to.start : undefined);
         k.found = at !== null;
         if (k.found) this.late.set(key, { by: this.host.senders?.() ?? new Set() });
         return this.at(m, at ?? to.start);
@@ -507,7 +511,11 @@ export class MarkFollower {
       // (Never when the same words stand side by side: the other one may have only guessed as well.)
       if (live && k.unsure && k.alt === undefined && m.start !== before && recordOf() === 'fresh') k.confirmed = true;
       // (Found here only as the nearest one, and now written by another device.)
-      if (live && k.guessed && m.start !== before && recordOf() !== 'mine') delete k.guessed;
+      if (live && k.guessed && m.start !== before && recordOf() !== 'mine') {
+        delete k.guessed;
+        delete k.yields;
+        delete k.found;
+      }
       return m;
     }
     const by = recordOf();
