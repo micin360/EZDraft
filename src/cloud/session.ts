@@ -1131,7 +1131,7 @@ export class CollabSession {
       const news = applyQueued(doc, [tail.state], REMOTE_ORIGIN);
       // (Shown from the copy before: what is in the document need not be in the queue, all of it goes there.)
       // (A deletion the queue refused can't be told from older ones: they all go, in one small edit.)
-      const shown = [...own].some((c) => this.fromCopy.has(c));
+      const shown = [...own].some((c) => this.fromCopy.has(c)) && !this.tailsQueued.has(`${tail.key} ${tail.at}`);
       const all = shown && !covers(queued, tail.state, own);
       if (news || all || (shown && Y.decodeUpdate(tail.state).ds.clients.size)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(all ? theirs : sv)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
@@ -1147,12 +1147,14 @@ export class CollabSession {
     if (parts.length) {
       others.tell('wrote', this.pid!, this.uid);
       if (!(await syncQueue.enqueueAll('yjs', this.pid!, parts.map(([, u]) => u), this.uid).catch(() => false))) return true;
-      for (const [key] of parts) this.toQueue.delete(key);
+      for (const [key] of parts) (this.toQueue.delete(key), this.tailsQueued.add(key));
     }
     if (this.stopped || !(await this.persist())) return true;
     await dropTails(taken);
     return taken.length < tails.length;
   }
+  /** Those put into the queue: not again when the copy can't be written and they stay. */
+  private tailsQueued = new Set<string>();
   /** What was taken over and isn't in the queue yet. */
   private toQueue = new Map<string, Uint8Array>();
   /** Those that can't be read. */

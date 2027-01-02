@@ -260,12 +260,12 @@ for (const confirmed of [true, false]) {
   const pid = `p833race${confirmed}`;
   await copy(pid);
   const server = new Server();
-  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  const a = await opened(pid, server);
   write(a, more(' Naráz.'));
   write(a, (p) => void (p.blocks[1].text = p.blocks[1].text.replace('Petr ', '')));
   await until(() => a.stored);
   cut(a);
-  wrote(pid);
+  const b = await opened(pid, server); // (it has them from the queue)
   await until(() => text(b) === 'jde. Naráz.');
   const t = (b as unknown as { transport: Transport }).transport;
   const start = t.start.bind(t);
@@ -330,6 +330,88 @@ for (const gone of ['all', 'text'] as const) {
     eq('… everybody has it once', [await until(async () => (await queued(pid)) === 0 && server.shows.blocks[1].text === all), text(b)], [true, all]);
     await b.stop();
   }
+}
+{
+  // Shown from the copy, queued from beside it, and the copy can't be written: queued once, however often it is looked at.
+  const pid = 'p833once';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  Y.applyUpdate(a.engine.doc, server.edits((p) => void (p.blocks[1].text = 'Jana')), REMOTE_ORIGIN);
+  a.read(p0);
+  write(a, more(' spí'));
+  await until(() => a.stored);
+  await a.persistNow();
+  wrote(pid);
+  await until(() => text(b) === 'Jana spí');
+  busy(() => {
+    write(a, more(' dál.'));
+    a.storeNow();
+    cut(a);
+  });
+  const x = b as unknown as { persist(): Promise<boolean>; takeTails(): Promise<boolean> };
+  const { persist } = x;
+  Object.assign(b, { persist: async () => false });
+  const n = await adding(async () => {
+    for (let i = 0; i < 3; i++) await x.takeTails();
+  });
+  eq('the copy can\'t be written: what was left is queued once only', [n, text(b), left(pid).length], [1, 'Jana spí dál.', 1]);
+  Object.assign(b, { persist });
+  await x.takeTails();
+  eq('… written: gone', left(pid).length, 0);
+  cut(b);
+  await db.sync_queue.clear();
+}
+{
+  // A deletion the queue refused, shown from the copy by a connected window: queued once its window is closed.
+  const pid = 'p833del';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  const t = (b as unknown as { transport: Transport }).transport;
+  const send = t.sendBatch!.bind(t);
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  t.sendBatch = async (...x) => (await gate, send(...x));
+  await b.start();
+  Y.applyUpdate(a.engine.doc, server.edits(more(' Jana')), REMOTE_ORIGIN);
+  a.read(p0);
+  write(a, more(' spí.'));
+  await until(() => a.stored);
+  syncQueue.enqueueAll = () => Promise.resolve(false);
+  write(a, (p) => void (p.blocks[1].text = p.blocks[1].text.replace('Petr ', '')));
+  await until(() => (a as unknown as { unqueued: number }).unqueued === 1);
+  syncQueue.enqueueAll = real;
+  await a.persistNow();
+  wrote(pid);
+  await until(() => text(b) === 'jde. Jana spí.');
+  a.storeNow();
+  cut(a);
+  news(pid);
+  await until(() => !left(pid).length);
+  go();
+  eq('a deletion the queue refused, shown from the copy: sent too', [text(b), await until(() => server.shows.blocks[1].text === 'jde. Jana spí.'), server.shows.blocks[1].text], ['jde. Jana spí.', true, 'jde. Jana spí.']);
+  await b.stop();
+}
+{
+  // One after another, each right after the last one looked at; the other window's copy never written.
+  const pid = 'p833next';
+  await copy(pid);
+  const [a, b] = [await opened(pid, new Server()), await opened(pid, new Server())];
+  Object.assign(a, { persist: async () => false });
+  const shown: boolean[] = [];
+  let all = 'Petr jde.';
+  for (const w of [' Jedna', ' dvě', ' tři']) {
+    write(a, more(w));
+    all += w;
+    await until(() => a.stored);
+    wrote(pid);
+    shown.push(await until(() => text(b) === all));
+  }
+  eq('one after another: none is left out', shown, [true, true, true]);
+  cut(a);
+  cut(b);
+  await db.sync_queue.clear();
 }
 {
   // The queue refused one edit and took the next one, the copy has both, this window is connected: neither is lost for the others.
@@ -531,6 +613,13 @@ for (const how of ['beside', 'twice'] as const) {
     if (!!says === is) same++;
     if (is) whole++;
   }
+  const [one, two] = [new Y.Doc(), new Y.Doc()];
+  one.getText('t').insert(0, 'a');
+  Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+  const sv = Y.encodeStateVector(two);
+  two.getText('t').insert(1, 'b');
+  const next = Y.encodeStateAsUpdate(two, sv);
+  eq('the very next letter of the other one missing', [reachWith(new Map(), next), [...(reachWith(new Map([[one.clientID, 1]]), next) ?? [])].sort()], [null, [[one.clientID, 1], [two.clientID, 1]].sort()]);
   eq('whether an update shows whole: as Yjs decides', [same, whole > 50 && whole < 350], [400, true]);
 }
 
