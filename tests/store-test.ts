@@ -6097,6 +6097,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await pend(),
   ], ['DriveTimeout', 'Error', 'DriveError', 'ok', ['new/0', 'cp1/1', 'cp1/2', 'cp1/3'], undefined]);
   eq('create: the new file is known on this device (base and copy written)', [!!(await getDoc('base:drive:uT:cp1'))?.content, !!(await getDoc('cache:drive:uT:cp1'))?.content], [true, true]);
+  eq('#831 create: what is in it is known at once', qc.currentFile(), { loc: 'drive:cp1', content: contents.at(-1) });
 
   // #654: nothing changed since = byte for byte the same content (an interrupted upload goes on); a change, another
   // name or after a finished one = its own stamp
@@ -7565,6 +7566,7 @@ eq('no network request was made', network, 0);
   await store.saveAsLocal();
   store.pickFolder = realPick;
   const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
+  eq('#831 Save as: what is in the new file is known at once', [store.currentFile()?.loc, store.currentFile()?.content === copy], [store.locKey, true]);
   const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
   eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [APP_LEVEL, APP_LEVEL, false, ['Novější text.'], true, null, APP_LEVEL]);
   reset();
