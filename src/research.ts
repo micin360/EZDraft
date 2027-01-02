@@ -42,7 +42,7 @@ import { formatBibliography, formatInText, yearLetters, type Run } from './citat
 import { rebaseOrder } from './shots';
 import { fold, isLive, textBacklinks } from './notelinks';
 import { mergeSpans, shiftMany, type Span } from './textmarks';
-import { mergeText } from './undorebase';
+import { rebaseFields } from './undorebase';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
 
@@ -483,47 +483,30 @@ export function researchSkippedMsg(shared: boolean, from: 'script' | 'research')
 /** Said by Zpět in the script with nothing to undo there while Rešerše's next Zpět changes citations (#520). */
 export const SCRIPT_UNDO_IN_RESEARCH_MSG = 'Ve scénáři není co vrátit. Poslední změnu citací (třeba smazaný zdroj) vrátíte Zpět v Rešerši (Alt+9, Ctrl+Z).';
 
-/** Fields put together by the place changed (written text); any other is one value. */
-const REBASED = new Set(['text', 'quote', 'title', 'note']);
+/** Written texts, put together by the place changed (their limits: `clean` below); any other field is one value. */
+const TEXTS = { text: Infinity, quote: Infinity, title: Infinity, note: Infinity };
 
 /**
- * The step's change `from` -> `to` of one note / source put onto it as it is now, field by field; a text by the place
- * changed. null = it can't be (added or deleted by the step or meanwhile, the same field or place changed).
+ * The step's change `from` -> `to` of one note / source put onto it as it is now (`rebaseFields`), the formatting of a
+ * note too. null = it can't be (added or deleted by the step or meanwhile, the same field or place changed).
  */
 function rebaseEntry(from: string | undefined, to: string | undefined, cur: string | undefined, clean: (v: unknown) => ResearchNote | Reference | null): string | null {
   if (from === undefined || to === undefined || cur === undefined) return null;
   const [f, t, c] = [from, to, cur].map((x) => JSON.parse(x) as Record<string, unknown>);
-  const same = (a: unknown, b: unknown) => stableStringify(a ?? null) === stableStringify(b ?? null);
-  const out: Record<string, unknown> = { ...c };
-  const joined: string[] = [];
-  const put = (k: string, v: unknown) => {
-    if (v === undefined) delete out[k];
-    else out[k] = v;
-  };
-  for (const k of new Set([...Object.keys(f), ...Object.keys(t)])) {
-    if (k === 'updated' || k === 'fm' || same(f[k], t[k]) || same(c[k], t[k])) continue;
-    if (same(c[k], f[k])) {
-      put(k, t[k]);
-      continue;
-    }
-    const [a, b, now] = [f[k] ?? '', t[k] ?? '', c[k] ?? ''];
-    // (An address, a year, a DOI is one value: never put together from two.)
-    if (!REBASED.has(k) || typeof a !== 'string' || typeof b !== 'string' || typeof now !== 'string') return null;
-    const text = mergeText(a, b, now);
-    if (text === null) return null;
-    put(k, text || typeof t[k] === 'string' ? text : undefined);
-    joined.push(k);
-  }
+  const out = rebaseFields(f, t, c, TEXTS, ['updated', 'fm']);
+  if (!out) return null;
   // The formatting goes with the text (all three moved onto it).
   const text = String(out.text ?? '');
   const spans = (x: Record<string, unknown>) => shiftMany((x.fm as Span[] | undefined) ?? [], String(x.text ?? ''), text);
   if (f.fm || t.fm || c.fm) {
     const fm = mergeSpans(spans(f), spans(t), spans(c), text);
-    put('fm', fm.length ? fm : undefined);
+    if (fm.length) out.fm = fm;
+    else delete out.fm;
   }
   // Over the limit the end would be cut off – maybe theirs: not done.
   const kept = clean(out) as unknown as Record<string, unknown> | null;
-  if (!kept || joined.some((k) => (kept[k] ?? '') !== (out[k] ?? ''))) return null;
+  const joined = (k: string) => [f[k], t[k], c[k]].every((v) => (out[k] ?? '') !== (v ?? ''));
+  if (!kept || Object.keys(TEXTS).some((k) => joined(k) && (kept[k] ?? '') !== (out[k] ?? ''))) return null;
   return stableStringify(out);
 }
 

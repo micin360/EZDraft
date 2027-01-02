@@ -159,7 +159,7 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   t += 300;
   rec(() => (p.shots![0].name = 'Auto'), `name:${a.id}`);
   eq('typing after their edit: a step of its own – Zpět keeps their text', [h.undo(p), p.shots![0].name, p.shots![0].description], ['ok', 'Au', 'kolega']);
-  eq('… the step before it touches the same shot they changed: skipped (all or nothing)', [h.undo(p), p.shots![0].name, p.shots![0].description], ['skipped', 'Au', 'kolega']);
+  eq('… the step before it too, they changed another field of the shot (D-278)', [h.undo(p), p.shots![0].name, p.shots![0].description], ['ok', '', 'kolega']);
   t += 300;
   rec(() => (p.shots![0].name = 'X'), `name:${a.id}`);
   t += 1600;

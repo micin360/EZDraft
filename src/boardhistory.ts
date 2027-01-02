@@ -3,17 +3,19 @@
  *
  * The board is flattened into entries (one per beat, act, lane, canvas position, card type, link, plus
  * the act / lane order). A step remembers only the entries it changed (before -> after). Undo puts
- * an entry back only where its current value is still the step's "after" – an entry a collaborator
- * changed in the meantime is left alone (skipped), so undo never reverts or deletes their work.
+ * an entry back where its current value is still the step's "after". Of an item a collaborator changed in the
+ * meantime only the step's own change is taken back (`rebaseEntry`, D-278); changed at the same place, it is left
+ * alone (skipped) – so undo never reverts or deletes their work.
  * Comments are not part of the history (a discussion is never undone); they are kept with a step
  * only so that undoing the deletion of a beat brings its discussion back.
  *
  * Pure logic (no DOM), testable in Node.
  */
 import type { Beat, BeatBoardData, BeatTags, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
-import { hasOwn, safeKey } from './types';
+import { CHRONO_LABEL_MAX, hasOwn, LINK_LABEL_MAX, safeKey, SEQ_NAME_MAX } from './types';
 import { boardWorkPartial, type WorkMark } from './workdata';
 import { stableStringify } from './cloud/engine';
+import { rebaseJson } from './undorebase';
 
 /** key -> value (JSON text; for `img:` the image data itself). Missing key = item doesn't exist. */
 export type Entries = Map<string, string>;
@@ -215,6 +217,27 @@ function touches(step: Step, frozen?: (key: string) => boolean): boolean {
   return [...step.before.keys(), ...step.after.keys()].some((k) => frozen(k) && !own(k));
 }
 
+/** The written texts of the board's items, with their longest length. */
+const TEXTS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  beat: { title: Infinity, text: Infinity },
+  act: { name: Infinity },
+  lane: { name: Infinity },
+  link: { l: LINK_LABEL_MAX },
+  seq: { n: SEQ_NAME_MAX },
+  chr: { l: CHRONO_LABEL_MAX },
+};
+
+/** The step's change of an item put onto it as a collaborator changed it meanwhile; null = it can't be. */
+function rebaseEntry(k: string, from: string | undefined, to: string | undefined, cur: string | undefined): string | null {
+  const [kind] = split(k);
+  if (!hasOwn(TEXTS, kind)) return null;
+  // The ends of a link and the place of a sequence or in the chronology make sense only together: never from two.
+  const place = (v: string | undefined) => stableStringify({ ...(JSON.parse(v ?? '{}') as object), ...(kind === 'seq' ? { n: '' } : { l: '' }) });
+  if (/^(link|seq|chr)$/.test(kind) && place(from) !== place(to) && place(from) !== place(cur)) return null;
+  const v = rebaseJson(from, to, cur, TEXTS[kind]);
+  return v === cur ? null : v; // (somebody did the same already)
+}
+
 export class BoardHistory {
   private base: Entries = new Map();
   private undoStack: Step[] = [];
@@ -267,7 +290,10 @@ export class BoardHistory {
         if (this.undoStack.length > this.limit) this.undoStack.shift();
       }
       for (const k of changed) {
-        if (!this.open.before.has(k)) this.open.before.set(k, this.base.get(k));
+        const [was, made, base] = [this.open.before.get(k), this.open.after.get(k), this.base.get(k)];
+        if (!this.open.before.has(k)) this.open.before.set(k, base);
+        // A collaborator changed the item during the gesture: their change is no part of the step (D-278).
+        else if (made !== base && hasOwn(TEXTS, split(k)[0]) && was !== undefined && made !== undefined && base !== undefined) this.open.before.set(k, rebaseEntry(k, made, was, base) ?? base);
         this.open.after.set(k, cur.get(k));
       }
       this.redoStack = [];
@@ -323,7 +349,7 @@ export class BoardHistory {
     return this.flip(b, step.before, step.after);
   }
 
-  /** Puts `to` back for every entry whose current value is still `from`. */
+  /** Puts `to` back for every entry whose current value is still `from`, else the change `from` -> `to` alone. */
   private flip(b: BeatBoardData, from: Change, to: Change): UndoResult {
     const cur = boardEntries(b);
     const set: Change = new Map();
@@ -367,9 +393,9 @@ export class BoardHistory {
     const owner = (k: string) => (k.startsWith('wrk:c:') ? k.slice(6) : /^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
-      if (blocked.has(owner(k)) || blocked.has(k)) skipped++;
-      else if (cur.get(k) === from.get(k)) set.set(k, v);
-      else skipped++;
+      const now = blocked.has(owner(k)) || blocked.has(k) ? null : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
+      if (now === null) skipped++;
+      else set.set(k, now);
     }
     // A beat brought back gets its discussion back.
     for (const [k, v] of to) {
