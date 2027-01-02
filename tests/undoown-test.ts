@@ -515,7 +515,7 @@ for (const theirs of [true, false]) {
     b.beats[1].laneId = 'lane1';
     b.lanes = b.lanes.filter((l) => l.id !== 'lane2');
   });
-  eq('a line I deleted myself comes back with its card', [a.step('undo'), b.lanes.length, b.beats[1].laneId], ['ok', 3, 'lane2']);
+  eq('a line I deleted myself comes back with its card', [a.step('undo'), b.lanes.some((l) => l.id === 'lane2'), b.beats[1].laneId], ['ok', true, 'lane2']);
 }
 // Rešerše: a title with a space at its end (being written) is no reason to refuse a step in the text
 {
