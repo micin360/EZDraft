@@ -15,7 +15,7 @@ import { cleanTranslation, isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, TRANSL
 import { isOmittedHeading } from './scenes';
 import { STYLE_KINDS } from './textmarks';
 import { stableStringify } from './cloud/engine';
-import { noteDone, rebaseJson } from './undorebase';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 import { stripInvisible, clipText } from './shorttext';
 import { shortcutLetter } from './keys';
 import { baseLang, systemSpellcheck } from './spell/system';
@@ -357,8 +357,7 @@ export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boo
     if (v === null) return false;
     set.set(k, v);
   }
-  // Somebody did the same already: nothing to do.
-  if ([...set].every(([k, v]) => cur.get(k) === v)) return false;
+  if (isDone(cur, set)) return false;
   noteDone(from, to, cur, set, /^tr:/);
   const list = ensureTranslations(p);
   const index = new Map<string, number>(list.map((t, i) => [`tr:${t.id}`, i]));

@@ -165,6 +165,9 @@ export function rebaseJson(from: string | undefined, to: string | undefined, cur
   return out && stableStringify(out);
 }
 
+/** Whether somebody did the same already: nothing to do. */
+export const isDone = (cur: ReadonlyMap<string, string>, set: ReadonlyMap<string, string | undefined>): boolean => [...set].every(([k, v]) => cur.get(k) === v);
+
 /**
  * The step remembers what was really done to the entries a collaborator had changed too: `was` (the entries before) ->
  * `set`. The opposite direction then takes back just that, never a field or an item left to them.

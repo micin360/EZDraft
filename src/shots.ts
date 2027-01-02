@@ -15,7 +15,7 @@
 import { cleanShot, SHOT_ANGLES, SHOT_DESC_MAX, SHOT_MOVE_MAX, SHOT_NAME_MAX, SHOTS_MAX, SHOT_SIZES, shotsPartial, uid, type Project, type Shot, type ShotOpts } from './types';
 import type { SceneInfo } from './scenes';
 import { stableStringify } from './cloud/engine';
-import { noteDone, rebaseJson } from './undorebase';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 
 /** Suggestions of the camera movement (free text). */
 export const MOVE_SUGGESTIONS: readonly string[] = ['statický', 'švenk', 'náklon', 'jízda', 'steadicam', 'z ruky', 'zoom', 'jeřáb', 'dron'];
@@ -361,8 +361,7 @@ export function applyShotStep(p: Project, step: ShotStep, dir: 'undo' | 'redo'):
     if (v === null) return false;
     set.set(k, v);
   }
-  // Somebody did the same already: nothing to do.
-  if ([...set].every(([k, v]) => cur.get(k) === v)) return false;
+  if (isDone(cur, set)) return false;
   writeShots(p, set);
   noteDone(from, to, cur, set, /^shot:/);
   return true;

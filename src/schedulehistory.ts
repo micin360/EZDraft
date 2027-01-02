@@ -14,7 +14,7 @@
 import type { BannerKind, ShootingDay, ShootingSchedule, StripItem } from './types';
 import { stableStringify } from './cloud/engine';
 import { ensureRanks } from './schedule';
-import { noteDone, rebaseJson } from './undorebase';
+import { isDone, noteDone, rebaseJson } from './undorebase';
 
 export type ScheduleEntries = Map<string, string>;
 type Change = Map<string, string | undefined>;
@@ -223,7 +223,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
     if (day !== null) for (const id of want) if (id === moved || !f.includes(id)) placed.add(id);
   }
   // Somebody did the same already: nothing to do, nothing to say as done.
-  if ([...set].every(([k, v]) => cur.get(k) === v) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
+  if (isDone(cur, set) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
 
   write(s, set, orders, placed, to);
   noteDone(from, to, cur, set, /^(day|strip):/);
