@@ -43,7 +43,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 }
 
 /** What moves the page's place in the window. */
-const BARS = ['main', 'lock-banner', 'trash-banner', 'notice'];
+const BARS = ['main', 'lock-banner', 'trash-banner', 'news-banner', 'notice'];
 /** What is written in is seen even when the bars and the keyboard of a small phone leave less: only then the panel lies over a bar. */
 const WRITING_H = 96;
 /** One suggested name. */
