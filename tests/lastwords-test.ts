@@ -76,6 +76,11 @@ const texts = (p: unknown) => ((p as Project | undefined)?.blocks ?? []).map((b)
 const hub = new FakeLockHub();
 const bus = new FakeBusHub();
 const ls = new FakeStorage();
+// What a test takes out of localStorage is gone for good: its journal in the database too (#826).
+{
+  const remove = ls.removeItem.bind(ls);
+  ls.removeItem = (k) => (remove(k), k.startsWith(`${LEGACY_KEY}:`) ? bigBackups().unlog!(k.slice(LEGACY_KEY.length + 1)) : undefined);
+}
 let nId = 0;
 
 /** A window as main.ts builds it (that file starts the whole UI and can't be loaded here). */
@@ -85,13 +90,15 @@ function open(id: string, o: { session?: FakeStorage; guest?: () => boolean; noL
   let hidden = 'visible';
   Object.defineProperty(doc, 'visibilityState', { get: () => hidden });
   const script = doc.body.appendChild(doc.createElement('div'));
-  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[], same: [] as boolean[] };
+  const w = { shown: newProject(), dirty: false, at: 1000, dialog: null as null | (() => void), title: null as null | (() => void), settled: 0, taken: 0, wrote: 0, fail: '', joins: null as string | null, back: 0, notes: [] as OpenedNote[], same: [] as boolean[] };
   const store = new ProjectStore(
     { project: () => w.shown, changed: () => writer.storeChanged(), setRev: (r) => void (w.shown.rev = r), applyMerged: (_s, m) => void (w.shown = m), mergeNotice() {} },
     io,
     { locks: new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue: new SyncQueue() },
   );
   const backups = new WindowBackups({ storage: ls, session: o.session ?? new FakeStorage(), locks: o.noLocks ? null : hub.client(id), newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: o.big ?? bigBackups(), ...(o.account ? { account: () => o.account! } : {}), ...(o.sent ? { inFile: async () => true } : {}), sudden: o.sudden });
+  const write = backups.write.bind(backups);
+  backups.write = (d) => (w.wrote++, write(d));
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   const timers = new Map<number, { fn: () => void; at: number }>();
   let tid = 0;
@@ -576,9 +583,10 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const okBig = bigBackups();
   let stored!: (ok: boolean) => void;
   let hold = false;
+  let asks = 0;
   const big: BigStore = {
     ...okBig,
-    putNow: (p, c, i, n) => (hold ? { key: `${p}nikdy`, stored: new Promise((r) => (stored = r)) } : okBig.putNow!(p, c, i, n)),
+    putNow: (p, c, i, n) => (hold ? { key: `${p}nikdy${++asks}`, stored: new Promise((r) => (stored = r)) } : okBig.putNow!(p, c, i, n)),
   };
   const A = open('W', { big });
   await A.onDrive('w1', proj('Velký 2', 'y'.repeat(5.4 * 1024 * 1024)));
@@ -996,7 +1004,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
 {
   const A = open('P');
   await A.onDrive('p1', proj('Plynule', 'původní'));
-  const taken = A.w.taken;
+  const wrote = A.w.wrote;
   const start = A.w.at;
   let first = 0;
   let n = 0;
@@ -1009,28 +1017,28 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     if (!first && rawOf(A)?.pending) first = A.w.at - start;
   }
   eq('writing on: backed up within 5 s', [first > 0 && first <= BACKUP_LIMIT_MS + 200, texts(rawOf(A)?.project).length > 25], [true, true]);
-  eq('… again and again, not under every key', A.w.taken - taken, 2);
+  eq('… again and again, not under every key', A.w.wrote - wrote, 2);
   eq('… nothing goes to Drive for that', [A.store.pending, (await queued('p1')).length], [true, 0]);
   await A.go(1500);
   eq('a pause: written as before, the limit waits for the next change', [texts(rawOf(A)?.project).length, A.timers.size], [n + 1, 0]);
   await A.store.flush();
   // Between two keys, not right under one – unless they come without a gap
   await A.go(60_000);
-  const t0 = A.w.taken;
+  const t0 = A.w.wrote;
   A.writer.changed();
   await A.go(BACKUP_LIMIT_MS - 10);
   A.writer.changed();
   await A.go(20);
-  const under = A.w.taken - t0;
+  const under = A.w.wrote - t0;
   await A.go(60);
-  eq('not right after a key', [under, A.w.taken - t0], [0, 1]);
+  eq('not right after a key', [under, A.w.wrote - t0], [0, 1]);
   A.writer.cancel();
-  const t1 = A.w.taken;
+  const t1 = A.w.wrote;
   for (let i = 0; i < 200; i++) {
     A.writer.changed();
     await A.go(33);
   }
-  eq('a key held down: written all the same', A.w.taken - t1, 1);
+  eq('a key held down: written all the same', A.w.wrote - t1, 1);
   await A.store.flush();
   hub.crash('P');
 }
@@ -2231,7 +2239,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
     await kill(W, P, id);
     const N = open(`${id}n`, { sudden: true, session });
     const r = await N.opener.restoreLast();
-    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, Object.keys((raw.patch as [1, object] | undefined)?.[1] ?? { chybí: 1 }), raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, saved ? [] : ['rev'], 1, null, false, saved ? 'zapsané' : 'velký']);
+    eq(`#759 written and taken back${saved ? ' after the usual write' : ''}: nothing is missing, nothing said`, [ask, Object.keys((raw.patch as [1, object] | undefined)?.[1] ?? { chybí: 1 }), raw.next?.length, r.note, r.stay ?? false, texts(N.w.shown).at(-1)], [false, saved ? ['blocks', 'rev'] : ['rev'], 1, null, false, saved ? 'zapsané' : 'velký']);
     await over(N, `${id}n`);
   }
 
@@ -2546,7 +2554,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   await S.onDrive('y-s', proj('Záloha', 'text'));
   S.type('něco');
   await S.store.flush();
-  (S.writer as unknown as { h: { backups: unknown } }).h.backups = { write: () => new Promise(() => undefined) };
+  (S.writer as unknown as { h: { backups: unknown } }).h.backups = { write: () => new Promise(() => undefined), log: () => true };
   let over = false;
   const s = S.writer.settle(1000).then(() => (over = true));
   await S.go(900);
@@ -2569,7 +2577,7 @@ const cutAfter = async (id: string, file: string, share?: Project['share']) => {
   const src = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = src.slice(src.indexOf('installLastWords(window, document, {'));
   const has = (s: string) => at.slice(0, 1600).includes(s);
-  eq('#759 main.ts: a browser may end the page at any time; what was missing is over once shown', [src.includes('  sudden: !isTauri() || mobileApp,'), src.includes('if (restoredNote) backups.untold(opener.placeKey, null);')], [true, true]);
+  eq('#759 main.ts: a browser may end the page at any time; what was missing is over once shown', [src.includes('  sudden: true,'), src.includes('if (restoredNote) backups.untold(opener.placeKey, null);')], [true, true]);
   eq('main.ts: wired', [has('if (state.localEdit) refresh();\n      cloud.sendNow();'), has('atRisk: () => store.pending || state.dirty'), has('backup: () => writer.writeNow() || cloud.guestStored'), has('save: () => store.saveNow()'), has('(state.dirty && !cloud.guestStored) || bibleView.isDirty() || titleView.isDirty()'), has('cloud.signingOut || unsentTexts().length > 0'), has('if (stay) return footnotes.keep();\n      footnotes.close(true);\n      titleView.finish();\n      bibleView.finish();'), src.includes('unsent: () => cloud.guestUnsent(state.localEdit)'), src.includes('    message: !!chatApp?.chat.unsent,\n    item: breakdown.unsent,\n    task: !!workApp?.view.unsent,\n    forms: writtenForms(),'), /if \(!cloud\.isGuest\) store\.changed\(\);\n\s*writer\.changed\(\);/.test(src), /if \(!isTauri\(\) \|\| mobileApp\) \{\n\s*installLastWords/.test(src)], Array(11).fill(true));
   eq('main.ts: the page brought back draws the Bible’s entry again; a field is left also when the desktop window closes', [has('back: () => bibleView.discard()'), /document\.activeElement\.blur\(\);[^\n]*\n\s*footnotes\.close\(true\);\n\s*titleView\.finish\(\);/.test(src)], [true, true]);
   eq('main.ts: where the copy is stays said over the shared version', [/const tell = copiedTell;[\s\S]{0,120}opener\.loadShared\(p, title, same\);[\s\S]{0,260}showUrgent\(tell, true\)/.test(src), src.includes('if (restored === true && tell) copiedTell = tell;')], [true, true]);

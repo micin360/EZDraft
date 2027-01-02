@@ -14,6 +14,7 @@
  * writer's later write contains its earlier ones.
  */
 import { sha256 } from '../cloud/sha256';
+import { BIG_TEXT, utf8Of } from '../bigtext';
 import { valueHash } from '../conflicts';
 
 /** The last write of each writer contained in a version (the last writer first). */
@@ -66,7 +67,7 @@ const num = (s: string): number => (/^[0-9a-z]{1,8}$/.test(s) ? parseInt(s, 36) 
 
 /** The id of a content: the first 48 bits of its SHA-256 (8 characters). */
 export async function contentId(content: string): Promise<string> {
-  const data = new TextEncoder().encode(content);
+  const data = content.length > BIG_TEXT ? await utf8Of(content) : new TextEncoder().encode(content);
   let bytes: number[];
   if (typeof crypto !== 'undefined' && crypto.subtle) bytes = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>)).subarray(0, 6)];
   else bytes = (sha256(data).slice(0, 12).match(/../g) ?? []).map((x) => parseInt(x, 16));
