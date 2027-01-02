@@ -46,7 +46,7 @@ import { openSettings, registerProjectSettings, registerSettingsSection, setting
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
-import { wasSignedIn } from './cloud/auth';
+import { hasDriveAccess, RefreshTimeout, wasSignedIn } from './cloud/auth';
 import { cloudConfig } from './cloud/config';
 import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveBaseKey, driveCacheKey, getDoc, onAccountChange } from './local/db';
@@ -55,7 +55,7 @@ import { canRetry, downText, takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
-import { connectivity } from './local/connectivity';
+import { connectivity, isNetworkError } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
@@ -137,8 +137,9 @@ import { addRecent, moveRecent, recentFiles, removeRecent, TemplateId, templateP
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
-import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews } from './cloud/drivetrash';
+import { onSentToTrash, onTrashChange, onTrashNews, takeTrashNews, trashState } from './cloud/drivetrash';
 import { SentToTrash, TrashBar, trashProject } from './trashbar';
+import { BackCheck, NewsBar } from './drivenews';
 import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { MergeFailed } from './mergefailed';
 import { BibleView } from './bibleview';
@@ -205,6 +206,7 @@ let scenePanelNarrow = window.innerWidth < 900;
 
 /** The bar of the Drive trash (#731): made with the store, asked for by the title before that. */
 let trashBar: TrashBar | undefined;
+let newsBar: NewsBar | undefined;
 const state = {
   project: newProject(),
   /** Unsaved changes in a project that has no location yet (browser). */
@@ -2560,11 +2562,12 @@ const store: ProjectStore = new ProjectStore({
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
     // What was shown before the merged changes: kept as a version (at most every 10 min, #176).
-    keepMergeVersion(() => cur);
+    if (!store.readOnly || store.lockState === 'handing') keepMergeVersion(() => cur); // (a window that only reads writes nothing)
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     // The script's Zpět / Znovu stay (#248): `cur` is what was shown, the merge only adds the other side.
-    applyRemoteProject(result, true);
+    // What is on the screen stays there, whatever came above it (#828).
+    editor.keepPlace(() => applyRemoteProject(result, true));
     state.project.rev = result.rev;
     // A branch's base moved by a later merge into the main version (D-179, #507): this window saves it from now on.
     takeLaterBranchLink(state.project, result);
@@ -2631,6 +2634,11 @@ const store: ProjectStore = new ProjectStore({
 
 // The open project's file in the Google Drive trash (#731, D-260): a bar of its own, until it is solved.
 const openDriveFile = () => (store.loc.kind === 'drive' && !cloud.isGuest && !store.accountLocked ? store.loc.fileId : null);
+/** A bar above the page went away while it had the focus. */
+function leftBar() {
+  if (state.view !== 'editor') document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
+  else if (!editor.restoreCaret()) editor.focusStart();
+}
 trashBar = new TrashBar({
   file: openDriveFile,
   restore: (id) => restoreDriveProject(id),
@@ -2638,14 +2646,42 @@ trashBar = new TrashBar({
   saveAs: () => void cmdSaveAs(isTauri() ? 'local' : 'drive'),
   say: (t) => showNotice(t, 0),
   errText: (e) => errMsg(e),
-  left: () => {
-    if (state.view !== 'editor') document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
-    else if (!editor.restoreCaret()) editor.focusStart();
-  },
+  left: leftBar,
   restored: () => syncQueue.retryRefused(0),
 });
+// A newer version of it on Drive (#828, D-272): looked for after a return to the window. A live shared project gets its changes live.
+newsBar = new NewsBar({
+  news: () => {
+    const id = openDriveFile();
+    // (In the trash it can't be loaded – its own bar says so.)
+    // (Under Projekty nobody sees which project it is about: said once that is left.)
+    return id && !state.project.share && !trashState(id) && !document.body.classList.contains('hub-open') ? store.driveNews : null;
+  },
+  load: async () => {
+    const r = await store.loadNewer();
+    if (r === 'reopen' && store.loc.kind === 'drive') await opener.openDrive({ id: store.loc.fileId, name: `${store.name}.aidraft.json` });
+    return r === 'loaded';
+  },
+  errText: (e) => errMsg(e),
+  left: leftBar,
+});
+const backCheck = new BackCheck({
+  ask: async () => {
+    // Without access to Drive nothing is asked: coming back never leads to signing in.
+    if (!openDriveFile() || state.project.share || !hasDriveAccess()) return 'skipped';
+    if (!connectivity.up('drive')) return 'offline';
+    return (await store.checkNewer()) ? 'asked' : 'skipped';
+  },
+  lost: (e) => isNetworkError(e) || e instanceof DriveTimeout || e instanceof RefreshTimeout,
+  whenOnline: (fn) => connectivity.onChange('drive', (up) => up && fn()),
+  inFront: () => document.visibilityState === 'visible' && document.hasFocus(),
+});
+window.addEventListener('focus', () => backCheck.back());
+document.addEventListener('visibilitychange', () => backCheck.back());
 onTrashChange(() => trashBar?.render());
 onAccountChange(() => trashBar?.render());
+onTrashChange(() => newsBar?.render());
+onAccountChange(() => newsBar?.render());
 onTrashNews((what) => projectLocks.news(what));
 const sentToTrash = new SentToTrash({
   covered: () => sprintStarting || document.body.classList.contains('hub-open'),
@@ -3201,6 +3237,7 @@ const hub = new ProjectsHub({
     void cloud.projectShown().finally(() => {
       if (!hub.visible && notices.uncover()) hideNotice();
     });
+    newsBar?.render(); // kept back under Projekty (#828)
   },
   continueCurrent: () => {
     // The start is still opening the window's project (D-242): it goes on, the project is shown once it is open.
@@ -3495,6 +3532,7 @@ function updateTitle() {
   if (store.error) {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
+  newsBar?.render(); // sent, loaded, another project (#828)
   trashBar?.render(); // another project, or saved elsewhere (#731)
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
