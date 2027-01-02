@@ -1174,6 +1174,7 @@ for (const confirmed of [true, false]) {
   const [a, b] = [await opened(pid, new Server()), await opened(pid, new Server())];
   const get = db.sync_queue.bulkGet.bind(db.sync_queue);
   const reads: number[] = [];
+  (a as unknown as { offTails(): void }).offTails(); // (of one process: the messages would come to it, too)
   (db.sync_queue as unknown as { bulkGet: unknown }).bulkGet = (k: number[]) => (reads.push(k.length), get(k));
   write(b, more(' Sama'));
   await until(() => b.stored);
