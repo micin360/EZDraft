@@ -899,7 +899,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'waiting' | 'isTold' | 'untold' | 'stillUntold'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened' | 'leftOpening' | 'speaks' | 'recoverAll' | 'waiting' | 'isTold' | 'untold' | 'stillUntold'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). `same` = the open one again: what is written and not sent stays (#761). */
@@ -1024,7 +1024,12 @@ export class ProjectOpener {
   private async bringBack(content: string, still: () => boolean): Promise<OpenedNote | null> {
     const { store, backups, writer, attempts } = this.h;
     const key = store.locKey;
-    if (!key || !backups.waiting || !backups.speaks?.(key)) return null;
+    if (!key || !backups.waiting || !backups.speaks) return null;
+    if (!backups.speaks(key)) {
+      // A window may have ended only now, with its last words in the journal (#826).
+      await backups.recoverAll?.();
+      if (!still() || !backups.speaks(key)) return null;
+    }
     const shown = attempts.shown();
     // (A merge changes the project shown in place: its stamp tells.)
     const stamp = () => JSON.stringify(attempts.shown().rev ?? null);

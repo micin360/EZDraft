@@ -72,7 +72,7 @@ export interface BigStore {
    */
   log?(id: string, entry: { at: number; content: string; n: string | null }, base: { n: string; content: string } | null): Promise<boolean>;
   /** The journals there are. */
-  logs?(): Promise<{ id: string; at: number }[]>;
+  logs?(): Promise<{ id: string; at: number; content: string }[]>;
   /** `base`: the content of the entry's own base; null = there is none. */
   readLog?(id: string): Promise<{ at: number; content: string; n: string | null; base: string | null } | null>;
   unlog?(id: string): void;
@@ -537,6 +537,8 @@ export class WindowBackups {
   private logBase: { n: string; whose: string; snap: unknown } | null = null;
   /** The time of the backup in localStorage: the journal counts only when it is later. */
   private over = 0;
+  /** … and of the journal. */
+  private notedAt = 0;
   private logPause = -Infinity;
   /** The project worked on last here needs the cloud this build doesn't have (#668) – until another one is backed up. */
   cloudLast = false;
@@ -619,6 +621,7 @@ export class WindowBackups {
     const epoch = this.epoch;
     const who = whose(data);
     const at = data.at ?? this.clock();
+    this.notedAt = at;
     const { project, ...place } = data;
     let n: string | null = null;
     let base: { n: string; content: string } | null = null;
@@ -722,7 +725,7 @@ export class WindowBackups {
         const rows = await big.keys();
         if (!still() || this.get(key) !== cur) return;
         // A row asked for later is there (#720), or its own was replaced by a later one just then: what the browser kept leads to that one.
-        if (asked.some((k) => rows.includes(k)) || (row && had.big && !nextOf(j.content).length && !rows.includes(row))) return;
+        if (asked.some((k) => rowAt(k) >= j.at && rows.includes(k)) || (row && had.big && !nextOf(j.content).length && !rows.includes(row))) return;
       }
       const { next, ...rest } = said; // (`next` is always the last)
       this.put(key, JSON.stringify({ ...rest, logged: 1, ...(next ? { next } : {}) }));
@@ -732,7 +735,7 @@ export class WindowBackups {
   }
 
   /** `recover` for the backups of the windows that ended. */
-  private async recoverAll(): Promise<void> {
+  async recoverAll(): Promise<void> {
     const run = this.recoverEach();
     this.recovering = run;
     await run;
@@ -912,7 +915,7 @@ export class WindowBackups {
   /** Clears the rows no backup names (a window that ended while storing one). */
   private async sweep() {
     const { big, storage: s } = this.o;
-    if (!big || !s || Math.abs(this.clock() - this.sweptAt) < ROW_GRACE_MS) return;
+    if (!big || !s || this.late || Math.abs(this.clock() - this.sweptAt) < ROW_GRACE_MS) return;
     this.sweptAt = this.clock();
     try {
       const rows = await big.keys();
@@ -921,6 +924,7 @@ export class WindowBackups {
       const running = this.supported ? await this.held() : null;
       // Read after the rows, and never guessed: storage that can't be read clears nothing.
       const named = new Set<string>();
+      for (const j of (await big.logs?.()) ?? []) for (const r of rowsOf(j.content)) named.add(r);
       for (let i = 0; i < s.length; i++) {
         const k = s.key(i);
         const raw = k?.startsWith(LEGACY_KEY) ? s.getItem(k) : null;
@@ -1106,6 +1110,7 @@ export class WindowBackups {
     this.sure = null;
     this.logBase = null;
     this.over = parseBackup(last)?.at ?? 0;
+    this.notedAt = 0;
     this.releaseSlot = release;
     this.last = last;
     this.hint(id);
@@ -1802,6 +1807,7 @@ export class WindowBackups {
       return { r: 'ok' };
     }
     const title = titleOf(project, place.name);
+    const at = place.at ?? 0;
     const before = this.get(key);
     const put = this.o.big?.putNow?.(`${BIG_PREFIX}${this.clock().toString(36)}-${idOf(key)}-`, content, { ...place, title }, this.clock()) ?? null;
     const next = put ? { next: [put.key] } : {};
@@ -1822,7 +1828,8 @@ export class WindowBackups {
       if (key === (this.supported && this.slot ? slotKey(this.slot) : LEGACY_KEY)) {
         this.last = plain;
         this.sure = snap === undefined ? null : { row: put!.key, whose: whose(data), snap };
-        this.noteStored(data, plain);
+        // (The journal may say more already, or of another project: then it is told from the row by who asked.)
+        if (at >= this.notedAt) this.noteStored(data, plain);
       }
       for (const row of rowsOf(now)) if (row !== put!.key) this.dropRow(row);
       this.dropUnnamed(key);
@@ -1969,9 +1976,10 @@ export class WindowBackups {
     // goes to the new key).
     const still = () => slotKey(this.slot!) === key && current();
     // (Nothing was waited for: the project is as it was taken.)
+    const noted = !long && slot === this.slot && (this.last === null || this.last.startsWith('{"project":'));
     if (!long && slot === this.slot) {
       // (Not a project that has no room in localStorage: stored in its row, and the journal says so.)
-      if (this.last === null || this.last.startsWith('{"project":')) void this.note(data, null);
+      if (noted) void this.note(data, null);
       // A long one is stored in a step of its own (#825).
       await breathOver(json);
       if (!still()) return 'off';
@@ -1979,7 +1987,14 @@ export class WindowBackups {
     const r = since !== null && this.sure === known && this.replace(key, since) ? 'ok' : await this.store(key, json, place, content, title, still, snap, enough);
     if (r !== 'ok' || !still() || this.last === null) return r;
     if (this.last !== json) this.noteStored(data, this.last);
-    else this.over = data.at ?? 0;
+    else {
+      this.over = data.at ?? 0;
+      // Whole again after a row, which is gone now: the journal still names it.
+      if (!noted) {
+        await breathOver(json);
+        if (still()) void this.note(data, null);
+      }
+    }
     return r;
   }
 

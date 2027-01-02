@@ -575,6 +575,93 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   N.kill({});
 }
 {
+  // The browser put on the disk what was said when the window was hidden; written on after its row was there
+  await clean();
+  const real = bigBackups();
+  let hold: ((ok: boolean) => void) | null = null;
+  const W = await begin('GB', 'memory', true, { big: { ...real, putNow: (...a) => { const p = real.putNow!(...a); return p && { key: p.key, stored: new Promise<boolean>((r) => (hold = r)) }; } } });
+  W.type('skryto');
+  W.writer.writeNow();
+  const disk = ls.snapshot();
+  await wait(5);
+  hold!(true);
+  await wait(20);
+  W.type('po návratu');
+  await W.go(700);
+  await wait(10);
+  W.kill(disk);
+  const N = open('GBn');
+  await N.opener.restoreLast();
+  eq('written on after the window was hidden: the later journal counts, not the row asked for then', texts(N.w.shown), ['původní', 'velký', 'skryto', 'po návratu']);
+  N.kill({});
+}
+{
+  // A row of the project before is stored after another one was opened and written into
+  await clean();
+  const real = bigBackups();
+  let hold: ((ok: boolean) => void) | null = null;
+  const W = await begin('GC', 'memory', true, { big: { ...real, putNow: (...a) => { const p = real.putNow!(...a); return p && { key: p.key, stored: new Promise<boolean>((r) => (hold = r)) }; } } });
+  W.type('skryto');
+  W.writer.writeNow();
+  await wait(5);
+  W.writer.projectLoaded();
+  W.w.shown = proj('Druhý', 'druhý');
+  W.type('v druhém');
+  await W.go(700);
+  hold!(true);
+  await wait(20);
+  const j = await real.readLog!(W.backups.id!);
+  eq('a late row of another project leaves the journal alone', j!.content.includes('v druhém') || !!j!.base?.includes('v druhém'), true);
+  W.kill({});
+}
+{
+  // A big project becomes a usual one (a picture deleted): its row is gone, the journal says it whole
+  await clean();
+  const W = await begin('GD', 'memory', true);
+  const disk = ls.snapshot();
+  W.w.shown = { ...W.w.shown, blocks: W.w.shown.blocks.filter((b) => b.text !== BIG) };
+  W.type('bez obrázku');
+  await W.go(2500);
+  await W.backups.settled();
+  await wait(10);
+  W.kill(disk);
+  const N = open('GDn');
+  await N.opener.restoreLast();
+  eq('a big project made small, then ended by force: nothing lost', texts(N.w.shown), ['původní', 'bez obrázku']);
+  N.kill({});
+}
+{
+  // Tidying the rows: one a journal names stays
+  await clean();
+  const old = Date.now() - 3_600_000;
+  const row = (id: string) => `wbak:${old.toString(36)}-${id}-abc123`;
+  for (const id of ['radek1', 'radek2']) await db.docs.put({ key: row(id), content: JSON.stringify(proj('R', 'r')), updatedAt: old });
+  const place = { title: 'R', loc: { kind: 'drive', fileId: 'GE' }, name: 'R', uid: 'uT', at: old, pending: false };
+  for (const id of ['radek1', 'radek2']) ls.setItem(slotKey(id), JSON.stringify({ big: null, from: row(id), ...place }));
+  await bigBackups().log!('radek1', { at: old - 1, content: JSON.stringify({ big: row('radek1'), ...place, at: old - 1, pending: true }), n: null }, null);
+  const M = open('GEm');
+  await M.backups.cleanup();
+  await wait(50);
+  eq('tidying the rows: the one a journal names stays, the other goes', [!!(await db.docs.get(row('radek1'))), !!(await db.docs.get(row('radek2')))], [true, false]);
+  M.kill({});
+}
+{
+  // Another window crashes while this one runs; its file is opened here right after
+  await clean();
+  const W = await begin('GF', 'drive', false);
+  await W.store.flush();
+  const N = open('GFn');
+  await N.backups.start({ abandoned: false });
+  W.type('vedle');
+  await W.go(700);
+  await wait(10);
+  W.timers.clear();
+  hub.crash('GF');
+  await N.opener.openDrive({ id: 'GF', name: 'GF.aidraft.json' });
+  eq('a window crashed beside this one: its last words are in the file opened here', texts(N.w.shown), ['původní', 'vedle']);
+  N.kill({});
+}
+{
   // No row yet and the page ends before the one asked for is there: the journal still has it
   await clean();
   const real = bigBackups();
