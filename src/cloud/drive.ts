@@ -62,6 +62,8 @@ export interface DriveFile {
 export interface DriveState {
   version: string;
   rev?: string;
+  /** When the file was changed last (ISO). */
+  modified?: string;
   props: Record<string, string>;
 }
 /** A request about a project's file: what its answer says about the trash is noted (#731) – never a request more. */
@@ -84,13 +86,13 @@ async function notingTrash<T extends TrashFields>(id: string, ask: () => Promise
 export async function driveFileState(id: string): Promise<DriveState> {
   const r = await notingTrash(id, () =>
     gfetch(
-      `${API}/files/${id}?fields=version,size,headRevisionId,appProperties,${TRASH_FIELDS}`,
+      `${API}/files/${id}?fields=version,size,modifiedTime,headRevisionId,appProperties,${TRASH_FIELDS}`,
       {},
-      json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> } & TrashFields>,
+      json<{ version?: string; size?: string; modifiedTime?: string; headRevisionId?: string; appProperties?: Record<string, string> } & TrashFields>,
     ),
   );
   if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
-  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), props: r.appProperties ?? {} };
+  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), ...(r.modifiedTime ? { modified: r.modifiedTime } : {}), props: r.appProperties ?? {} };
 }
 
 /** Where a file's content is: its revision (a version alone also grows without a write). */

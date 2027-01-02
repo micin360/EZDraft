@@ -1988,6 +1988,9 @@ export function cleanBreakdownCat(v: unknown): BreakdownCat | null {
   return id && name ? { id, name } : null;
 }
 
+/** The revision marks of what is in the stash are kept under ids beginning so (#835, `stashRevKey`). */
+export const STASH_REV = 'stash:';
+
 function normalizeRevisions(raw: unknown): RevisionState {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RevisionState>;
   const list: Revision[] = Array.isArray(r.list)
@@ -2010,7 +2013,8 @@ function normalizeRevisions(raw: unknown): RevisionState {
         ? v.m.filter((t) => Array.isArray(t) && ids.has(str(t[2])) && num(t[1], 0) > num(t[0], 0)).map((t) => [num(t[0], 0), num(t[1], 0), str(t[2])] as [number, number, string])
         : [];
       const l = v?.l && ids.has(str(v.l)) ? str(v.l) : undefined;
-      if (m.length || l) marks[blockId] = l ? { m, l } : { m };
+      // (Of a paragraph in the stash also that it has none: the marks under its own id are another one's, #835.)
+      if (m.length || l || (blockId.startsWith(STASH_REV) && Array.isArray(v?.m))) marks[blockId] = l ? { m, l } : { m };
     }
   }
   const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;

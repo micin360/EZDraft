@@ -13,6 +13,7 @@ import { Block, BlockRevision, PageLock, Project, Revision } from './types';
 import type { ScriptEditor, StepScripts } from './editor';
 import { sameAfter } from './cutpaste';
 import type { TextMove } from './anchormove';
+import type { StashMarks } from './stash';
 import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
 import { carryAnchors, shiftAnchors } from './pagelock';
@@ -47,6 +48,13 @@ function tidy(marks: [number, number, string][]): [number, number, string][] {
     else out.push([m[0], m[1], m[2]]);
   }
   return out;
+}
+
+/** Of the elements with these texts, those that read so before the step (without it: all). */
+function sameBefore(texts: ReadonlyMap<string, string>, on?: StepScripts): Map<string, string> {
+  if (!on) return new Map(texts);
+  const now = new Map(on.now.map((b) => [b.id, b.text]));
+  return new Map([...texts].filter(([id, text]) => now.get(id) === text));
 }
 
 /**
@@ -278,6 +286,11 @@ export class Revisions {
    */
   private carried = new Map<string, string>();
   /**
+   * The elements no longer in the script, with their text then (#835): their marks wait in the project, and Zpět / Znovu that
+   * brings one back goes on from that text – it is no new one.
+   */
+  private gone = new Map<string, string>();
+  /**
    * The elements text was moved in (#793): their marks as the edits here left them, and how many times others were found
    * there – they came from elsewhere (a collaborator's) and Zpět / Znovu of a step made before do not take them away.
    */
@@ -300,10 +313,18 @@ export class Revisions {
   accept(blocks: Block[]) {
     // A change not tracked here (a collaborator's, a project loaded): its element's earlier text is no way back.
     for (const b of blocks) if (this.last.has(b.id) && this.last.get(b.id) !== b.text) this.orig.delete(b.id);
-    this.last = new Map(blocks.map((b) => [b.id, b.text]));
+    this.remember(blocks);
     this.carried.clear();
     this.lockReplayed = null;
     this.seenMoves = this.host.editor.historyMoves;
+  }
+
+  /** The script as it is now is what the next change is compared with. */
+  private remember(blocks: Block[]) {
+    const now = new Map(blocks.map((b) => [b.id, b.text]));
+    for (const texts of [this.last, this.carried]) for (const [id, text] of texts) if (!now.has(id)) this.gone.set(id, text);
+    for (const id of this.gone.keys()) if (now.has(id)) this.gone.delete(id);
+    this.last = now;
   }
 
   /**
@@ -326,7 +347,9 @@ export class Revisions {
     let changed = carryAnchors(lock, this.last, blocks, 'split');
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
-      const from = this.carried.get(b.id) ?? old;
+      // (Back by Zpět / Znovu: it had this text when it went.)
+      const back = fromHistory && !this.last.has(b.id) ? this.gone.get(b.id) : undefined;
+      const from = this.carried.get(b.id) ?? back ?? old;
       if (old === b.text && from === b.text) continue;
       // An anchor inside the element moves with the text (a change to send); a new element has none to move.
       if (this.last.has(b.id) && shiftAnchors(lock, b.id, old, b.text)) changed = true;
@@ -340,7 +363,7 @@ export class Revisions {
         // Back to the text it had before this revision's edits: its marks as they were then.
         next = (JSON.parse(before.marks) as BlockRevision | null) ?? undefined;
         this.orig.delete(b.id);
-      } else if (!before && rev && b.type !== 'note' && this.last.has(b.id)) {
+      } else if (!before && rev && b.type !== 'note' && (this.last.has(b.id) || back !== undefined)) {
         this.orig.set(b.id, { text: from, marks: JSON.stringify(rs.marks[b.id] ?? null), now: '' });
       }
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
@@ -352,11 +375,11 @@ export class Revisions {
       if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
       this.wrote(b.id);
     }
-    this.carried.clear();
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
     if (replayed?.changed) changed = true;
     if (lock && lockBefore !== null && !fromHistory && JSON.stringify(lock) !== lockBefore) this.lockStep(p, lockBefore, JSON.stringify(lock));
-    this.last = new Map(blocks.map((b) => [b.id, b.text]));
+    this.remember(blocks);
+    this.carried.clear();
     return changed;
   }
 
@@ -364,7 +387,10 @@ export class Revisions {
   private attributed(attribute: boolean): string | null {
     const project = this.host.project();
     const rs = project.revisions;
-    if (this.origOf?.project !== project) this.left.clear();
+    if (this.origOf?.project !== project) {
+      this.left.clear();
+      this.gone.clear();
+    }
     if (this.origOf?.project !== project || this.origOf.rev !== (rs.current ?? null)) {
       this.orig.clear();
       this.origOf = { project, rev: rs.current ?? null };
@@ -417,8 +443,14 @@ export class Revisions {
     const now = JSON.stringify(marks[id] ?? null);
     if (back) this.orig.delete(id);
     else if (kept?.now === was) kept.now = now;
+    else if (!kept && rev && !this.isNote(id)) this.orig.set(id, { text: from, marks: was, now });
     this.wrote(id);
     this.carried.set(id, text);
+  }
+  /** The marks of these elements are to be read: what was written in them (or put back by Zpět) and not tracked yet is, as `blocks` read. */
+  caughtUp(ids: ReadonlySet<string>, blocks: readonly Block[]) {
+    const rev = this.attributed(true);
+    for (const b of blocks) if (ids.has(b.id)) this.catchUp(b.id, b.text, rev);
   }
   private isNote(id: string): boolean {
     return this.host.editor.blockEl(id)?.dataset.type === 'note';
@@ -477,29 +509,109 @@ export class Revisions {
     };
   }
 
+  private snap(ids: Iterable<string>): Map<string, string> {
+    return new Map([...ids].map((id) => [id, JSON.stringify(this.host.project().revisions.marks[id] ?? null)]));
+  }
+  /**
+   * Whole paragraphs that read `now` get the marks `to`; those a collaborator changed meanwhile (`others`) keep theirs.
+   * `orig`: what was known of them then (`orig` of the class), for the steps before this one.
+   */
+  private putWhole(to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>, others: ReadonlyMap<string, number>, orig?: () => Revisions['orig']): boolean {
+    return this.here(() => {
+      const parse = this.reader();
+      let changed = false;
+      for (const [id, text] of now) {
+        if (this.others(id) === others.get(id) && this.put(id, parse(to.get(id)))) changed = true;
+        const was = orig?.().get(id);
+        if (was?.now === JSON.stringify(this.host.project().revisions.marks[id] ?? null)) this.orig.set(id, { ...was });
+        else this.orig.delete(id);
+        this.carried.set(id, text);
+      }
+      return changed;
+    });
+  }
+
+  /**
+   * Text moved into the stash or back (#835, its step recorded): the marks of a paragraph put aside whole go with it (the
+   * stash has them), what stayed of the others keeps its own, and what came back has those it was put aside with.
+   */
+  stashed({ move, away, back }: StashMarks): { changed: boolean; undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } {
+    const parts = [...(move ? [move.pieces.length ? this.moveText(move) : this.replaceText(move)] : []), ...(away?.size ? [this.putAway(away)] : []), ...(back?.length ? [this.putBack(back)] : [])];
+    return {
+      changed: parts.some((x) => x.changed),
+      undo: (on) => [...parts].reverse().map((x) => x.undo(on)).includes(true),
+      redo: (on) => parts.map((x) => x.redo(on)).includes(true),
+    };
+  }
+  /** The heading of a scene left out: nothing of its text stays; Zpět gives it the marks it had just before, also a collaborator's. */
+  private replaceText(move: TextMove) {
+    let had = this.cutOut(move.was);
+    const { changed, undo, redo } = this.moveText(move);
+    had.now();
+    return {
+      changed,
+      undo: (on?: StepScripts) => [undo(on), had.undo(on)].includes(true),
+      redo: (on?: StepScripts) => {
+        had = this.cutOut(sameBefore(move.was, on));
+        const done = redo(on);
+        had.now();
+        return done;
+      },
+    };
+  }
+  private putAway(texts: ReadonlyMap<string, string>) {
+    let cut = this.cutOut(texts);
+    const redo = (on?: StepScripts) => {
+      // Znovu: put aside with the marks they have now (a collaborator's among them) – Zpět brings those.
+      if (on) cut = this.cutOut(sameBefore(texts, on));
+      const stay = new Set(on?.next.map((b) => b.id));
+      const done = this.here(() => [...texts.keys()].map((id) => !stay.has(id) && this.put(id, undefined)).includes(true));
+      cut.now();
+      return done;
+    };
+    return { changed: redo(), undo: (on?: StepScripts) => cut.undo(on), redo };
+  }
+  private putBack(paras: NonNullable<StashMarks['back']>) {
+    this.attributed(true); // (of this project)
+    const texts = new Map(paras.map((x) => [x.id, x.text]));
+    const to = new Map(paras.map((x) => [x.id, JSON.stringify(x.rev ?? null)]));
+    const others = () => new Map([...texts.keys()].map((id) => [id, this.others(id)]));
+    /** What was there before: the heading reading OMITTED, else nothing (a paragraph gone had this text). */
+    let was = new Map<string, string>();
+    let marks = new Map<string, string>();
+    const redo = (on?: StepScripts) => {
+      was = new Map([...texts.keys()].map((id) => [id, this.carried.get(id) ?? this.last.get(id) ?? this.gone.get(id) ?? '']));
+      marks = this.snap(texts.keys());
+      return this.putWhole(to, sameAfter(texts, on), others());
+    };
+    const undo = (on?: StepScripts) => {
+      const next = new Map(on?.next.map((b) => [b.id, b.text]));
+      // (They go back into the stash with the marks they have now, a collaborator's among them: Znovu brings those.)
+      for (const [id, v] of this.snap(sameBefore(texts, on).keys())) to.set(id, v);
+      return this.putWhole(marks, new Map([...was].filter(([id, text]) => (next.get(id) ?? text) === text)), others());
+    };
+    return { changed: redo(), undo, redo };
+  }
+
   /**
    * Paragraphs about to be cut whole (#804): `undo` of the cut and `back` (they are pasted back: moved, so nothing in them is
-   * new) give them the marks they have now. All say whether a mark changed.
+   * new) give them the marks they have now. All say whether a mark changed. `now`: what others changed till now is no reason
+   * to leave a paragraph out.
    */
-  cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
-    const snap = (ids: Iterable<string>) => new Map([...ids].map((id) => [id, JSON.stringify(this.host.project().revisions.marks[id] ?? null)]));
+  cutOut(texts: ReadonlyMap<string, string>): { undo(on?: StepScripts): boolean; now(): void; back(ids: ReadonlySet<string>): { undo(on?: StepScripts): boolean; redo(on?: StepScripts): boolean } } {
     this.attributed(true); // (of this project)
     const others = new Map([...texts.keys()].map((id) => [id, this.others(id)]));
-    const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>) =>
-      this.here(() => {
-        const parse = this.reader();
-        let changed = false;
-        for (const [id, text] of now) {
-          // (A collaborator's marks that came meanwhile stay.)
-          if (this.others(id) === others.get(id) && this.put(id, parse(to.get(id)))) changed = true;
-          this.orig.delete(id);
-          this.carried.set(id, text);
-        }
-        return changed;
-      });
-    const was = snap(texts.keys());
+    const put = (to: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>, before?: () => Revisions['orig']) => this.putWhole(to, now, others, before);
+    const was = this.snap(texts.keys());
+    // (Of the same revision only.)
+    const [since, kept] = [this.origOf, new Map([...this.orig].filter(([id]) => texts.has(id)).map(([id, x]) => [id, { ...x }]))];
+    const orig = () => (this.attributed(true), this.origOf === since ? kept : (new Map() as Revisions['orig']));
     return {
-      undo: (on) => put(was, sameAfter(texts, on)),
+      undo: (on) => put(was, sameAfter(texts, on), orig),
+      // (The marks as they are now are the step's own.)
+      now: () => {
+        for (const id of texts.keys()) others.set(id, this.others(id));
+      },
       back: (ids) => {
         const back = new Map([...texts].filter(([id]) => ids.has(id)));
         let empty = new Map<string, string>();
@@ -507,8 +619,8 @@ export class Revisions {
           // (Only the empty rest of the cut is there before the paste.)
           undo: (on) => put(empty, on ? sameAfter(new Map([...back.keys()].map((id) => [id, ''])), on) : new Map()),
           redo: (on) => {
-            empty = snap(back.keys());
-            return put(was, sameAfter(back, on));
+            empty = this.snap(back.keys());
+            return put(was, sameAfter(back, on), orig);
           },
         };
       },
