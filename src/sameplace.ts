@@ -29,6 +29,8 @@ export interface SamePlaceHost {
   left?(): { clients: string[]; at: LeftAt[] };
   looked?(clients: readonly string[]): void;
   ordinary?(place: ConflictPlace, version: string, has: (value: string) => boolean): boolean;
+  /** Whether what the others wrote can't be shown now (it could not be read). */
+  behind?(): boolean;
   decided?(place: ConflictPlace): void;
   /** The project's records changed here. */
   changed(): void;
@@ -438,6 +440,8 @@ export class SamePlace {
   }
   private closed: string[] = [];
   private leftAt: LeftAt[] = [];
+  /** Records closed windows left: they stay, also with all of it in the place – nobody would watch over it once this window closes. */
+  private readonly stay = new Set<string>();
   private looked(): void {
     if (!this.closed.length || [...this.writing.values()].some((w) => w.left)) return;
     this.host.looked?.(this.closed);
@@ -476,7 +480,7 @@ export class SamePlace {
         [w.texts, w.base, w.shown] = [texts, t.base, value];
       } else w.rounds.push({ at: now, ids: new Set(), base: t.base, texts: texts.map((x) => ({ ...x, told: true })) });
       const forms = new Set(texts.flatMap((x) => [...x.forms]));
-      for (const c of list) if (c.state === 'open' && (l.records.includes(c.id) || [c.kept, c.other].some((y) => y !== undefined && y !== t.base && forms.has(valueHash(y))))) w.ids.add(c.id);
+      for (const c of list) if (c.state === 'open' && (l.records.includes(c.id) || [c.kept, c.other].some((y) => y !== undefined && y !== t.base && forms.has(valueHash(y))))) (w.ids.add(c.id), this.stay.add(c.id));
       [w.had, w.typed] = [true, now];
     }
   }
@@ -573,7 +577,7 @@ export class SamePlace {
     const pairs: { c?: MergeConflict; same: boolean; kept: string; other: string }[] = this.open(w).map((c) => {
       let [k, o] = [side(c.kept!, c.other!), side(c.other!, c.kept!)];
       // (The collaborator's may be the very same as something the user had on the way – 15 and 157: both stay.)
-      if (k === o && c.kept !== c.other && !(this.inside(w, c.kept!, now) && this.inside(w, c.other!, now))) [k, o] = [c.kept!, c.other!];
+      if (k === o && c.kept !== c.other && (this.stay.has(c.id) || !(this.inside(w, c.kept!, now) && this.inside(w, c.other!, now)))) [k, o] = [c.kept!, c.other!];
       const same = k === c.kept && o === c.other;
       return { c, same, ...(o === now && !same ? { kept: o, other: k } : { kept: k, other: o }) };
     });
@@ -643,6 +647,8 @@ export class SamePlace {
     const w = this.writing.get(key)!;
     w.waits = false;
     const now = this.valueAt(w.place);
+    // (The others' changes are not shown: looked at when it is opened again.)
+    if (w.left && this.host.behind?.()) [this.closed, this.leftAt] = [[], []];
     const left = w.left && !w.texts.length;
     if (w.left && now !== undefined) this.recover(w, now);
     w.left = false;

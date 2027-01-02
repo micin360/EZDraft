@@ -900,6 +900,7 @@ const sameplace = new SamePlace({
   looked: (clients) => cloud.session?.leftSeen(clients),
   ordinary: (place, version, has) => cloud.session?.takenOut(place, version, has) ?? false,
   decided: (place) => cloud.session?.decidedAt(place),
+  behind: () => cloud.unread,
   now: () => Date.now(),
   later: (f, ms) => {
     const t = window.setTimeout(f, ms);

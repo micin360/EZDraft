@@ -1709,6 +1709,10 @@ export class CloudController {
 
   /** The session connected with what closed windows wrote last (#809): told once the open project shows it. */
   private leftOver: CollabSession | null = null;
+  /** What the others wrote could not be read or shown: the project here is older than the shared one. */
+  get unread(): boolean {
+    return this.remoteReadError !== null || this.remoteApplyFailed;
+  }
   private tellLeft() {
     if (!this.leftOver || this.leftOver !== this.session || !this.canSend || this.remoteReadError !== null) return;
     this.leftOver = null;

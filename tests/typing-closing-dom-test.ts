@@ -1,5 +1,6 @@
 // Whoever closes the window right after the last letter (#809): what is not in the text is in the records – at the latest
 // once the project is open again. See `typing-closing.ts`.
+import { deleteConflicts } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
 import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
@@ -141,22 +142,44 @@ for (const first of [1, 2]) {
   clock.run();
   eq(`taken out by the ${first}. of the others, the other one writing elsewhere: no record, nothing said`, [back.text, back.records(), back.told], [text, [], []]);
 }
-// Its record decided about and deleted from the list meanwhile: it does not come back.
+// Its record decided about and deleted from the list meanwhile: it does not come back. One only taken out (an app put it
+// right): nobody decided, the word is told.
+for (const how of ['decided about and deleted', 'only taken out'] as const) for (const i of [0, 1]) {
+  const { clock, all, type } = two();
+  const [a, b] = [all[i], all[1 - i]];
+  const words = [' zvon', ' loďka'];
+  type(all[0], 0, words[0], 'řekou');
+  type(all[1], 20, words[1], 'řekou');
+  clock.at(960, () => a.close());
+  clock.run();
+  const had = b.records().length;
+  if (how === 'only taken out') b.p.mergeConflicts = b.p.mergeConflicts!.map((c) => ({ id: c.id, state: 'gone' }));
+  else {
+    for (const c of b.p.mergeConflicts!) c.res = { how: 'edited', chosen: 'x' };
+    b.decides();
+    clock.run();
+    deleteConflicts(b.p, b.p.mergeConflicts!.map((c) => c.id));
+  }
+  b.changed();
+  clock.run();
+  eq(`… the ${i + 1}. closed: the list is empty`, [had > 0, b.records()], [true, []]);
+  const back = a.reopen(11);
+  clock.run();
+  if (how === 'only taken out') eq(`a record only taken out, the ${i + 1}. closed: their word is there or told`, [back.text, ...back.open.flatMap((c) => [c.kept ?? '', c.other ?? ''])].some((t) => t.includes(words[i])), true);
+  else eq(`a record decided about and deleted, the ${i + 1}. closed: not made again`, [back.records(), back.told], [[], []]);
+}
+// A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {
   const { clock, all, type } = two();
   type(all[0], 0, ' zvon', 'řekou');
-  type(all[1], 20, ' loďka', 'řekou');
-  clock.at(960, () => all[0].close());
+  type(all[1], 3_000, '<<<<<', 'zvon', 100);
   clock.run();
-  const had = all[1].records().length;
-  all[1].decides();
-  clock.run();
-  all[1].p.mergeConflicts = [];
-  all[1].changed();
+  type(all[0], 100, ' pes', 'řekou', 10);
+  clock.at(400, () => all[0].close());
   clock.run();
   const back = all[0].reopen(11);
   clock.run();
-  eq('a record decided about and deleted: not made again', [had > 0, back.records(), back.told], [true, [], []]);
+  eq('the last text is there, an earlier one is not: looked at, taken out knowingly – no record', [back.left.length, back.text, back.records(), back.told], [1, 'Ranní mlha leží nad řekou pes.', [], []]);
 }
 // A note written for long: thousands of versions, the user's word taken out since – they wrote most of it, or the other one after them.
 for (const who of ['the user', 'the other one'] as const) {

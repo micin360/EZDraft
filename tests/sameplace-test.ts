@@ -1103,7 +1103,7 @@ for (const [name, then, split, want] of [
 }
 
 // ------------------------------------------------------------------ what a closed window left (#809)
-for (const how of ['put right', 'only read', 'written on'] as const) {
+for (const how of ['put right', 'only read', 'not shown', 'written on'] as const) {
   const p: Project = newProject([]);
   const now = 'Mlha. loďka';
   p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
@@ -1118,6 +1118,7 @@ for (const how of ['put right', 'only read', 'written on'] as const) {
     left: () => ({ clients: ['7'], at: [{ place: PLACE, base: 'Mlha.', edits: [{ v: '7:1', was: 'Mlha.', now: 'Mlha. zvon' }], records: [] }] }),
     looked: (c) => void looked.push([...c]),
     ordinary: () => false,
+    behind: () => how === 'not shown',
     now: () => time,
     later: (f, ms) => {
       const j = { at: time + ms, f };
@@ -1135,7 +1136,33 @@ for (const how of ['put right', 'only read', 'written on'] as const) {
   }
   for (let j; (j = jobs.sort((a, b) => a.at - b.at)[0]); ) (jobs.shift(), (time = Math.max(time, j.at)), j.f());
   const told = (p.mergeConflicts ?? []).some((c) => [c.kept, c.other].includes('Mlha. zvon'));
-  eq(`${how}: ${how === 'only read' ? 'nothing changed, looked at another time' : 'the word is told, looked at'}`, [told, looked], how === 'only read' ? [false, []] : [true, [['7']]]);
+  eq(`${how}: ${how === 'only read' || how === 'not shown' ? 'nothing changed, looked at another time' : 'the word is told, looked at'}`, [told, looked], how === 'only read' || how === 'not shown' ? [false, []] : [true, [['7']]]);
+}
+/** The project opened with `now` in the field, `edits` and `records` of a closed window; the open records then. */
+const reopened = (now: string, edits: { v: string; was: string; now: string }[], record?: [string, string]) => {
+  const p: Project = newProject([]);
+  p.research = { notes: [{ ...newNote({ text: now }), id: 'n1' }], refs: [], cites: [] } as never;
+  if (record) keepOverwritten(p, PLACE, ...record);
+  const jobs: (() => void)[] = [];
+  const s = new SamePlace({
+    project: () => p,
+    changed: () => {},
+    say: () => {},
+    left: () => ({ clients: ['7'], at: [{ place: PLACE, base: 'Mlha.', edits, records: (p.mergeConflicts ?? []).map((c) => c.id) }] }),
+    ordinary: () => false,
+    now: () => jobs.length * 1_000_000,
+    later: (f) => (jobs.push(f), () => {}),
+  });
+  s.opened();
+  jobs[0]();
+  return (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kept, c.other]);
+};
+{
+  const zvon = { v: '7:1', was: 'Mlha.', now: 'Mlha. zvon' };
+  eq('a word gone before the last letter, the last text is there: told', reopened('Mlha. s', [zvon, { v: '7:2', was: 'Mlha.', now: 'Mlha. s' }]).some((c) => c.includes('Mlha. zvon')), true);
+  // (Nobody would notice a word that goes later, once this window is closed too.)
+  const pair: [string, string] = ['Mlha. zvon', 'Mlha. loďka'];
+  eq('a record left open, all of it is in the text: it stays', reopened('Mlha. zvon loďka', [zvon], pair), [pair]);
 }
 {
   // A long text put in at once (also in a project nobody shares).

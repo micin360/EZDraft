@@ -2,6 +2,7 @@
 // app's real sessions and database: told once, never of a window still open, nothing where nobody closed so.
 import './offline-setup';
 import * as Y from 'yjs';
+import { cpuMs } from './cputime';
 import { FakeLockHub } from './fakes/locks';
 import type { CollabSession as Session } from '../src/cloud/session';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
@@ -196,10 +197,34 @@ for (const [how, theirs] of [['conflict', 1], ['conflict', 4_000_000_000], ['alo
   await c.stop();
 }
 {
+  // A long script put in at once, then closed: every paragraph is a place of its own.
+  const pid = 'p809long';
+  await putDoc({ key: `y:u1:${pid}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
+  const server = new Server();
+  const a = await opened(pid, server);
+  await a.start();
+  const p = a.read(p0);
+  p.blocks.push(...(Array.from({ length: 4_000 }, (_, i) => ({ id: `long${i}`, type: 'action', text: `Odstavec ${i}.` })) as Block[]));
+  a.pushBlocks(p.blocks);
+  a.pushData(p);
+  await until(async () => a.stored && (await queued(pid)) === 0);
+  await a.persistNow();
+  cut(a);
+  const b = await opened(pid, server);
+  await b.start();
+  await until(() => left.get(b) === 1);
+  const t0 = cpuMs();
+  const { clients, at } = b.leftWritings();
+  const ms = cpuMs() - t0;
+  console.log(`TIME 4000 paragraphs put in, looked at: ${Math.round(ms)} ms`);
+  eq('4000 paragraphs put in: looked at in a moment, all there', [clients.length, at.length, ms < 1_000 || ms], [1, 0, true]);
+  await b.stop();
+}
+{
   // The app does it: main.ts can't be run here, so only that it is connected.
   const { readFileSync } = await import('node:fs');
   const main = readFileSync('src/main.ts', 'utf8');
-  eq('main.ts: looked at when the project is open again, all of it asked of the session', [/leftOver: \(\) => sameplace\.opened\(\)/, /left: \(\) => cloud\.session\?\.leftWritings\(\)/, /looked: \(\w+\) => cloud\.session\?\.leftSeen\(/, /ordinary: .* => cloud\.session\?\.takenOut\(/, /decided: \(\w+\) => cloud\.session\?\.decidedAt\(/].map((x) => x.test(main)), [true, true, true, true, true]);
+  eq('main.ts: looked at when the project is open again, all of it asked of the session', [/leftOver: \(\) => sameplace\.opened\(\)/, /left: \(\) => cloud\.session\?\.leftWritings\(\)/, /looked: \(\w+\) => cloud\.session\?\.leftSeen\(/, /ordinary: .* => cloud\.session\?\.takenOut\(/, /decided: \(\w+\) => cloud\.session\?\.decidedAt\(/, /behind: \(\) => cloud\.unread/].map((x) => x.test(main)), [true, true, true, true, true, true]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

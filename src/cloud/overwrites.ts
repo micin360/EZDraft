@@ -2211,9 +2211,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       for (const l of at) if (samePlace(rec.place, l.place) && versionsOf(id).slice(0, 2).some((v) => !l.first || !closureOf(l.first).set.has(v))) l.records.push(id);
     }
     // (There as it was written, and nobody's version to be merged with it: nothing to put right.)
+    // (All the paragraphs at once: a long script put in has a place in each of them.)
+    const paragraphs = new Map<unknown, Y.Map<unknown>>();
+    if (at.length) for (const m of engine.blocks.toArray()) if (m instanceof Y.Map && !paragraphs.has(m.get('id'))) paragraphs.set(m.get('id'), m);
     const there = (l: LeftAt) => {
       const where = l.place.col === 'footnote' ? undefined : whereOf(l.place);
-      const map = where && mapOf(where);
+      // (Somebody's version came in between: what was written before it may be gone, though the last text is there.)
+      if (l.edits.some((e, i) => i > 0 && e.was !== l.edits[i - 1].now)) return false;
+      const map = where && (where.col === 'blocks' ? paragraphs.get(where.item) : mapOf(where));
       const tip = map && versionId(map, keyOf(where));
       return !!tip && !pending.get(placeKey(where))?.others.size && fieldOf(where, rawAt(tip), fieldAt(l.place)) === l.edits[l.edits.length - 1].now;
     };
@@ -2241,8 +2246,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const later = [...all].filter((x) => x !== v && since.has(x));
     const merges = later.filter((x) => merged(x).length > 0 || ownMerges.has(x) || made.has(x));
     const about = [...mv().entries()].flatMap(([k, x]) => (k.startsWith('r:') ? [{ id: k.slice(2), v: String(x).split(' ').slice(0, 2) }] : [])).filter((x) => x.v.some((y) => all.has(y)));
-    // (Its record was decided about and is not in the list any more.)
-    if (about.some((x) => doc.getMap('cgone').has(x.id) && !mv().has(`x:${x.id}`) && x.v.some((y) => since.has(y) && hasIt(y)))) return true;
+    // (Its record was decided about and is not in the list any more – one only taken out or replaced has no such mark.)
+    if (about.some((x) => doc.getMap('cgone').has(x.id) && doc.getMap('cres').has(x.id) && x.v.some((y) => since.has(y) && hasIt(y)))) return true;
     // (Taken out by a merge: nobody did it – but where one of its versions was made by somebody who had it before them.)
     if (merges.some((x) => hasIt(x) === false && ((f) => f.some(hasIt) && !f.some((y) => since.has(y) && hasIt(y) === false))(from(x) ?? []))) return false;
     // The last ones known to have it: only edits since, or merges that found no conflict.

@@ -406,10 +406,10 @@ const project = () => {
   breakBase = true;
   await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy 2'));
   say();
-  eq('controller: … not while their changes can\'t be read', leftOvers, 1);
+  eq('controller: … not while their changes can\'t be read', [leftOvers, ctrl.unread], [1, true]);
   breakBase = false;
   await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy 3'));
-  eq('controller: … but once they are shown', leftOvers, 2);
+  eq('controller: … but once they are shown', [leftOvers, ctrl.unread], [2, false]);
   await ctrl.leave();
   say();
   eq('controller: … never of a project left', leftOvers, 2);
