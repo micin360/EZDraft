@@ -469,9 +469,10 @@ export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]):
   return a.length === b.length && a.every((x, i) => INFO_KEYS.every((k) => x[k] === b[i][k]));
 }
 
-/** Best first: unsaved work, then the newest. */
+/** Best first: unsaved work, then the newest (one whose file was gone when it was left (#841) is no work to go on with). */
 export function byPriority(a: BackupInfo, b: BackupInfo): number {
-  return Number(b.unsaved) - Number(a.unsaved) || b.at - a.at;
+  const work = (i: BackupInfo) => Number(i.unsaved && !i.gone);
+  return work(b) - work(a) || b.at - a.at;
 }
 
 /**

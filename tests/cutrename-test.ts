@@ -727,12 +727,13 @@ native = true;
   const { WindowBackups } = await import('../src/local/backup');
   const { bigBackups } = await import('../src/local/bigbackup');
   const { FakeStorage } = await import('./fakes/storage');
+  const { db } = await import('../src/local/db');
   let disk = new FakeStorage();
   let asks = 0;
   /** A window of the desktop app, put together as main.ts does it. */
-  const app = (big = bigBackups()) => {
+  const app = (big = bigBackups(), track = true) => {
     const w = win();
-    const backups = new WindowBackups({ storage: disk, session: new FakeStorage(), locks: lh.client(w.id), big, track: true, sudden: true });
+    const backups = new WindowBackups({ storage: disk, session: new FakeStorage(), locks: lh.client(w.id), big, track, sudden: true });
     const attempts = new OpenAttempts({ project: () => w.shown, store: w.store });
     const writer: InstanceType<typeof BackupWriter> = new BackupWriter({ backups, store: w.store, project: () => ({ ...w.shown }), shown: () => w.shown, dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts });
     (w.store as unknown as { host: { changed(): void } }).host.changed = () => writer.storeChanged();
@@ -741,7 +742,7 @@ native = true;
     const opener = new ProjectOpener({
       store: w.store, backups, attempts, writer, errMsg: String, afterOpen() {}, setDirty() {}, setPendingShared() {}, addRecent() {},
       notify: (m: string) => void told.push(m),
-      load: (p: Project, same = false) => (writer.projectLoaded(same), (w.shown = p), writer.schedule()),
+      load: (p: Project) => (writer.projectLoaded(), (w.shown = p), writer.schedule()),
       beforeSwitch: () => saveAndLeave({ store: w.store, kept: () => writer.keepsGone(true), leave: async () => undefined, reconnect() {}, ask }),
     } as never);
     /** The window closes (main.ts: `WindowClosing`); false = it asked. */
@@ -771,6 +772,7 @@ native = true;
   const lastRun = async (name: string, text: string, outside: (dir: string) => void) => {
     disk = new FakeStorage();
     asks = 0;
+    await db.docs.where('key').startsWithAnyOf(['wbak:', 'wlog']).delete(); // (with their journals)
     const path = put(`${name}/${name}${EXT}`, named(name, text));
     const a = app();
     await a.backups.start();
@@ -849,6 +851,82 @@ native = true;
   eq('#841 … its file there says something else: the backup stays', [asks, b.text(), await b.offered()], [0, 'Přepsané.', [['Zmenena', true, 'Původní.']]]);
   b.end();
 
+  // „Obnovit“ of another backup right after the start, then back again: each of them stays, none is asked about
+  await lastRun('Prvni', 'První.', gone);
+  put(`Druha/Druha${EXT}`, named('Druha', 'Druhá.'));
+  b = app();
+  await b.opener.restoreLast();
+  await b.opener.openPath(`${BASE}/Druha/Druha${EXT}`);
+  await b.writer.write();
+  await b.close();
+  gone(`${BASE}/Druha`);
+  b = app();
+  await b.opener.restoreLast();
+  const ofTwo: unknown[] = [b.text()];
+  for (let i = 0; i < 3; i++) {
+    const [next] = await b.backups.list();
+    await b.opener.restoreBackup(next.id);
+    ofTwo.push([b.text(), (await b.offered()).map((x) => x[2])]);
+  }
+  eq('#841 two such projects, one restored after the other at once: never asked, the other one is offered', [asks, ofTwo], [0, ['Druhá.', ['První.', ['Druhá.']], ['Druhá.', ['První.']], ['První.', ['Druhá.']]]]);
+  b.end();
+
+  // A file is at the old place again
+  for (const [how, text, want] of [['another content', 'Starší.', ['Starší.', [['Navrat', true, 'Novější.']]]], ['the very same', 'Novější.', ['Novější.', []]], ['damaged', null, ['Novější.', [], [['Navrat', true, 'Novější.']]]]] as const) {
+    const path = await lastRun('Navrat', 'Novější.', gone);
+    const same = disk.snapshot();
+    b = app();
+    await b.opener.restoreLast();
+    await b.w.store.saveCurrent();
+    await b.writer.write();
+    if (text === null) put(`Navrat/Navrat${EXT}`, '{ zničené');
+    else if (text === 'Novější.') put(`Navrat/Navrat${EXT}`, JSON.parse(Object.values(same).find((v) => v.includes('Novější.'))!).project as Project);
+    else put(`Navrat/Navrat${EXT}`, named('Navrat', text));
+    await b.opener.openPath(path).catch(() => undefined);
+    await wait(100);
+    const got: unknown[] = [b.text(), await b.offered()];
+    if (text === null) {
+      await b.opener.openPath(other);
+      got.push(await b.offered());
+    }
+    eq(`#841 a file is at its place again, ${how}: nothing of the backup is lost`, [asks, got], [0, want]);
+    b.end();
+  }
+  // Opened under a damaged file: bound to it for a moment, then the project before is back as it was
+  await lastRun('Zpatky', 'Zpátky.', gone);
+  b = app();
+  await b.opener.restoreLast();
+  await b.w.store.saveCurrent();
+  const snap = b.w.store.snapshot();
+  b.w.store.set({ kind: 'local', dir: BASE, file: 'jiny.json' }, 'jiny');
+  b.w.store.restoreAfterFailedOpen(snap, false);
+  eq('#841 another opening failed: its file is still known to be gone', [b.w.store.goneUnchanged, b.w.store.name], [true, 'Zpatky']);
+  // Written in while the other project was being opened: the backup stays with it
+  await b.writer.write();
+  b.w.shown = { ...b.w.shown, blocks: [...b.w.shown.blocks, { id: 'n', type: 'action', text: 'Dopsané.' }] };
+  b.w.store.changed();
+  b.writer.changed();
+  await b.writer.write();
+  b.writer.projectLoaded();
+  b.w.store.set({ kind: 'memory' }, 'x');
+  await b.backups.settled();
+  const stays = (await b.backups.list())[0];
+  eq('#841 written in after it was asked about: what the backup has stays', ((await b.backups.readFull(stays?.id ?? 'x'))?.project as Project | undefined)?.blocks.map((x) => x.text), ['Zpátky.', 'Dopsané.']);
+  b.end();
+
+  // No marks of the windows (a tablet): the start goes on with the project open last
+  await lastRun('Tablet', 'Starší projekt.', gone);
+  b = app(bigBackups(), false);
+  await b.opener.restoreLast();
+  await b.opener.openPath(other);
+  await wait(5);
+  await b.writer.write();
+  await b.close();
+  c = app(bigBackups(), false);
+  await c.opener.restoreLast();
+  eq('#841 a start without the windows’ marks: the project open last, the other one offered', [c.text(), await c.offered()], ['Jiný text.', [['Tablet', true, 'Starší projekt.']]]);
+  c.end();
+
   // No room for it in localStorage: its content is in the database
   const LONG = `Velký obsah. ${'x'.repeat(300_000)}`;
   const crowded = async (name: string, outside: (dir: string) => void, big?: ReturnType<typeof bigBackups>) => {
@@ -882,7 +960,7 @@ native = true;
   const single = new BackupWriter({ backups: { write: async () => 'ok', supported: false }, store: { loc: { kind: 'local', dir: 'x', file: 'y' }, goneUnchanged: true }, project: () => newProject(), shown: () => newProject(), dirty: () => false, isGuest: () => false, guestPid: () => null, noteFile() {}, quotaFull() {}, attempts: { midSwitch: () => false, generation: 0 } } as never);
   eq('#841 one backup for all windows (no Web Locks): kept on closing, never when another project takes its place', [await single.keepsGone(), await single.keepsGone(true)], [true, false]);
   const main = fs.readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
-  eq('#841 main.ts: wired', [main.includes('saveAndLeave({ store, kept: () => writer.keepsGone(true), leave:'), main.includes('writer.projectLoaded(same);')], [true, true]);
+  eq('#841 main.ts: wired', [main.includes('saveAndLeave({ store, kept: () => writer.keepsGone(true), leave:'), main.includes('  writer.projectLoaded();')], [true, true]);
 }
 
 // ---- a folder picked for a project: closing the window waits for the answer of the dialog too (#840)

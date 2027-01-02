@@ -197,8 +197,16 @@ export class BackupWriter {
   private quotaWarned = false;
   /** The last backup could not hold the content of the project shown (#652). */
   private unkept = false;
-  /** The backup holds the project shown whole because its file is gone (#841): never replaced by the next project's. */
+  /** The last backup says the file of the project shown is gone, nothing else is unsaved (#841). */
   private gone = false;
+  /** … or what was written in it since is in no file either: the backup never gives way to the next project's. */
+  private stays = false;
+  /** It is being left as it is, the window goes on in another one. */
+  left: Promise<unknown> | null = null;
+  private noteGone(data: BackupData) {
+    this.gone = !!data.gone;
+    this.stays = this.gone || (this.stays && !!data.pending);
+  }
   /** `pending` as written into the backup last. */
   private writtenPending = false;
   /** What the last backup was made of (`mark`). */
@@ -342,7 +350,7 @@ export class BackupWriter {
       this.unkept = false;
       this.quotaWarned = false;
       this.writtenPending = pending;
-      this.gone = !!data.gone;
+      this.noteGone(data);
       this.noteHeld(key, data.project as Project);
     };
     // Changed again before its row got there: the journal is told from it at once.
@@ -371,9 +379,9 @@ export class BackupWriter {
   /** Nothing is backed up now: a read-only window (D-071) never replaces the backup of the window that edits the project
    * (one locked only by the account keeps its own – what was typed before the change, G4 C7); a newer app's version shown
    * (#128) isn't this app's to keep (own work over one found later, 'found', is); the sample never touched. */
-  private blocked(): boolean {
+  private blocked(held = this.holds > 0): boolean {
     const { store } = this.h;
-    return store.lockReadOnly || store.newer === 'opened' || (this.showingSample && !this.h.dirty()) || this.holds > 0;
+    return store.lockReadOnly || store.newer === 'opened' || (this.showingSample && !this.h.dirty()) || held;
   }
 
   private mark(): string {
@@ -382,10 +390,10 @@ export class BackupWriter {
   }
 
   /** The window is closing: the backup says how it ended – the changes are saved, or it has them (#765). True = it holds what is shown now. */
-  async settle(limit = SETTLE_MS): Promise<boolean> {
+  async settle(limit = SETTLE_MS, leaving = false): Promise<boolean> {
     if (this.settled) return true;
     let timer = 0;
-    await Promise.race([this.write(), new Promise((r) => (timer = this.timers.set(() => r(null), limit)))]);
+    await Promise.race([this.write(leaving), new Promise((r) => (timer = this.timers.set(() => r(null), limit)))]);
     this.timers.clear(timer);
     return this.settled;
   }
@@ -399,7 +407,7 @@ export class BackupWriter {
    * closes – or goes on with another project (`leaving`; without Web Locks the next project takes its place)?
    */
   async keepsGone(leaving = false): Promise<boolean> {
-    return !(leaving && this.h.backups.supported === false) && (await this.settle());
+    return !(leaving && this.h.backups.supported === false) && (await this.settle(SETTLE_MS, leaving));
   }
 
   /** In the backup it is told as work that is in no file. */
@@ -447,7 +455,7 @@ export class BackupWriter {
 
   /** Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073). */
   storeChanged() {
-    if (this.unsaved !== this.writtenPending) this.schedule();
+    if (this.unsaved !== this.writtenPending || !!this.h.store.goneUnchanged !== this.gone) this.schedule();
     if (this.unsaved !== this.loggedPending) this.logSoon(); // (saved: the changes from now on are made from another version of the file)
     this.tellUnkept();
   }
@@ -552,11 +560,12 @@ export class BackupWriter {
     })();
   }
 
-  /** Another project loaded (`same`: this one again): another backup (and never the sample's). */
-  projectLoaded(same = false) {
-    // All there is of the one before (#841): its backup stays as it is, offered on the Projects page.
-    if (this.gone && !same) void this.h.backups.keepAndLeave?.(null);
-    this.gone = false;
+  /** Another project loaded: another backup (and never the sample's). */
+  projectLoaded() {
+    // All there is of the one before (#841), also when a file is at its place again: its backup stays as it is, offered
+    // on the Projects page (`bringBack`, `dropGone` weigh it).
+    this.left = this.stays ? (this.h.backups.keepAndLeave?.(null) ?? null) : null;
+    this.gone = this.stays = false;
     this.held = null;
     this.unkept = false;
     this.quotaWarned = false;
@@ -614,11 +623,12 @@ export class BackupWriter {
 
   /**
    * Writes the backup. True only when it now holds the shown content as the backup of a shared project
-   * without a file (its location, F6b) – what `saveCurrent` means for such a project (#31).
+   * without a file (its location, F6b) – what `saveCurrent` means for such a project (#31). `leaving`: another backup is
+   * held to be opened next – this project's own is written before that (#841).
    */
-  async write(): Promise<boolean> {
+  async write(leaving = false): Promise<boolean> {
     const h = this.h;
-    if (this.blocked()) {
+    if (this.blocked(leaving ? false : undefined)) {
       if (this.holds) this.skipped = true;
       return false;
     }
@@ -650,7 +660,7 @@ export class BackupWriter {
     }
     if (r !== 'ok') return false;
     this.written = mark;
-    if (id === this.id) this.gone = !!data.gone;
+    if (id === this.id) this.noteGone(data);
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -1073,6 +1083,7 @@ export class ProjectOpener {
     const stamp = () => JSON.stringify(attempts.shown().rev ?? null);
     const rev = stamp();
     this.finishing = still;
+    if (writer.left) await writer.left.catch(() => undefined); // (it may be of this very place)
     if (!backups.speaks(key)) {
       // A window may have ended only now, with its last words in the journal (#826).
       await backups.recoverAll?.();

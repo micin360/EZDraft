@@ -287,6 +287,8 @@ export interface StoreSnapshot {
   error: string | null;
   /** The version of the file a restored backup was made from (#490). */
   restoredBase?: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null;
+  /** Its file is gone, nothing else is unsaved (`goneUnchanged`): the changes counted then. */
+  goneAt?: number;
 }
 
 // A raw file system error in Czech (#485).
@@ -2771,7 +2773,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', sharedKey: this.localEdit, name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase };
+    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', sharedKey: this.localEdit, name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase, ...(this.goneUnchanged ? { goneAt: this.edits } : {}) };
   }
 
   /**
@@ -2815,6 +2817,7 @@ export class ProjectStore {
     // The backup's version of the file (#490): only for that file (a rename meanwhile drops it – a copy, never a loss).
     this.restoredBase = s.restoredBase ?? null;
     this.pending = false;
+    this.sameAt = s.goneAt ?? -1;
     if (this.locks && back && cur !== back) {
       // The other project's state belongs to it: this one's comes back with its own lock.
       this.lockFree = false;

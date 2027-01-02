@@ -4137,7 +4137,7 @@ function loadProject(p: Project, same = false) {
   }, 3000);
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
-  writer.projectLoaded(same);
+  writer.projectLoaded();
   restoredNote = null;
   copiedTell = null;
   unjoined = null;
