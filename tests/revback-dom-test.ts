@@ -355,7 +355,7 @@ for (const on of [false, true]) {
   await reopen();
   step(backToEnd);
   eq(`… Zpět, closed, returned${m}`, of('b'), theirs);
-  // A colleague wrote into it: what goes into the stash is the text of the step, with the marks it had.
+  // A colleague wrote into it: it stays as they have it.
   await load(on);
   step(() => take('b'));
   eq(`in the stash its marks are only there${m}`, [p.revisions.marks.b, look(p.revisions.marks['stash:b'])], [undefined, '6-10-r2']);
@@ -364,7 +364,7 @@ for (const on of [false, true]) {
   p.revisions.marks.b = { m: [[11, 15, 'r2']] };
   refresh();
   step(() => ed.redo());
-  eq(`into the stash, Zpět, a colleague's words, Znovu: the colour is on its word${m}`, p.stash!.paras.filter((x) => x.id === 'b').map((x) => p.revisions.marks['stash:b'].m.map(([s, e]) => x.text.slice(s, e))), [['prší']]);
+  eq(`into the stash, Zpět, a colleague's words, Znovu: it stays with its colour${m}`, of('b'), ['b Dnes venku prší a hřmí.|11-15-r2']);
   // … also the heading of a scene left out.
   const HEAD: BlockRevision = { m: [[0, 4, 'r2'], [5, 12, 'r1']] };
   const scene = ['s2 EXT. KUCHYNĚ - NOC|0-4-r2 5-12-r1', 'd Tma.|0-3-r2'];

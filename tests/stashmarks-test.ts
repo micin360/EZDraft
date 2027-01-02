@@ -229,6 +229,7 @@ for (const [one, two] of [[1, 2], [2, 1]]) {
     const r = clone(b0);
     l.stash!.paras[0].text = 'Dnes venku prší a hřmí.';
     r.stash!.paras[0].text = 'Předevčírem venku prší a hřmí.';
+    if (old) [l.revisions.marks.b, r.revisions.marks.b] = [{ m: [[11, 15, 'r2']] }, { m: [[18, 22, 'r2']] }];
     const { project } = merge3(b0, l, r);
     for (const c of project.mergeConflicts ?? []) resolveConflict(project, c.id, 'other');
     eq(old ? 'an older file, merged, the conflict decided: the colour is on its word' : 'none in the stash, merged, the conflict decided: still none', itemRevBlocks(normalizeProject(clone(project)), 'i1').map((x) => [x.text, ...words(x.text, x.rev)]), [['Předevčírem venku prší a hřmí.', ...(old ? ['r2:prší'] : [])]]);
