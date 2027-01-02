@@ -9,6 +9,7 @@ import { cpuMs } from './cputime';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
 const { Revisions } = await import('../src/revisions');
+const revs = await import('../src/revisions');
 const { StashView } = await import('../src/stashview');
 const { cutTies, DeletedShots } = await import('../src/cutpaste');
 const { newProject, normalizeProject } = await import('../src/types');
@@ -228,6 +229,64 @@ await both('a paragraph put into the stash', [() => take('b')]);
 await both('a part of a paragraph put into the stash', [() => take('c', 3, 'c', 25)]);
 await both('from the middle of one paragraph to the middle of the third, into the stash', [() => take('a', 5, 'c', 9)]);
 await both('cut out', [() => (select('a', 5, 'c', 9), clipboard('cut'))]);
+
+// ---- a word inside a paragraph (#846)
+/** A part of one paragraph replaced as the browser does it. */
+const change = (id: string, from: number, to: number, text = '') => {
+  select(id, from, id, to);
+  const inputType = text ? 'insertText' : 'deleteContentBackward';
+  const ev = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data: text || null });
+  root.dispatchEvent(ev);
+  if (ev.defaultPrevented) return;
+  const el = ed.blockEl(id)!;
+  const t = el.textContent ?? '';
+  el.textContent = t.slice(0, from) + text + t.slice(to);
+  select(id, from + text.length);
+  root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data: text || null }));
+};
+const pause = () => (ed as unknown as { endBurst(): void }).endBurst();
+const own = (f: () => void) => () => (pause(), f());
+await both('a coloured word deleted', [own(() => change('b', 6, 11))]);
+await both('… rewritten', [own(() => change('b', 6, 10, 'sněží'))]);
+await both('… two colours at once', [own(() => change('a', 2, 15))]);
+await both('… all of the text of a paragraph', [own(() => change('c', 0, 31))]);
+await both('… after writing in the same paragraph, and another one after it', [own(() => change('c', 14, 14, ' dlouho')), own(() => change('c', 0, 7)), own(() => change('c', 20, 25)), own(() => change('c', 3, 3, 'X'))]);
+await both('… then the paragraph is split and joined', [own(() => change('a', 0, 5)), own(() => (select('a', 4), input('insertParagraph'))), own(() => change('b', 6, 11))]);
+{
+  // Marked by hand between the steps.
+  for (const on of [false, true]) {
+    await load(on);
+    const mark = () => {
+      refresh();
+      const { applyRevStep, revStep } = revs;
+      const s = revisions.here(() => revStep(p, ['d'], () => void (p.revisions.marks.d = { m: [[0, 3, 'r3']] })))!;
+      const run = (dir: 'undo' | 'redo') => void skipped.push(revisions.here(() => applyRevStep(p, s, dir)));
+      ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+    };
+    const skipped: string[] = [];
+    const states = [now()];
+    for (const f of [mark, own(() => change('d', 0, 4)), own(() => change('b', 6, 11))]) (f(), refresh(), states.push(now()));
+    for (const i of [2, 1, 0]) (ed.undo(), refresh(), same(`marked by hand, then deleted, Zpět to ${i} (${on})`, now(), states[i]));
+    for (const i of [1, 2, 3]) (ed.redo(), refresh(), same(`… Znovu to ${i} (${on})`, now(), states[i]));
+    eq(`… no step is skipped (${on})`, skipped, ['applied', 'applied']);
+  }
+}
+{
+  // A collaborator writes before the word meanwhile, and marks what it wrote.
+  for (const on of [false, true]) {
+    await load(on);
+    pause();
+    change('b', 6, 11);
+    refresh();
+    const line = p.revisions.marks.b?.l;
+    ed.applyExternal(ed.getBlocks().map((x) => (x.id === 'b' ? { ...x, text: `Tma. ${x.text}` } : x)), true, []);
+    p.revisions.marks.b = { m: [[0, 4, 'r1']], ...(line ? { l: line } : {}) };
+    refresh();
+    ed.undo();
+    refresh();
+    eq(`a collaborator wrote before a deleted word, Zpět: both have their colours (${on})`, of('b'), ['b Tma. Venku prší a hřmí.|0-4-r1 11-15-r2']);
+  }
+}
 
 // ---- … and those it does not name
 const PIC: Block[] = [...SCRIPT.slice(0, 2), { ...B('i', 'image', 'Mapa města'), img: { src: 'x1', w: 60 } as unknown as Block['img'] }, ...SCRIPT.slice(2)];
