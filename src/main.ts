@@ -2137,18 +2137,28 @@ np('#notice-text-copy').addEventListener('click', async () => {
 np('#notice-text-note').addEventListener('click', () => {
   const g = notices.shown?.gone;
   if (!g) return;
-  if (isReadOnly()) return refusedLate();
+  if (isReadOnly()) return noticeSay(`Projekt je teď jen pro čtení, poznámku vložit nejde. Text zůstává v tomto zařízení: „${iso(clipText(g.text, OTHER_SHOWN))}“`);
   const still = sameProjectStill();
   scriptNotes.addWritten(g.text, () => still() && textSettled(g.field));
 });
 np('#notice-text-drop').addEventListener('click', () => {
   const g = notices.shown?.gone;
-  if (g) textSettled(g.field);
+  if (!g) return;
+  textSettled(g.field);
+  if (noticeBar.hidden) announce('Text je zahozený.');
 });
 const goneKind = (field: string) => `gone:${field}`;
 function textSettled(field: string) {
   unsentKeeper?.settled(field);
   unsay(goneKind(field));
+  // The button pressed is hidden now: the keyboard goes on in the next message, else in the workspace.
+  setTimeout(() => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const next = noticeBar.hidden ? null : [...noticeBar.querySelectorAll('button')].find((b) => !b.hidden);
+    const main = np('#main');
+    if (!next) main.tabIndex = -1;
+    (next ?? main).focus({ preventScroll: true });
+  }, 0);
 }
 
 /** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */

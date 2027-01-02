@@ -128,6 +128,11 @@ export class SceneBreakdown {
     }
     return true;
   }
+  /** Its scene is gone: kept elsewhere from now on (unsent.ts). */
+  dropDraft(scene: string) {
+    this.newNames?.of.delete(scene);
+    this.newCats.delete(scene);
+  }
   /** A project was opened: the names go with the previous one (stay when it is the `same` one again). */
   projectChanged(same: boolean) {
     if (same) return void (this.newNames &&= { ...this.newNames, project: this.host.project() });

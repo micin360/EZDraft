@@ -27,6 +27,8 @@ interface Rec {
   owner: string | null;
   /** When it was written last. */
   at: number;
+  /** When its project was opened last and it had to wait on. */
+  seen?: number;
   d: Drafts;
 }
 
@@ -44,7 +46,7 @@ function parse(raw: string | null): Rec | null {
     if (r.owner !== null && typeof r.owner !== 'string') return null;
     const d: Drafts = {};
     for (const [k, x] of Object.entries(r.d)) if (isObj(x) && typeof x.t === 'string' && x.t.trim()) d[k] = { t: x.t, ...(x.q !== undefined ? { q: x.q } : {}), ...(typeof x.c === 'string' ? { c: x.c } : {}) };
-    return { v: 1, project: r.project, owner: r.owner, at: r.at, d };
+    return { v: 1, project: r.project, owner: r.owner, at: r.at, ...(typeof r.seen === 'number' ? { seen: r.seen } : {}), d };
   } catch {
     return null;
   }
@@ -161,9 +163,9 @@ export class UnsentStore {
       const r = this.read(id);
       if (!still() || !mine(r)) return;
       const took = give(r.d);
-      const rest = { ...r, d: Object.fromEntries(Object.entries(r.d).filter(([k]) => !took.includes(k))) };
+      const rest: Rec = { ...r, seen: this.o.now(), d: Object.fromEntries(Object.entries(r.d).filter(([k]) => !took.includes(k))) };
       left.push(...Object.keys(rest.d));
-      if (!took.length) return;
+      if (!took.length) return this.write(id, rest);
       if (slot.save(all())) return this.write(id, rest);
       // No room for both: the old one makes it; else it stays where it was.
       this.write(id, rest);
@@ -185,11 +187,19 @@ export class UnsentStore {
     }
   }
 
+  /** The project is given up: whatever any account wrote to it. */
+  drop(project: string) {
+    for (const id of this.ids()) {
+      const r = this.read(id);
+      if (r && sameProject(r.project, project)) this.write(id, { ...r, d: {} });
+    }
+  }
+
   /** Nothing stays forever by a project that is no more. */
   sweep() {
     for (const id of this.ids()) {
       const r = this.read(id);
-      if (!r || Math.abs(this.o.now() - r.at) > UNSENT_KEEP_MS) this.write(id, { v: 1, project: '', owner: null, at: 0, d: {} });
+      if (!r || Math.abs(this.o.now() - Math.max(r.at, r.seen ?? 0)) > UNSENT_KEEP_MS) this.write(id, { v: 1, project: '', owner: null, at: 0, d: {} });
     }
   }
 }

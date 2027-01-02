@@ -74,7 +74,8 @@ const film = () => {
 };
 let project = film();
 const nothing = () => undefined;
-const chat = new ChatApp({ project: () => project, readOnly: () => null, user: () => null, guest: () => false, peers: () => [], changed() {}, recordSide() {}, notice() {}, prompt: async () => null, ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }), openNote() {}, openCard() {}, openTasks() {}, startSprint() {}, numbers: () => ({ pages: 1, scenes: 1, words: 10 }) });
+let locked: string | null = null;
+const chat = new ChatApp({ project: () => project, readOnly: () => locked, user: () => null, guest: () => false, peers: () => [], changed() {}, recordSide() {}, notice() {}, prompt: async () => null, ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }), openNote() {}, openCard() {}, openTasks() {}, startSprint() {}, numbers: () => ({ pages: 1, scenes: 1, words: 10 }) });
 const work = new WorkApp({ project: () => project, scenes: () => [], readOnly: () => null, uid: () => null, peers: () => [], recordSide() {}, undo() {}, redo() {}, changed() {}, notice() {}, prompt: async () => null, locKey: () => 'drive:F1', openScene() {}, openCard() {} });
 const editor = new Proxy({ getBlocks: () => project.blocks, blockOrder: () => new Map(project.blocks.map((b, i) => [b.id, i])), blockEl: () => Object.assign(document.createElement('p'), { textContent: 'INT. BYT - DEN' }) } as Record<string, unknown>, { get: (o, k) => (k in o ? o[k as string] : nothing) });
 const notes = new ScriptNotes({ editor: editor as never, paperWrap: $('#paper'), panel: $('#notes'), project: () => project, change() {}, showPanel() {}, count() {} });
@@ -173,6 +174,13 @@ await start();
 eq('opened again: every text is back in its field', fields(), ALL);
 eq('… what the message replies to and the category of the item too', [$('.chat-quote-box').hidden, $('.chat-quote-box').textContent?.includes('Kdy točíme?'), cat().value === wardrobe], [false, true, true]);
 eq('… taken over: one record', [records().length, Object.keys(records()[0].d).length], [1, 4]);
+locked = 'Jen pro čtení';
+chat.chat.refresh();
+keeper.check();
+const hidden = $('.chat-quote-box').hidden;
+locked = null;
+chat.chat.refresh();
+eq('read-only for a while: what it replies to only waits', [hidden, $('.chat-quote-box').hidden, !!records()[0].d.chat.q], [true, false, true]);
 
 // ---- another project and back
 await swap('drive:B');
@@ -203,10 +211,11 @@ eq('an item and a task added, a message sent: nothing stays', [fields(), data.si
 
 // ---- accounts
 write(comment(), 'Anny');
+write(item(), 'Annina lampa');
 account = 'boris';
 keeper.accountChanged();
 await wait(5);
-eq('another account: the text left the field, it waits for its account', [fields(), records().map((r) => [r.owner, texts(r.d)]), said.splice(0)], [NONE, [['anna', { 'comment:note:n1': 'Anny' }]], ['away true']]);
+eq('another account: the text left the field, it waits for its account', [fields(), records().map((r) => [r.owner, texts(r.d)]), said.splice(0)], [NONE, [['anna', { 'comment:note:n1': 'Anny', 'item:s1': 'Annina lampa' }]], ['away true']]);
 write(comment(), 'Borise');
 crash();
 await start();
@@ -219,7 +228,7 @@ write(task(), 'Bez účtu');
 account = 'anna';
 keeper.accountChanged();
 await until(() => comment().value !== '');
-eq('signed in: the account’s text is back, what was written signed out goes on with it', [fields(), records().map((r) => r.owner).sort()], [['Anny', '', 'Bez účtu', ''], ['anna', 'boris']]);
+eq('signed in: the account’s text is back, what was written signed out goes on with it', [fields(), records().map((r) => r.owner).sort()], [['Anny', '', 'Bez účtu', 'Annina lampa'], ['anna', 'boris']]);
 empty();
 account = 'boris';
 keeper.accountChanged();
@@ -229,6 +238,14 @@ eq('(nothing left)', data.size, 0);
 account = 'anna';
 keeper.accountChanged();
 said.length = 0;
+account = null;
+keeper.accountChanged();
+write(message(), 'Před přihlášením');
+crash();
+account = 'anna';
+await start();
+eq('written signed out in a window that ended: there for who signs in', [message().value, records().map((r) => r.owner)], ['Před přihlášením', ['anna']]);
+empty();
 
 // ---- two windows with the same project
 const other = new UnsentStore({ storage: kv, locks: hub.client('other'), now });
@@ -342,6 +359,42 @@ keeper.check();
 eq('… taken back: kept again', texts(records()[0].d), { 'comment:note:n1': 'Zahozeno' });
 empty();
 shared = false;
+said.length = 0;
+// Written again to what was offered already: both texts are kept
+remote = new Set(['note:n1']);
+project.notes = [];
+write(comment(), 'První');
+keeper.gone(goneDrafts((k) => !remote.has(k)));
+write(comment(), 'Druhý');
+eq('another comment to the deleted note while the first is offered: both on the device', texts(records()[0].d), { 'comment:note:n1': 'První\n\nDruhý' });
+keeper.gone(goneDrafts((k) => !remote.has(k)));
+eq('… left: both offered', said.splice(0), ['offer comment:note:n1 První', 'offer comment:note:n1 První\n\nDruhý']);
+// The account leaves with it and comes back, the project stays open
+account = 'boris';
+keeper.accountChanged();
+await wait(5);
+account = 'anna';
+said.length = 0;
+keeper.accountChanged();
+await until(() => said.some((x) => x.startsWith('offer')));
+eq('signed out and in again: offered again', said.splice(0), ['offer comment:note:n1 První\n\nDruhý']);
+keeper.settled('comment:note:n1');
+remote = new Set();
+project = film();
+bd.projectChanged(true);
+// The scene goes while an item is written to it
+write(item(), 'Lampa');
+const scenes = project.blocks;
+project.blocks = scenes.filter((b) => b.id !== 's1');
+keeper.check();
+const early = said.length;
+await wait(60);
+eq('the scene deleted with an item written to it: offered a moment later, kept', [early, said.splice(0), texts(records()[0].d), bd.unsent], [0, ['offer item:s1 Lampa'], { 'item:s1': 'Lampa' }, false]);
+project.blocks = scenes;
+keeper.check();
+eq('… the scene taken back: the item is in its field', [item().value, said.splice(0), keeper.hasHomeless], ['Lampa', ['unoffer item:s1'], false]);
+write(item(), '');
+empty();
 
 // ---- a full storage
 full = true;
@@ -398,30 +451,34 @@ hub.crash('other');
 keeper.check();
 await until(() => message().value !== '');
 eq('… known by its backup a moment later: what belongs to that is back', fields(), ['', 'Ze zálohy', 'V neuloženém', '']);
+other.slot('mem:zaloha', 'boris').save({ task: { t: 'Borisův' } });
+hub.crash('other');
 place = undefined;
 keeper.check();
-eq('a place just changing: nothing moves', records().map((r) => r.project), ['mem:zaloha']);
+eq('a place just changing: nothing moves', records().map((r) => r.project), ['mem:zaloha', 'mem:zaloha']);
 other.slot('drive:S', 'anna').save({ 'comment:note:n1': { t: 'Cizí soubor' } });
 hub.crash('other');
 place = 'drive:S';
 keeper.check();
 await wait(5);
-eq('saved as a file: the texts go along, what waits by that file is not pulled in', [fields(), records().map((r) => r.project)], [['', 'Ze zálohy', 'V neuloženém', ''], ['drive:S', 'drive:S']]);
+eq('saved as a file: the texts go along, what waits by that file is not pulled in', [fields(), records().map((r) => r.project)], [['', 'Ze zálohy', 'V neuloženém', ''], ['drive:S', 'drive:S', 'drive:S']]);
 place = 'shared:P';
 keeper.check();
-eq('shared: also what waits goes along', records().map((r) => r.project), ['shared:P', 'shared:P']);
+eq('shared: also what waits goes along', records().map((r) => r.project), ['shared:P', 'shared:P', 'shared:P']);
 place = 'drive:S';
 keeper.check();
 keeper.moved('drive:s', 'drive:X');
-eq('another file moved: these stay', records().map((r) => r.project), ['drive:S', 'drive:S']);
+eq('another file moved: these stay', records().map((r) => r.project), ['drive:S', 'drive:S', 'drive:S']);
 place = 'drive:T';
 keeper.moved('drive:S', 'drive:T');
-eq('renamed: all go along', records().map((r) => r.project), ['drive:T', 'drive:T']);
+eq('renamed: all go along', records().map((r) => r.project), ['drive:T', 'drive:T', 'drive:T']);
 await swap('mem:dalsi');
 write(message(), 'Zahodit');
+other.slot('mem:dalsi', 'boris').save({ task: { t: 'Borisův' } });
+hub.crash('other');
 const had = records().length;
 await swap('drive:Z');
-eq('another project in the place of an unsaved one (asked about): nothing stays by it', [had, records().some((r) => r.project.startsWith('mem:'))], [3, false]);
+eq('another project in the place of an unsaved one (asked about): nothing stays by it', [had, records().some((r) => r.project.startsWith('mem:'))], [5, false]);
 place = null;
 keeper.leave(true);
 empty();
@@ -446,6 +503,21 @@ eq('before its time: only the broken one goes', [data.size, data.has(`${UNSENT_P
 clock += 2000;
 keeper.sweep();
 eq('half a year untouched: gone; the newer one and other data stay', [data.size, data.has('aidraft.other'), [...data.values()].some((v) => v.includes('Starý'))], [2, true, false]);
+data.clear();
+other.slot('drive:Z', 'anna').save({ chat: { t: 'Čeká' } });
+hub.crash('other');
+place = 'drive:Z';
+await start();
+empty();
+write(message(), 'Moje');
+other.slot('drive:Z', 'anna').save({ chat: { t: 'Čeká' } });
+hub.crash('other');
+clock += UNSENT_KEEP_MS - 1000;
+await swap('drive:Z');
+await wait(5);
+clock += 2000;
+keeper.sweep();
+eq('the project opened meanwhile: what waits stays', records().map((r) => r.d.chat.t).sort(), ['Moje', 'Čeká'].sort());
 eq('its lock is named by the record', unsentLock('x'), 'aidraft:unsent:x');
 
 // main.ts can't run here

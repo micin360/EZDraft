@@ -281,9 +281,6 @@ export class ChatView {
     const blocked = this.host.writeBlocked();
     showNote(this.lock, blocked);
     this.input.disabled = this.sendBtn.disabled = !!blocked;
-    if (blocked && this.quote) {
-      this.quote = null;
-    }
     this.renderQuote();
     const msgs = this.host.messages();
     const names = this.host.names();
@@ -367,8 +364,8 @@ export class ChatView {
 
   private renderQuote() {
     this.quoteBox.replaceChildren();
-    this.quoteBox.hidden = !this.quote;
-    if (!this.quote) return;
+    this.quoteBox.hidden = !this.quote || this.input.disabled; // (read-only: it waits with its message)
+    if (this.quoteBox.hidden || !this.quote) return;
     const x = h('button', 'btn icon-only', '×');
     x.type = 'button';
     x.setAttribute('aria-label', 'Zrušit odpověď (Esc)');

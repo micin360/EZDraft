@@ -48,6 +48,8 @@ const NOWHERE = 'mem:';
 const SHARED = 'shared:';
 
 const kindOf = (field: string): 'comment' | 'item' | null => (field.startsWith('comment:') ? 'comment' : field.startsWith('item:') ? 'item' : null);
+/** Two texts of one field, none lost. */
+const joined = (a: string | undefined, b: string) => (a === undefined || a === b ? b : `${a}\n\n${b}`);
 const idOf = (field: string) => field.slice(field.indexOf(':') + 1);
 
 /** What the fields hold, as the question names it. */
@@ -64,6 +66,8 @@ export class UnsentKeeper {
   private homeless = new Map<string, Draft>();
   private offered = new Set<string>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
+  /** An item is written to a scene just gone: looked at again in a moment (it may be taken back). */
+  private sceneless = false;
 
   constructor(private h: UnsentHost) {
     onDraftChanged(() => this.write());
@@ -74,16 +78,17 @@ export class UnsentKeeper {
     this.timers.add(t);
   }
 
-  /** Everything written now. */
+  /** Everything written now. What is being written to an item that has a text kept aside too: both of them. */
   private all(): Drafts {
     const { chat, work, breakdown } = this.h.views;
     const out: Drafts = Object.fromEntries(this.homeless);
-    for (const [key, t] of draftTexts((k) => this.h.counts(k))) out[`comment:${key}`] = { t };
+    const add = (f: string, d: Draft) => (out[f] = { ...d, t: joined(out[f]?.t, d.t) });
+    for (const [key, t] of draftTexts((k) => this.h.counts(k))) add(`comment:${key}`, { t });
     const message = chat()?.draft;
     if (message) out.chat = message;
     const task = work()?.draft;
     if (task) out.task = { t: task };
-    for (const [scene, d] of breakdown().drafts()) out[`item:${scene}`] = d;
+    for (const [scene, d] of breakdown().drafts()) add(`item:${scene}`, d);
     return out;
   }
 
@@ -106,7 +111,7 @@ export class UnsentKeeper {
   leave(replaced = false) {
     this.open = false;
     this.write();
-    if (replaced && this.slot?.project.startsWith(NOWHERE)) this.slot.save({}); // (the user was asked)
+    if (replaced && this.slot?.project.startsWith(NOWHERE)) this.h.store.drop(this.slot.project); // (the user was asked)
     this.unbind();
   }
   private unbind() {
@@ -115,6 +120,8 @@ export class UnsentKeeper {
     this.kept = false;
     for (const f of this.homeless.keys()) this.h.unoffer(f);
     this.homeless.clear();
+    this.offered.clear();
+    this.sceneless = false;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
   }
@@ -138,8 +145,8 @@ export class UnsentKeeper {
       const from = this.slot!.project;
       this.slot!.project = p;
       const [had, has] = [from, p].map((x) => x.startsWith(SHARED));
-      // Sharing began or ended: what waits for the project goes along. (Not „Uložit jako“: another file.)
-      if (had !== has && ![from, p].some((x) => x.startsWith(NOWHERE))) this.h.store.move(from, p);
+      // Saved for the first time, sharing began or ended: what waits for the project goes along. (Not „Uložit jako“: another file.)
+      if (had !== has || from.startsWith(NOWHERE)) this.h.store.move(from, p);
       // Known only now: the backup's own id, a shared project joined.
       if (from.startsWith(NOWHERE) && (has || p.startsWith(NOWHERE))) this.take();
     }
@@ -150,7 +157,26 @@ export class UnsentKeeper {
       this.offered.delete(f);
       this.h.unoffer(f);
     }
+    if (!this.sceneless && this.lostItems().length) {
+      this.sceneless = true;
+      this.later(() => this.takeItems(), this.h.times?.offer ?? OFFER_MS);
+    }
     this.write();
+  }
+
+  /** Items written to scenes that are in the script no more. */
+  private lostItems() {
+    return this.h.views.breakdown().drafts().filter(([scene]) => !this.h.there('item', scene));
+  }
+  private takeItems() {
+    this.sceneless = false;
+    for (const [scene, d] of this.lostItems()) {
+      const f = `item:${scene}`;
+      this.homeless.set(f, { ...d, t: joined(this.homeless.get(f)?.t, d.t) });
+      this.offered.delete(f);
+      this.h.views.breakdown().dropDraft(scene);
+    }
+    this.offerNow();
   }
 
   private bind(place: string) {
@@ -192,7 +218,11 @@ export class UnsentKeeper {
   /** Comments whose card or note a collaborator deleted (thread.ts `goneDrafts`): never lost, never into the project. */
   gone(list: { key: string; text: string }[]) {
     if (!list.length) return;
-    for (const { key, text } of list) this.homeless.set(`comment:${key}`, { t: text });
+    for (const { key, text } of list) {
+      const f = `comment:${key}`;
+      this.homeless.set(f, { t: joined(this.homeless.get(f)?.t, text) });
+      this.offered.delete(f);
+    }
     this.write();
     this.offerNow();
   }
