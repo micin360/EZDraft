@@ -1,6 +1,6 @@
 // Whoever closes the window right after the last letter (#809): what is not in the text is in the records – at the latest
 // once the project is open again. See `typing-closing.ts`.
-import { deleteConflicts } from '../src/conflicts';
+import { deleteConflicts, valueConflictId } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
 import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
@@ -255,6 +255,47 @@ for (const field of [FIELDS[0], FIELDS[2]]) for (const i of [0, 1]) for (const f
 }
 eq('… written once more in some of these that had a record', wroteAgain > 3 || wroteAgain, true);
 eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
+// The same two texts met, were decided about and deleted, everything put back; then met again and the windows closed at
+// once: the document makes no record (it knows that pair), so the closed window has to tell its word.
+{
+  let missing = 0;
+  for (const cleared of [false, true]) for (const i of [0, 1]) for (const ids of [[11, 21], [21, 11]]) for (const from of [0, 20, 60, 130]) {
+    const { clock, all, type } = two();
+    for (const d of all) d.field = FIELDS[cleared ? 2 : 0];
+    let [a, b] = [all[i], all[1 - i]];
+    const words = i ? [' loďka', ' zvon'] : [' zvon', ' loďka'];
+    const write = () => {
+      type(a, 0, words[0], 'řekou');
+      type(b, from, words[1], 'řekou');
+      clock.at((words[0].length - 1) * 150 + PUSH_MS + 10, () => a.close());
+    };
+    write();
+    clock.run();
+    // (As a window puts a record right: the two texts only, no versions named in the document.)
+    const mine = `Ranní mlha leží nad řekou${words[0]}.`;
+    const theirs = `Ranní mlha leží nad řekou${words[1]}.`;
+    b.p.mergeConflicts = [...(b.p.mergeConflicts ?? []).map((c) => ({ id: c.id, state: 'gone' as const, res: { chosen: 'x' } })), { id: valueConflictId('value', b.field.place, mine, theirs), state: 'gone' as const, res: { chosen: 'x' } }] as never;
+    b.changed();
+    clock.run();
+    if (cleared) b.put('');
+    clock.run();
+    b.put(NOTE);
+    clock.run();
+    b.close();
+    [a, b] = [a.reopen(ids[0]), b.reopen(ids[1])];
+    clock.run();
+    if (a.text !== NOTE || b.text !== NOTE) continue;
+    write();
+    clock.at(from + (words[1].length - 1) * 150 + PUSH_MS + 20, () => b.close());
+    clock.run();
+    [a, b] = [a.reopen(ids[0] + 30), b.reopen(ids[1] + 30)];
+    clock.run();
+    const want = words.map((x) => x.trim());
+    if (want.some((x) => !a.text.includes(x))) missing++;
+    eq(`the same two texts once more (${cleared ? 'cleared between, ' : ''}the ${i + 1}. closes first, ${ids.join()}, ${from} ms): every word is there or told`, [a, b].map((d) => want.filter((x) => !texts(d).includes(x))), [[], []]);
+  }
+  eq('… in some of these a word is only in a record', missing > 3 || missing, true);
+}
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {
   const { clock, all, type } = two();
