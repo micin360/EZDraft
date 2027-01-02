@@ -713,7 +713,7 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   await big.log!(W.backups.id!, { at: (JSON.parse(disk[slotKey(W.backups.id!)]) as BackupData).at! + 1, content: j!.n ? j!.content : JSON.stringify({ patch: null, rest: { loc: { kind: 'memory' }, name: 'Film', pending: false } }), n: j!.n ?? 'nx' }, { n: j!.n ?? 'nx', content: j!.base ?? JSON.stringify(proj('Film', 'starší')) });
   const N = open('GHn');
   await N.opener.restoreLast();
-  eq('the row asked for at the end is there: it counts, not the journal before it', [texts(N.w.shown)[1], texts(N.w.shown).at(-1)?.length], ['v žurnálu', 5.4 * 1024 * 1024]);
+  eq('the row asked for at the end is there: it counts, not the journal before it', [texts(N.w.shown)[1], texts(N.w.shown).at(-1)?.length], ['v žurnálu', 'q'.repeat(5.4 * 1024 * 1024).length]);
   N.kill({});
 }
 {
