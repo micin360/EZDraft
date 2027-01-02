@@ -12,6 +12,7 @@ import { detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, 
 import { avatar } from './bibleview';
 import { holdsHere } from './askdelete';
 import { stripInvisible } from './shorttext';
+import { draftChanged } from './draftsignal';
 import { reveal } from './navigate';
 import { giveBack, noteFocus, typingTarget, writtenIn } from './focusreturn';
 import { showContextMenu, type MenuItem } from './contextmenu';

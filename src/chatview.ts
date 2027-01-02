@@ -8,7 +8,8 @@
  * Zpět / Znovu of the chat, Esc closes the panel (or the suggestions, or the reply).
  */
 import { showNote } from './announce';
-import type { ChatMessage, ChatQuote } from './chatdata';
+import { cleanQuote, type ChatMessage, type ChatQuote } from './chatdata';
+import { draftChanged } from './draftsignal';
 import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from './chat';
 import { captureFocus, returnFocus, writtenIn, type FocusReturn } from './focusreturn';
 import { formatDate } from './identity';
@@ -375,6 +376,7 @@ export class ChatView {
     x.addEventListener('click', () => {
       this.quote = null;
       this.renderQuote();
+      draftChanged();
       this.input.focus();
     });
     const body = h('div', 'chat-quote');
@@ -500,6 +502,7 @@ export class ChatView {
       e.stopPropagation();
       this.quote = null;
       this.renderQuote();
+      draftChanged();
     }
   }
 

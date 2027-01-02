@@ -45,6 +45,7 @@ const AGAIN = [300, 1500, 5000] as const;
 const OFFER_MS = 10_000;
 /** A project saved nowhere: opened again only from its window's backup, gone when another project takes its place. */
 const NOWHERE = 'mem:';
+const SHARED = 'shared:';
 
 const kindOf = (field: string): 'comment' | 'item' | null => (field.startsWith('comment:') ? 'comment' : field.startsWith('item:') ? 'item' : null);
 const idOf = (field: string) => field.slice(field.indexOf(':') + 1);
@@ -57,6 +58,8 @@ export class UnsentKeeper {
   private slot: UnsentSlot | null = null;
   /** The project shown is at its place (not being replaced). */
   private open = false;
+  /** The account the fields belong to. */
+  private who: string | null = null;
   private kept = false;
   private homeless = new Map<string, Draft>();
   private offered = new Set<string>();
@@ -119,6 +122,7 @@ export class UnsentKeeper {
   /** The project is shown and at its place (also the same one loaded again: its messages went). */
   loaded() {
     this.open = true;
+    if (!this.slot) this.who = this.h.account();
     this.offered.clear();
     this.check();
     this.offer();
@@ -133,8 +137,11 @@ export class UnsentKeeper {
     else if (p !== null && this.slot!.project !== p) {
       const from = this.slot!.project;
       this.slot!.project = p;
-      // Known only now: the backup's own id, a colleague's project joined. (Not „Uložit jako“ over another project's file.)
-      if (from.startsWith(NOWHERE) && !/^(local|drive):/.test(p)) this.take();
+      const [had, has] = [from, p].map((x) => x.startsWith(SHARED));
+      // Sharing began or ended: what waits for the project goes along. (Not „Uložit jako“: another file.)
+      if (had !== has && ![from, p].some((x) => x.startsWith(NOWHERE))) this.h.store.move(from, p);
+      // Known only now: the backup's own id, a shared project joined.
+      if (from.startsWith(NOWHERE) && (has || p.startsWith(NOWHERE))) this.take();
     }
     for (const [f, d] of this.homeless) {
       const kind = kindOf(f)!;
@@ -147,7 +154,7 @@ export class UnsentKeeper {
   }
 
   private bind(place: string) {
-    this.slot = this.h.store.slot(place, this.h.account());
+    this.slot = this.h.store.slot(place, (this.who = this.h.account()));
     this.write();
     this.take();
   }
@@ -211,12 +218,23 @@ export class UnsentKeeper {
     this.write();
   }
 
+  /** The project's file was moved (renamed): what waits for it goes along. */
+  moved(from: string, to: string) {
+    this.h.store.move(from, to);
+    this.check();
+  }
+  sweep() {
+    this.h.store.sweep();
+  }
+
   /** Another account (or none): the texts stay with the one that wrote them; those written signed out go on with who signs in. */
   accountChanged() {
-    const { slot } = this;
+    const { slot, who } = this;
     const to = this.h.account();
-    if (!slot || !this.open || slot.owner === to) return;
-    if (slot.owner === null) {
+    if (!this.open || who === to) return;
+    this.who = to;
+    if (who === null) {
+      if (!slot) return;
       slot.owner = to;
       this.write();
       return this.take();
@@ -224,14 +242,13 @@ export class UnsentKeeper {
     this.write();
     const { kept } = this;
     const had = Object.keys(this.all()).length > 0;
-    const { project } = slot;
     this.unbind();
     clearDrafts();
     this.h.views.chat()?.reset();
     this.h.views.work()?.projectChanged(false);
     this.h.views.breakdown().projectChanged(false);
     this.h.views.breakdown().refresh();
-    this.bind(project);
+    if (slot) this.bind(slot.project);
     if (had) this.h.putAway(kept);
   }
 }

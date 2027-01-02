@@ -651,7 +651,7 @@ for (const [name, said, open, end] of kinds) {
   const main = readFileSync('src/main.ts', 'utf8').replace(/\r\n/g, '\n');
   const at = main.slice(main.indexOf('new WindowClosing({'));
   eq('main.ts: wired', [at.slice(0, 200).includes('unsent: unsentTexts,'), at.includes('leaveBible: () => bibleView.confirmLeave(),'), at.includes('save: async () => !store.pending || store.saveCurrent(),'), at.includes('onCloseRequested((e) => closing.request(e))'), /guardReload\(window, closing, \(\) => bibleView\.isDirty\(\) \|\| titleView\.isDirty\(\) \|\| unsentTexts\(\)\.length > 0 \|\| store\.placing\)/.test(at)], [true, true, true, true, true]);
-  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: (signal) => placedBefore(store, signal),') && main.includes('during: (run) => store.place(run),') && main.includes('const renameProject = (name: string) => store.place(() => renameNow(name));') && (main.match(/moveVersions\(/g) ?? []).length === 1, main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
+  eq('main.ts: a save to a new place is waited for, the backup knows how it ended (#765)', [at.includes('placed: () => store.placed(),'), at.includes('busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),\n    backup: () => writer.settle(),'), main.includes('beforeSignOut: async (signal) => (await placedBefore(store, signal)) && (await mayLoseDrafts(signal)),') && main.includes('during: (run) => store.place(run),') && main.includes('const renameProject = (name: string) => store.place(() => renameNow(name));') && (main.match(/moveVersions\(/g) ?? []).length === 1, main.includes('unsentTexts().length > 0 || store.placing,'), /createDriveProject|claimDir/.test(main)], [true, true, true, true, false]);
   eq('main.ts: a colleague’s project is asked about by where its changes are (#787)', at.includes('unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),'), true);
   const fn = (from: string, to = '\n}') => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
   eq('main.ts: every opening asks by the one rule, what is written first', [
@@ -671,10 +671,10 @@ for (const [name, said, open, end] of kinds) {
     load.includes('if (!had) remoteGone.clear();') && load.includes('if (had) followGone(had);'),
   ], [1, true, true, true]);
   eq('main.ts: a colleague’s project closed without a question (signed out elsewhere) says what was lost with it', [
-    main.includes("lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
+    main.includes("lostTexts = unsentTexts(true).filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
     (main.match(/lostSentence\(\)/g) ?? []).length,
   ], [true, 2]);
-  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
+  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(true\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
