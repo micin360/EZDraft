@@ -123,6 +123,8 @@ function open(id: string, o: { guest?: boolean; big?: BigStore | null; noLocks?:
       timers.delete(next[0]);
       next[1].fn();
       await wait(0);
+      await Promise.race([backups.settled(), wait(20)]); // (a long one is stored in more steps)
+      await wait(0);
     }
   };
   const type = (text: string) => {
@@ -535,16 +537,11 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   await W.go(3000);
   await W.writer.write();
   await W.backups.settled();
-  const N = open('G7n');
-  await N.backups.start({ abandoned: false });
-  await N.opener.openDrive({ id: 'G7', name: 'G7.aidraft.json' });
-  await wait(5);
-  await N.writer.write();
   const id = W.backups.id!;
   const disk = ls.getItem(slotKey(id))!;
   const saved = { ...(JSON.parse(disk) as BackupData), pending: false, dirty: false };
   const project = { ...(saved.project as Project), blocks: [...(saved.project as Project).blocks, { id: 'zz', type: 'action', text: 'jen v žurnálu' } as Block] };
-  W.kill({ ...ls.snapshot(), [slotKey(id)]: JSON.stringify(saved) });
+  W.kill({ [slotKey(id)]: JSON.stringify(saved), [slotKey('novejsi1')]: JSON.stringify({ ...saved, at: saved.at! + 1000 }) });
   const big = bigBackups();
   const { project: _p, ...rest } = saved;
   await big.log!(id, { at: saved.at! + 50, content: JSON.stringify({ patch: null, rest: { ...rest, at: saved.at! + 50, pending: true } }), n: 'nz' }, { n: 'nz', content: JSON.stringify(project) });
@@ -555,7 +552,6 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   await big.log!('sama1', { at: 5, content: JSON.stringify({ patch: null, rest: { ...rest, at: 5 } }), n: 'n5' }, null);
   eq('thrown away with nothing in localStorage: its journal goes too', [await M.backups.discard('sama1'), (await journal()).some((k) => k.endsWith('sama1'))], ['done', false]);
   M.kill({});
-  N.kill({});
 }
 {
   // Hidden while a big project's row is being stored, then written on: the row stored later never takes the journal back
