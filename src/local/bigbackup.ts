@@ -90,7 +90,7 @@ export function bigBackups(waitMs = WAIT_MS): BigStore {
     },
     async logs() {
       const rows = await within(db.docs.where('key').startsWith(LOG_PREFIX).toArray(), waitMs);
-      return rows.map((r) => ({ id: r.key.slice(LOG_PREFIX.length), at: r.updatedAt, content: r.content }));
+      return rows.map((r) => ({ id: r.key.slice(LOG_PREFIX.length), at: r.updatedAt, content: r.content ?? '' }));
     },
     async readLog(id) {
       const [e, b] = await within(db.docs.bulkGet([LOG_PREFIX + id, LOG_BASE + id]), waitMs);
