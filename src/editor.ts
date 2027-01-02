@@ -1990,8 +1990,8 @@ export class ScriptEditor {
     if (p.after) p.el.after(own);
     else p.el.before(own);
     const id = own.dataset.id!;
-    // „Jen piš dál“ (#343): it is above the first writable one – written from it on.
-    if (!p.after && this.lockFrom !== null && this.lockFrom === p.el.dataset.id) this.lockFrom = id;
+    // „Jen piš dál“ (#343): written from it on – the one the caret only stands at is nobody's here to write in.
+    if (this.lockFrom !== null && this.lockFrom === p.el.dataset.id) this.lockFrom = id;
     // A format switched at the caret is for what is written.
     const pend = this.pending?.id === p.el.dataset.id ? this.pending : null;
     this.focusEl(own, 0);

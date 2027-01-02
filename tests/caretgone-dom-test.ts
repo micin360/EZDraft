@@ -344,6 +344,13 @@ eq('a format switched there is for what is written', [w.rows()[1], w.ed.getTextM
 }
 
 // ---- „Jen piš dál“
+await w.load();
+w.caret('a3', 7);
+w.ed.setWriteLock(true);
+w.theirs(without('a3'));
+w.type('dál');
+eq('„Jen piš dál“, the last paragraph deleted: written on, the one above it is locked', [w.rows()[5], w.ed.writeLocked, w.root.querySelector('.kw-from')?.textContent], ['*|dál', true, 'dál']);
+w.ed.setWriteLock(false);
 for (const [what, next, rows] of [
   ['its paragraph deleted', () => w.type('dál'), rowsWith(['a1'], 1, '*|dál')],
   ['… Enter', () => (w.key('Enter'), w.type('dál')), rowsWith(['a1'], 1, '*|dál')],
@@ -470,7 +477,7 @@ for (const [what, id, steps] of OTHERS)
   const top = (e: Element | null) => {
     let y = 0;
     for (const x of Array.from(win.root.children) as HTMLElement[]) {
-      if (x.dataset.break) y += 300;
+      if (x.dataset.break && !hidden(x)) y += 300;
       if (x === e) return y - view.scrollTop;
       y += height(x);
     }
@@ -539,10 +546,10 @@ for (const [what, id, steps] of OTHERS)
     theirs(write('p38', (t) => 'Přidáno dřív. Přidáno dřív. Přidáno dřív. ' + t));
     eq(`the first paragraph in view begins above it, they write at its start (${how}): what is read stays`, Math.abs(top(win.el('p39')) - under) <= 20, true);
   }
-  await long(['p38', 205], 0);
+  await long(['p38', 150], 0);
   const end = top(win.el('p39'));
   theirs(write('p38', (t) => 'Přidáno dřív. Přidáno dřív. Přidáno dřív. Přidáno.' + t));
-  eq('they write before the caret in its paragraph: its line stays', Math.abs(top(win.el('p39')) - end) <= 20, true);
+  eq('they write before the caret in its paragraph: its line stays', Math.round((top(win.el('p39')) - end) / 20), 0);
   // „Jen piš dál“, scrolled up to the dimmed paragraph, which their new one takes the place of.
   await open('p20', 'p20');
   win.ed.setWriteLock(true);
@@ -551,7 +558,7 @@ for (const [what, id, steps] of OTHERS)
   await new Promise((r) => setTimeout(r, 220));
   const dim = top(win.el('p20'));
   theirs((l) => l.flatMap((b) => (b.id === 'p20' ? [B('n1', 'Nový.'), b] : [b])));
-  eq('„Jen piš dál“: a paragraph of theirs above the first one: no jump to the caret', Math.abs(top(win.el('p20')) - dim) <= 20, true);
+  eq('„Jen piš dál“: a paragraph of theirs above the first one: no jump to the caret', top(win.el('p20')), dim);
   win.ed.setWriteLock(false);
   await open('p40', 'p38');
   const near = top(win.el('p41'));
