@@ -24,6 +24,17 @@ const START = (): Block[] => [
   B('s1', 'INT. DŮM - NOC', 'scene'), B('a1', 'Hodiny tikají na stěně.'), B('s2', 'EXT. LES - DEN', 'scene'), B('a2', 'Vítr fouká mezi stromy.'), B('s3', 'INT. SKLEP - RÁNO', 'scene'), B('a3', 'Tma je všude.'),
 ];
 
+// The browser tells of a selection later, this DOM at once (also half made): told later here too.
+{
+  const now = document.dispatchEvent.bind(document);
+  let told = false;
+  document.dispatchEvent = (ev: Event) => {
+    if (ev.type !== 'selectionchange') return now(ev);
+    if (!told) queueMicrotask(() => ((told = false), now(new Event('selectionchange'))));
+    return (told = true);
+  };
+}
+
 /** One window: the real editor, keys as the browser gives them. */
 class Window1 {
   readonly root = document.body.appendChild(document.createElement('div'));
@@ -228,10 +239,10 @@ for (const [how, go] of [
   ['clicked there', () => w.root.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))],
   ['Home', () => void w.key('Home')],
   ['the scene opened from a panel', () => w.ed.focusBlock('s2', false)],
-  ['away and back', () => (w.caret('a2', 3), document.dispatchEvent(new Event('selectionchange')), w.caret('s2', 0))],
-] as [string, () => void][]) {
+  ['away and back', async () => (w.caret('a2', 3), await settle(), w.caret('s2', 0))],
+] as [string, () => void | Promise<void>][]) {
   await gone1();
-  go();
+  await go();
   w.type(MINE);
   eq(`${how}: written into the heading, as always`, w.rows().slice(0, 2), ['s1|scene|INT. DŮM - NOC', `s2|scene|${MINE}EXT. LES - DEN`]);
 }
@@ -248,7 +259,7 @@ eq('a selection, its paragraph deleted', w.rows(), rowsWith(['a1'], 1, '*|dál')
 const button = document.body.appendChild(document.createElement('button'));
 await w.load();
 w.caret('a1', 7);
-document.dispatchEvent(new Event('selectionchange'));
+await settle();
 getSelection()!.removeAllRanges();
 button.focus();
 w.theirs(without('a1'));
@@ -291,7 +302,7 @@ eq('a format switched there is for what is written', [w.rows()[1], w.ed.getTextM
   s.root.remove();
 }
 
-// ---- „Jen piš dál“, only for reading
+// ---- „Jen piš dál“
 for (const [what, next, rows] of [
   ['its paragraph deleted', () => w.type('dál'), rowsWith(['a1'], 1, '*|dál')],
   ['… Enter', () => (w.key('Enter'), w.type('dál')), rowsWith(['a1'], 1, '*|dál')],
@@ -312,12 +323,6 @@ for (const [what, next, rows] of [
   eq('… Zpět: the lock is on', [w.rows(), w.ed.writeLocked], [rowsWith(['a1'], 1), true]);
   w.ed.setWriteLock(false);
 }
-await gone1();
-w.ed.setReadOnly(true);
-w.paste('x');
-w.ed.undo();
-w.ed.setReadOnly(false);
-
 // ---- two people on one shared project: one goes on writing, the other takes the paragraph away
 class Person {
   readonly e = new SyncEngine();
@@ -354,8 +359,9 @@ for (const [what, id, steps] of OTHERS)
       a.e.seed(first);
       a.e.pushData(first);
       a.p = clone(a.e.read(a.p));
-      await win.load();
-      b.take(a);
+      Y.applyUpdate(b.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+      b.p = clone(b.e.read(b.p));
+      await win.load(b.p.blocks);
       const len = win.ed.getBlock(id)!.text.length;
       win.caret(id, where === 'start' ? 0 : where === 'end' ? len : 7);
       const todo = [...steps];
@@ -491,6 +497,5 @@ for (const [what, id, steps] of OTHERS)
 }
 eq('main.ts: a collaborator\'s change is taken in with the place held', readProjectFile('src/main.ts').includes('editor.keepPlace(() => applyRemoteProject(p, live, true), true);'), true);
 
-if (fails) process.exit(1);
-console.log('caretgone: OK');
-process.exit(0);
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

@@ -112,7 +112,8 @@ export function movedSelection<T>(was: readonly T[], texts: readonly string[], n
     const x = caret ? null : stretch(i);
     if (x && (x.a < x.b || x.a < x.end)) return { s: x.find(x.a), e: x.find(x.b) };
     const { el, offset } = gonePlace(was, now, textNow, i, j);
-    return { s: { el, offset }, e: { el, offset } };
+    const at = { el, offset };
+    return { s: at, e: at };
   }
 
   const [a, b] = [part[0], part[part.length - 1]];

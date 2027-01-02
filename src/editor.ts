@@ -1624,8 +1624,8 @@ export class ScriptEditor {
     const above = this.root.getBoundingClientRect().top + view.scrollTop + px(this.root, 'paddingTop') + px(prev, 'marginTop') - prev.getBoundingClientRect().top;
     return -above / zoom;
   }
-  private inView(el: HTMLElement, view: Element): boolean {
-    const [r, v] = [el.getBoundingClientRect(), insideOf(view)];
+  private inView(el: HTMLElement, view: Element, v = insideOf(view)): boolean {
+    const r = el.getBoundingClientRect();
     return r.height > 0 && r.bottom > v.top && r.top < v.bottom;
   }
   private setSpace(px: number) {
@@ -1642,7 +1642,8 @@ export class ScriptEditor {
   keepPlace(f: () => void, live = false) {
     if (live && (this.touching || performance.now() - this.scrolledAt < SCROLL_MS)) return f();
     const view = this.root.closest('.scroll');
-    const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view);
+    const box = view && insideOf(view);
+    const seen = (el: HTMLElement | undefined): el is HTMLElement => !!el && !!view && this.inView(el, view, box!);
     const caret = view?.clientHeight ? (this.getCaret()?.el ?? this.els()[this.lastCaret?.index ?? -1]) : undefined;
     const el = view?.clientHeight ? (seen(caret) ? caret : this.els().find(seen)) : undefined;
     const at = el && el === caret ? (this.getCaret()?.offset ?? this.lastCaret?.offset ?? null) : null;
@@ -1974,6 +1975,8 @@ export class ScriptEditor {
     // A format switched at the caret is for what is written.
     const pend = this.pending?.id === p.el.dataset.id ? this.pending : null;
     this.focusEl(own, 0);
+    // (The browser tells of the caret's move after the first letters: they are one step of Zpět with the rest.)
+    this.lastCaret = { index: this.els().indexOf(own), offset: 0, id };
     if (pend) this.pending = { id, offset: 0, text: '', p: pend.p };
     return own;
   }
