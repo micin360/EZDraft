@@ -26,7 +26,8 @@ export interface Peer extends PresenceInfo {
 }
 
 export interface TransportHandlers {
-  update(u: Uint8Array): void;
+  /** `from` = the connection that sent it (`Peer.id`), when it is known. */
+  update(u: Uint8Array, from?: string): void;
   /** The account's role as the server has it now (reported while connecting; optional). */
   role?(r: 'owner' | 'editor' | 'viewer'): void;
   /**
@@ -219,7 +220,7 @@ export class LocalTransport implements Transport {
           }
           break;
         case 'update':
-          h.update(fromB64(m.u));
+          h.update(fromB64(m.u), m.from);
           break;
         case 'presence':
           this.peers.set(m.from, { ...m.p, id: m.from, at: Date.now() });

@@ -6,7 +6,8 @@
  *
  * In a shared project each device moves the places with the text it gets, by itself. Only the one who wrote writes the
  * new places down, after a pause (`CloudController.placesMoved`); a device that only reads writes nothing. When two wrote at
- * once, the one whose version is in the shared document puts it right.
+ * once, the one whose version is in the shared document puts it right. When the app of the one who wrote ended before that,
+ * another device that knows the places for sure writes them, after a longer while (`takeOver`, #817).
  *
  * Pure logic (no DOM); the move of a text to another element is `anchormove.ts`.
  */
@@ -23,6 +24,8 @@ export interface MarkFollowHost {
   caret(id: string): number | undefined;
   /** The state of the history the script is in, and the one before the last step. */
   history(): { at: number; from: number };
+  /** The connections whose changes are taken in now ('' = not known whose). */
+  senders?(): ReadonlySet<string>;
 }
 /** Who wrote a mark's version in the shared document last (`SyncEngine.placeRecord`); null = not shared. */
 export type PlaceRecord = (key: string, block: string) => 'mine' | 'fresh' | 'stale' | 'apart' | null;
@@ -39,12 +42,24 @@ interface Known {
   since?: number;
   /** The place the shared document had when it was read last. */
   doc?: number;
+  /** … unsure, but the one who wrote put it where it is here: known enough to write it for them later (#817). */
+  confirmed?: boolean;
 }
 
 /** Texts of an element whose places are remembered for Zpět / Znovu. */
 const TEXTS_MAX = 300;
 /** How long a collaborator writing before a mark is waited for before this device writes its place. */
 const WAIT_MS = 5_000;
+/** The one who wrote is not connected for so long, and nobody writes in the paragraph: then another device writes the places (#817). */
+export const GONE_MS = 60_000;
+/** Not looked for so long: the device slept or was offline, who is connected is not known. */
+export const LOOK_GAP_MS = 30_000;
+/** … in a hidden window, which looks only once a minute. */
+export const LOOK_GAP_HIDDEN_MS = 90_000;
+/** The devices write one after another: each waits this much longer than the one before it. */
+export const TURN_MS = 20_000;
+/** A device knows the places only after such a time: when it opened the project, the shared ones may have just been waiting for that. */
+export const SETTLED_MS = 300_000;
 const COLS: Record<string, string> = { notes: 'note', rcite: 'cite', bmark: 'mark' };
 const isAt = (text: string, m: Place, start = m.start): boolean => !m.quote || (start === m.start ? text.slice(m.start, m.end) === m.quote : text.startsWith(m.quote, start));
 const putAt = (m: Place, start: number): Place => ({ ...placeOf(m), start, end: start + m.end - m.start });
@@ -70,6 +85,12 @@ export class MarkFollower {
   private owed = new Set<string>();
   /** Marks moved by an edit of a collaborator, who writes their places. */
   private awaited = new Set<string>();
+  /** Those of them known for sure: whose text moved them last, and since when none of these is connected. */
+  private late = new Map<string, { by: ReadonlySet<string>; gone?: number }>();
+  /** When it was looked last whether they are to be written here. */
+  private looked = 0;
+  /** When the project was opened here. */
+  private from = 0;
   private open = false;
   private force = false;
 
@@ -131,7 +152,8 @@ export class MarkFollower {
 
   private reset(p: Project) {
     this.p = p;
-    for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited]) x.clear();
+    for (const x of [this.texts, this.ahead, this.known, this.memory, this.stepOf, this.owed, this.awaited, this.late]) x.clear();
+    this.from = this.clock();
     followTo(null);
     this.open = this.force = false;
   }
@@ -289,6 +311,7 @@ export class MarkFollower {
   remote(record: PlaceRecord | null, live = true): boolean {
     const p = this.host.project();
     if (p !== this.p) this.reset(p);
+    if (!live) this.from = this.clock();
     const a = new Map(this.texts);
     const b = new Map<string, string | undefined>();
     const textOf = (id: string) => (b.has(id) ? b.get(id) : (b.set(id, this.host.text(id)), b.get(id)));
@@ -306,7 +329,11 @@ export class MarkFollower {
         return null;
       }
       // (Its element was deleted: the place is kept for the text it had.)
-      const to = now === undefined ? k.at : this.agreed(key, k, m, a.get(m.blockId) ?? now, now, record, live);
+      const was = a.get(m.blockId) ?? now;
+      const exact = was !== undefined && isAt(was, k.at);
+      const { start } = k.at;
+      const waited = this.awaited.has(key);
+      const to = now === undefined ? k.at : this.agreed(key, k, m, was ?? now, now, record, live);
       k.at = placeOf(to);
       followTo(m.id, k.at);
       if (to.start === m.start && to.end === m.end) {
@@ -317,6 +344,14 @@ export class MarkFollower {
         owes = true;
       } else if (this.owed.has(key)) owes = true;
       else this.awaited.add(key);
+      // Known for sure: it was as in the shared document until this text came, and nothing had to be guessed since.
+      const sure = this.awaited.has(key) && (!waited || this.late.has(key)) && exact && !k.lost && (!k.unsure || k.confirmed) && now !== undefined && isAt(now, to);
+      if (!sure || (!this.late.has(key) && (was === now || this.clock() - this.from < SETTLED_MS))) this.late.delete(key);
+      else if (was !== now) {
+        // (Written after the words: the places are still the other one's to write.)
+        const by = to.start === start ? this.late.get(key)?.by : this.host.senders?.();
+        this.late.set(key, { by: by ?? new Set() });
+      }
       return k.at;
     });
     this.followRemoved(seen, (key, m) => {
@@ -357,11 +392,18 @@ export class MarkFollower {
     const told = to.sure && (a === b || onePiece(a, b));
     if (!told) {
       k.unsure = true;
+      delete k.confirmed;
       k.alt = to.alt;
       k.since = this.clock();
     }
-    if (m.start === to.start && m.end === to.start + m.quote.length) return m;
-    const by = record?.(this.shared(key), m.blockId) ?? null;
+    // (Asked for only when needed: it goes through the script.)
+    const recordOf = () => record?.(this.shared(key), m.blockId) ?? null;
+    if (m.start === to.start && m.end === to.start + m.quote.length) {
+      // (Never when the same words stand side by side: the other one may have only guessed as well.)
+      if (live && k.unsure && k.alt === undefined && m.start !== before && recordOf() === 'fresh') k.confirmed = true;
+      return m;
+    }
+    const by = recordOf();
     // Written by somebody since the last time – who knew the whole text, or better than this device does.
     const theirs = live ? by !== 'mine' && m.start !== before && (by === 'fresh' || k.unsure || k.alt === m.start) : !told;
     if (shared && theirs) {
@@ -400,6 +442,40 @@ export class MarkFollower {
   private doubted(key: string): boolean {
     const since = this.known.get(key)?.since;
     return !this.force && since !== undefined && this.clock() - since < WAIT_MS;
+  }
+  /** Some places are waited for that this device could write itself (#817). */
+  waits(): boolean {
+    return this.late.size > 0;
+  }
+  /**
+   * The places the one who wrote has not written for a long time, and is not connected any more (`peers` = who is, `me` = this
+   * device's connection, `hidden` = its window is): from now on this device's to write. True = there are some.
+   */
+  takeOver(peers: readonly string[], me: string, hidden = false): boolean {
+    const now = this.clock();
+    const wait = GONE_MS + peers.filter((id) => id < me).length * TURN_MS;
+    const slept = now - this.looked > (hidden ? LOOK_GAP_HIDDEN_MS : LOOK_GAP_MS);
+    this.looked = now;
+    let owes = false;
+    for (const [key, l] of this.late) {
+      const at = this.known.get(key)?.at;
+      if (!this.awaited.has(key) || !at || !isAt(this.host.text(at.blockId) ?? '', at) || !l.by.size || l.by.has('')) {
+        this.late.delete(key);
+        continue;
+      }
+      if (peers.some((id) => l.by.has(id))) {
+        delete l.gone;
+        continue;
+      }
+      if (slept) l.gone = now;
+      l.gone ??= now;
+      if (now - l.gone < wait) continue;
+      this.late.delete(key);
+      this.awaited.delete(key);
+      this.owed.add(key);
+      owes = true;
+    }
+    return owes;
   }
   /** The places moved here may be written now; false = some wait for a collaborator writing there (`all` = no more). */
   release(all = false): boolean {

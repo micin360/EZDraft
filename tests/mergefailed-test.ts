@@ -141,7 +141,7 @@ const type = (p: Project) => (p.blocks[0].text += ' Víc.');
 }
 {
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
-  eq('main.ts: leaving an unsaved project asks through it', main.includes("async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || mergeFailed.discard(),"), true);
+  eq('main.ts: leaving an unsaved project asks through it', main.includes("async () => !(state.dirty && store.loc.kind === 'memory' && !cloud.guestKept(state.localEdit)) || (await cloud.ownKept(state.localEdit)) || mergeFailed.discard(),"), true);
   eq('main.ts: a merge that failed is offered by it, with what the window holds now', [main.includes('void mergeFailed.offer(fileId, differs);'), main.includes('content: () => currentProject(),\n  commit: () => {\n    try {\n      footnotes.refresh(); // one whose mark is gone: its text goes to the conflicts\n      footnotes.close(true);\n    } finally {')], [true, true]);
   eq('main.ts: the field is left (it writes its text) and entered again, what is not sent stays (#761)', main.includes('        f.blur();\n        f.focus({ preventScroll: true });') && main.includes("  reopen: (id, name) => opener.openDrive({ id, name: `${name}.aidraft.json` }, state.project === failedMerge),") && /comment: unsentDraft\([^\n]*\n\s*message: !!chatApp\?\.chat\.unsent,\n\s*item: breakdown\.unsent,/.test(main), true);
 }
