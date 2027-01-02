@@ -813,6 +813,7 @@ native = true;
   const beside = app();
   await beside.backups.start({ abandoned: false });
   const listed = await beside.offered();
+  await beside.backups.closing();
   beside.end();
   c = app();
   r = await c.opener.restoreLast();
