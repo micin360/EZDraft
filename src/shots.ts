@@ -305,8 +305,8 @@ function writeShots(p: Project, set: Change) {
       const raw = JSON.parse(v) as Shot;
       const s = cleanShot({ ...raw, image: cur.get(`simg:${k.slice(5)}`) });
       if (!s) continue;
-      // (A space at the end, as it was typed: the step before this one begins there.)
-      for (const f of ['name', 'move'] as const) if (raw[f]?.trim() === s[f]) s[f] = raw[f];
+      // (Spaces as they were typed: the step before this one begins there.)
+      for (const f of ['name', 'move'] as const) if (raw[f]?.replace(/\s+/g, ' ').trim() === s[f]) s[f] = raw[f];
       byId.set(s.id, s);
     } catch {
       /* unreadable: left out */

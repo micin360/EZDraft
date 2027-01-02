@@ -409,7 +409,7 @@ export class BoardHistory {
       const ends = [f, t].filter((x): x is string => !!x);
       if (ends.some((x) => blocked.has(x)) && ends.every((x) => blocked.has(x) || !to.has(`beat:${x}`) || to.get(`beat:${x}`) !== undefined)) blocked.add(k);
     }
-    // A card never goes back into a line a collaborator deleted meanwhile; a deleted one comes back into the first line.
+    // A card never goes back into a line a collaborator deleted meanwhile; one the step deleted comes back into the first line.
     const laneOf = (v: string | undefined) => (v === undefined ? undefined : (JSON.parse(v) as Partial<Beat>).laneId);
     const lostLane = (k: string, v: string | undefined) => {
       const lane = k.startsWith('beat:') && laneOf(v) !== laneOf(from.get(k)) ? laneOf(v) : undefined;
@@ -417,7 +417,7 @@ export class BoardHistory {
     };
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
-      const now = blocked.has(owner(k)) || blocked.has(k) ? null : lostLane(k, v) ? (cur.has(k) || !b.lanes.length ? null : stableStringify({ ...(JSON.parse(v!) as Beat), laneId: b.lanes[0].id })) : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
+      const now = blocked.has(owner(k)) || blocked.has(k) ? null : lostLane(k, v) ? (cur.has(k) || from.get(k) !== undefined || !b.lanes.length ? null : stableStringify({ ...(JSON.parse(v!) as Beat), laneId: b.lanes[0].id })) : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
       if (now === null) left.push(k);
       else set.set(k, now);
     }
@@ -426,8 +426,8 @@ export class BoardHistory {
       if (!k.startsWith('lane:') || v !== undefined || !cur.has(k)) continue;
       const used = [...cur.keys()].some((x) => x.startsWith('beat:') && laneOf(set.has(x) ? set.get(x) : cur.get(x)) === k.slice(5));
       if (!used) continue;
-      set.delete(k);
-      left.push(k);
+      // (… and where it is)
+      for (const x of [k, 'lanes']) if (set.delete(x)) left.push(x);
     }
     // A beat brought back gets its discussion back.
     for (const [k, v] of to) {

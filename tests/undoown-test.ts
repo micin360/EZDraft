@@ -405,8 +405,8 @@ for (const T of TEXTS) {
 {
   const p = project();
   const a = shots(p);
-  for (const name of ['X', 'X ', 'X auta']) a.mine(() => void (p.shots![0].name = name));
-  eq('a space typed alone is a step like any other', [a.step('undo'), a.step('undo'), a.step('undo'), p.shots![0].name], ['ok', 'ok', 'ok', '']);
+  for (const name of ['X', 'X ', 'X  auta', 'X  auta b']) a.mine(() => void (p.shots![0].name = name));
+  eq('a space typed alone is a step like any other', [a.step('undo'), a.step('undo'), a.step('undo'), a.step('undo'), p.shots![0].name], ['ok', 'ok', 'ok', 'ok', '']);
 }
 // Spaces at the end are tidied away by loading and sharing: no change of anybody
 {
@@ -493,6 +493,31 @@ for (const T of TEXTS) {
   a.theirs((q) => void (q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'lane2')));
   eq('a deleted card of a line they deleted: into the first line', [a.step('undo'), b.beats.find((x) => x.id === id)?.laneId], ['ok', 'lane1']);
   eq('… and Znovu', [a.step('redo'), b.beats.some((x) => x.id === id)], ['ok', false]);
+}
+// A card I only moved, they deleted it with the line it was in: stays deleted
+{
+  const p = project();
+  const a = board(p);
+  const id = p.beatBoard.beats[1].id;
+  a.mine(() => void (p.beatBoard.beats[1].laneId = 'lane1'));
+  a.theirs((q) => {
+    q.beatBoard.beats.pop();
+    delete q.beatBoard.canvas.links!.l1;
+    q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'lane2');
+  });
+  eq('a moved card they deleted with its line: stays deleted', [a.step('undo'), p.beatBoard.beats.some((x) => x.id === id)], ['skipped', false]);
+}
+// A line deleted again, they put a card into it: stays where it is
+{
+  const p = project();
+  const a = board(p);
+  const b = p.beatBoard;
+  const order = () => b.lanes.map((l) => l.id);
+  const was = order();
+  a.mine(() => void (b.lanes = b.lanes.filter((l) => l.id !== 'lane3')));
+  a.step('undo');
+  a.theirs((q) => void newBeat(q.beatBoard, 'lane3', 9, { title: 'K' }));
+  eq('a line deleted again with their card in it: stays at its place, no step is left', [a.step('redo'), order(), a.step('undo')], ['skipped', was, 'none']);
 }
 // A line I added, they put a card into it: stays. Only my card in it: goes, the card back where it was.
 for (const theirs of [true, false]) {
