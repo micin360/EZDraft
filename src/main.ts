@@ -112,6 +112,8 @@ import { anotherProject, sameProjectStill } from './projectturn';
 import { unlockPages, unlockScenes, type UnlockHost } from './unlock';
 import { keepGuestCopy } from './local/guestcopy';
 import { clearDrafts, goneDrafts, unsentDraft } from './thread';
+import { UnsentKeeper } from './unsent';
+import { UnsentStore } from './local/unsent';
 import { keepGone, type LostEdit } from './goneedit';
 import { onClash } from './livefield';
 import { paperMarks } from './papermarks';
@@ -379,6 +381,8 @@ const scriptImageUi: ScriptImages = new ScriptImages({
 let workApp: WorkApp | undefined;
 /** Chat, notifications, progress reports and writing reminders (#357, D-182). */
 let chatApp: ChatApp | undefined;
+/** What is written and not sent, kept in this device (#827, D-275). */
+let unsentKeeper: UnsentKeeper | undefined;
 /** What the open project is known by (#591, projectkey.ts): every key of what is kept per project is made from it. */
 const openIds = () => projectIds(state.project, store.locKey, cloud.guestPidShown);
 /** The colleague's shared project the last refresh knew of. */
@@ -926,12 +930,12 @@ function followGone(had: Set<string>) {
   if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 
-/** Comments being written to a card or a note a collaborator deleted; one still written in waits for its field to be left. */
+/**
+ * Comments being written to a card or a note a collaborator deleted: offered to the user only (#827) – they were never
+ * sent, so not in the project's conflicts. One still written in waits for its field to be left.
+ */
 function keepGoneDrafts() {
-  if (isReadOnly()) return; // they wait
-  const col = (key: string) => draftItem(key).col;
-  const id = (key: string) => draftItem(key).id;
-  for (const d of goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
+  unsentKeeper?.gone(goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key)));
 }
 
 document.addEventListener('focusout', (e) => {
@@ -2123,6 +2127,45 @@ np('#notice-backup-download').addEventListener('click', async () => {
 // … or left for the start page (the Hub shows it; startup doesn't open it again).
 np('#notice-later').addEventListener('click', () => hideNotice());
 
+// A text whose card, note or scene is gone (#827): copied, made a new note, or thrown away.
+np('#notice-text-copy').addEventListener('click', async () => {
+  const g = notices.shown?.gone;
+  if (!g) return;
+  const ok = await navigator.clipboard.writeText(g.text).then(
+    () => true,
+    () => false,
+  );
+  if (notices.shown?.gone !== g) return;
+  noticeSay(ok ? 'Text je zkopírovaný. Zůstává i v tomto zařízení, dokud ho nezahodíte.' : `Text se nepodařilo zkopírovat. Označte ho tady a zkopírujte klávesami: ${iso(g.text)}`);
+});
+np('#notice-text-note').addEventListener('click', () => {
+  const g = notices.shown?.gone;
+  if (!g) return;
+  if (isReadOnly()) return noticeSay(`Projekt je teď jen pro čtení, poznámku vložit nejde. Text zůstává v tomto zařízení: „${iso(clipText(g.text, OTHER_SHOWN))}“`);
+  const still = sameProjectStill();
+  scriptNotes.addWritten(g.text, () => still() && textSettled(g.field));
+});
+np('#notice-text-drop').addEventListener('click', () => {
+  const g = notices.shown?.gone;
+  if (!g) return;
+  textSettled(g.field);
+  if (noticeBar.hidden) announce('Text je zahozený.');
+});
+const goneKind = (field: string) => `gone:${field}`;
+function textSettled(field: string) {
+  unsentKeeper?.settled(field);
+  unsay(goneKind(field));
+  // The button pressed is hidden now: the keyboard goes on in the next message, else in the workspace.
+  setTimeout(() => {
+    const at = document.activeElement;
+    if (at && at !== document.body && !(at instanceof HTMLButtonElement && noticeBar.contains(at) && !at.offsetParent)) return;
+    const next = noticeBar.hidden ? null : [...noticeBar.querySelectorAll('button')].find((b) => !b.hidden);
+    const main = document.getElementById('main')!;
+    if (!next) main.tabIndex = -1;
+    (next ?? main).focus({ preventScroll: true });
+  }, 0);
+}
+
 /** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */
 let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
@@ -2183,6 +2226,16 @@ function showNotice(text: string, conflicts: number, copies = 0, download?: Noti
   if (isTitleKind(kind) && notices.shown && !noticeBar.hidden && (notices.shown.kind === kind || !sticky(notices.shown))) noticeSwapped = performance.now();
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}), ...(urgent ? { urgent } : {}) }) === 'show') renderNotice(notices.shown!);
 }
+/** A text whose card, note or scene is in the project no more (#827). */
+function offerGone(field: string, text: string) {
+  const [kind, where] = field.split(':');
+  const what =
+    kind === 'item' ? 'Rozepsaná položka rozpisu patřila ke scéně, která už ve scénáři není'
+    : where === 'beat' ? 'Rozepsaný komentář patřil ke kartičce, která už v projektu není'
+    : 'Rozepsaný komentář patřil k poznámce, která už v projektu není';
+  const n: Notice = { text: `${what}: „${iso(clipText(text, OTHER_SHOWN))}“`, conflicts: 0, copies: 0, gone: { field, text, note: kind === 'comment' }, kind: goneKind(field) };
+  if (notices.offer(n) === 'show') renderNotice(n);
+}
 /** Work not saved or data lost: as any message, read out at once by screen readers (#598). */
 const showUrgent = (text: string, stay = false) => showNotice(text, 0, 0, undefined, undefined, stay, false, undefined, true);
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
@@ -2209,6 +2262,8 @@ function renderNotice(n: Notice) {
   np('#notice-backup-open').hidden = !n.backup;
   np('#notice-backup-download').hidden = !n.backup;
   np('#notice-later').hidden = !n.backup;
+  np('#notice-text-copy').hidden = np('#notice-text-drop').hidden = !n.gone;
+  np('#notice-text-note').hidden = !n.gone?.note;
   // Told now (#66): startup leaves this backup for the Hub from here on – until it changes. Not stored =
   // told again next time (never left unseen).
   if (n.backup) backups.tell(n.backup.id, n.backup.at);
@@ -2217,7 +2272,7 @@ function renderNotice(n: Notice) {
   // Only a copy (no conflicts): it is shown in the list, not "conflicts" (G4 UI 2.17).
   show.textContent = n.conflicts ? 'Zobrazit konflikty' : 'Zobrazit v seznamu';
   // One main action per bar: the download when there is one.
-  show.classList.toggle('primary', !n.download && !n.backup);
+  show.classList.toggle('primary', !n.download && !n.backup && !n.gone);
   noticeBar.hidden = false;
   noticeSay(n.text, !!n.urgent, isTitleKind(n.kind) ? n.kind : undefined);
   // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
@@ -2743,7 +2798,6 @@ function applyReadOnly() {
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
   translationView.setReadOnly(ro);
-  if (!ro && remoteGone.size) setTimeout(keepGoneDrafts, 0); // those that waited
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -2934,7 +2988,11 @@ const cloud = new CloudController({
   setShare: (share) => {
     chatApp?.keyChanged(); // the key until now, also right after opening (its state goes along)
     if (share) state.project.share = share;
-    else delete state.project.share;
+    else {
+      const was = state.project.share?.pid;
+      delete state.project.share;
+      if (was) unsentKeeper?.unshared(`shared:${was}`);
+    }
     chatApp?.keyChanged();
     setDirty(true);
     if (!share) void store.unshared();
@@ -2977,6 +3035,7 @@ const cloud = new CloudController({
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
   finishEditing: () => {
     lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
+    unsentKeeper?.leave(); // what is written stays its account's
     finishEditing();
   },
   keepGuestCopy: async (uid, pid) => {
@@ -3013,7 +3072,7 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
-  beforeSignOut: (signal) => placedBefore(store, signal),
+  beforeSignOut: async (signal) => (await placedBefore(store, signal)) && (await mayLoseDrafts(signal)),
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
@@ -3245,6 +3304,7 @@ const hub = new ProjectsHub({
     if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
+    unsentKeeper?.loaded(); // (what waited for a free field)
     if (state.view === 'editor') editor.focusStart();
     showRestoredNote();
   },
@@ -3479,15 +3539,56 @@ function projectName(): string {
 
 const writtenForms = watchForms(document);
 /** Written and not sent, added or confirmed yet – the web and the desktop app ask by it (#758). */
-const unsentTexts = (): string[] =>
+const writtenTexts = (): string[] =>
   unsentNames({
-    comment: unsentDraft((key) => remoteGone.has(key) || draftItemThere(key)),
+    comment: unsentDraft((key) => remoteGone.has(key) || draftItemThere(key)) || !!unsentKeeper?.hasHomeless,
     message: !!chatApp?.chat.unsent,
     item: breakdown.unsent,
     task: !!workApp?.view.unsent,
     forms: writtenForms(),
   });
-const agreed = new Agreed(document, { unsent: unsentTexts, ask });
+/** … that would be lost: what is kept in this device comes back with its project (#827). `leaving` = with the project closed, the window stays. */
+const unsentTexts = (leaving = false): string[] =>
+  unsentKeeper?.safe(leaving) ? unsentNames({ comment: false, message: false, item: false, task: false, forms: writtenForms() }) : writtenTexts();
+/** Until the start learns who is signed in (without a network it may not): the one signed in last, as with its settings. */
+let accountTold = false;
+unsentKeeper = new UnsentKeeper({
+  store: new UnsentStore({ storage: storageOf('localStorage'), locks: lockApiFrom(window) }),
+  place: () => {
+    if (attempts.midSwitch()) return undefined;
+    // (Also the file of a shared project: the same one without it, #831.)
+    const pid = state.project.share?.pid ?? (store.locKey ? null : cloud.shownGuestPid);
+    if (pid) return `shared:${pid}`;
+    return store.locKey ?? (writer.showingSample && !state.dirty ? null : `mem:${writer.id}`);
+  },
+  file: () => (state.project.share ? store.locKey : null),
+  own: () => !!state.project.share,
+  account: () => currentAccount() ?? (accountTold || !wasSignedIn() ? null : (lastAccount()?.uid ?? null)),
+  there: (kind, id) => (kind === 'comment' ? draftItemThere(id) : state.scenes.some((s) => s.id === id)),
+  counts: (key) => remoteGone.has(key) || draftItemThere(key),
+  waits: () => !!state.project.share || !!cloud.shownGuestPid,
+  views: { chat: () => chatApp?.chat, work: () => workApp?.view, breakdown: () => breakdown },
+  offer: ({ field, text }) => offerGone(field, text),
+  unoffer: (field) => void unsay(goneKind(field)),
+  waiting: (names) => showNotice(`V zařízení čeká k tomuto projektu ještě jiný rozepsaný text (${names.join(', ')}). Jeho pole je už vyplněné, vrátí se do něj, až ho uvolníte a projekt znovu otevřete.`, 0, 0, undefined, undefined, true, false, 'unsent:waiting'),
+  putAway: (kept) =>
+    kept
+      ? showNotice('Rozepsaný text zůstal v tomto zařízení u účtu, který ho napsal. Po jeho přihlášení bude zpátky ve svém poli.', 0)
+      : showUrgent('Rozepsaný text se nepodařilo uložit do tohoto zařízení a odhlášením účtu se ztratil.', true),
+});
+onAccountChange(() => {
+  accountTold = true;
+  unsentKeeper?.accountChanged();
+});
+/** Signing out with a project that stays open: its texts leave the fields, asked when they could not be stored. */
+async function mayLoseDrafts(signal: AbortSignal): Promise<boolean> {
+  if (cloud.copyOwner || unsentKeeper?.safe()) return true; // (a project that closes: mayCloseShared)
+  const forms = writtenForms();
+  const texts = writtenTexts().slice(forms.length);
+  if (!texts.length) return true;
+  return (await chooseAction('Odhlásit se?', lossText(texts, 'Do tohoto zařízení se nepodařilo uložit rozepsaný text, odhlášením se ztratí'), [{ value: 'out', label: 'Zahodit a odhlásit' }], 'Zrušit', signal)) === 'out';
+}
+const agreed = new Agreed(document, { unsent: () => unsentTexts(true), ask });
 /** What the user agreed to lose by signing out, and what the project closed by another sign-in or sign-out took with it. */
 let agreedLoss: string[] = [];
 let lostTexts: string[] = [];
@@ -3529,6 +3630,7 @@ function updateTitle() {
     if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
   } else if (!store.pending) saveError.reset();
   newsBar?.render(); // sent, loaded, another project (#828)
+  unsentKeeper?.check();
   trashBar?.render(); // another project, or saved elsewhere (#731)
   cloud.titleCheck(); // the name shown may be another one now (#678)
 }
@@ -4009,6 +4111,7 @@ function currentProject(): Project {
 
 /** Shows a project; `same` = the open one again (a newer version of it): what is written and not sent stays (#761). */
 function loadProject(p: Project, same = false) {
+  if (!same) unsentKeeper?.leave(true); // first of all: what follows already changes the place
   const had = same ? discussed(state.project) : null;
   versionClock.reset();
   // A version on opening – also the project restored at start (if it differs from the last one), once
@@ -4083,6 +4186,7 @@ function loadProject(p: Project, same = false) {
   updateLockButton();
   // Read-only follows what is shown too (#128: a newer app's version).
   applyReadOnly();
+  setTimeout(() => state.project === p && unsentKeeper?.loaded(), 0); // (at its place by then)
 }
 
 /**
@@ -4274,6 +4378,7 @@ function keepMergeVersion(project: () => Project) {
 // or the limit are sent again, once a run (#184, 7A).
 window.setTimeout(() => {
   void pruneAll();
+  unsentKeeper?.sweep();
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
 cloud.subscribe(() => sayUnjoined());
@@ -4781,6 +4886,7 @@ const carryVersions = (from: string, to: string) => store.place(() => moveVersio
 const renameProject = (name: string) => store.place(() => renameNow(name));
 /** What the device keeps by a project's place goes with it (`to` null = it isn't known where: only the consent ends). */
 async function movePlace(from: string, to: string | null): Promise<void> {
+  if (to) unsentKeeper?.moved(from, to);
   const versions = to ? carryVersions(from, to) : null; // #176
   if (to) {
     moveCheckIgnored(from, to); // the hidden findings too (D-123)

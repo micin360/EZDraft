@@ -25,6 +25,10 @@
 #news-banner {
   grid-row: 4;
 }
+/* Focused only by the app, when the message with the focus is gone (#827). */
+#main:focus {
+  outline: none;
+}
 #main {
   grid-row: 5;
 }

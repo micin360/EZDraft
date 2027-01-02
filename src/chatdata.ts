@@ -73,7 +73,7 @@ export function cleanChatText(v: unknown, max = CHAT_TEXT_MAX): string {
 
 export const okChatId = (v: unknown): string => (typeof v === 'string' && ID_RE.test(v) ? v : '');
 
-function cleanQuote(v: unknown): ChatQuote | null {
+export function cleanQuote(v: unknown): ChatQuote | null {
   if (!isObj(v)) return null;
   const id = okChatId(v.id);
   if (!id) return null;
