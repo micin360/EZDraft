@@ -14,6 +14,8 @@ export interface Notice {
   download?: { name: string; content: string };
   /** A backup with changes that aren't in its file (#66): opened, downloaded or left for the start page from the bar. */
   backup?: { id: string; at: number };
+  /** A text whose card, note or scene is gone (#827): copied, made a new note (`note`), or thrown away from the bar. */
+  gone?: { field: string; text: string; note: boolean };
   /** Advice the user must not miss (a backup opened unsaved: save it elsewhere – #66): stays until closed. */
   stay?: boolean;
   /** An older app saved the project (#127): the bar offers how to update. */
@@ -30,7 +32,7 @@ export const titleKind = (pid: string) => `title:${pid}`;
 export const isTitleKind = (kind?: string) => !!kind?.startsWith('title:');
 
 /** Stays until closed: conflicts to look at, a file to download, a backup to decide about, or an app to update. */
-export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.stay || !!n.update;
+export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.gone || !!n.stay || !!n.update;
 
 /** An older app's project whose story lines were joined into one list (D-132), until it is saved. */
 export const LINES_JOINED_MSG =
