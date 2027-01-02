@@ -3,7 +3,7 @@
 import { deleteConflicts } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { one, type How } from './typing-closing';
-import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS, traced } from './typing-places';
+import { Clock, Device, end, eq, FIELDS, opened, PUSH_MS } from './typing-places';
 
 const runs = (how: How, list: readonly number[], name: string) => {
   const bad = { lost: [] as string[], differ: [] as string[], again: [] as string[] };
@@ -244,15 +244,10 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   clock.at(4 * 150 + PUSH_MS + 20, () => back.close());
   clock.at(from + (words.length - 1) * gap + PUSH_MS + 20, () => last.close());
   clock.run();
-  const closed = [back, last].map(texts);
-  let both: Device[] = [];
-  const steps = traced(() => {
-    both = [back.reopen(41), last.reopen(51)];
-    clock.run();
-  });
-  if (!texts(both[0]).includes(' zvon')) console.log(`NOTE ${i} ${from} ${words} ${gap} closed ${JSON.stringify(closed)} now ${JSON.stringify(both.map(texts))}\nNOTE ${steps.join('\n').split('\n').join('\nNOTE ')}`);
+  const both = [back.reopen(41), last.reopen(51)];
+  clock.run();
   wroteAgain++;
-  eq('… the same written once more: every word is there or told, the same on both', [both.map((d) => [' zvon', words].filter((x) => !texts(d).includes(x))), both[0].records()], [[[], []], both[1].records()]);
+  eq('… the same written once more: every word is there or told, the same on both', [both.map((d) => `zvon${words}`.split(' ').filter((x) => !texts(d).includes(x))), both[0].records()], [[[], []], both[1].records()]);
 }
 eq('… written once more in some of these', wroteAgain > 3 || wroteAgain, true);
 eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
