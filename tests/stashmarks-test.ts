@@ -91,6 +91,40 @@ for (const [one, two] of [[1, 2], [2, 1]]) {
     settle([a, b]);
     eq(`both write in it in the revision mode, ${way}${m}`, [inStash(a.p)[0]?.[0], coloured(a.p), inStash(b.p)], ['Dnes venku prší a hřmí. Celou noc.', [['r2:prší']], inStash(a.p)]);
   }
+  {
+    // One changes the places of the marks, the other only the flag of the line: the merge has both.
+    const [a, b] = people([one, two], true);
+    write(a.p, 'Dnes venku prší a hřmí.', [[11, 15, 'r2']]);
+    setItemBlocks(b.p, 'i1', itemRevBlocks(b.p, 'i1').map((x) => ({ ...x, text: 'Venku prší a hřmí celou noc.', rev: { m: [[6, 10, 'r2']], l: 'r2' } })));
+    a.push();
+    b.push();
+    settle([a, b]);
+    eq(`both write in it, one flags the line${m}`, [inStash(a.p)[0]?.[0], coloured(a.p), inStash(b.p)], ['Dnes venku prší a hřmí celou noc.', [['r2:prší']], inStash(a.p)]);
+  }
+  {
+    // None in the stash, others under its own id (of the same paragraph once in the script): still none after a merge.
+    const [a, b] = people([one, two], true);
+    a.p.revisions.marks[stashRevKey('b')] = { m: [] };
+    a.p.revisions.marks.b = { m: [[0, 5, 'r1']] };
+    a.push();
+    settle([a, b]);
+    a.p.stash!.paras[0].text = 'Dnes venku prší a hřmí.';
+    b.p.stash!.paras[0].text = 'Venku prší a hřmí celou noc.';
+    a.push();
+    b.push();
+    settle([a, b]);
+    eq(`none in the stash stays none${m}`, [a, b].map((x) => itemRevBlocks(x.p, 'i1').map((y) => [y.text, y.rev ?? null])), [[['Dnes venku prší a hřmí celou noc.', null]], [['Dnes venku prší a hřmí celou noc.', null]]]);
+  }
+  {
+    // Deleted by one, the text alone written over by the other: the marks come back to their word.
+    const [a, b] = people([one, two], true);
+    b.p.stash!.paras[0].text = 'Dnes venku prší a hřmí.';
+    b.push();
+    removeItem(a.p, 'i1');
+    a.push();
+    settle([a, b]);
+    eq(`deleted by one, only the text written by the other${m}`, [inStash(a.p), inStash(b.p)], [[['Dnes venku prší a hřmí.', 'r2:prší', '*r1']], inStash(a.p)]);
+  }
   // The item deleted by one, written into by the other: it stays, with its colours.
   for (const unread of [true, false]) {
     const [a, b] = people([one, two], true);
@@ -182,6 +216,22 @@ for (const [one, two] of [[1, 2], [2, 1]]) {
   for (const [name, x, y] of [['', l, r], [', the other way round', r, l]] as const) {
     const [got] = inStash(merge3(base, x, y).project);
     eq(`a file merge: the coloured word deleted in one${name}`, got.filter((w) => String(w).startsWith('r') && w !== 'r2:prší'), []);
+  }
+}
+{
+  // None in the stash, others under its own id: a file merge and a conflict decided leave it so. An older file has only those.
+  const base = start();
+  stash(base);
+  for (const old of [false, true]) {
+    const b0 = clone(base);
+    b0.revisions.marks = { ...(old ? {} : { [stashRevKey('b')]: { m: [] } }), b: { m: [[6, 10, 'r2']] } };
+    const l = clone(b0);
+    const r = clone(b0);
+    l.stash!.paras[0].text = 'Dnes venku prší a hřmí.';
+    r.stash!.paras[0].text = 'Předevčírem venku prší a hřmí.';
+    const { project } = merge3(b0, l, r);
+    for (const c of project.mergeConflicts ?? []) resolveConflict(project, c.id, 'other');
+    eq(old ? 'an older file, merged, the conflict decided: the colour is on its word' : 'none in the stash, merged, the conflict decided: still none', itemRevBlocks(normalizeProject(clone(project)), 'i1').map((x) => [x.text, ...words(x.text, x.rev)]), [['Předevčírem venku prší a hřmí.', ...(old ? ['r2:prší'] : [])]]);
   }
 }
 {

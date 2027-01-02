@@ -62,9 +62,16 @@ function keepRev(p: Project, id: string, rev: BlockRevision | undefined): boolea
   return true;
 }
 
+/** What is kept of marks `rev`: that there are none, where some were (those under the paragraph's own id may be another one's). */
+export const orNone = (rev: BlockRevision | undefined, was: BlockRevision | undefined): BlockRevision | undefined => rev ?? (was ? { m: [] } : undefined);
+
 /** The text of a paragraph / a scene's heading in the stash changed (a conflict decided): its marks stay on their letters. */
 export function stashTextChanged(p: Project, id: string, was: string, now: string): void {
-  keepRev(p, id, applyEdit((p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(id)], was, now, null));
+  const marks: Record<string, BlockRevision | undefined> = p.revisions.marks;
+  const own = marks[stashRevKey(id)];
+  // (A file from before #835 has them under the paragraph's own id.)
+  const br = own ?? (p.blocks.some((b) => b.id === id) ? undefined : marks[id]);
+  keepRev(p, id, orNone(applyEdit(br, was, now, null), br));
 }
 
 /** What a move into the stash or back does to the revision marks of the script (`Revisions.stashed`). */
@@ -95,7 +102,7 @@ export function marksToStash(p: Project, same: readonly StashSame[], now: readon
   return () => {
     const put = (id: string, its: string) => {
       const x = revs.get(id);
-      if (x?.text === its) keepRev(p, id, x.rev);
+      if (x?.text === its) keepRev(p, id, orNone(x.rev, (p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(id)]));
     };
     for (const it of stashOf(p).items) if (it.omit) put(it.id, it.heading ?? '');
     for (const x of stashOf(p).paras) put(x.id, x.text);

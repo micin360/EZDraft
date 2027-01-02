@@ -22,7 +22,7 @@ import { alignVersions, mergeMarked, mergeShort, mergeTyped } from './mergetext'
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { stashOf, stashRevKey } from '../stash';
+import { orNone, stashOf, stashRevKey } from '../stash';
 import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 import { notePictures } from '../notedoc';
@@ -724,9 +724,7 @@ function stashMarks(merged: Project, local: Project, remote: Project) {
     const has = (p: Project) => same(p.revisions.marks[key]?.m ?? null, br?.m ?? null);
     const from = l === undefined || (r !== undefined && has(remote) && !has(local)) ? r : l;
     if (!br || from === undefined || from === text) continue;
-    const next = applyEdit(br, from, text, null);
-    if (next) marks[key] = next;
-    else delete marks[key];
+    marks[key] = orNone(applyEdit(br, from, text, null), br)!;
   }
 }
 

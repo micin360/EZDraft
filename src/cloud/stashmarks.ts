@@ -4,7 +4,7 @@
  */
 import type * as Y from 'yjs';
 import { applyEdit } from '../revisions';
-import { stashRevKey } from '../stash';
+import { orNone, stashRevKey } from '../stash';
 import type { BlockRevision } from '../types';
 import { stableStringify } from './engine';
 
@@ -29,7 +29,6 @@ export function shiftStashMarks(doc: Y.Doc, col: string, key: string, was: unkno
   if (!Array.isArray(br?.m)) return;
   const [a, b] = [was, now].map((v) => read<Record<string, unknown>>(v)?.[field]);
   if (typeof a !== 'string' || typeof b !== 'string' || a === b) return;
-  const next = applyEdit(br as BlockRevision, a, b, null);
-  if (next) map.set(stashRevKey(key), stableStringify(next));
-  else map.delete(stashRevKey(key));
+  const next = stableStringify(orNone(applyEdit(br as BlockRevision, a, b, null), br as BlockRevision));
+  if (next !== map.get(stashRevKey(key))) map.set(stashRevKey(key), next);
 }

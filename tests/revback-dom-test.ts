@@ -355,6 +355,16 @@ for (const on of [false, true]) {
   await reopen();
   step(backToEnd);
   eq(`… Zpět, closed, returned${m}`, of('b'), theirs);
+  // A colleague wrote into it: what goes into the stash is the text of the step, with the marks it had.
+  await load(on);
+  step(() => take('b'));
+  eq(`in the stash its marks are only there${m}`, [p.revisions.marks.b, look(p.revisions.marks['stash:b'])], [undefined, '6-10-r2']);
+  step(() => ed.undo());
+  ed.applyExternal(p.blocks.map((x) => (x.id === 'b' ? { ...x, text: 'Dnes venku prší a hřmí.' } : x)), true);
+  p.revisions.marks.b = { m: [[11, 15, 'r2']] };
+  refresh();
+  step(() => ed.redo());
+  eq(`into the stash, Zpět, a colleague's words, Znovu: the colour is on its word${m}`, p.stash!.paras.filter((x) => x.id === 'b').map((x) => p.revisions.marks['stash:b'].m.map(([s, e]) => x.text.slice(s, e))), [['prší']]);
   // … also the heading of a scene left out.
   const HEAD: BlockRevision = { m: [[0, 4, 'r2'], [5, 12, 'r1']] };
   const scene = ['s2 EXT. KUCHYNĚ - NOC|0-4-r2 5-12-r1', 'd Tma.|0-3-r2'];
@@ -383,6 +393,17 @@ for (const on of [false, true]) {
   await reopen();
   step(() => view.unomit('s2'));
   eq(`… Zpět, closed, restored${m}`, of('s2', 'd'), scene);
+
+  // The heading OMITTED deleted, the scene returned elsewhere with its heading.
+  await load(on);
+  step(() => view.omit('s2'));
+  step(() => ed.replaceBlocks(ed.getBlocks().filter((x) => x.id !== 's2')));
+  step(backToEnd);
+  mark();
+  step(() => ed.undo());
+  await reopen();
+  step(backToEnd);
+  eq(`returned elsewhere, a colleague's marks, Zpět, closed, returned${m}`, of('s2', 'd'), scene);
 
   // A colleague marks a paragraph of the item open here, then it is written into here.
   await load(on);
@@ -477,7 +498,10 @@ for (const again of [false, true]) {
   del();
   refresh();
   if (again) {
-    inDoc((doc) => doc.setBlock('b', 'action', 'Venku prší a hodně moc hřmí.'));
+    inDoc((doc) => {
+      doc.setBlock('b', 'action', 'Venku prší a hodně moc hřmí.');
+      doc.setBlock('b', 'action', 'Venku prší a hodně moc a moc hřmí.');
+    });
     ed.undo();
     refresh();
     eq('the same paragraph in the stash, written into there: the one in the script has its marks back', of('b'), ['b Venku prší a hřmí.|0-5-r1']);
@@ -486,6 +510,13 @@ for (const again of [false, true]) {
     backToEnd();
     refresh();
     eq('the same paragraph in the stash has none of the marks of the one from the script', now().filter((x) => x.includes('hodně')).map((x) => x.split('|')[1]), ['']);
+    // … nor after Zpět of the return.
+    ed.undo();
+    refresh();
+    await reopen();
+    backToEnd();
+    refresh();
+    eq('… nor taken back and returned again', now().filter((x) => x.includes('hodně')).map((x) => x.split('|')[1]), ['']);
   }
 }
 // … of a scene left out: what stays in the stash has the heading with its marks.
