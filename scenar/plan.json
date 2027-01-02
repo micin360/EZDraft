@@ -1,0 +1,20 @@
+[
+ {
+  "name": "scena",
+  "run": "bash \"$EMU/pust.sh\" scenar node \"$EMU/zkousky/s827.mjs\" scena:5,vrat:6",
+  "emu": true,
+  "builds": {
+   "a": 53342168736,
+   "b": 53342171756
+  }
+ },
+ {
+  "name": "pad",
+  "run": "bash \"$EMU/pust.sh\" scenar node \"$EMU/zkousky/s827.mjs\" pad:5",
+  "emu": true,
+  "builds": {
+   "a": 53342168736,
+   "b": 53342171756
+  }
+ }
+]
