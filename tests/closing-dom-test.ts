@@ -671,10 +671,10 @@ for (const [name, said, open, end] of kinds) {
     load.includes('if (!had) remoteGone.clear();') && load.includes('if (had) followGone(had);'),
   ], [1, true, true, true]);
   eq('main.ts: a colleague’s project closed without a question (signed out elsewhere) says what was lost with it', [
-    main.includes("lostTexts = unsentTexts(true).filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
+    main.includes("lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t));"),
     (main.match(/lostSentence\(\)/g) ?? []).length,
   ], [true, 2]);
-  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(true\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
+  eq('main.ts: signing out asks before the colleague’s project is closed', /mayCloseShared: async \(uid, stored, seen\) => \{[^\n]*\n[^\n]*\n[^\n]*\n    const texts = unsentTexts\(\);\n    if \(texts\.length\) \{[\s\S]{0,500}?if \(lost !== 'close'\) return false;\n      agreedLoss = texts;\n    \}\n    if \(!\(await bibleView\.confirmLeave\(\)\)/.test(main), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

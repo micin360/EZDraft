@@ -21,6 +21,7 @@ const { clearDrafts, goneDrafts, renderThread } = await import('../src/thread');
 const { setAuthor } = await import('../src/identity');
 const { getScenes } = await import('../src/scenes');
 const { newProject } = await import('../src/types');
+const { sticky } = await import('../src/notices');
 const { UnsentKeeper } = await import('../src/unsent');
 const { UNSENT_KEEP_MS, UNSENT_PREFIX, unsentLock, UnsentStore } = await import('../src/local/unsent');
 type Drafts = import('../src/local/unsent').Drafts;
@@ -86,6 +87,8 @@ let place: string | null | undefined = 'local:C:/Filmy/A.aidraft.json';
 let account: string | null = 'anna';
 let remote = new Set<string>();
 let shared = false;
+let own = true;
+let file: string | null = null;
 const said: string[] = [];
 let keeper!: InstanceType<typeof UnsentKeeper>;
 let win = '';
@@ -96,6 +99,8 @@ const start = async (opened = true) => {
   keeper = new UnsentKeeper({
     store: new UnsentStore({ storage: kv, locks: hub.client(win), now }),
     place: () => place,
+    file: () => file,
+    own: () => own,
     account: () => account,
     there,
     counts: (key) => remote.has(key) || there('comment', key),
@@ -491,6 +496,82 @@ eq('… not shown to another account', [message().value, said.splice(0)], ['', [
 account = 'anna';
 keeper.accountChanged();
 
+// ---- a collaborator's project left: what others wrote to it stays by it
+data.clear();
+own = false;
+place = 'shared:Q';
+await start();
+write(message(), 'Hostův');
+other.slot('shared:Q', 'boris').save({ chat: { t: 'Borisův' } });
+const live = other.slot('shared:Q', 'anna');
+live.save({ task: { t: 'Z druhého okna' } });
+place = 'mem:odpojeny';
+keeper.check();
+eq('left: only this window’s text goes with it', records().map((r) => [r.project, Object.values(r.d)[0].t]).sort(), [['mem:odpojeny', 'Hostův'], ['shared:Q', 'Borisův'], ['shared:Q', 'Z druhého okna']]);
+await swap('drive:R');
+eq('… another project in its place: theirs are left alone', records().map((r) => r.project), ['shared:Q', 'shared:Q']);
+place = 'shared:Q';
+await swap('shared:Q');
+write(message(), 'Hostův');
+place = 'local:C:/kopie';
+keeper.check();
+eq('… „Uložit jako“ the same', records().map((r) => r.project).sort(), ['local:C:/kopie', 'shared:Q', 'shared:Q']);
+data.clear();
+eq('its record erased under the window: written again', [keeper.safe(), records().length], [true, 1]);
+// The place already another one when the window is told to leave
+place = 'shared:Q';
+await swap('shared:Q');
+write(message(), 'Psáno ke Q');
+keeper.leave(true);
+place = 'mem:jiny';
+keeper.check();
+eq('the place changes before the project is replaced: the text stays by its own', records().filter((r) => r.d.chat?.t === 'Psáno ke Q').map((r) => r.project), ['shared:Q']);
+empty();
+hub.crash('other');
+hub.crash(win);
+data.clear();
+// Sharing began, later ended on another device while the project was closed here
+own = true;
+other.slot('drive:F', 'anna').save({ chat: { t: 'K souboru' } });
+hub.crash('other');
+place = 'shared:F1';
+file = 'drive:F';
+await start();
+eq('shared elsewhere meanwhile: found by its file', message().value, 'K souboru');
+crash();
+place = 'drive:F';
+file = null;
+await start();
+eq('… sharing ended elsewhere: found too', [message().value, records().length], ['K souboru', 1]);
+// Opened again with the field free
+other.slot('drive:F', 'anna').save({ chat: { t: 'Druhý' } });
+hub.crash('other');
+await open();
+write(message(), '');
+await open();
+eq('the same project opened again, its field free now: the waiting text is there', [message().value, records().length], ['Druhý', 1]);
+empty();
+said.length = 0;
+// At start the account is only supposed
+write(message(), 'Anny');
+account = null;
+keeper.check();
+await wait(5);
+eq('the supposed account is not signed in after all: its text is not shown', [message().value, records().map((r) => r.owner)], ['', ['anna']]);
+account = 'anna';
+keeper.check();
+await until(() => message().value !== '');
+empty();
+said.length = 0;
+
+// An item of another scene than the one shown
+other.slot('drive:F', 'anna').save({ 'item:s2': { t: 'Sníh' } });
+hub.crash('other');
+await open();
+await until(() => bd.unsent);
+eq('an item of another scene: not in the field of the one shown, kept', [item().value, bd.drafts(), records().length], ['', [['s2', { t: 'Sníh' }]], 1]);
+empty();
+
 // ---- not forever, nothing broken taken
 data.clear();
 data.set('aidraft.other', 'x');
@@ -528,17 +609,20 @@ eq('its lock is named by the record', unsentLock('x'), 'aidraft:unsent:x');
   eq('main.ts: wired', [
     at('const unsentTexts = (leaving = false)').includes('unsentKeeper?.safe(leaving) ? unsentNames({ comment: false, message: false, item: false, task: false, forms: writtenForms() }) : writtenTexts();'),
     main.includes('new Agreed(document, { unsent: () => unsentTexts(true), ask })'),
-    load.indexOf('if (!same) unsentKeeper?.leave(true);') > 0 && load.indexOf('if (!same) unsentKeeper?.leave(true);') < load.indexOf('state.project = p;'),
+    load.indexOf('if (!same) unsentKeeper?.leave(true);') > 0 && load.indexOf('if (!same) unsentKeeper?.leave(true);') < load.indexOf('cloud.noteLoaded(p);'),
     load.includes('setTimeout(() => state.project === p && unsentKeeper?.loaded(), 0);'),
-    /lostTexts = unsentTexts\(true\)[^\n]*\n    unsentKeeper\?\.leave\(\);[^\n]*\n    finishEditing\(\);/.test(main),
-    main.includes('onAccountChange(() => unsentKeeper?.accountChanged());'),
+    /lostTexts = unsentTexts\(\)[^\n]*\n    unsentKeeper\?\.leave\(\);[^\n]*\n    finishEditing\(\);/.test(main),
+    main.includes('  accountTold = true;\n  unsentKeeper?.accountChanged();'),
     at('function updateTitle()', 1800).includes('unsentKeeper?.check();'),
     at('async function movePlace(', 300).includes('if (to) unsentKeeper?.moved(from, to);'),
     main.includes('unsentKeeper?.sweep();'),
     at('function keepGoneDrafts()', 200).includes('unsentKeeper?.gone(goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key)));'),
     at('unsentKeeper = new UnsentKeeper({').includes("const pid = state.project.share?.pid ?? (store.locKey ? null : cloud.shownGuestPid);\n    if (pid) return `shared:${pid}`;\n    return store.locKey ?? (writer.showingSample && !state.dirty ? null : `mem:${writer.id}`);"),
     at('unsentKeeper = new UnsentKeeper({').includes('if (attempts.midSwitch()) return undefined;'),
-  ], Array(12).fill(true));
+    main.includes("const g = notices.shown?.gone;\n  if (!g) return;\n  textSettled(g.field);"),
+    main.includes('if (cloud.copyOwner || unsentKeeper?.safe()) return true;'),
+    sticky({ text: '', conflicts: 0, copies: 0, gone: { field: 'chat', text: '', note: false } }),
+  ], Array(15).fill(true));
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -21,6 +21,10 @@ export interface UnsentHost {
   store: UnsentStore;
   /** Where the open project is; null = nowhere it could be opened from again (the sample), undefined = just changing. */
   place(): string | null | undefined;
+  /** The file of the shared project open. */
+  file(): string | null;
+  /** The shared project open is the user's own, not a collaborator's. */
+  own(): boolean;
   account(): string | null;
   /** The card, note (`beat:<id>`, `note:<id>`) or scene is in the project. */
   there(kind: 'comment' | 'item', id: string): boolean;
@@ -63,6 +67,7 @@ export class UnsentKeeper {
   /** The account the fields belong to. */
   private who: string | null = null;
   private kept = false;
+  private own = false;
   private homeless = new Map<string, Draft>();
   private offered = new Set<string>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
@@ -131,7 +136,9 @@ export class UnsentKeeper {
     this.open = true;
     if (!this.slot) this.who = this.h.account();
     this.offered.clear();
+    const { slot } = this;
     this.check();
+    if (slot && this.slot === slot) this.take(); // opened again: what waited for a free field
     this.offer();
   }
 
@@ -140,16 +147,20 @@ export class UnsentKeeper {
     if (!this.open) return;
     const p = this.h.place();
     if (p === undefined) return;
+    if (this.who !== this.h.account()) this.accountChanged(); // (the one supposed at start is not signed in)
     if (p !== null && !this.slot) this.bind(p);
     else if (p !== null && this.slot!.project !== p) {
       const from = this.slot!.project;
       this.slot!.project = p;
       const [had, has] = [from, p].map((x) => x.startsWith(SHARED));
-      // Saved for the first time, sharing began or ended: what waits for the project goes along. (Not „Uložit jako“: another file.)
-      if (had !== has || from.startsWith(NOWHERE)) this.h.store.move(from, p);
+      // Saved for the first time, sharing began or ended: what waits for the project goes along. Not „Uložit jako“
+      // (another file), nor a collaborator's project left: that one goes on without this window.
+      if (from.startsWith(NOWHERE) || (had !== has && !p.startsWith(NOWHERE) && (has || this.own))) this.h.store.move(from, p);
       // Known only now: the backup's own id, a shared project joined.
       if (from.startsWith(NOWHERE) && (has || p.startsWith(NOWHERE))) this.take();
     }
+    this.own = this.h.own();
+    if (this.slot) this.slot.file = this.h.file();
     for (const [f, d] of this.homeless) {
       const kind = kindOf(f)!;
       if (!this.h.there(kind, idOf(f)) || !this.put(f, d)) continue; // brought back
@@ -181,6 +192,7 @@ export class UnsentKeeper {
 
   private bind(place: string) {
     this.slot = this.h.store.slot(place, (this.who = this.h.account()));
+    this.slot.file = this.h.file();
     this.write();
     this.take();
   }

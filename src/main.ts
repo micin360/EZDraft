@@ -2991,7 +2991,7 @@ const cloud = new CloudController({
   keepUnsaved: (p, title, replace, same) => keepUnsaved(p, title, replace, same),
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
   finishEditing: () => {
-    lostTexts = unsentTexts(true).filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
+    lostTexts = unsentTexts().filter((t) => !cloud.signingOut || !agreedLoss.includes(t)); // (signed out elsewhere: nothing was agreed to)
     unsentKeeper?.leave(); // what is written stays its account's
     finishEditing();
   },
@@ -3033,7 +3033,7 @@ const cloud = new CloudController({
   mayCloseShared: async (uid, stored, seen) => {
     agreedLoss = [];
     // What is written and not sent goes with the project (#758).
-    const texts = unsentTexts(true);
+    const texts = unsentTexts();
     if (texts.length) {
       const lost = await chooseAction(
         'Zavřít projekt s rozepsaným textem?',
@@ -3260,6 +3260,7 @@ const hub = new ProjectsHub({
     if (!store.readOnly) void cloud.reconnect(true);
     hub.hide();
     showView(state.view);
+    unsentKeeper?.loaded(); // (what waited for a free field)
     if (state.view === 'editor') editor.focusStart();
     showRestoredNote();
   },
@@ -3505,6 +3506,8 @@ const writtenTexts = (): string[] =>
 /** … that would be lost: what is kept in this device comes back with its project (#827). `leaving` = with the project closed, the window stays. */
 const unsentTexts = (leaving = false): string[] =>
   unsentKeeper?.safe(leaving) ? unsentNames({ comment: false, message: false, item: false, task: false, forms: writtenForms() }) : writtenTexts();
+/** Until the start learns who is signed in (without a network it may not): the one signed in last, as with its settings. */
+let accountTold = false;
 unsentKeeper = new UnsentKeeper({
   store: new UnsentStore({ storage: storageOf('localStorage'), locks: lockApiFrom(window) }),
   place: () => {
@@ -3514,20 +3517,25 @@ unsentKeeper = new UnsentKeeper({
     if (pid) return `shared:${pid}`;
     return store.locKey ?? (writer.showingSample && !state.dirty ? null : `mem:${writer.id}`);
   },
-  account: currentAccount,
+  file: () => (state.project.share ? store.locKey : null),
+  own: () => !!state.project.share,
+  account: () => currentAccount() ?? (accountTold || !wasSignedIn() ? null : (lastAccount()?.uid ?? null)),
   there: (kind, id) => (kind === 'comment' ? draftItemThere(id) : state.scenes.some((s) => s.id === id)),
   counts: (key) => remoteGone.has(key) || draftItemThere(key),
   waits: () => !!state.project.share || !!cloud.shownGuestPid,
   views: { chat: () => chatApp?.chat, work: () => workApp?.view, breakdown: () => breakdown },
   offer: ({ field, text }) => offerGone(field, text),
   unoffer: (field) => void unsay(goneKind(field)),
-  waiting: (names) => showNotice(`V zařízení čeká k tomuto projektu ještě jiný rozepsaný text (${names.join(', ')}). Jeho pole je už vyplněné, vrátí se do něj, až ho uvolníte a projekt znovu otevřete.`, 0),
+  waiting: (names) => showNotice(`V zařízení čeká k tomuto projektu ještě jiný rozepsaný text (${names.join(', ')}). Jeho pole je už vyplněné, vrátí se do něj, až ho uvolníte a projekt znovu otevřete.`, 0, 0, undefined, undefined, true),
   putAway: (kept) =>
     kept
       ? showNotice('Rozepsaný text zůstal v tomto zařízení u účtu, který ho napsal. Po jeho přihlášení bude zpátky ve svém poli.', 0)
       : showUrgent('Rozepsaný text se nepodařilo uložit do tohoto zařízení a odhlášením účtu se ztratil.', true),
 });
-onAccountChange(() => unsentKeeper?.accountChanged());
+onAccountChange(() => {
+  accountTold = true;
+  unsentKeeper?.accountChanged();
+});
 /** Signing out with a project that stays open: its texts leave the fields, asked when they could not be stored. */
 async function mayLoseDrafts(signal: AbortSignal): Promise<boolean> {
   if (cloud.copyOwner || unsentKeeper?.safe()) return true; // (a project that closes: mayCloseShared)
@@ -4058,6 +4066,7 @@ function currentProject(): Project {
 
 /** Shows a project; `same` = the open one again (a newer version of it): what is written and not sent stays (#761). */
 function loadProject(p: Project, same = false) {
+  if (!same) unsentKeeper?.leave(true); // first of all: what follows already changes the place
   const had = same ? discussed(state.project) : null;
   versionClock.reset();
   // A version on opening – also the project restored at start (if it differs from the last one), once
@@ -4103,7 +4112,6 @@ function loadProject(p: Project, same = false) {
   footnotes.close(true);
   // Pages prepared for printing hold the previous project's text (D-204).
   document.getElementById('print-root')?.replaceChildren();
-  if (!same) unsentKeeper?.leave(true);
   const was = state.project;
   state.project = p;
   if (!same) anotherProject();

@@ -24,6 +24,8 @@ export type Drafts = Record<string, Draft>;
 interface Rec {
   v: 1;
   project: string;
+  /** The file of a shared project (`project` is the shared one): found by either, sharing may begin or end elsewhere. */
+  file?: string;
   owner: string | null;
   /** When it was written last. */
   at: number;
@@ -46,7 +48,7 @@ function parse(raw: string | null): Rec | null {
     if (r.owner !== null && typeof r.owner !== 'string') return null;
     const d: Drafts = {};
     for (const [k, x] of Object.entries(r.d)) if (isObj(x) && typeof x.t === 'string' && x.t.trim()) d[k] = { t: x.t, ...(x.q !== undefined ? { q: x.q } : {}), ...(typeof x.c === 'string' ? { c: x.c } : {}) };
-    return { v: 1, project: r.project, owner: r.owner, at: r.at, ...(typeof r.seen === 'number' ? { seen: r.seen } : {}), d };
+    return { v: 1, project: r.project, ...(typeof r.file === 'string' ? { file: r.file } : {}), owner: r.owner, at: r.at, ...(typeof r.seen === 'number' ? { seen: r.seen } : {}), d };
   } catch {
     return null;
   }
@@ -54,6 +56,8 @@ function parse(raw: string | null): Rec | null {
 
 /** The record of one window for the project it shows. */
 export class UnsentSlot {
+  /** The file of a shared project. */
+  file: string | null = null;
   private last = '';
   private ok = true;
   private release: (() => void) | null = null;
@@ -73,14 +77,15 @@ export class UnsentSlot {
   /** True = all of it is on the device. */
   save(d: Drafts): boolean {
     const empty = !Object.keys(d).length;
-    const now = empty ? '' : JSON.stringify([this.project, this.owner, d]);
-    if (this.ok && now === this.last) return true;
+    const now = empty ? '' : JSON.stringify([this.project, this.file, this.owner, d]);
     const { storage } = this.o;
     try {
+      // (Still there: the browser's data may be erased under a running window.)
+      if (this.ok && now === this.last && (empty || storage?.getItem(UNSENT_PREFIX + this.id))) return true;
       if (empty) storage?.removeItem(UNSENT_PREFIX + this.id);
       else {
         if (!storage) throw new Error('no storage');
-        storage.setItem(UNSENT_PREFIX + this.id, JSON.stringify({ v: 1, project: this.project, owner: this.owner, at: this.o.now(), d } satisfies Rec));
+        storage.setItem(UNSENT_PREFIX + this.id, JSON.stringify({ v: 1, project: this.project, ...(this.file ? { file: this.file } : {}), owner: this.owner, at: this.o.now(), d } satisfies Rec));
       }
       this.last = now;
       this.ok = true;
@@ -151,7 +156,8 @@ export class UnsentStore {
    * `left` = its field has another text already: it waits on.
    */
   async take(slot: UnsentSlot, still: () => boolean, give: (d: Drafts) => string[], all: () => Drafts): Promise<{ held: boolean; left: string[] }> {
-    const mine = (r: Rec | null): r is Rec => !!r && sameProject(r.project, slot.project) && (r.owner === null || r.owner === slot.owner);
+    const at = [slot.project, slot.file].filter((x) => x !== null);
+    const mine = (r: Rec | null): r is Rec => !!r && [r.project, r.file].some((x) => !!x && at.some((y) => sameProject(x, y))) && (r.owner === null || r.owner === slot.owner);
     const found = this.ids()
       .filter((id) => id !== slot.id)
       .map((id) => ({ id, r: this.read(id) }))
@@ -184,6 +190,7 @@ export class UnsentStore {
     for (const id of this.ids()) {
       const r = this.read(id);
       if (r && sameProject(r.project, from)) this.write(id, { ...r, project: to });
+      else if (r?.file && sameProject(r.file, from)) this.write(id, { ...r, file: to });
     }
   }
 
