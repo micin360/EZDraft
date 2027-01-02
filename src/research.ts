@@ -42,7 +42,7 @@ import { formatBibliography, formatInText, yearLetters, type Run } from './citat
 import { rebaseOrder } from './shots';
 import { fold, isLive, textBacklinks } from './notelinks';
 import { mergeSpans, shiftMany, type Span } from './textmarks';
-import { rebaseFields } from './undorebase';
+import { noteDone, rebaseFields } from './undorebase';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
 
@@ -583,6 +583,7 @@ export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 
     set.set(k, v);
   }
   writeResearch(p, set);
+  noteDone(from, to, cur, set, /^(note|ref):/);
   return true;
 }
 

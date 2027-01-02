@@ -14,7 +14,7 @@
 import type { BannerKind, ShootingDay, ShootingSchedule, StripItem } from './types';
 import { stableStringify } from './cloud/engine';
 import { ensureRanks } from './schedule';
-import { rebaseJson } from './undorebase';
+import { noteDone, rebaseJson } from './undorebase';
 
 export type ScheduleEntries = Map<string, string>;
 type Change = Map<string, string | undefined>;
@@ -226,6 +226,7 @@ export function applyScheduleStep(s: ShootingSchedule, step: ScheduleStep, dir: 
   if ([...set].every(([k, v]) => cur.get(k) === v) && [...orders].every(([k, v]) => cur.get(k) === JSON.stringify(v))) return no(WHY.changed);
 
   write(s, set, orders, placed, to);
+  noteDone(from, to, cur, set, /^(day|strip):/);
   const made = scheduleEntries(s);
   const ranks: [string, string, string][] = [];
   const put: [string, string, string][] = [];

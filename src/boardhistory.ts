@@ -15,7 +15,7 @@ import type { Beat, BeatBoardData, BeatTags, CanvasLink, ChronoEntry, Comment, S
 import { CHRONO_LABEL_MAX, hasOwn, LINK_LABEL_MAX, safeKey, SEQ_NAME_MAX } from './types';
 import { boardWorkPartial, type WorkMark } from './workdata';
 import { stableStringify } from './cloud/engine';
-import { rebaseJson } from './undorebase';
+import { type Fields, noteDone, rebaseFields, rebaseJson } from './undorebase';
 
 /** key -> value (JSON text; for `img:` the image data itself). Missing key = item doesn't exist. */
 export type Entries = Map<string, string>;
@@ -231,11 +231,26 @@ const TEXTS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 function rebaseEntry(k: string, from: string | undefined, to: string | undefined, cur: string | undefined): string | null {
   const [kind] = split(k);
   if (!hasOwn(TEXTS, kind)) return null;
-  // The ends of a link and the place of a sequence or in the chronology make sense only together: never from two.
-  const place = (v: string | undefined) => stableStringify({ ...(JSON.parse(v ?? '{}') as object), ...(kind === 'seq' ? { n: '' } : { l: '' }) });
-  if (/^(link|seq|chr)$/.test(kind) && place(from) !== place(to) && place(from) !== place(cur)) return null;
+  // The ends of a link and the place of a sequence make sense only together: never from two.
+  const whole = kind === 'link' ? ['f', 't'] : kind === 'seq' ? ['a', 's', 'l'] : [];
+  const place = (v: string | undefined) => JSON.stringify(whole.map((f) => (JSON.parse(v ?? '{}') as Record<string, unknown>)[f] ?? null));
+  if (place(from) !== place(to) && place(from) !== place(cur)) return null;
   const v = rebaseJson(from, to, cur, TEXTS[kind]);
   return v === cur ? null : v; // (somebody did the same already)
+}
+
+/**
+ * A collaborator changed the item during the gesture (`made` -> `base`): where Zpět of the whole gesture goes – the
+ * state before it (`was`) with their change; what both changed stays theirs.
+ */
+function dragStart(k: string, was: string | undefined, made: string | undefined, base: string | undefined): string | undefined {
+  const [kind] = split(k);
+  if (made === base || made === undefined || base === undefined || !hasOwn(TEXTS, kind)) return was;
+  // (A card put into the chronology by the gesture: with their label it stays there.)
+  if (was === undefined) return kind === 'chr' ? base : was;
+  if (kind === 'link' || kind === 'seq') return rebaseEntry(k, made, was, base) ?? base;
+  const [m, w, b] = [made, was, base].map((x) => JSON.parse(x) as Fields);
+  return stableStringify(Object.keys({ ...m, ...w }).reduce((o, f) => rebaseFields({ [f]: m[f] }, { [f]: w[f] }, o, TEXTS[kind]) ?? o, b));
 }
 
 export class BoardHistory {
@@ -290,10 +305,8 @@ export class BoardHistory {
         if (this.undoStack.length > this.limit) this.undoStack.shift();
       }
       for (const k of changed) {
-        const [was, made, base] = [this.open.before.get(k), this.open.after.get(k), this.base.get(k)];
-        if (!this.open.before.has(k)) this.open.before.set(k, base);
-        // A collaborator changed the item during the gesture: their change is no part of the step (D-278).
-        else if (made !== base && hasOwn(TEXTS, split(k)[0]) && was !== undefined && made !== undefined && base !== undefined) this.open.before.set(k, rebaseEntry(k, made, was, base) ?? base);
+        const { before, after } = this.open;
+        before.set(k, before.has(k) ? dragStart(k, before.get(k), after.get(k), this.base.get(k)) : this.base.get(k));
         this.open.after.set(k, cur.get(k));
       }
       this.redoStack = [];
@@ -336,8 +349,7 @@ export class BoardHistory {
     if (!top) return null;
     if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
     const step = this.undoStack.pop()!;
-    this.redoStack.push(step);
-    return this.flip(b, step.after, step.before);
+    return this.flip(b, step.after, step.before, () => this.redoStack.push(step));
   }
 
   redo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
@@ -345,15 +357,14 @@ export class BoardHistory {
     if (!top) return null;
     if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
     const step = this.redoStack.pop()!;
-    this.undoStack.push(step);
-    return this.flip(b, step.before, step.after);
+    return this.flip(b, step.before, step.after, () => this.undoStack.push(step));
   }
 
-  /** Puts `to` back for every entry whose current value is still `from`, else the change `from` -> `to` alone. */
-  private flip(b: BeatBoardData, from: Change, to: Change): UndoResult {
+  /** Puts `to` back for every entry whose current value is still `from`, else the change `from` -> `to` alone. `done`: something was. */
+  private flip(b: BeatBoardData, from: Change, to: Change, done: () => void): UndoResult {
     const cur = boardEntries(b);
     const set: Change = new Map();
-    let skipped = 0;
+    const left: string[] = [];
     // A beat is removed only when nothing that belongs to it changed since the step (discussion,
     // image, canvas position, card type) – else removing it would take that work with it.
     const blocked = new Set<string>();
@@ -391,10 +402,16 @@ export class BoardHistory {
       if (cur.get(`wrk:q:${k.slice(4)}`) !== from.get(`wrk:q:${k.slice(4)}`)) blocked.add(k);
     }
     const owner = (k: string) => (k.startsWith('wrk:c:') ? k.slice(6) : /^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    // A card never goes back into a line a collaborator deleted meanwhile.
+    const laneOf = (v: string | undefined) => (v === undefined ? undefined : (JSON.parse(v) as Partial<Beat>).laneId);
+    const lostLane = (k: string, v: string | undefined) => {
+      const lane = k.startsWith('beat:') && cur.has(k) && laneOf(v) !== laneOf(from.get(k)) ? laneOf(v) : undefined;
+      return lane !== undefined && !cur.has(`lane:${lane}`) && to.get(`lane:${lane}`) === undefined;
+    };
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
-      const now = blocked.has(owner(k)) || blocked.has(k) ? null : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
-      if (now === null) skipped++;
+      const now = blocked.has(owner(k)) || blocked.has(k) ? null : lostLane(k, v) ? null : cur.get(k) === from.get(k) ? v : rebaseEntry(k, from.get(k), v, cur.get(k));
+      if (now === null) left.push(k);
       else set.set(k, now);
     }
     // A beat brought back gets its discussion back.
@@ -407,6 +424,14 @@ export class BoardHistory {
     this.base = boardEntries(b);
     this.open = null;
     this.fresh = false;
-    return { applied: [...set.keys()].filter((k) => !k.startsWith('com:')).length, skipped };
+    // What was left alone is no part of the step any more: the opposite direction must not do it either.
+    noteDone(from, to, cur, set, /^(?!com:)/);
+    for (const k of left) {
+      from.delete(k);
+      to.delete(k);
+    }
+    const applied = [...set.keys()].filter((k) => !k.startsWith('com:')).length;
+    if (applied) done();
+    return { applied, skipped: left.length };
   }
 }

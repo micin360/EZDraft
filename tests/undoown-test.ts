@@ -179,6 +179,21 @@ for (const T of TEXTS) {
     a.theirs(put(`${NOW} tam`));
     eq(`${T.name}: written into an empty field, they went on`, [a.step('undo'), get()], ['skipped', `${NOW} tam`]);
   }
+  // Znovu meets them as well.
+  for (const [theirs, what] of [['Ta jde pomaleji domu sama', 'wrote into it'], ['', 'cleared the field']]) {
+    const { a, put, get } = start();
+    a.mine(put(NOW));
+    a.step('undo');
+    a.theirs(put(theirs));
+    eq(`${T.name}: after Zpět they ${what} – Znovu skipped`, [a.step('redo'), get(), a.step('redo')], ['skipped', theirs, 'none']);
+  }
+  {
+    const { a, put, p } = start();
+    a.mine(put(NOW));
+    a.step('undo');
+    a.theirs(T.drop);
+    eq(`${T.name}: after Zpět they deleted the item – Znovu skipped`, a.step('redo'), 'skipped');
+  }
   const [k, v, w] = T.other;
   {
     const { a, put, get, p } = start();
@@ -252,6 +267,38 @@ for (const T of TEXTS) {
   h.redo(b);
   eq('… and again', [b.beats[0].start, b.beats[0].text], [8, 'kolega']);
 }
+// Dragged into another line at another time, they change the time: the line goes back, the time stays theirs
+{
+  const { beatBoard: b } = project();
+  const h = new BoardHistory(100);
+  h.reset(boardEntries(b));
+  const x = b.beats[0];
+  h.record();
+  Object.assign(x, { start: 5, laneId: 'lane2' });
+  h.commit(boardEntries(b));
+  x.start = 20;
+  h.external(boardEntries(b), true);
+  x.start = 8;
+  h.commit(boardEntries(b));
+  h.undo(b);
+  eq('a card both drag: the line is mine, the time theirs', [x.laneId, x.start], ['lane1', 20]);
+}
+// A card put into the chronology by a drag, they give it a label meanwhile
+{
+  const { beatBoard: b } = project();
+  const id = b.beats[1].id;
+  const h = new BoardHistory(100);
+  h.reset(boardEntries(b));
+  h.record();
+  b.canvas.chrono![id] = { o: 'm' };
+  h.commit(boardEntries(b));
+  b.canvas.chrono![id] = { o: 'm', l: 'kolega' };
+  h.external(boardEntries(b), true);
+  b.canvas.chrono![id] = { o: 'q', l: 'kolega' };
+  h.commit(boardEntries(b));
+  h.undo(b);
+  eq('a card put into the chronology, labelled by them: the label stays', b.canvas.chrono![id], { o: 'm', l: 'kolega' });
+}
 // … and when they move it as well, Zpět goes to their place
 {
   const { beatBoard: b } = project();
@@ -270,11 +317,101 @@ for (const T of TEXTS) {
   eq('a card both drag: Zpět of mine leaves theirs', [b.beats[0].start, b.beats[0].text], [20, 'kolega']);
 }
 
+// What Zpět left to them, Znovu leaves too
+{
+  const p = project();
+  const a = board(p);
+  const c = () => p.beatBoard.beats[0];
+  const was = 'Eva odejde. Adam zustane.';
+  c().text = was;
+  a.theirs(() => undefined);
+  a.mine(() => void (c().text = 'Eva odejde. V noci prsi. Adam zustane.'));
+  a.theirs((q) => void (q.beatBoard.beats[0].text = `V noci prsi. ${was}`));
+  eq('a sentence they moved: Zpět skipped, Znovu does not write it twice', [a.step('undo'), a.step('redo'), c().text], ['skipped', 'none', `V noci prsi. ${was}`]);
+}
+{
+  const p = project();
+  const a = board(p);
+  const c = () => p.beatBoard.beats[0];
+  a.mine(() => {
+    c().laneId = 'lane2';
+    c().start = 20;
+  });
+  a.theirs((q) => void (q.beatBoard.beats[0].laneId = 'lane1'));
+  eq('they took back one field: Zpět the other one', [a.step('undo'), c().laneId, c().start], ['ok', 'lane1', 1]);
+  eq('… and Znovu only that too', [a.step('redo'), c().laneId, c().start], ['ok', 'lane1', 20]);
+}
+{
+  const p = project();
+  const a = board(p);
+  a.mine(() => p.beatBoard.beats.forEach((x) => (x.color = '#111111')));
+  a.theirs((q) => void (q.beatBoard.beats[1].color = '#222222'));
+  a.step('undo');
+  a.theirs((q) => void (q.beatBoard.beats[1].color = '#111111'));
+  const colors = () => p.beatBoard.beats.map((x) => x.color);
+  eq('two cards, one left to them: Znovu and Zpět leave it as well', [a.step('redo'), colors(), a.step('undo'), colors()], ['ok', ['#111111', '#111111'], 'ok', ['', '#111111']]);
+}
+{
+  const p = project();
+  const a = board(p);
+  a.mine(() => void (p.beatBoard.beats[1].laneId = 'lane1'));
+  a.theirs((q) => void (q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'lane2')));
+  eq('a card is not put back into a line they deleted', [a.step('undo'), p.beatBoard.beats[1].laneId], ['skipped', 'lane1']);
+}
+{
+  const p = project();
+  const a = board(p);
+  const l = () => p.beatBoard.canvas.links!.l1;
+  const [x, y] = p.beatBoard.beats.map((b) => b.id);
+  const z = newBeat(p.beatBoard, 'lane3', 3, { title: 'Z' }).id;
+  a.theirs(() => undefined);
+  a.mine(() => void (l().t = z));
+  a.theirs((q) => void (q.beatBoard.canvas.links!.l1 = { f: y, t: z }));
+  eq('a link: I moved one end, they the other – skipped', [a.step('undo'), l().f, l().t], ['skipped', y, z]);
+  a.mine(() => void (l().k = 'setup'));
+  a.theirs((q) => void (q.beatBoard.canvas.links!.l1 = { f: z, t: y, k: 'setup' }));
+  eq('a link: my kind, they turned it round – both', [a.step('undo'), l().f, l().t, l().k ?? null, x === y], ['ok', z, y, null, false]);
+}
+// Several items in one step: shots and translations all or nothing
+{
+  const p = project();
+  p.shots!.push({ ...p.shots![0], id: 'z2' });
+  const a = shots(p);
+  a.mine(() => p.shots!.forEach((s) => (s.size = 'ms')));
+  a.theirs(() => void (p.shots![1].size = 'cu'));
+  eq('shots: one of two changed by them – neither goes back', [a.step('undo'), p.shots!.map((s) => s.size)], ['skipped', ['ms', 'cu']]);
+}
+{
+  const p = project();
+  p.translations!.push({ ...p.translations![0], id: 'de:a1', l: 'de' });
+  const h = new TrHistory();
+  const now = () => trEntries(p, ['en:a1', 'de:a1']);
+  const before = now();
+  p.translations!.forEach((t) => (t.text = 'moje'));
+  h.record(before, now());
+  p.translations![1].text = 'kolega';
+  eq('translations: one of two changed by them – neither goes back', [h.undo(p), p.translations!.map((t) => t.text)], ['skipped', ['moje', 'kolega']]);
+}
+// Spaces at the end are tidied away when written back: no change of anybody
+{
+  const p = project();
+  const a = shots(p);
+  const s = () => p.shots![0];
+  a.mine(() => void (s().name = 'Prijezd '));
+  a.mine(() => void (s().name = 'Prijezd auta'));
+  eq('a pause after a space: both steps back', [a.step('undo'), a.step('undo'), s().name], ['ok', 'ok', '']);
+  eq('… and again', [a.step('redo'), a.step('redo'), s().name], ['ok', 'ok', 'Prijezd auta']);
+}
+
 // --- the shared function
 const T1 = { t: 100 };
 const f = (from: string, to: string, cur: string) => rebaseFields({ t: from }, { t: to }, { t: cur }, T1)?.t ?? null;
 eq('a time changed by both is never a third one', f('14:00', '14:30', '15:00'), null);
 eq('a shot number neither', f('12A', '12B', '13A'), null);
+eq('a sum with spaces neither', [f('20 000 Kc', '10 000 Kc', '20 500 Kc'), f('2 3/8 strany', '1 3/8 strany', '2 5/8 strany'), f('3. 5.', '4. 5.', '3. 6.')], [null, null, null]);
+eq('one of two same lines deleted by them: not certain which', f('rychle jde\nrychle jde', 'pomalu jde\nrychle jde', 'rychle jde'), null);
+eq('… and one added', f('a x\nq\nb y', 'a x\nq\nc y', 'a x\na x\nq\nb y'), 'a x\na x\nq\nc y');
+eq('the nearest word on the left rewritten: not certain', f('a b c d e f', 'a b X d e f', 'z a Q c d e f g'), null);
 eq('a word with a digit next to other words: put together', f('Den 1 doma', 'Den 2 doma', 'Den 1 doma venku'), 'Den 2 doma venku');
 eq('one word without digits: by the place', f('nejkrasnejsi', 'krasnejsi', 'nejkrasnejsich'), 'krasnejsich');
 eq('the nearest word rewritten, and more elsewhere: not certain', f('a b c d e f', 'a b X d e f', 'z a b c Q e f g'), null);
