@@ -33,8 +33,8 @@ export interface FocusHost {
 
 /** The statuses in the global bar whose errors are said while it is hidden (D-167: never lost unseen). */
 const STATUSES = ['save-status', 'sync-status'] as const;
-/** Bars above the page: another window's lock (D-071), the Drive trash (D-260). */
-const BANNERS = ['lock-banner', 'trash-banner'] as const;
+/** Bars above the page: another window's lock (D-071), the Drive trash (D-260), a newer version on Drive (D-272). */
+const BANNERS = ['lock-banner', 'trash-banner', 'news-banner'] as const;
 
 /** The side panels and the edge each shows at (D-088: ScriptNotes on the left, the others on the right). */
 const PANELS: readonly (readonly [string, Edge])[] = [

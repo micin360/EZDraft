@@ -79,7 +79,7 @@ const items = () => [...panel.querySelectorAll<HTMLElement>('li.chat-msg')];
 const texts = () => items().map((li) => li.querySelector('.chat-text')?.textContent);
 
 // The page around it (#819): the bars above and below the workspace are never under the panel.
-document.body.insertAdjacentHTML('beforeend', '<header id="toolbar"></header><div id="lock-banner"></div><div id="trash-banner"></div><div id="main"></div><div id="notice"></div><footer id="statusbar"></footer>');
+document.body.insertAdjacentHTML('beforeend', '<header id="toolbar"></header><div id="lock-banner"></div><div id="trash-banner"></div><div id="news-banner"></div><div id="main"></div><div id="notice"></div><footer id="statusbar"></footer>');
 const box = (id: string, top: number, bottom: number) => (document.getElementById(id)!.getBoundingClientRect = () => ({ top, bottom, height: bottom - top, left: 0, right: 1280, width: 1280, x: 0, y: top }) as DOMRect);
 const at = () => [panel.style.top, panel.style.bottom];
 const H = window.innerHeight;
@@ -94,7 +94,7 @@ await settle();
   box('main', 88 + 62 + 60, H - 28 - 50); // two bars above, a message below
   sized?.();
   eq('#819 the chat starts under the bars above the page and ends over the message below it', [plain, at()], [['88px', '28px'], ['210px', '78px']]);
-  eq('… whatever of them comes or goes', ['lock-banner', 'trash-banner', 'main', 'notice'].filter((x) => !watched.includes(x)), []);
+  eq('… whatever of them comes or goes', ['lock-banner', 'trash-banner', 'news-banner', 'main', 'notice'].filter((x) => !watched.includes(x)), []);
   // The focus mode: the status bar is fixed over the page.
   box('main', 62, H);
   sized?.();
