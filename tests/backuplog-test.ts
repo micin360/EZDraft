@@ -637,7 +637,8 @@ for (const [n, change] of [['programem', (c: string) => c.replace('původní', '
   W.type('bez obrázku');
   await W.go(2500);
   await W.backups.settled();
-  await wait(10);
+  await wait(30);
+  eq('a big project made small: its row goes once nothing names it', await db.docs.where('key').startsWith('wbak').count(), 0);
   W.kill(disk);
   const N = open('GDn');
   await N.opener.restoreLast();
