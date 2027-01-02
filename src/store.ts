@@ -2879,6 +2879,11 @@ export class ProjectStore {
     if (!work && this.pending && this.loc.kind === 'local') this.sameAt = this.edits;
   }
 
+  /** The save failed only because the file is gone, and nothing was unsaved (`restoredFromBackup`): may be left without a question. */
+  get goneUnchanged(): boolean {
+    return !this.pending && this.edits === this.sameAt && this.error === FILE_MISSING_MSG;
+  }
+
   /** Writes the project to its location now (Drive: to the local database + outbox). */
   async save(): Promise<boolean> {
     clearTimeout(this.timer);
@@ -3017,13 +3022,11 @@ export class ProjectStore {
    * saves again. `still`: checked right before saving – false (e.g. another project is being opened,
    * the location may already be the new one) = nothing is saved. True = the current content is at
    * the project's location – an edit made while that save was writing is saved too (`flush`, #34 G4):
-   * closing the window, Save as, working on a copy and switching projects never leave it behind. Also true when
-   * the file is gone and nothing was unsaved (`restoredFromBackup`).
+   * closing the window, Save as, working on a copy and switching projects never leave it behind.
    */
   async saveCurrent(still: () => boolean = () => true): Promise<boolean> {
     if (this.saving) await this.saving.catch(() => false);
-    if (!still()) return false;
-    if (!(await this.save())) return still() && !this.pending && this.error === FILE_MISSING_MSG;
+    if (!still() || !(await this.save())) return false;
     return this.flush(still);
   }
 

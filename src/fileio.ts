@@ -374,8 +374,7 @@ export async function setWindowTitle(title: string) {
   while (windowTitle !== wantedTitle) {
     const now = wantedTitle;
     try {
- 
-       const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().setTitle(now);
       windowTitle = now;
     } catch {

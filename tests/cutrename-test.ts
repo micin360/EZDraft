@@ -849,12 +849,14 @@ native = true;
     await w.store.saveAsLocal(undefined, async () => undefined);
     await w.store.createLocal('Vetev', TMP);
     eq('#848 a copy of a colleague’s project, a branch: told once each', made, [`${TMP}/Od kolegy/Od kolegy${EXT}`, `${TMP}/Vetev/Vetev${EXT}`]);
-    const { addRecent, recentFiles } = await import('../src/templates');
+    const { addRecent, listedItself, recentFiles } = await import('../src/templates');
+    const B = 'C:\\Dokumenty\\AIDraft';
+    eq('#848 listed by the Projects page itself: only a folder right in Documents/AIDraft', [`${B}\\Film\\Film.aidraft.json`, `c:/dokumenty/aidraft/Film/Film.aidraft.json`, `${B}\\Filmy\\Film\\Film.aidraft.json`, `${B}\\Film.aidraft.json`, `${B} stare\\Film\\Film.aidraft.json`, 'D:\\Film\\Film.aidraft.json'].map((p) => listedItself(p, B)), [true, true, false, false, false, false]);
     localStorage.removeItem('aidraft.recent');
     addRecent('D:\\Hry\\Nova\\Nova.aidraft.json', 'Nova.aidraft.json');
     addRecent('d:/Hry/Nova/Nova.aidraft.json', 'Nova.aidraft.json');
     eq('#848 a file is among the recent ones once, however its path is written', recentFiles().map((r) => r.path), ['d:/Hry/Nova/Nova.aidraft.json']);
-    eq('#848 main.ts: outside Documents/AIDraft', [main.includes('madeFile: (path) => noteRecent(path),'), main.includes('if (!within(path, await store.localBase())) addRecent(path, baseName(path));'), main.includes('holdSaves((run) => store.place(run));')], [true, true, true]);
+    eq('#848 main.ts: outside Documents/AIDraft', [main.includes('madeFile: (path) => noteRecent(path),'), main.includes('if (!listedItself(path, await store.localBase())) addRecent(path, baseName(path));'), main.includes('holdSaves((run) => store.place(run));')], [true, true, true]);
   }
   eq('main.ts: a branch beside its project: the same after the access to the folder', /await store\.place\(async \(\) => \{[^\n]*\n[^\n]*uložit větev' \}\)\)\) throw e;\n\s*await store\.createLocal\(title, parent, still\);/.test(main) && main.includes("title: 'Potvrďte přístup ke složce' })"), true);
 }

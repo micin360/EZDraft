@@ -43,7 +43,7 @@ import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
 import { authorTag, noteAccount } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged, settingsWithoutCloud } from './settingsview';
-import { addLibrary, listLibraries, within } from './libraries';
+import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { hasDriveAccess, RefreshTimeout, wasSignedIn } from './cloud/auth';
@@ -135,7 +135,7 @@ import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
 import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
 import { CloudController, TITLE_SEEN_MS, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
-import { addRecent, moveRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
+import { addRecent, listedItself, moveRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { driveHas, FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, DriveTimeout, driveTrashFolder, mayBeDone, readDriveContent, restoreDriveProject, trashDriveProject } from './cloud/drive';
@@ -2691,9 +2691,9 @@ const store: ProjectStore = new ProjectStore({
 }, undefined, { locks: projectLocks });
 // A file being saved through a dialog (an export): the window waits for it as for the project (#840).
 holdSaves((run) => store.place(run));
-/** A project file outside Documents/AIDraft (listed there by itself) goes among the recent ones (#848). */
+/** A project file the Projects page doesn't list by itself goes among the recent ones (#848). */
 async function noteRecent(path: string): Promise<void> {
-  if (!within(path, await store.localBase())) addRecent(path, baseName(path));
+  if (!listedItself(path, await store.localBase())) addRecent(path, baseName(path));
 }
 
 // The open project's file in the Google Drive trash (#731, D-260): a bar of its own, until it is solved.
@@ -2792,7 +2792,7 @@ async function workOnCopy() {
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
-  if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  if (store.pending && !(await store.saveCurrent()) && !store.goneUnchanged && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
   if (!here()) return;
   const lock = cloud.canvasLock();
@@ -6675,7 +6675,7 @@ if (isTauri()) {
       if (state.localEdit) refresh();
       cloud.sendNow(); // the shared project's last edits stay in the device (#742)
     },
-    save: async () => !store.pending || store.saveCurrent(),
+    save: async () => !store.pending || (await store.saveCurrent()) || store.goneUnchanged,
     placed: () => store.placed(),
     unsaved: () => unsavedQuestion({ dirty: () => state.dirty, shared: () => cloud.guestAtClose(state.localEdit), backup: () => writer.settle() }),
     busy: () => store.placing || store.pending || cloud.guestWaits(state.localEdit, () => !state.dirty || writer.settled),

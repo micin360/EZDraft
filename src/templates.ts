@@ -62,6 +62,12 @@ export function recentFiles(): RecentFile[] {
   }
 }
 
+/** The Projects page lists the file by itself: in a folder right in Documents/AIDraft (`base`) – not deeper (#848). */
+export function listedItself(path: string, base: string): boolean {
+  const [file, root] = [localLockKey(path, ''), `${localLockKey(base, '')}/`];
+  return file.startsWith(root) && file.slice(root.length).split('/').length === 2;
+}
+
 export function addRecent(path: string, name: string) {
   // (Once, however its path was written.)
   const key = localLockKey(path, '');

@@ -5,7 +5,7 @@ import { newProject, normalizeProject, Project, STANDARD_GEOMETRY } from './type
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
-import { within } from './libraries';
+import { listedItself } from './templates';
 import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSource } from './scriptimport';
@@ -866,7 +866,7 @@ export async function saveAsStep(h: { save(): Promise<boolean>; still(): boolean
 
 /** What leaving the open project (before another one is opened) needs. */
 export interface LeaveHost {
-  store: Pick<ProjectStore, 'pending' | 'error' | 'readOnly' | 'saveCurrent'>;
+  store: Pick<ProjectStore, 'pending' | 'error' | 'readOnly' | 'saveCurrent'> & Partial<Pick<ProjectStore, 'goneUnchanged'>>;
   /** Leaves the live session of a shared project (nothing when none is open). */
   leave(): Promise<void>;
   /** Back to the live session (the switch was cancelled after leaving it). */
@@ -887,7 +887,7 @@ export const unsavedSwitchQuestion = (error: string | null) =>
 export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
   let accepted = false;
   const saved = async () => {
-    if (!h.store.pending || (await h.store.saveCurrent())) return true;
+    if (!h.store.pending || (await h.store.saveCurrent()) || h.store.goneUnchanged) return true;
     // Accepted already: tried once more quietly (it may work now), never asked again.
     return accepted || (accepted = await h.ask(unsavedSwitchQuestion(h.store.error)));
   };
@@ -1716,7 +1716,7 @@ export class ProjectOpener {
       if (!o.still()) return;
       await this.loadContent({ path, name, content }, o, same);
       // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
-      if (!within(path, await store.localBase())) this.h.addRecent(path, name);
+      if (!listedItself(path, await store.localBase())) this.h.addRecent(path, name);
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return this.rejoinIf(o);
       this.h.attempts.fail(o);

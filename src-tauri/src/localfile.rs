@@ -836,7 +836,7 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::ffi::c_void;
-    use std::fs::{self, File, OpenOptions};
+    use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
@@ -897,8 +897,8 @@ mod sys {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        drop(o); // (the name goes with its last handle)
-        Ok(fs::symlink_metadata(old).is_err())
+        // (The name goes with its last handle – a moment later when another program, e.g. an antivirus, has it open.)
+        Ok(true)
     }
 
     const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x2;
