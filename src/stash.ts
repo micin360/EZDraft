@@ -102,7 +102,7 @@ export function marksToStash(p: Project, same: readonly StashSame[], now: readon
   return () => {
     const put = (id: string, its: string) => {
       const x = revs.get(id);
-      if (x?.text === its) keepRev(p, id, orNone(x.rev, (p.revisions.marks as Record<string, BlockRevision | undefined>)[stashRevKey(id)]));
+      if (x?.text === its) keepRev(p, id, orNone(x.rev, marks[stashRevKey(id)] ?? marks[id]));
     };
     for (const it of stashOf(p).items) if (it.omit) put(it.id, it.heading ?? '');
     for (const x of stashOf(p).paras) put(x.id, x.text);
@@ -657,6 +657,8 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
     if (!k.startsWith('r:') || stay.has(id) || (want !== undefined && cur.get(k) !== from.get(k))) continue;
     keepRev(p, id, want === undefined ? undefined : (JSON.parse(want) as BlockRevision));
   }
+  // (Also a „none“ kept since the step.)
+  for (const k of remove) keepRev(p, k.slice(2), undefined);
   // Paragraphs kept (changed meanwhile) whose item the step removed: the item stays – never hidden text.
   for (const id of new Set(s.paras.map((x) => x.s))) {
     if (s.items.some((x) => x.id === id)) continue;

@@ -472,6 +472,34 @@ view.returnItem(item());
 refresh();
 eq('an older file: a paragraph returned has its marks', of('b'), ['b Venku prší a hřmí.|6-10-r2']);
 
+// … returned, the marks taken off by a colleague, taken back: they stay off.
+await load(false);
+take('b');
+refresh();
+p.revisions.marks = { ...clone(OLD) };
+await reopen();
+backToEnd();
+refresh();
+delete p.revisions.marks.b;
+ed.undo();
+refresh();
+await reopen();
+backToEnd();
+refresh();
+eq('an older file: returned, its marks taken off, Zpět, returned', of('b'), ['b Venku prší a hřmí.|']);
+
+// A letter written in the item and deleted there, then Zpět of putting it aside: nothing is left behind.
+await load(true, SCRIPT, {});
+take('b');
+refresh();
+inDoc((doc) => {
+  doc.setBlock('b', 'action', 'Venku prší a hřmí.X');
+  doc.setBlock('b', 'action', 'Venku prší a hřmí.');
+});
+ed.undo();
+refresh();
+eq('out of the stash nothing of the marks is left there', [p.stash!.paras.length, Object.keys(p.revisions.marks).filter((k) => k.startsWith('stash:'))], [0, []]);
+
 // … and once its colours are gone in the item, the old ones do not come back.
 await load(false);
 take('b');
