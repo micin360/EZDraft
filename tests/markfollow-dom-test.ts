@@ -8,6 +8,12 @@ import type { Block, Project } from '../src/types';
 import { rndFrom } from './rnd';
 import { cpuMs } from './cputime';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  o.value = value ?? text;
+  return o;
+};
 const { ScriptEditor } = await import('../src/editor');
 const { ScriptNotes } = await import('../src/scriptnotes');
 const { carry, moveMarks } = await import('../src/anchormove');
@@ -200,6 +206,11 @@ const exchange = (x: Device, y: Device) => {
   }
 };
 
+/** Where the jump to a note goes: what is shown, not what the project has. */
+const shown = (x: Device, i = 0) => {
+  x.notes.reveal(x.p.notes[i].id);
+  return x.ed.selectionInfo()?.start;
+};
 const LINE = 'slovo jedna, slovo dva, slovo tri.';
 const MID = 13;
 const project = (...blocks: Block[]) => newProject(blocks.length ? blocks : [B('a', LINE), B('z', 'Konec.')]);
@@ -285,7 +296,7 @@ await fresh();
 d.type(MID + 2, 'xy');
 eq('written into the marked word: the marks hold their words', [d.p.notes[0].quote, d.p.research!.cites[0].start], ['slovo', MID]);
 d.refresh();
-eq('… the note goes to the nearest same word as before', d.p.notes[0].start, 0);
+eq('… the note is shown at the nearest same word, its place stays (#849)', [shown(d), d.p.notes[0].start], [0, MID]);
 d.erase(MID + 4, 2);
 d.refresh();
 eq('… and deleted again: on the word they were on', d.where(), MID);
@@ -725,7 +736,7 @@ await both();
     e.refresh();
     e.push();
   }
-  eq('words rewritten by a collaborator: the reader writes nothing', [e.records, e.p.notes[0].start, e.p.notes[0].end], [0, 0, e.text().length]);
+  eq('words rewritten by a collaborator: the reader writes nothing', [e.records, e.p.notes[0].start, e.p.notes[0].end], [0, 0, 9]);
 }
 await both();
 d.type(0, 'Tma. ');
@@ -1221,6 +1232,310 @@ eq('#817 a note deleted meanwhile does not come back', [e.engine!.read(newProjec
     if (JSON.stringify(openedNow(f)) !== JSON.stringify(got) || e.where() !== f.where()) wrong.push(`${seed}: ${[e.where(), f.where()]}`);
   }
   eq('#817 random texts: only right places are written, each once at most', [wrong.slice(0, 3), most, written > 20, one > 10], [[], 3, true, true]);
+}
+
+// ---- a project opened after that (#849): nothing of it is written, a place only found never takes the right one's place
+const N = 40;
+const raw = (x: Device) => [...x.p.notes, ...x.p.research!.cites, ...x.p.bible.marks!].map((m) => [m.start, m.end]);
+/** `d` writes before the marks and ends before it writes their places; `f` opens the project. */
+const crashed = async (line = LINE, at = MID, quote = 'slovo') => {
+  await both(line, at, quote);
+  for (const c of FILL.slice(0, N)) {
+    d.type(d.text().length - line.length, c);
+    d.push();
+    e.receive(d);
+  }
+  await opens(e);
+};
+const settled = (name: string, want = MID + N) => {
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  const wrote = [e.records, f.records];
+  exchange(e, f);
+  eq(`#849 ${name}: everybody has the right word, nobody goes on writing`, [openedNow(e), e.where(), f.where(), [e.records, f.records].join() === wrote.join()], [[want, want, want], want, want, true]);
+};
+await crashed();
+{
+  const before = JSON.stringify(raw(f));
+  const at = shown(f);
+  f.refresh();
+  f.push('all');
+  eq('#849 opened and drawn: the note is shown at the nearest word, the project stays as it was', [at, JSON.stringify(raw(f)) === before, raw(f)[0], f.records], [N, true, [MID, MID + 5], 0]);
+  watch([e, f], ['e', 'f'], 200_000);
+  eq('#849 … the one who knows the places writes them, each once', [openedNow(f), f.where(), shown(f), e.records, f.records], [[MID + N, MID + N, MID + N], MID + N, MID + N, 3, 0]);
+}
+for (const at of ['before the marks', 'after them'] as const) {
+  await crashed();
+  f.type(at === 'after them' ? f.text().length : 0, 'Ano');
+  const want = MID + N + (at === 'after them' ? 0 : 3);
+  f.push(true);
+  eq(`#849 the one who opened it writes ${at}: now its place is saved`, [f.records, f.where()], [3, want - MID]);
+  eq('#849 … the one who knows better does not take it and writes its own', [e.receive(f), e.where()], [true, want]);
+  settled(`… ${at}`, want);
+}
+await crashed();
+{
+  // It writes on and on, each message a moment late.
+  for (let i = 0; i < 24; i++) {
+    f.type(i, 'x');
+    for (const x of [e, f]) x.now += 1_000;
+    f.push(i % 8 === 7);
+    if (i % 2) e.receive(f);
+    if (i % 6 === 5) e.push(true);
+    if (i % 5 === 4) f.receive(e);
+  }
+  settled('it writes for a while', MID + N + 24);
+}
+{
+  // The right place comes late to the one who guessed and writes on: the marks on the third word, other same words between.
+  const wrong: string[] = [];
+  for (const more of [1, 3, 7, 10, 11, 13, 17, 24]) {
+    for (const on of [0, 1, 2]) {
+      const at = [0, 13, 24][on];
+      await crashed(LINE, at);
+      f.type(0, 'Ano');
+      f.push(true);
+      e.receive(f);
+      e.now += 6_000;
+      e.push(true);
+      f.put(0, 0, 'Dlouhé přidané věty.....'.slice(0, more));
+      f.push();
+      f.receive(e);
+      f.type(0, '!');
+      f.now += 2_000;
+      f.push(true);
+      if (on && f.records !== 3) wrong.push(`word ${on}, +${more}: written again by the one who only guessed (${f.records})`);
+      for (let i = 0; i < 3; i++) exchange(e, f);
+      const want = at + N + 4 + more;
+      if (on && f.records !== 3) wrong.push(`word ${on}, +${more}: … later (${f.records})`);
+      if (f.where() !== want || e.where() !== want || openedNow(f).some((x) => x !== want)) wrong.push(`word ${on}, +${more}: ${JSON.stringify([e.where(), f.where(), openedNow(f)])} ≠ ${want}`);
+      const before = [e.records, f.records].join();
+      exchange(e, f);
+      if ([e.records, f.records].join() !== before) wrong.push(`word ${on}, +${more}: they go on writing`);
+      // … and when that is settled, the writer writes the places again.
+      f.type(0, 'Oh. ');
+      f.push(true);
+      if (openedNow(f).some((x) => x !== want + 4)) wrong.push(`word ${on}, +${more}: not written by the writer: ${openedNow(f)}`);
+    }
+  }
+  eq('#849 the right place comes while the other one writes on: all end on the right word', wrong.slice(0, 4), []);
+}
+for (const back of [false, true]) {
+  // … and the one who knows it is gone before it gets the last text: after a while the other one writes it.
+  await crashed(LINE, 24);
+  f.type(0, 'Ano');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.type(0, 'Pak ');
+  f.push();
+  f.receive(e);
+  const want = 24 + N + 7;
+  const wrote = f.records;
+  eq('#849 the right place for an earlier text: shown where it is now, not written yet', [f.where(), f.records, f.places.waits()], [want, wrote, true]);
+  watch([f], back ? ['e', 'f'] : ['f'], 200_000);
+  eq(`#849 … ${back ? 'still not while that one is connected' : 'written when that one is gone'}`, [openedNow(f)[0] === want, f.records - wrote], back ? [false, 0] : [true, 3]);
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  eq('#849 … that one back: all the same', [e.where(), f.where(), openedNow(e)], [want, want, [want, want, want]]);
+}
+{
+  // Corrected when all of the text was known, after letters whose number could mean another same word too.
+  const wrong: string[] = [];
+  for (const n of [5, 11, 12, 13, 20, 24, 26, 40])
+    for (const how of ['stays', 'goes', 'writes on'] as const) {
+      await crashed();
+      f.type(0, 'Ano');
+      f.push(true);
+      e.receive(f);
+      f.type(0, FILL.slice(0, n));
+      f.push();
+      e.receive(f);
+      e.now += 6_000;
+      e.push(true);
+      f.receive(e);
+      let want = MID + N + 3 + n;
+      const at = [f.where()];
+      if (how !== 'goes') for (let i = 0; i < 3; i++) exchange(e, f);
+      watch([f], ['f'], 200_000);
+      if (how === 'writes on') {
+        f.type(0, 'Oh. ');
+        want += 4;
+        f.push(true);
+        for (let i = 0; i < 4; i++) exchange(e, f);
+      }
+      at.push(f.where(), openedNow(f)[0]);
+      if (at[0] !== MID + N + 3 + n || at[1] !== want || at[2] !== want) wrong.push(`${n}, ${how}: ${JSON.stringify(at)} ≠ ${want}`);
+    }
+  eq('#849 corrected knowing all of the text: that place stays, whoever goes', wrong.slice(0, 4), []);
+}
+{
+  // Two corrections, each of an earlier text; the second one is on another same word of the first text.
+  await crashed();
+  f.type(0, 'Ano');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.put(0, 0, 'Dlouhé věty');
+  f.push();
+  f.receive(e);
+  e.receive(f);
+  e.now += 6_000;
+  f.type(0, '!');
+  f.push();
+  e.push(true);
+  f.receive(e);
+  eq('#849 corrected twice, each time for an earlier text: on the right word', [openedNow(e)[0], f.where()], [MID + N + 14, MID + N + 15]);
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  eq('#849 … and all have it', [e.where(), f.where(), openedNow(f)[0]], [MID + N + 15, MID + N + 15, MID + N + 15]);
+}
+{
+  // Zpět after the right place came.
+  await crashed();
+  f.type(0, 'Ano');
+  f.refresh();
+  f.pause();
+  f.type(3, 'Ne.');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.receive(e);
+  f.undo();
+  eq('#849 Zpět after the right place came: on the right word', f.where(), MID + N + 3);
+  f.undo();
+  eq('#849 … once more', f.where(), MID + N);
+}
+{
+  // The old place is on another same word by chance: the one who opened it cannot know.
+  await both('Petr vešel. Petr seděl. Petr mlčel.', 12, 'Petr');
+  d.put(0, 12, '');
+  d.push();
+  e.receive(d);
+  await opens(e);
+  f.type(0, 'Zase ráno');
+  f.type(0, 'Nic.', 'z');
+  e.p.notes[0].text = 'Jinak.';
+  e.push();
+  f.receive(e);
+  f.push(true);
+  const first = f.records;
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.receive(e);
+  f.now += 6_000;
+  f.push(true);
+  e.receive(f); // (nothing came in between: what it wrote itself is known)
+  e.now += 6_000;
+  e.push(true);
+  eq('#849 … written again by the one who knows, whatever comes', openedNow(e), [9, 9, 9]);
+  for (let i = 0; i < 6; i++) exchange(e, f);
+  eq('#849 … the other one insists once at most', f.records - first <= 3, true);
+  eq('#849 the old place on another same word by chance: the one who knows it wins', [e.where(), f.where(), openedNow(e)], [9, 9, [9, 9, 9]]);
+}
+await crashed();
+{
+  // Only the note is edited.
+  f.notes.reveal('n0');
+  const list = (f.notes as unknown as { listEl: HTMLElement }).listEl;
+  [...list.querySelectorAll('button')].find((x) => x.textContent === 'Vyřešit')!.click();
+  eq('#849 a note edited is saved where it is shown', [f.p.notes[0].resolved, f.p.notes[0].start, f.p.research!.cites[0].start], [true, N, MID]);
+  f.push();
+  e.receive(f);
+  eq('#849 … not taken by the one who knows better, the edit is', [e.p.notes[0].resolved, e.p.notes[0].start], [true, MID + N]);
+  watch([e, f], ['e', 'f'], 200_000);
+  settled('a note edited');
+  eq('#849 … and it stays resolved', [e.p.notes[0].resolved, f.p.notes[0].resolved], [true, true]);
+}
+{
+  // The one who writes is still there, in the pause before it writes the places.
+  await both();
+  d.type(0, FILL.slice(0, N));
+  d.push();
+  await opens(d);
+  f.type(f.text().length, ' Ano');
+  f.push(true);
+  eq('#849 opened while somebody writes: that one keeps its places', [d.receive(f), d.where()], [true, MID + N]);
+  for (let i = 0; i < 3; i++) exchange(d, f);
+  eq('#849 … and all have them', [openedNow(d), d.where(), f.where()], [[MID + N, MID + N, MID + N], MID + N, MID + N]);
+}
+{
+  // The one whose app ended opens the project again, from the shared document or from its file.
+  for (const file of ['none', 'with the old places', 'with the right places'] as const) {
+    await crashed();
+    const p = clone({ ...d.p, blocks: d.ed.getBlocks() });
+    const at = file === 'with the right places' ? MID + N : MID;
+    for (const m of [...p.notes, ...p.research!.cites, ...p.bible.marks!]) Object.assign(m, { start: at, end: at + 5 });
+    if (file !== 'none') {
+      f.engine = null;
+      await f.load(p);
+      f.share(8, e);
+      const again = f.receive(e, false);
+      eq(`#849 its file ${file} opened: ${file === 'with the right places' ? 'they are written' : 'nothing to write'}`, [again, raw(f)[0][0], raw(f)[1][0]], [at !== MID, at, at]);
+      f.records = 0;
+    }
+    f.now += 6_000;
+    f.push(true);
+    eq(`#849 opened again (file: ${file}): what it writes`, f.records, at === MID ? 0 : 3);
+    watch([e, f], ['e', 'f'], 200_000);
+    settled(`opened again (file: ${file})`);
+  }
+}
+{
+  // The words are not in the paragraph now.
+  const line = 'Petr jde, Jana jde, Eva jde.';
+  await both(line, 10, 'Jana');
+  d.put(10, 14, 'Olga');
+  d.type(0, 'Tma. ');
+  d.push();
+  e.receive(d);
+  await opens(e);
+  const before = JSON.stringify(raw(f));
+  const el = (f.notes as unknown as { listEl: HTMLElement }).listEl;
+  eq('#849 the words are gone: shown on the whole line, the place stays', [shown(f), !!el.textContent?.includes('Text se změnil'), (f.refresh(), f.push('all'), JSON.stringify(raw(f)) === before), f.records], [0, true, true, 0]);
+  e.put(15, 19, 'Jana');
+  e.push(true);
+  f.receive(e);
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  eq('#849 … somebody writes them back: on them', [e.where(), f.where(), openedNow(f)], [15, 15, [15, 15, 15]]);
+}
+{
+  // A project in a file, its text changed by another program.
+  const file = project(B('a', FILL.slice(0, N) + LINE), B('z', 'Konec.'));
+  d.engine = null;
+  await d.load(file);
+  d.mark(MID, 'slovo');
+  const text = () => JSON.stringify({ ...d.p, blocks: d.ed.getBlocks() });
+  const before = text();
+  d.refresh();
+  eq('#849 a file whose text another program changed: opened and drawn, it is the same', [shown(d), (d.refresh(), text() === before)], [N, true]);
+  d.type(0, 'Text. ', 'z');
+  eq('#849 … written in another paragraph: the place stays', raw(d)[0][0], MID);
+  d.type(d.text().length, ' A dál.');
+  eq('#849 … written in this one: saved where it was shown', [d.where(), shown(d)], [N, N]);
+}
+{
+  // Everything that lists the notes and citations has them where they are shown.
+  const { notesInOrder, citedRefs } = await import('../src/research');
+  const { teamReport } = await import('../src/report');
+  await d.load(project(B('a', 'Dlouhý úvod věty, kočka a potom pes.'), B('z', 'Konec.')));
+  d.mark(30, 'pes');
+  d.mark(0, 'kočka');
+  Object.assign(d.p.notes[0], { start: 0, end: 3 });
+  Object.assign(d.p.notes[1], { start: 30, end: 35 });
+  const second = addRef(d.p, { title: 'Druhá', authors: [], type: 'book' })!;
+  Object.assign(d.p.research!.cites[0], { start: 0, end: 3 });
+  Object.assign(d.p.research!.cites[1], { start: 30, end: 35, ref: second.id });
+  d.refresh();
+  d.notes.reveal('n0');
+  const list = [...(d.notes as unknown as { listEl: HTMLElement }).listEl.querySelectorAll<HTMLElement>('[data-id]')].map((x) => x.dataset.id);
+  const report = teamReport(d.p, [], new Map(d.p.blocks.map((b, i) => [b.id, i])));
+  eq('#849 the panel, the report, the print and the sources: the order of the words in the text', [list, notesInOrder(d.p.notes, d.p.blocks).map((n) => n.id), report.indexOf('kočka') < report.indexOf('pes'), citedRefs(d.p).map((r) => r.title)], [['n1', 'n0'], ['n1', 'n0'], true, ['Druhá', 'Kronika']]);
+  for (const [id, start] of [['g1', 30], ['g2', 5]] as const) d.p.notes.push({ ...d.p.notes[0], id, blockId: 'gone', start, end: start + 3 });
+  d.refresh();
+  const all = [...(d.notes as unknown as { listEl: HTMLElement }).listEl.querySelectorAll<HTMLElement>('[data-id]')].map((x) => x.dataset.id);
+  eq('#849 … notes of a deleted paragraph too', [all, notesInOrder(d.p.notes, d.p.blocks).map((n) => n.id)], [['n1', 'n0', 'g2', 'g1'], ['n1', 'n0', 'g2', 'g1']]);
 }
 
 // ---- how much is written

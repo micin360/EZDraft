@@ -354,13 +354,38 @@ export function anchorCite(text: string, c: Pick<Citation, 'start' | 'end' | 'qu
 }
 
 /**
+ * Where a ScriptNote is shown in its element's text (#849): on its words, else on the nearest same ones, as a citation; `lost` =
+ * they are not there, the note is on the whole line. The place in the project is not changed by that: only an edit does.
+ */
+export function notePlace(text: string, n: Pick<Place, 'start' | 'end' | 'quote'>): { start: number; end: number; lost?: true } {
+  if (text.slice(n.start, n.end) === n.quote) return { start: n.start, end: n.end };
+  return (n.quote ? anchorCite(text, n) : null) ?? { start: 0, end: text.length, lost: true };
+}
+
+/** The notes in the order of the script, each where it is shown. */
+export function notesInOrder<T extends Place>(notes: readonly T[], blocks: readonly { id: string; text: string }[]): T[] {
+  const at = new Map(blocks.map((b, i) => [b.id, { i, text: b.text }]));
+  const key = (n: T): [number, number] => {
+    const b = at.get(n.blockId);
+    return b ? [b.i, notePlace(b.text, n).start] : [1e9, n.start];
+  };
+  return notes.map((n) => ({ n, k: key(n) })).sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1]).map((x) => x.n);
+}
+
+/**
  * Sources cited in the script, in the order of their first citation in it (for the „Zdroje“ page). Only
  * citations still anchored count – the same ones the page lists (a citation whose text is gone does not).
  */
 export function citedRefs(p: Pick<Project, 'research' | 'blocks'>): Reference[] {
   const r = researchOf(p);
   const order = new Map(p.blocks.map((b, i) => [b.id, i]));
-  const cites = r.cites.filter((c) => order.has(c.blockId) && !!anchorCite(p.blocks[order.get(c.blockId)!].text, c)).sort((a, b) => order.get(a.blockId)! - order.get(b.blockId)! || a.start - b.start);
+  const at = (c: Citation) => anchorCite(p.blocks[order.get(c.blockId)!].text, c)?.start;
+  const cites = r.cites
+    .flatMap((c) => {
+      const start = order.has(c.blockId) ? at(c) : undefined;
+      return start === undefined ? [] : [{ ref: c.ref, i: order.get(c.blockId)!, start }];
+    })
+    .sort((a, b) => a.i - b.i || a.start - b.start);
   const seen = new Set<string>();
   const out: Reference[] = [];
   for (const c of cites) {

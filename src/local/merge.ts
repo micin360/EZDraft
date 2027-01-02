@@ -21,7 +21,7 @@ import { addConflicts, conflictId, copySentence, findMarkers, lineLabel, unionCo
 import { alignVersions, mergeMarked, mergeShort, mergeTyped } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
-import { applyEdit } from '../revisions';
+import { applyEdit, carryEdit, mergeRevisions } from '../revisions';
 import { orNone, stashOf, stashRevKey } from '../stash';
 import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
@@ -969,10 +969,16 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // (Not the replay's when the base may not be the remote side's ancestor, #548: it dropped this side's.)
     const br = fromRemote ? rm : v || unsure ? lm : merged.revisions.marks[m.id];
     const from = fromRemote ? r.text : l.text;
-    if (!br) {
+    // Both changed them – also by writing before the coloured words: each letter keeps its own (#846).
+    if (!unsure && !same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null)) {
+      const wins = !v && same(br ?? null, rm ?? null) && !same(lm ?? null, rm ?? null) ? 'remote' : 'local';
+      const both = mergeRevisions(o && { text: o.text, br: bm }, { text: l.text, br: lm }, { text: r.text, br: rm }, m.text, wins);
+      if (both) merged.revisions.marks[m.id] = both;
+      else delete merged.revisions.marks[m.id];
+    } else if (!br) {
       if (v) delete merged.revisions.marks[m.id];
     } else if (m.text !== from || v) {
-      const moved = m.text !== from ? applyEdit(br, from, m.text, null) : clipMarks(br, m.text.length);
+      const moved = m.text !== from ? carryEdit(br, from, m.text) : clipMarks(br, m.text.length);
       if (moved) merged.revisions.marks[m.id] = moved;
       else delete merged.revisions.marks[m.id];
     }

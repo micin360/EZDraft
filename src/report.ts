@@ -11,6 +11,7 @@ import { isLineChange, itemThere, placeLabel } from './conflicts';
 import { shownVersion } from './conflictwords';
 import { plainCiteText } from './textrefs';
 import { clipText } from './shorttext';
+import { notesInOrder } from './research';
 
 /** „1 otevřená“, „2 otevřené“, „5 otevřených“ (a note; #485). */
 export const openNotes = (n: number) => `${n} ${n === 1 ? 'otevřená' : n >= 2 && n <= 4 ? 'otevřené' : 'otevřených'}`;
@@ -53,7 +54,7 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
     for (const s of scenes) if (s.start <= i) found = s;
     return found;
   };
-  const notes = [...p.notes].sort((a, b) => (blockOrder.get(a.blockId) ?? 1e9) - (blockOrder.get(b.blockId) ?? 1e9) || a.start - b.start);
+  const notes = notesInOrder(p.notes, p.blocks);
   const open = notes.filter((n) => !n.resolved).length;
   out.push(`## ScriptNotes (${openNotes(open)} z ${notes.length})`, '');
   if (!notes.length) out.push('_Žádné poznámky._', '');

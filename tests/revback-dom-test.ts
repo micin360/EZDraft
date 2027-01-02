@@ -9,6 +9,7 @@ import { cpuMs } from './cputime';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
 const { Revisions } = await import('../src/revisions');
+const revs = await import('../src/revisions');
 const { StashView } = await import('../src/stashview');
 const { cutTies, DeletedShots } = await import('../src/cutpaste');
 const { newProject, normalizeProject } = await import('../src/types');
@@ -35,6 +36,7 @@ const ed = new ScriptEditor(root, {
   caret: () => {},
   // As main.ts.
   beforeStep: () => void (dirty && revisions.track(ed.getBlocks())),
+  beforeReplay: () => void (dirty && revisions.track(ed.getBlocks())),
   textMoved: (move) => {
     const rev = revisions.moveText(move);
     return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };
@@ -228,6 +230,210 @@ await both('a paragraph put into the stash', [() => take('b')]);
 await both('a part of a paragraph put into the stash', [() => take('c', 3, 'c', 25)]);
 await both('from the middle of one paragraph to the middle of the third, into the stash', [() => take('a', 5, 'c', 9)]);
 await both('cut out', [() => (select('a', 5, 'c', 9), clipboard('cut'))]);
+
+// ---- a word inside a paragraph (#846)
+/** A part of one paragraph replaced as the browser does it. */
+const change = (id: string, from: number, to: number, text = '') => {
+  select(id, from, id, to);
+  const inputType = text ? 'insertText' : 'deleteContentBackward';
+  const ev = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data: text || null });
+  root.dispatchEvent(ev);
+  if (ev.defaultPrevented) return;
+  const el = ed.blockEl(id)!;
+  const t = el.textContent ?? '';
+  el.textContent = t.slice(0, from) + text + t.slice(to);
+  select(id, from + text.length);
+  root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data: text || null }));
+};
+const pause = () => (ed as unknown as { endBurst(): void }).endBurst();
+const own = (f: () => void) => () => (pause(), f());
+await both('a coloured word deleted', [own(() => change('b', 6, 11))]);
+await both('… rewritten', [own(() => change('b', 6, 10, 'sněží'))]);
+await both('… two colours at once', [own(() => change('a', 2, 15))]);
+await both('… all of the text of a paragraph', [own(() => change('c', 0, 31))]);
+await both('… after writing in the same paragraph, and another one after it', [own(() => change('c', 14, 14, ' dlouho')), own(() => change('c', 0, 7)), own(() => change('c', 20, 25)), own(() => change('c', 3, 3, 'X'))]);
+await both('… then the paragraph is split and joined', [own(() => change('a', 0, 5)), own(() => (select('a', 4), input('insertParagraph'))), own(() => change('b', 6, 11))]);
+{
+  // Marked by hand between the steps.
+  for (const on of [false, true]) {
+    await load(on);
+    const mark = () => {
+      refresh();
+      const { applyRevStep, revStep } = revs;
+      const s = revisions.here(() => revStep(p, ['d'], () => void (p.revisions.marks.d = { m: [[0, 3, 'r3']] })))!;
+      const run = (dir: 'undo' | 'redo') => void skipped.push(revisions.here(() => applyRevStep(p, s, dir)));
+      ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+    };
+    const skipped: string[] = [];
+    const states = [now()];
+    for (const f of [mark, own(() => change('d', 0, 4)), own(() => change('b', 6, 11))]) (f(), refresh(), states.push(now()));
+    for (const i of [2, 1, 0]) (ed.undo(), refresh(), same(`marked by hand, then deleted, Zpět to ${i} (${on})`, now(), states[i]));
+    for (const i of [1, 2, 3]) (ed.redo(), refresh(), same(`… Znovu to ${i} (${on})`, now(), states[i]));
+    eq(`… no step is skipped (${on})`, skipped, ['applied', 'applied']);
+  }
+}
+{
+  // A collaborator writes before the word meanwhile, and marks what it wrote.
+  for (const on of [false, true]) {
+    await load(on);
+    pause();
+    change('b', 6, 11);
+    refresh();
+    const line = p.revisions.marks.b?.l;
+    ed.applyExternal(ed.getBlocks().map((x) => (x.id === 'b' ? { ...x, text: `Tma. ${x.text}` } : x)), true, []);
+    p.revisions.marks.b = { m: [[0, 4, 'r1']], ...(line ? { l: line } : {}) };
+    refresh();
+    ed.undo();
+    refresh();
+    eq(`a collaborator wrote before a deleted word, Zpět: both have their colours (${on})`, of('b'), ['b Tma. Venku prší a hřmí.|0-4-r1 11-15-r2']);
+  }
+}
+
+/** `f` with the mode on and off, the script as loaded. */
+const inBoth = async (f: (on: boolean) => void | Promise<void>) => {
+  for (const on of [false, true]) {
+    await load(on);
+    await f(on);
+  }
+};
+await inBoth((on) => {
+  // A step forgotten again in between (an empty footnote, a colour picked back).
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  const gone = now();
+  const side = { undo: () => {}, redo: () => {} };
+  ed.recordSide(side);
+  ed.dropSide(side);
+  ed.undo();
+  refresh();
+  same(`a step forgotten after the deletion, Zpět (${on})`, now(), start);
+  ed.redo();
+  refresh();
+  same(`… Znovu (${on})`, now(), gone);
+});
+{
+  // … a word written with the mode on, the step forgotten, the mode off: Znovu gives the word its colour.
+  await load(true);
+  pause();
+  change('b', 0, 0, 'Dnes ');
+  refresh();
+  const side = { undo: () => {}, redo: () => {} };
+  ed.recordSide(side);
+  ed.dropSide(side);
+  p.revisions.active = false;
+  const end = now();
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  same('a word written with the mode on, a step forgotten, the mode off, Zpět and Znovu', now(), end);
+}
+{
+  // A step that cannot be taken back (a collaborator wrote there) is left out: the states after it stay right.
+  await load(false);
+  pause();
+  change('a', 0, 4, 'Karel');
+  refresh();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  ed.applyExternal(ed.getBlocks().map((x) => (x.id === 'a' ? { ...x, text: x.text.replace('Karel', 'Karolína') } : x)), true, []);
+  refresh();
+  const left = of('b');
+  ed.undo();
+  refresh();
+  const back = of('b');
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  const again = of('b');
+  ed.undo();
+  refresh();
+  eq('a step left out, Znovu and Zpět of the next one: the colours are right', [ed.getBlocks()[1].text.startsWith('Karolína'), back, again, of('b')], [true, ['b Venku prší a hřmí.|6-10-r2'], left, ['b Venku prší a hřmí.|6-10-r2']]);
+}
+await inBoth((on) => {
+  // Zpět at once, Znovu and Zpět later.
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  ed.undo();
+  refresh();
+  same(`deleted, Zpět at once (${on})`, now(), start);
+  ed.redo();
+  refresh();
+  ed.undo();
+  refresh();
+  same(`… Znovu and Zpět later (${on})`, now(), start);
+  pause();
+  change('b', 0, 0, 'A');
+  refresh();
+  pause();
+  change('b', 7, 7, 'velmi ');
+  ed.undo();
+  refresh();
+  ed.redo();
+  refresh();
+  eq(`a word written, Zpět at once, Znovu: its colour (${on})`, of('b'), [`b AVenku velmi prší a hřmí.|${on ? '0-1-r3 7-13-r3 ' : ''}13-17-r2`]);
+});
+await inBoth((on) => {
+  // Marked by hand, then deleted; both taken back at once.
+  const start = now();
+  const said: string[] = [];
+  const s = revisions.here(() => revs.revStep(p, ['b'], () => void p.revisions.marks.b.m.unshift([0, 5, 'r3'])))!;
+  const run = (dir: 'undo' | 'redo') => void said.push(revisions.here(() => revs.applyRevStep(p, s, dir)));
+  ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  refresh();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  const end = now();
+  ed.undo();
+  ed.undo();
+  refresh();
+  same(`marked by hand and deleted, Zpět twice at once (${on})`, now(), start);
+  ed.redo();
+  ed.redo();
+  refresh();
+  same(`… Znovu twice at once (${on})`, now(), end);
+  eq(`… nothing skipped (${on})`, said, ['applied', 'applied']);
+});
+await inBoth((on) => {
+  // A collaborator only changes a colour, between two places taken back at once.
+  pause();
+  change('b', 0, 5, 'Doma');
+  refresh();
+  pause();
+  change('b', 12, 16, 'sněží');
+  refresh();
+  const line = p.revisions.marks.b.l;
+  p.revisions.marks.b = { m: p.revisions.marks.b.m.map(([x, y, r]) => [x, y, r === 'r2' ? 'r1' : r]), ...(line ? { l: line } : {}) };
+  ed.undo();
+  ed.undo();
+  refresh();
+  eq(`a collaborator changed a colour meanwhile, Zpět twice: it stays (${on})`, of('b'), ['b Venku prší a hřmí.|6-10-r1']);
+});
+await inBoth((on) => {
+  // After Zpět something else is done: the steps that are gone say nothing.
+  const start = now();
+  pause();
+  change('b', 6, 11);
+  refresh();
+  ed.undo();
+  refresh();
+  pause();
+  change('c', 3, 3, 'X');
+  refresh();
+  pause();
+  change('b', 0, 6);
+  refresh();
+  ed.undo();
+  ed.undo();
+  refresh();
+  same(`another edit after Zpět, Zpět twice (${on})`, now(), start);
+});
 
 // ---- … and those it does not name
 const PIC: Block[] = [...SCRIPT.slice(0, 2), { ...B('i', 'image', 'Mapa města'), img: { src: 'x1', w: 60 } as unknown as Block['img'] }, ...SCRIPT.slice(2)];

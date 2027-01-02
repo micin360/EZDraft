@@ -54,6 +54,7 @@ const ed = new ScriptEditor(root, {
   },
   caret: () => {},
   beforeStep: () => void (dirty && revisions.track(ed.getBlocks())),
+  beforeReplay: () => void (dirty && revisions.track(ed.getBlocks())),
   textMoved: (move) => {
     const rev = revisions.moveText(move);
     return { undo: (on) => void rev.undo(on), redo: (on) => void rev.redo(on) };

@@ -40,6 +40,9 @@ const ed = new ScriptEditor(root, {
   beforeStep: () => {
     if (dirty && revisions.track(ed.getBlocks(), true)) tracked = true;
   },
+  beforeReplay: () => {
+    if (dirty && revisions.track(ed.getBlocks(), true)) tracked = true;
+  },
 });
 const revisions = new Revisions({ editor: ed, paperWrap, project: () => project, change: () => {} });
 /** The app's refresh (main.ts): tracks the script; true = something to send (marks or anchors moved). */
