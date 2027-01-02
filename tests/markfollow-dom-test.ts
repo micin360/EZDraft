@@ -1339,6 +1339,27 @@ for (const back of [false, true]) {
   eq('#849 … that one back: all the same', [e.where(), f.where(), openedNow(e)], [want, want, [want, want, want]]);
 }
 {
+  // Two corrections, each of an earlier text; the second one is on another same word of the first text.
+  await crashed();
+  f.type(0, 'Ano');
+  f.push(true);
+  e.receive(f);
+  e.now += 6_000;
+  e.push(true);
+  f.put(0, 0, 'Dlouhé věty');
+  f.push();
+  f.receive(e);
+  e.receive(f);
+  e.now += 6_000;
+  f.type(0, '!');
+  f.push();
+  e.push(true);
+  f.receive(e);
+  eq('#849 corrected twice, each time for an earlier text: on the right word', [openedNow(e)[0], f.where()], [MID + N + 14, MID + N + 15]);
+  for (let i = 0; i < 3; i++) exchange(e, f);
+  eq('#849 … and all have it', [e.where(), f.where(), openedNow(f)[0]], [MID + N + 15, MID + N + 15, MID + N + 15]);
+}
+{
   // Zpět after the right place came.
   await crashed();
   f.type(0, 'Ano');
