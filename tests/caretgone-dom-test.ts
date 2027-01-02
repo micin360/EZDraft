@@ -26,13 +26,24 @@ const START = (): Block[] => [
 
 // The browser tells of a selection later, this DOM at once (also half made): told later here too.
 {
-  const now = document.dispatchEvent.bind(document);
-  let told = false;
-  document.dispatchEvent = (ev: Event) => {
-    if (ev.type !== 'selectionchange') return now(ev);
-    if (!told) queueMicrotask(() => ((told = false), now(new Event('selectionchange'))));
-    return (told = true);
-  };
+  let waits = false;
+  let telling = false;
+  for (const t of [window, document])
+    t.addEventListener(
+      'selectionchange',
+      (e) => {
+        if (telling) return;
+        e.stopImmediatePropagation();
+        if (waits) return;
+        waits = true;
+        setTimeout(() => {
+          [waits, telling] = [false, true];
+          document.dispatchEvent(new Event('selectionchange'));
+          telling = false;
+        });
+      },
+      true,
+    );
 }
 
 /** One window: the real editor, keys as the browser gives them. */
