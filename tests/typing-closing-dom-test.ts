@@ -208,6 +208,7 @@ for (const how of ['decided about and deleted', 'only taken out'] as const) for 
   else eq(`a record decided about and deleted, the ${i + 1}. closed: not made again`, [back.records(), back.told], [[], []]);
 }
 // The same, with the record put right by the other window before that (the document names no versions of such a one).
+let withRecord = 0;
 for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [words, gap] of [[' loďka a pes', 150], [' loďka a pes', 170], [' loďka', 300]] as const) {
   const { clock, all, type } = two();
   const [a, b] = [all[i], all[1 - i]];
@@ -219,10 +220,11 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   const other = b.reopen(21);
   clock.run();
   const had = other.records().length;
-  for (const c of other.p.mergeConflicts!) if (c.state === 'open') c.res = { how: 'edited', chosen: 'x' };
+  if (had) withRecord++;
+  for (const c of other.p.mergeConflicts ?? []) if (c.state === 'open') c.res = { how: 'edited', chosen: 'x' };
   other.decides();
   clock.run();
-  deleteConflicts(other.p, other.p.mergeConflicts!.map((c) => c.id));
+  deleteConflicts(other.p, (other.p.mergeConflicts ?? []).map((c) => c.id));
   other.changed();
   clock.run();
   other.close();
@@ -230,6 +232,7 @@ for (const i of [0, 1]) for (const from of [20, 200, 420, 640]) for (const [word
   clock.run();
   eq(`put right by the ${i + 1}., decided about and deleted by the other one („${words}“ from ${from}, ${gap}; ${had ? 'a record' : 'none'}): not made again`, [back.records(), back.told], [[], []]);
 }
+eq('… some of these had a record to decide about', withRecord > 3 || withRecord, true);
 // A word taken out, another one written there right before closing: the last text is there, what was before it is looked at too.
 {
   const { clock, all, type } = two();
