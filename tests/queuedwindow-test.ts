@@ -361,6 +361,71 @@ for (const gone of ['all', 'text'] as const) {
   eq('… and sent', await until(() => server.shows.blocks[1].text === 'Petr jde. První. Druhá.'), true);
   await b.stop();
 }
+for (const how of ['beside', 'twice'] as const) {
+  // What the closed window left has the collaborator's words, too: never taken for this device's.
+  const pid = `p833words${how}`;
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  const jana = new SyncEngine();
+  Y.applyUpdate(jana.doc, seed);
+  const types = (t: string) => {
+    const p = jana.read(p0);
+    p.blocks[1].text += t;
+    jana.pushBlocks(p.blocks);
+    Y.applyUpdate(a.engine.doc, Y.encodeStateAsUpdate(jana.doc), REMOTE_ORIGIN);
+    a.read(p0);
+  };
+  types(' Jana');
+  if (how === 'beside') await a.persistNow();
+  else {
+    write(a, more(' a já'));
+    await until(() => a.stored);
+  }
+  if (how === 'beside') types(' ještě');
+  busy(() => {
+    write(a, more(' spí.'));
+    a.storeNow(); // (… while the copy is only being written)
+  });
+  if (how === 'twice') await a.persistNow();
+  cut(a);
+  const all = how === 'beside' ? 'Petr jde. Jana ještě spí.' : 'Petr jde. Jana a já spí.';
+  wrote(pid);
+  await wait(1_200);
+  news(pid);
+  eq(`left with a collaborator's words (${how}): shown whole, hers stay hers`, [await until(() => text(b) === all), text(b), mineIn(b, jana.doc.clientID), mineIn(b, a.engine.doc.clientID)], [true, all, false, true]);
+  await until(() => !left(pid).length);
+  const from = (await db.sync_queue.where('key').equals(pid).toArray()).flatMap((i) => [...Y.parseUpdateMeta(i.payload as Uint8Array).to.keys()]);
+  eq('… hers not queued', from.includes(jana.doc.clientID), false);
+  cut(b);
+  await db.sync_queue.clear();
+}
+{
+  // Shown from the queue, sent then from here: the copy gets it, its window wrote none.
+  const pid = 'p833after';
+  await copy(pid);
+  const server = new Server();
+  const [a, b] = [await opened(pid, server), await opened(pid, server)];
+  const t = (b as unknown as { transport: Transport }).transport;
+  const send = t.sendBatch!.bind(t);
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  t.sendBatch = async (...x) => (await gate, send(...x));
+  await b.start();
+  await until(async () => (await getDoc(`y:u1:${pid}`))!.version !== 'x');
+  write(a, more(' Odesláno.'));
+  await until(() => a.stored);
+  cut(a);
+  wrote(pid);
+  await until(() => text(b) === 'Petr jde. Odesláno.');
+  go();
+  await until(async () => (await queued(pid)) === 0);
+  await wait(900);
+  cut(b);
+  const c = await opened(pid, new Server());
+  eq('shown, sent from here, crashed: opened offline it is there', text(c), 'Petr jde. Odesláno.');
+  cut(c);
+}
 {
   // Opened when the queue has what the copy will have only in a moment.
   const pid = 'p833early';
@@ -394,8 +459,7 @@ for (const gone of ['all', 'text'] as const) {
   eq('the queue can\'t be read for a moment: shown later', [await until(() => text(b) === 'Petr jde. Ukázat.'), refused], [true, 2]);
   (db.sync_queue as unknown as { bulkGet: unknown }).bulkGet = get;
   await wait(700);
-  b.storeNow();
-  eq('… the copy isn\'t written for it', [(await getDoc(`y:u1:${pid}`))!.version, left(pid).length], ['x', 0]);
+  eq('… the copy isn\'t written for it', (await getDoc(`y:u1:${pid}`))!.version, 'x');
   write(b, more(' A moje.'));
   await until(async () => (await getDoc(`y:u1:${pid}`))!.version !== 'x');
   cut(b);

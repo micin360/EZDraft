@@ -51,7 +51,7 @@ const WAKE_MS = 15_000;
  * viewer's session never delivers: the items stay queued for a session that may – issue #59) and its
  * account (only that account's items are delivered – issue #63).
  */
-export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string; /** A client whose edits are this device's. */ wrote?: (client: number) => void };
+export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string; /** A client whose edits are this device's. */ wrote?: (client: number) => void; /** Something left the queue. */ sent?: () => void };
 /** The sessions of a window; its other windows see which projects it may write (a Web Lock held meanwhile, #672). */
 export class LiveSessions extends Map<string, LiveSession> {
   private held = new Map<string, () => void>();
@@ -257,6 +257,7 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string, locks: 
         for (const c of clientsOf([o.update])) now.wrote?.(c);
         Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
       }
+      now?.sent?.();
     };
     // Each confirmed commit removes its items from the queue at once: a failure later in a large
     // delivery only retries the rest (#61).
@@ -586,7 +587,6 @@ export class CollabSession {
       if (tr.origin !== LOCAL_ORIGIN) this.deletedSince += deletedIn(tr.deleteSet);
     });
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
-      if (this.onDisk && this.savedAt === this.updates) this.savedAt++;
       this.updates++;
       if (origin === LOCAL_ORIGIN) {
         this.ownAt = this.updates;
@@ -999,11 +999,17 @@ export class CollabSession {
     const list = updates.filter((u) => whole.has(u));
     for (const c of clientsOf(list)) if (!theirs.has(c)) this.ancestors?.wroteAs(c); // (this device's, known before they are applied, #571)
     this.onDisk = true;
-    applyQueued(doc, list, REMOTE_ORIGIN);
-    this.onDisk = false;
+    try {
+      applyQueued(doc, list, REMOTE_ORIGIN);
+    } finally {
+      this.onDisk = false;
+    }
     return left;
   }
-  /** What is being applied is in the queue or in the copy: the copy isn't written for it (the window written in would have to merge it each time). */
+  /**
+   * What is being applied is in the queue or in the copy: the copy isn't written for it (the window written in would have
+   * to merge it each time) – only with the next edit here, once it leaves the queue (`LiveSession.sent`), or at the end.
+   */
   private onDisk = false;
 
   private restAt = 0;
@@ -1015,7 +1021,8 @@ export class CollabSession {
   private async takeRest(): Promise<boolean> {
     if (Date.now() - this.restAt < REST_MS) return false;
     this.restAt = Date.now();
-    const waiting = [...(await this.ownQueue()), ...(await this.othersTails()).map((t) => t.state)];
+    const [queue, tails] = [await this.ownQueue(), await this.othersTails()];
+    const waiting = [...queue, ...tails.map((t) => t.state)];
     const safe = sentOf(await getDoc(sentKey(this.uid, this.pid!)));
     const row = await getDoc(copyKey(this.uid, this.pid!));
     if (!row?.state) return false;
@@ -1025,7 +1032,8 @@ export class CollabSession {
     const clients = [...ends.keys()];
     const rows = await db.docs.bulkGet(clients.map((c) => `${ancestorPrefix(this.uid, this.pid!)}c${c}`));
     if (!this.mayShow) return false;
-    const inQueue = clientsOf(waiting);
+    // (What a window left has collaborators' words in it, too.)
+    const inQueue = new Set([...clientsOf(queue), ...tails.flatMap((t) => [t.client ?? [], t.mine ?? []].flat())]);
     const own = clients.filter((c, i) => rows[i] || safe.has(c) || inQueue.has(c));
     for (const [c, n] of Y.decodeStateVector(have)) safe.set(c, Math.max(n, safe.get(c) ?? 0));
     // (Without a gap: one the queue refused is in the copy, with those after it in the queue.)
@@ -1122,8 +1130,10 @@ export class CollabSession {
       for (const [c, n] of theirs) sv.set(c, n);
       const news = applyQueued(doc, [tail.state], REMOTE_ORIGIN);
       // (Shown from the copy before: what is in the document need not be in the queue, all of it goes there.)
-      const all = [...own].some((c) => this.fromCopy.has(c)) && !covers(queued, tail.state, own);
-      if (news || all) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(all ? theirs : sv)));
+      // (A deletion the queue refused can't be told from older ones: they all go, in one small edit.)
+      const shown = [...own].some((c) => this.fromCopy.has(c));
+      const all = shown && !covers(queued, tail.state, own);
+      if (news || all || (shown && Y.decodeUpdate(tail.state).ds.clients.size)) this.toQueue.set(`${tail.key} ${tail.at}`, Y.diffUpdate(tail.state, Y.encodeStateVector(all ? theirs : sv)));
       // (Here already, from the copy: the queue may lack it till the next connection.)
       else if (!this.connected && !covers(queued, tail.state, own)) this.lacking([tail.state]);
       taken.push(tail);
@@ -1545,7 +1555,7 @@ export class CollabSession {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid, wrote: (c) => this.ancestors?.wroteAs(c) });
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid, wrote: (c) => this.ancestors?.wroteAs(c), sent: () => void (!this.stopped && this.savedAt !== this.updates && this.schedulePersist()) });
       this.hasState = true;
       syncQueue.flushSoon('firebase');
       void this.persist();
