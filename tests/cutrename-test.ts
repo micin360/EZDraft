@@ -81,7 +81,8 @@ let latency = 0;
       case 'plugin:dialog|message':
         return warned();
       case 'local_write':
-        return { kind: 'unsupported' };
+        // (As the command answers when the folder is gone; else the fs plugin writes.)
+        return { kind: fs.existsSync(norm(decodeURIComponent(options!.headers!['ezd-dir']))) ? 'unsupported' : 'missing' };
       case 'local_rename': {
         if (!native) return { kind: 'unsupported' };
         const a = args as { dir: string; file: string; toDir: string | null; toFile: string };
@@ -147,7 +148,7 @@ const win = (): W => {
   const id = `W${++ids}`;
   const w = { id, shown: newProject() } as W;
   w.store = new ProjectStore(
-    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m), placeMoved: (a, b) => void brought.push([short(a)!, short(b)]), madeFile: async (p: string) => void made.push(p) } as never,
+    { project: () => w.shown, changed() {}, setRev: (rev) => void (w.shown.rev = rev), applyMerged: (_s, m) => void (w.shown = m), placeMoved: (a, b) => void brought.push([short(a)!, short(b)]), madeFile: async (p) => void made.push(p) },
     undefined,
     { locks: new ProjectLocks(lh.client(id), lb.client(id)), queue: new SyncQueue(), localIoWaitMs: 150 },
   );
@@ -673,7 +674,7 @@ native = true;
   w = win();
   await open(w, path);
   await finish(w);
-  eq('#841 saved since under one name: two files, both stay', tree('Ruzne nove'), { [`Ruzne${EXT}`]: 'Starší.', [`Ruzne nove${EXT}`]: 'Novější.' });
+  eq('#841 saved since under one name: two files, both stay', tree('Ruzne nove'), { [`Ruzne nove${EXT}`]: 'Novější.', [`Ruzne${EXT}`]: 'Starší.' });
   path = await ended('Kopie841', 'Kopie841 nova', project('Stejné.'));
   const old = `${BASE}/Kopie841 nova/Kopie841${EXT}`;
   const text = fs.readFileSync(old);

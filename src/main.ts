@@ -4547,13 +4547,15 @@ async function openByKey(key: string): Promise<boolean> {
 async function rewriteByKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'> {
   if (key.startsWith('drive:')) return store.rewriteAt(key, change);
   if (!isTauri()) throw new Error('soubor na lokálním disku jde zapsat jen v desktopové aplikaci');
-  let path = pathOfKey(key);
+  const path = pathOfKey(key);
   if (access) {
-    const a = await access.file(path, { auto: false });
+    // (Closing the window waits for the answer and for the writing, #840.)
+    const gate = access;
+    const a = await store.place(() => gate.file(path, { auto: false }));
     // Another file chosen in the dialog: never written in place of the branch's.
     if (a.kind !== 'same') throw new Error('přístup k souboru větve nebyl povolen');
   }
-  return store.rewriteAt(`local:${path}`, change);
+  return store.place(() => store.rewriteAt(`local:${path}`, change));
 }
 
 /** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */

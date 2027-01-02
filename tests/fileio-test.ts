@@ -230,6 +230,9 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
     },
   };
   g.__TAURI_INTERNALS__ = fake;
+  const page = globalThis as unknown as { document?: unknown };
+  const doc0 = page.document;
+  page.document = { title: '' };
   (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = fake;
   /** Every call there is answered, the newest first (as Windows may do it). */
   const settle = async (ok = true) => {
@@ -277,6 +280,7 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
     }
   }
   io.holdSaves?.((run) => run());
+  page.document = doc0;
   delete g.__TAURI_INTERNALS__;
   delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 }
